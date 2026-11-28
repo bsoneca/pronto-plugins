@@ -301,7 +301,8 @@ import (
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
 
-// The only keys of a tenant Cluster's `storage`: its size and class, never a pvcTemplate or a resize policy of its own.
+// The only keys of a tenant Cluster's `storage`: its size and class, never a pvcTemplate or a resize policy of its own. The one other key a stored Cluster carries is the
+// CRD default `resizeInUseVolumes: true` (#TenantClusterDefaults.storage), allowed at that value only: do not narrow the rule back, an update of a stored Cluster would be refused.
 #TenantStorageKeys: ["size", "storageClass"]
 
 // The service accounts a tenant's pods never run as: the publisher's and the builder's own, and (#TenantAccountSuffix) the one the database operator makes for each
@@ -327,6 +328,8 @@ import (
 	keys: ["affinity", "failoverDelay", "logLevel", "maxSyncReplicas", "minSyncReplicas", "monitoring", "probes", "startDelay", "switchoverDelay"]
 	postgresql: ["syncReplicaElectionConstraint"]
 	initdb: ["encoding", "localeCType", "localeCollate"]
+	// `resizeInUseVolumes: true`: a stored Cluster carries it, so an update of the spec (PRONTO-2260's migration off the superuser) is judged with it.
+	storage: ["resizeInUseVolumes"]
 }
 
 // Each kind a tenant's publisher writes (#PublisherKinds), as the API group and resource an admission rule matches: one row per kind, no more and no fewer.
@@ -390,7 +393,7 @@ import (
 		parameters:  strings.Join([for p, _ in #TenantParameters {"'\(p)'"}], ", ")
 		roles:       strings.Join([for r in #TenantRefusedRoles {"'\(r)'"}], ", ")
 		databases:   strings.Join([for d in #TenantRefusedDatabases {"'\(d)'"}], ", ")
-		storage:     strings.Join([for k in #TenantStorageKeys {"'\(k)'"}], ", ")
+		storage:     strings.Join([for k in list.Concat([#TenantStorageKeys, #TenantClusterDefaults.storage]) {"'\(k)'"}], ", ")
 		clusterKeys: strings.Join([for k in list.Concat([#TenantClusterSpec.keys, #TenantClusterDefaults.keys]) {"'\(k)'"}], ", ")
 		pgKeys:      strings.Join([for k in list.Concat([#TenantClusterSpec.postgresql, #TenantClusterDefaults.postgresql]) {"'\(k)'"}], ", ")
 		bootKeys:    strings.Join([for k in #TenantClusterSpec.bootstrap {"'\(k)'"}], ", ")
@@ -639,7 +642,8 @@ import (
 					{expression: "variables.roles.all(r, !\((_reserved & {#n: "r.name"}).out))", message: "a tenant's managed role is named no reserved role (#TenantRefusedRoles, #TenantRefusedRolePrefixes)"},
 					{expression: "!\((_reserved & {#n: "variables.owner"}).out)", message: "a tenant's database owner (the database's name when none is named) is no reserved role: CloudNativePG sets its password from the bootstrap secret"},
 					{expression: "!(variables.database in [\(_quoted.databases)]) && !\((_reserved & {#n: "variables.database"}).out)", message: "a tenant's database is named no reserved database or role (#TenantRefusedDatabases)"},
-					{expression: "!has(variables.spec.storage) || variables.spec.storage.all(k, k in [\(_quoted.storage)])", message: "a tenant's Cluster sets only the size and class of its storage (#TenantStorageKeys)"},
+					{expression: "!has(variables.spec.storage) || variables.spec.storage.all(k, k in [\(_quoted.storage)])", message: "a tenant's Cluster sets only the size and class of its storage (#TenantStorageKeys), besides the CRD default resizeInUseVolumes (#TenantClusterDefaults)"},
+					{expression: "!has(variables.spec.storage) || !has(variables.spec.storage.resizeInUseVolumes) || variables.spec.storage.resizeInUseVolumes == true", message: "a tenant's Cluster leaves storage.resizeInUseVolumes at the CRD default, true"},
 					{expression: "(!has(variables.spec.stopDelay) || (variables.spec.stopDelay >= 0 && variables.spec.stopDelay <= \(#TenantMaxStopSeconds))) && (!has(variables.spec.smartShutdownTimeout) || (variables.spec.smartShutdownTimeout >= 0 && variables.spec.smartShutdownTimeout <= \(#TenantMaxStopSeconds)))", message: "a tenant's Cluster waits at most \(#TenantMaxStopSeconds) seconds to stop (#TenantMaxStopSeconds)"},
 					{expression: "!has(variables.spec.managed) || !has(variables.spec.managed.services) || !has(variables.spec.managed.services.additional) || variables.spec.managed.services.additional.all(a, !has(a.serviceTemplate) || !has(a.serviceTemplate.spec) || ((!has(a.serviceTemplate.spec.type) || a.serviceTemplate.spec.type == 'ClusterIP') && (!has(a.serviceTemplate.spec.externalIPs) || size(a.serviceTemplate.spec.externalIPs) == 0)))", message: "a tenant's Cluster publishes its Services inside the cluster alone"},
 					{expression: "variables.params.all(k, k in [\(_quoted.parameters)])", message: "a tenant's Cluster sets only the Postgres parameters #TenantParameters lists"},
