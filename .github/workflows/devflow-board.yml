@@ -103,6 +103,18 @@ jobs:
           cue=$(find "$HOME/.local/share/mise/installs/github-cue-lang-cue" -mindepth 2 -maxdepth 2 -path '*/[0-9]*.[0-9]*.[0-9]*/cue' | sort -V | tail -1)
           test -x "$cue"
           dirname "$cue" >> "$GITHUB_PATH"
+      # A named environment that is missing or lacks the secret leaves PLANE_TOKEN empty, which the hook
+      # would meet with silence (hosted) or the owner's gcloud credentials (the Mac): fail here instead.
+      - name: Check the environment holds the token
+        if: inputs.environment != ''
+        env:
+          ENVIRONMENT: ${{ inputs.environment }}
+          PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
+        run: |
+          if [ -z "$PLANE_TOKEN" ]; then
+            echo "::error::environment '$ENVIRONMENT' holds no PLANE_TOKEN"
+            exit 1
+          fi
       - name: Tell the board
         env:
           PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
