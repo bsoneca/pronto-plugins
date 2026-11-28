@@ -994,7 +994,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 	let staged = if ($stages | is-not-empty) { staged-checks $stages $flip $sync $changed $doc $old $keyed } else { null }
 	if ($changed | is-empty) {
 		let v = (write-flags $at $doc $app --meta ({stage: all} | merge $kept) --from $before)
-		if ($flip | is-not-empty) { record-back $at $app $v "none" $owned }
+		if ($flip | is-not-empty) { record-back $at $app $v "none" $owned | ignore }
 		return
 	}
 	# --no-canary was the way past the testers' stage (pronto-plugins#184); every push is that way now.
@@ -1029,7 +1029,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		let verdict = if ($live | is-empty) { $cases_none } else { "passed" }
 		let v = (staged-live $at $app $doc $staged $live $cmds $before $stages $dwell ({flag: $names, note: $notes} | merge $kept) $cases_none $guard)
 		tell-board $at $app $moved
-		record-back $at $app $v $verdict $owned
+		record-back $at $app $v $verdict $owned | ignore
 		return
 	}
 	if ($live | is-empty) {
@@ -1039,14 +1039,14 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		# Written, then live on every flagd: a flag with no cases to run is still waited for, and a flip that is not live in time fails the push.
 		let v = if $guard == null { let w = (write-flags $at $doc $app --meta $meta --from $before); live-or-restore $at $app $old $doc $before $w $names; $w } else { watch-flip $at $app $doc $names $before $before $meta $guard (cases-wrap $at) $cases }
 		tell-board $at $app $moved
-		if ($flip | is-not-empty) { record-back $at $app $v $cases $owned }
+		if ($flip | is-not-empty) { record-back $at $app $v $cases $owned | ignore }
 		return
 	}
 	# Not `try ... finally`: nu runs what follows it and raises the error only at the end, so a failed flip
 	# told the board its flags were on for everyone (PRONTO-15 Done at 18:02 BRT, 2026-11-08; PRONTO-43).
 	let v = (flip-live $at $app $doc $live $cmds $before ({stage: all, flag: $names, note: $notes} | merge $kept) --guard $guard)
 	tell-board $at $app $moved
-	if ($flip | is-not-empty) { record-back $at $app $v "passed" $owned }
+	if ($flip | is-not-empty) { record-back $at $app $v "passed" $owned | ignore }
 }
 
 # The flags whose entry differs between the live flags `old` and the document `doc` a push would write: a push that names
@@ -1332,7 +1332,7 @@ export def rollback [app: path, version?: string, --expect: string] {
 	print $"flags: ($at.url) is ($to)'s flags again, as version ($again)"
 	# The flags a rollback turned off are rolled back for the board: their Done issues are Live again.
 	tell-board $at $app (changes-between $before $target | where {|c| $c.to == false })
-	record-back $at $app $again "rollback" (changes-between $before $target | get flag)
+	record-back $at $app $again "rollback" (changes-between $before $target | get flag) | ignore
 	# Confirmed live last: the rollback stands whether or not a flagd has caught up, and a wait that fails is the exit.
 	print "flags: waiting for every flagd to say so"
 	await-live $at (want-of $before $target)
@@ -1362,18 +1362,62 @@ def record-want [at: record, version: string, owned: any]: nothing -> record {
 	{want: ($rows | where {|r| $r.value == $r.live } | select flag value), moved: ($rows | where {|r| $r.value != $r.live } | get flag)}
 }
 
-# The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
-# nothing else touched. The block opens at `flags: <name>: {` in column 0 and ends at its matching `}`. Refused, with
-# the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
-# or is no literal (a reference, an expression): the tool does not guess what such a default means.
 # A name as a regular expression's literal.
 def re-escape [name: string]: nothing -> string { $name | str replace -a -r '([.\-+*?()\[\]{}|^$\\])' '\$1' }
 
+# The brace depth at the start of each line: `{` and `}` count outside `"..."` strings, `"""` multi-line strings and `//` comments.
+def line-depths [lines: list<string>]: nothing -> list<int> {
+	mut depth = 0
+	mut ml = false
+	mut out = []
+	for line in $lines {
+		$out = ($out | append $depth)
+		let cs = ($line | split chars)
+		mut j = 0
+		mut instr = false
+		while $j < ($cs | length) {
+			let c = ($cs | get $j)
+			let three = (($cs | skip $j | take 3 | str join) == '"""')
+			if $ml {
+				if $three { $ml = false; $j = $j + 2 } else if $c == "\\" { $j = $j + 1 }
+			} else if $instr {
+				if $c == "\\" { $j = $j + 1 } else if $c == "\"" { $instr = false }
+			} else if $three {
+				$ml = true
+				$j = $j + 2
+			} else if $c == "\"" {
+				$instr = true
+			} else if $c == "/" and ($cs | get -o ($j + 1)) == "/" {
+				break
+			} else if $c == "{" {
+				$depth = $depth + 1
+			} else if $c == "}" {
+				$depth = $depth - 1
+			}
+			$j = $j + 1
+		}
+	}
+	$out
+}
+
+# The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
+# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` at depth 1 of a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
+# the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
+# or is no literal (a reference, an expression): the tool does not guess what such a default means.
 export def splice-default [text: string, flag: string, value: any]: nothing -> string {
 	let lines = ($text | split row "\n")
 	let esc = (re-escape $flag)
-	let opens = ($lines | enumerate | where {|l| $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
-	if ($opens | length) != 1 { error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening `flags: ($flag): \{` in column 0, not one"} }
+	let depths = (line-depths $lines)
+	let tops = ($lines | enumerate | where {|l| ($depths | get $l.index) == 0 and $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
+	# The nested shape: `<name>: {` at depth 1 of a column-0 `flags: {` block (the scanner is string- and comment-aware).
+	mut nested = []
+	mut inflags = false
+	for l in ($lines | enumerate) {
+		let d = ($depths | get $l.index)
+		if $d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $d == 1 and $inflags and $l.item =~ $'^\s*"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
+	}
+	let opens = ($tops | append $nested)
+	if ($opens | length) != 1 { error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening `flags: ($flag): \{` in column 0 or `($flag): \{` inside `flags: \{`, not one"} }
 	let rendered = match ($value | describe) {
 		"bool" => { if $value { "true" } else { "false" } }
 		"string" => { $value | to json }
@@ -1383,6 +1427,7 @@ export def splice-default [text: string, flag: string, value: any]: nothing -> s
 	mut depth = 0
 	mut closed = false
 	mut hits = []
+	mut ml = false
 	mut i = $opens.0
 	while $i < ($lines | length) and not $closed {
 		let cs = ($lines | get $i | split chars)
@@ -1390,8 +1435,14 @@ export def splice-default [text: string, flag: string, value: any]: nothing -> s
 		mut instr = false
 		while $j < ($cs | length) {
 			let c = ($cs | get $j)
-			if $instr {
+			let three = (($cs | skip $j | take 3 | str join) == '"""')
+			if $ml {
+				if $three { $ml = false; $j = $j + 2 } else if $c == "\\" { $j = $j + 1 }
+			} else if $instr {
 				if $c == "\\" { $j = $j + 1 } else if $c == "\"" { $instr = false }
+			} else if $three {
+				$ml = true
+				$j = $j + 2
 			} else if $c == "\"" {
 				$instr = true
 			} else if $c == "/" and ($cs | get -o ($j + 1)) == "/" {
@@ -1454,7 +1505,7 @@ def record-open-pr [repo: string, branch: string, --strict]: nothing -> any {
 	$same | where {|p| ($p.author?.login? | default "") == $who } | get -o 0
 }
 
-# The file the recorder edits, relative to the app's folder: flagsRecord.file (flags_plugin.cue), else flags_spec.cue.
+# The file the recorder edits, relative to the app's folder: flagsRecord.file (flags_plugin.cue), else flags_spec.cue (refused when that says it is generated).
 # An app whose flags_spec.cue is generated names its source of truth there. Refused where it is absolute, leaves the
 # app's folder, or is no file in the scratch tree.
 def record-source [wapp: path, trust: record]: nothing -> string {
@@ -1464,6 +1515,8 @@ def record-source [wapp: path, trust: record]: nothing -> string {
 	let there = ($wapp | path join $src | path expand)
 	if not ($there | str starts-with $"($wapp | path expand)/") { error make {msg: $"flags: record: flagsRecord.file ($src) resolves outside the app's folder \(a symlink is followed\)"} }
 	if ($there | path type) != "file" { error make {msg: $"flags: record: flagsRecord.file ($src) is no file in the app"} }
+	# A generated spec is rewritten by the app's generate, so a splice into it would be undone: its source is named by flagsRecord.file.
+	if $src == "flags_spec.cue" and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
 	$src
 }
 
@@ -1675,12 +1728,14 @@ def record-close [app: path, owned: any, stale: list<string>]: nothing -> string
 # flag the spec holds differently and the push did not write is `drift`'s, never recorded. Values come from the version
 # written, and only where live still holds them (else record: skipped). Skipped under a dry run, and where
 # PRONTO_FLAGS_RECORD says off. PRONTO_FLAGS_RECORD_BIN stands in for the pull request, in tests: it is run once
-# per flag to record, as `<bin> <flag> <value as JSON> <version>`. Never fails the caller, whose write stands.
-def record-back [at: record, app: path, version: string, cases: string, owned: any] {
-	if (dry) or ($env.PRONTO_FLAGS_RECORD? | default "") in ["0" "off"] { return }
-	if $owned != null and ($owned | is-empty) { return }
+# per flag to record, as `<bin> <flag> <value as JSON> <version>`. Never fails the caller, whose write stands: it returns the outcome
+# ({record: pr|stand-in|none|skipped|failed, flags, pr, note?, closed?}), or null where nothing was attempted (a dry run, record off, no
+# flags owned), and `record` (by hand) turns anything but a written record or a closed stale one into an error.
+def record-back [at: record, app: path, version: string, cases: string, owned: any]: nothing -> any {
+	if (dry) or ($env.PRONTO_FLAGS_RECORD? | default "") in ["0" "off"] { return null }
+	if $owned != null and ($owned | is-empty) { return null }
 	let stand = ($env.PRONTO_FLAGS_RECORD_BIN? | default "")
-	if $stand == "" and (has-kubeconfig $at) { print -e "flags: record skipped: it runs the app's generate, which a kubeconfig mirror's credential must not sit beside"; return }
+	if $stand == "" and (has-kubeconfig $at) { print -e "flags: record skipped: it runs the app's generate, which a kubeconfig mirror's credential must not sit beside"; return {record: "skipped", flags: "", pr: "", note: "kubeconfig mirror"} }
 	let base = {event: "flags.record", app: ($app | path expand | path basename), target: $at.url, version: $version, cases: $cases}
 	let file = (journal-file $app)
 	let note = {|rec: record|
@@ -1694,12 +1749,15 @@ def record-back [at: record, app: path, version: string, cases: string, owned: a
 			if ($e.msg | str contains "stale info") { record-attempt $at $app $version $cases $owned $stand } else { error make {msg: $e.msg} }
 		}
 	} catch {|e|
-		print -e $"flags: WARNING: version ($version) is live but was NOT recorded in flags_spec.cue \(`pronto-flags drift` says what is missing\): ($e.msg | lines | first)"
+		let src = (try { record-source $app {} } catch { "flags_spec.cue" })
+		print -e $"flags: WARNING: version ($version) is live but was NOT recorded in ($src) \(`pronto-flags drift` says what is missing\): ($e.msg | lines | first)"
 		{record: "failed", flags: "", pr: "", note: ($e.msg | lines | first)}
 	}
 	let closed = if $stand == "" and $r.record == "none" { record-close $app $owned ($r.stale? | default []) } else { "" }
-	do $note ($r | merge (if $closed != "" { {closed: $closed} } else { {} }))
+	let r = ($r | merge (if $closed != "" { {closed: $closed} } else { {} }))
+	do $note $r
 	if $r.record == "pr" { print $"flags: recorded in the spec by ($r.pr)" } else if $r.record == "stand-in" { print $"flags: recorded ($r.flags)" }
+	$r
 }
 
 # The live flags into the spec, by hand: what a flip does after its write. Without --version, the version live now and
@@ -1708,7 +1766,11 @@ export def record [app: path, --expect: string, --version: string, --flags: list
 	pin-guard $app
 	let at = (live $app)
 	if (target-guard $at $expect) { print "flags: dry run: nothing written"; return }
-	record-back $at $app ($version | default (generation $at)) "manual" (if ($flags | is-empty) { null } else { $flags })
+	let r = (record-back $at $app ($version | default (generation $at)) "manual" (if ($flags | is-empty) { null } else { $flags }))
+	# A record by hand that wrote nothing is a failure, never a quiet exit 0 after a warning.
+	if $r == null { return }
+	if $r.record in ["pr" "stand-in"] or ($r.closed? | default "") != "" or ($r.record == "none" and ($r.stale? | default [] | is-empty)) { return }
+	error make {msg: $"flags: record: nothing was recorded \(($r.record)(if ($r.note? | default "") != "" { ': ' + $r.note } else if ($r.stale? | default [] | is-not-empty) { ': stale ' + ($r.stale | str join ', ') } else { '' })\)"}
 }
 
 # What the spec says differently from what is live: for every flag both hold, its reach (default, accounts,

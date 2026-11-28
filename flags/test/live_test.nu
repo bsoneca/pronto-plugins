@@ -695,7 +695,7 @@ check ($wmr.exit_code == 0 and ($wmr.stdout | from json | transpose k v | where 
 # (3) The record is of the version the push wrote: where live has moved on, it is skipped, said and noted.
 let rec3 = (recorded | length)
 let sk = (rlive [record $app --version $v_f1 --flags premium])
-check ($sk.exit_code == 0 and ($sk.stderr | str contains "moved on") and (recorded | length) == $rec3 and ((open --raw $"($dir)/journal.jsonl" | lines | last | from json).record == "skipped")) "record: live moved on since the version: skipped, said, noted"
+check ($sk.exit_code != 0 and ($sk.stderr | str contains "moved on") and (recorded | length) == $rec3 and ((open --raw $"($dir)/journal.jsonl" | lines | last | from json).record == "skipped")) "record: live moved on since the version: skipped, said, noted, and the exit is not 0"
 
 # (7) The splice: a canonical block changes only the literal; a reference, a second default or no default is refused.
 let canon = $"($dir)/canon.cue"
@@ -709,6 +709,34 @@ for text in ["flags: r: {default: _d}\n" "flags: r: {default: false, x: {default
 	let r = (splice-file $bad r "true")
 	check ($r.exit_code != 0 and ($r.stderr | str contains "flags: record:") and (open --raw $bad) == $text) $"splice: refused, the file as it was: ($text | str trim)"
 }
+
+# (7b) The nested shape (aprende's): `<name>: {` inside a column-0 `flags: {` block changes only its own literal; two blocks are refused.
+let nest = $"($dir)/nest.cue"
+"package x\nflags: {\n\tpremium: {\n\t\tdefault: false // off\n\t\tlocal: true\n\t}\n\ttheme: {\n\t\tdefault: \"light\"\n\t}\n}\n" | save -f $nest
+let nsp = (splice-file $nest premium "true")
+check ($nsp.exit_code == 0 and ($nsp.stdout | str contains "\t\tdefault: true // off") and ($nsp.stdout | str contains "default: \"light\"") and not ($nsp.stdout | str contains "default: false")) "splice: a flag nested in `flags: {` changes only its own default"
+let nsp2 = (splice-file $nest theme "\"dark\"")
+check ($nsp2.exit_code == 0 and ($nsp2.stdout | str contains "default: \"dark\"") and ($nsp2.stdout | str contains "default: false // off")) "splice: a second nested flag is found by its own name"
+let nbad = $"($dir)/nbad.cue"
+let ntext = "package x\nflags: premium: {default: false}\nflags: {\n\tpremium: {default: false}\n}\n"
+$ntext | save -f $nbad
+let nr = (splice-file $nbad premium "true")
+check ($nr.exit_code != 0 and ($nr.stderr | str contains "not one") and (open --raw $nbad) == $ntext) "splice: the flag in both shapes is ambiguous and refused, the file as it was"
+let deep = $"($dir)/deep.cue"
+"package x\nflags: {\n\tpremium: {\n\t\tdefault: false\n\t\ttargeting: {default: 1, theme: {default: 2}}\n\t\tnote: \"\"\"\n\t\t\ttext {\n}\n\t\t\t\"\"\"\n\t}\n\ttheme: {\n\t\tdefault: \"light\"\n\t}\n}\n" | save -f $deep
+let dsp = (splice-file $deep theme "\"dark\"")
+check ($dsp.exit_code == 0 and ($dsp.stdout | str contains "\t\tdefault: \"dark\"") and ($dsp.stdout | str contains "theme: {default: 2}") and ($dsp.stdout | str contains "default: false")) "splice: a flag's name used as a key inside another flag's body is no block of its own"
+let dsp2 = (splice-file $deep premium "true")
+check ($dsp2.exit_code == 0 and ($dsp2.stdout | str contains "\t\tdefault: true") and ($dsp2.stdout | str contains "targeting: {default: 1, theme: {default: 2}}") and ($dsp2.stdout | str contains "default: \"light\"")) "splice: a sub-object's own default is left untouched, and a column-0 brace in a multi-line string does not end the block"
+let two = $"($dir)/two.cue"
+let twotext = "package x\nflags: {\n\tpremium: {default: false}\n}\nflags: {\n\tpremium: {default: false}\n}\n"
+$twotext | save -f $two
+let tw = (splice-file $two premium "true")
+check ($tw.exit_code != 0 and ($tw.stderr | str contains "not one") and (open --raw $two) == $twotext) "splice: the flag in two `flags: {` blocks is ambiguous and refused"
+let mlt = $"($dir)/mlt.cue"
+"package x\nflags: premium: {\n\tnote: \"\"\"\n\t\tdefault: true {\n\t\t\"\"\"\n\tdefault: false\n}\n" | save -f $mlt
+let mls = (splice-file $mlt premium "true")
+check ($mls.exit_code == 0 and ($mls.stdout | str contains "\t\tdefault: true {\n") and ($mls.stdout | str contains "\n\tdefault: true\n}") and not ($mls.stdout | str contains "default: false")) "splice: a multi-line note holding `default: true` and an unbalanced brace is skipped, the real default changes"
 
 # ---- The real record, in a scratch worktree of the app's repo, with a git origin and a gh stand-in ----
 let rorigin = $"($dir)/rorigin.git"
@@ -985,6 +1013,8 @@ open --raw $"($app)/flags_spec.cue" | str replace 'configMap: "game-flags"}' 'co
 "flags: viakc3: {default: false, local: true}\n" | save -a $"($app)/flags_spec.cue"
 let kr = (livex [push $app --untested "kc"] {PATH: ([$bin] | append $env.PATH), KUBECTL_FAIL: "1"})
 check ($kr.exit_code != 0 and ($kr.stderr | str contains "the mirror at /run/kc.yaml's game/game-flags failed: forbidden")) "kubeconfig mirror: a required one that fails fails the push"
+let kk = (livex [record $app] {PRONTO_FLAGS_RECORD: ""})
+check ($kk.exit_code != 0 and ($kk.stderr | str contains "record skipped") and ($kk.stderr | str contains "kubeconfig mirror")) "kubeconfig mirror: a hand record is skipped, said, and exits non-zero"
 # OFREP by the door: no stand-in, no node to ask, so the site's /ofrep/ is the way, which does not serve a server-only flag.
 open --raw $"($app)/flags_spec.cue" | str replace 'flags: premium: {default: false' 'flags: premium: {default: true' | save -f $"($app)/flags_spec.cue"
 let kwrap = {PRONTO_FLAGS_CASES_WRAP: "env"}
@@ -1583,9 +1613,35 @@ for bad in ["../rec/flags_spec.cue" "/etc/hosts" "spec/missing.cue" "spec/link.c
 	let rb = (rrun [record $gapp])
 	# The schema refuses an absolute path or a `..` outright (the tool stops, nothing is read); a path that is no file is the record's own soft failure.
 	let hard = ($bad | str starts-with "/") or ($bad | str starts-with "..")
-	let refused = if $hard { $rb.exit_code != 0 and ($rb.stderr | str contains "flagsRecord.file") } else { $rb.exit_code == 0 and (rjournal | last).record == "failed" and ((rjournal | last).note | str contains "flagsRecord.file") }
+	let refused = if $hard { $rb.exit_code != 0 and ($rb.stderr | str contains "flagsRecord.file") } else { $rb.exit_code != 0 and (rjournal | last).record == "failed" and ((rjournal | last).note | str contains "flagsRecord.file") }
 	check ($refused and (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-gen | str trim) == $head_before) $"record source: ($bad) is refused, nothing pushed"
 }
+# A generated spec with no flagsRecord is refused, naming flagsRecord.file: the app's generate would undo a splice into it.
+"flags: premium: {default: false, local: true}\n" | save -f $"($gapp)/spec/flags.cue"
+"// generated by pronto from spec/flags.cue - do not edit\npackage gen\nflagsLive: {dir: \"flagstore\"}\nflags: premium: {default: false, local: true}\n" | save -f $"($gapp)/flags_spec.cue"
+rg add -A
+rg commit -q -m "generated spec, no flagsRecord"
+rg push -q origin HEAD:main
+rg fetch -q origin
+let gh_before = (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-gen | str trim)
+let gg = (rrun [record $gapp])
+check ($gg.exit_code != 0 and ($gg.stderr | str contains "flagsRecord.file") and (rjournal | last).record == "failed" and (^git --git-dir $rorigin rev-parse refs/heads/fix/flags-record-gen | str trim) == $gh_before) "record source: a generated flags_spec.cue with no flagsRecord is refused, naming flagsRecord.file, nothing pushed"
+"// generated by pronto from spec/flags.cue - do not edit\npackage gen\nflagsRecord: {}\nflagsLive: {dir: \"flagstore\"}\nflags: premium: {default: false, local: true}\n" | save -f $"($gapp)/flags_spec.cue"
+rg add -A
+rg commit -q -m "generated spec, empty flagsRecord"
+rg push -q origin HEAD:main
+rg fetch -q origin
+let ge = (rrun [record $gapp])
+check ($ge.exit_code != 0 and ($ge.stderr | str contains "flagsRecord.file")) "record source: a generated flags_spec.cue with an empty flagsRecord is refused too"
+# A hand record when the spec already says what is live has nothing to write, and succeeds.
+"flags: premium: {default: true, local: true}\n" | save -f $"($gapp)/spec/flags.cue"
+gspec "spec/flags.cue" "true"
+rg add -A
+rg commit -q -m "spec equals live"
+rg push -q origin HEAD:main
+rg fetch -q origin
+let gn = (rrun [record $gapp])
+check ($gn.exit_code == 0) "record: the spec already equals live, a hand record has nothing to write and exits 0"
 
 # ---- The scratch tree is a fresh checkout: what the app's generate writes and its CUE embeds is not there yet ----
 # brawl-chess's analytics_plugin.cue embeds join/analytics.json, which is gitignored and written by generate: the record's first
