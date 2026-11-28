@@ -7,6 +7,7 @@
 # over an ssh tunnel (tunnel.nu).
 #
 #   nu node/release.nu [--app <dir>] [--preview <name>] [--check [--build]] [--delete]
+#   nu node/release.nu --unquiesce [--app <dir>] [--preview <name>]   put back the replicas of a release that died quiesced
 #   nu node/release.nu --tenant <namespace> --host <host> [--push-kubeconfig <file>] [--check [--build]]   a tenant's release (tenant.nu)
 #
 # The steps (design section 3), each a function below:
@@ -19,6 +20,7 @@
 #   5  SOPS secrets, the OIDC secret                                                              (engine)
 #   6  every object but the Deployments and Jobs
 #   8  wait for the database's primary on its image
+#   8b quiesce.when asked; 8c the named Deployments scaled to 0 (their replicas recorded); 8d hooks.beforeJobs   (engine)
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
@@ -27,7 +29,7 @@
 #  14  retire                                                                                     (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
 #  16  prune: the node registry's garbage collection, a warning when it fails                     (engine)
-# A failure at or after step 6 puts back the Deployments it changed (rollback.nu). `--check` is steps
+# A failure at or after step 6 puts back the quiesced Deployments' replicas, then the Deployments it changed (rollback.nu). `--check` is steps
 # 0 to 4 with every write replaced by a server dry run; `--check --build` also builds and pushes under
 # the tag `check` (registry writes only, never the cluster).
 
@@ -233,6 +235,80 @@ export def run-hooks [hooks: list, app_dir: string, context: string, namespace: 
 		if ($r.stdout | str trim | is-not-empty) { print ($r.stdout | str trim --right) }
 		if $r.exit_code != 0 { error make {msg: $"hook ($h | str join ' ') failed: ($r.stderr | str trim)"} }
 	}
+}
+
+# --- quiesce (PRONTO-740 S4c): the writers held at 0 while the schema moves ---
+
+const quiesced_annotation = "pronto.dev/quiesced-replicas"
+
+# The replicas a Deployment's annotation recorded, or null when it carries none.
+def held-replicas [d: record]: nothing -> any {
+	let held = ($d | get -o metadata.annotations | default {} | transpose key value | where key == $quiesced_annotation)
+	if ($held | is-empty) { null } else { $held | first | get value | into int }
+}
+
+# `quiesce.when`'s word, asked in the app's folder like a hook: exactly one of quiesce, skip or busy; anything else, or a failed
+# command, fails the release before anything is scaled.
+export def quiesce-ask [when: list<string>, app_dir: string, context: string, namespace: string, app: string]: nothing -> string {
+	print $"node: (stamp) quiesce: asking ($when | str join ' ')"
+	let r = (with-env {NODE_CONTEXT: $context, NODE_NAMESPACE: $namespace, NODE_APP: $app} { do { cd $app_dir; ^$when.0 ...($when | skip 1) } | complete })
+	if $r.exit_code != 0 { error make {msg: $"quiesce.when ($when | str join ' ') failed: ($r.stderr | str trim)"} }
+	let word = ($r.stdout | str trim)
+	if $word not-in [quiesce skip busy] { error make {msg: $"quiesce.when ($when | str join ' ') answered '($word)', not one of quiesce, skip or busy"} }
+	$word
+}
+
+# Records each named Deployment's replicas in its annotation, in the same patch that sets them to 0, then waits (one deadline of
+# `seconds` for all) until no pod of any is left. A Deployment that is absent is neither scaled nor waited for. Answers the names
+# it scaled. Every Deployment is read before any is written, so a failed read scales nothing; a failure part-way leaves the
+# annotations that were written, which `unquiesce` puts back.
+export def quiesce-stop [names: list<string>, namespace: string, seconds: int]: nothing -> list<string> {
+	let live = ($names | each {|n|
+		let r = (^kubectl get deployment $n -n $namespace --ignore-not-found -o json | complete)
+		if $r.exit_code != 0 { error make {msg: $"reading deployment/($n) in ($namespace) failed: ($r.stderr | str trim)"} }
+		if ($r.stdout | str trim | is-empty) {
+			print $"node: (stamp) quiesce: deployment/($n) is not in ($namespace): nothing to stop"
+			null
+		} else {
+			let d = ($r.stdout | from json)
+			# one a failed release left held keeps its record: the 0 it reads now is ours, not the app's
+			let replicas = (held-replicas $d | default ($d | get -o spec.replicas | default 1))
+			let selector = ($d | get -o spec.selector.matchLabels | default {} | items {|k, v| $"($k)=($v)" } | str join ",")
+			{name: $n, replicas: $replicas, selector: $selector}
+		}
+	} | compact)
+	if ($live | is-empty) { return [] }
+	print $"node: (stamp) quiescing ($live | get name | str join ', ') \(($live | get replicas | str join ', ')\)"
+	for d in $live {
+		let patch = ({metadata: {annotations: {($quiesced_annotation): ($d.replicas | into string)}}, spec: {replicas: 0}} | to json --raw)
+		kubectl-ok patch deployment $d.name -n $namespace --type merge -p $patch
+	}
+	let deadline = ((date now) + ($seconds * 1sec))
+	for d in $live {
+		loop {
+			let pods = (kubectl-json get pods -n $namespace -l $d.selector | get items)
+			if ($pods | is-empty) { break }
+			if (date now) > $deadline { error make {msg: $"deployment/($d.name) still has ($pods | length) pod\(s\) after ($seconds) s of quiesce"} }
+			sleep 2sec
+		}
+	}
+	$live | get name
+}
+
+# Puts each Deployment of the namespace that carries the annotation back to its recorded replicas, and drops the annotation in
+# the same patch. Every one is tried even when one fails; answers the names put back, or fails naming those that were not.
+export def unquiesce [namespace: string]: nothing -> list<string> {
+	let held = (kubectl-json get deployments -n $namespace | get items
+		| each {|d| {name: $d.metadata.name, replicas: (held-replicas $d)} } | where replicas != null)
+	let results = ($held | each {|h|
+		print $"node: (stamp) putting deployment/($h.name) back to ($h.replicas) replicas"
+		let patch = ({metadata: {annotations: {($quiesced_annotation): null}}, spec: {replicas: $h.replicas}} | to json --raw)
+		let p = (^kubectl patch deployment $h.name -n $namespace --type merge -p $patch | complete)
+		{name: $h.name, ok: ($p.exit_code == 0), why: ($p.stderr | str trim)}
+	})
+	let failed = ($results | where not ok)
+	if ($failed | is-not-empty) { error make {msg: $"could not put back the replicas of ($failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')"} }
+	$results | each {|r| $r.name }
 }
 
 # The database's roles, reconciled by CloudNativePG: crud logs in as authenticator, whose memberships
@@ -693,6 +769,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let cluster_read = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 	if $cluster_read.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db failed, so its image to put back is unknown: ($cluster_read.stderr | str trim)"} }
 	let previous_image = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json | get -o spec.imageName }
+	# One a release that died left quiesced is put back before anything is read or written: its replicas, not 0, are what this release starts from.
+	let quiescing = ($node.quiesce.deployments | is-not-empty)
+	if $quiescing and (unquiesce $ns | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 	let before = (rollback revisions ($deployments | get metadata.name) $ns)
 	# A tenant's render has no Namespace: its provisioner made it.
 	if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
@@ -732,6 +811,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		}
 		if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys }
 		if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns }
+		# 8b. quiesce.when says whether the writers stop; 8c they do, their replicas recorded; 8d the hooks that move the data
+		let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
+		if $word == "busy" { error make {msg: "quiesce.when says busy: nothing was scaled, the release stops here"} }
+		let quiesced_at = (date now)
+		let quiesced = if $word == "quiesce" { quiesce-stop $node.quiesce.deployments $ns $node.quiesce.seconds } else { [] }
+		run-hooks $node.hooks.beforeJobs $app_info.dir $node.context $ns $app
 		# 9. the schema Jobs, in jobOrder
 		for j in $node.jobOrder {
 			let job = ($jobs | where {|o| $o.metadata.name == $"($app)-($j)" })
@@ -757,6 +842,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			print $"node: (stamp) waiting for ($d) rollout"
 			kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
 		}
+		# the Deployments are out at the render's replicas: their record is spent
+		for n in $quiesced { kubectl-ok annotate deployment $n -n $ns $"($quiesced_annotation)-" }
+		if ($quiesced | is-not-empty) { print $"node: (stamp) quiesced ($quiesced | str join ', ') for (((date now) - $quiesced_at) / 1sec | math round | into int) s" }
 		# 13. the mesh is intrinsic: a pod without its sidecar is a failed release
 		check-daprd $app $ns $components
 		# 13b. the public door must not answer the Dapr sidecar's own API
@@ -770,9 +858,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		}
 	} catch {|e|
 		print -e $"node: (stamp) the release failed: ($e.msg)"
+		# the writers come back first, so they return even if the undo throws
+		let unheld = if $quiescing { try { unquiesce $ns | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
 		let back = (try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} })
 		if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
-		error make {msg: ($e.msg + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
+		error make {msg: ($e.msg + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
 	}
 	# 14. retire what an earlier release left
 	for r in $retire {
@@ -898,6 +988,7 @@ def main [
 	--build                    # with --check: build and push the images under the tag `check`, then dry-run with their digests
 	--delete                   # delete the preview's namespace (a preview only)
 	--serving                  # print `serving <sha>`: the commit the release recorded in the namespace (empty when none); writes nothing
+	--unquiesce                # only put back the replicas of Deployments a release left quiesced (Node.quiesce); releases nothing
 	--prune                    # only the registry maintenance: prune and collect, and record the outcome (a release's retry); releases nothing. Exit 4: deferred (recorded pending), not a failure
 	--verified: string = ""    # the commit cd's public checks passed for: recorded as verified when it is the one the node serves, refused when not (`--serving` then prints it as verified)
 	--adopt                    # take an existing namespace the release did not label (its Namespace object labels it)
@@ -912,16 +1003,16 @@ def main [
 		if ($host | is-empty) { error make {msg: "--tenant needs --host, the one address its namespace was given"} }
 		if ($preview | is-not-empty) or $delete or ($schema_from | is-not-empty) { error make {msg: "a tenant's release is never a preview, a deletion or a schema copy: --tenant goes without --preview, --delete and --schema-from"} }
 		if $adopt { error make {msg: "a tenant's namespace is its provisioner's: --adopt is not a tenant's"} }
-		if $serving or ($verified | is-not-empty) or $prune { error make {msg: "--serving, --verified and --prune are the operator's: not with --tenant"} }
+		if $serving or ($verified | is-not-empty) or $prune or $unquiesce { error make {msg: "--serving, --verified, --prune and --unquiesce are the operator's: not with --tenant"} }
 		if ($env.KUBECONFIG? | default "" | is-empty) or not ($env.KUBECONFIG | path exists) { error make {msg: "a tenant's release runs with the KUBECONFIG it is given: none is set (or the file is missing)"} }
 	}
 	let verifying = ($verified | is-not-empty)
-	if ([$serving $verifying $prune] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified and --prune go with no other flag, and one at a time"} }
+	if ([$serving $verifying $prune $unquiesce] | where {|f| $f } | length) > 1 or (([$serving $verifying $prune $unquiesce] | any {|f| $f }) and ($check or $build or $delete or $adopt)) { error make {msg: "--serving, --verified, --prune and --unquiesce go with no other flag, and one at a time"} }
 	if $check and $delete { error make {msg: "--check and --delete cannot be given together: a check writes nothing, a delete is a write"} }
 	if $build and not $check { error make {msg: "--build only goes with --check: a release always builds"} }
 	if ($schema_from | is-not-empty) {
 		if ($preview | is-empty) { error make {msg: "--schema-from copies a database's schema into a preview: it needs --preview"} }
-		if $delete or $serving or $verifying or $prune { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified or --prune"} }
+		if $delete or $serving or $verifying or $prune or $unquiesce { error make {msg: "--schema-from goes with a release of a preview, not --delete, --serving, --verified, --prune or --unquiesce"} }
 	}
 	let app_info = (runtime resolve-app $app)
 	if ($tenant | is-not-empty) {
@@ -944,6 +1035,22 @@ def main [
 					let data = if ($r.stdout | str trim | is-empty) { {} } else { $r.stdout | from json | get -o data | default {} }
 					let maintenance = match ($data | get -o pruned | default "") { "true" => "ok", "false" => "failed", "pending" => "pending", _ => "unknown" }
 					print $"serving (($data | get -o sha | default '') | str trim) verified (($data | get -o verified | default '') | str trim) maintenance ($maintenance)"
+				}
+			} finally {
+				rm -f $kubeconfig
+			}
+		}
+		return
+	}
+	if $unquiesce {
+		# A release that died while its writers were quiesced (Node.quiesce) left them at 0: each goes back to the replicas recorded
+		# on it. Writes nothing else.
+		tunnel with-tunnel $node.api $node.build {|fwd|
+			let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
+			try {
+				with-env {KUBECONFIG: $kubeconfig} {
+					let back = (unquiesce $node.namespace)
+					print (if ($back | is-empty) { $"nothing is quiesced in ($node.namespace)" } else { $"unquiesced ($back | str join ', ')" })
 				}
 			} finally {
 				rm -f $kubeconfig

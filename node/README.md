@@ -135,10 +135,10 @@ preflight (the operators' versions equal `#Operators`, the CRDs, GatewayClass `e
 Secret; the node's builder and registry running and answering through the tunnel); build (`push.nu`, below); the release data (upstream's own helpers,
 `runtime.nu`) and CUE's render; the Namespace, then a server dry run of the rest, which stops the release
 on a rejection; SOPS Secrets and the OIDC Secret (extra); every object but the Deployments and Jobs; wait for
-the database's primary on its image; the Jobs in `jobOrder`; `hooks.afterJobs` (extra); the database's roles
+the database's primary on its image; `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder`; `hooks.afterJobs` (extra); the database's roles
 reconciled and the service token; the Deployments (crud always rolls) and their rollouts; the Dapr sidecar of
 every pod; `retire` (extra); the ConfigMap `pronto-release` with `sha` (extra, what release-cron's `serving`
-reads). A failure at or after the objects puts back, with `rollout undo`, only the Deployments whose revision
+reads). A failure at or after the objects puts back the quiesced Deployments' replicas, then, with `rollout undo`, only the Deployments whose revision
 moved (`rollback.nu`); the database and a restated seed are not rolled back. The last step prunes the node's
 registry (`registry.nu`: the digests the cluster names are kept, the rest garbage-collected); a failure of it is
 a warning, never a failed release, and its outcome is recorded in the ConfigMap `pronto-release` (`pruned`, and
@@ -268,7 +268,7 @@ node's registry pod, the registry's lease and the Envoy Gateway data plane.
   path, `..` or link out of it), and a tenant stages regular files only.
 - **What is skipped.** The operators' versions, CRDs and nodes, the namespace's label, the prune and the collection, the registry restart, the
   tunnel and every `exec`. `--preview`, `--delete`, `--schema-from`, `--adopt`, `--serving`, `--verified` and `--prune` are refused with `--tenant`,
-  as are a SOPS file (the cluster's key is the operator's), `hooks.afterJobs` and `TRUSTED_JWKS`.
+  as are a SOPS file (the cluster's key is the operator's), `hooks.afterJobs`, `hooks.beforeJobs`, `quiesce` and `TRUSTED_JWKS`.
 - **The namespace.** A publisher cannot read a namespace, so it is asked what it may do instead: it must be able to create Deployments in it and
   must not be able to create namespaces (an operator's kubeconfig is refused); the ConfigMap `pronto-release` must be absent or say this app
   (`data.app`, which only a tenant's release writes): one app per tenant namespace.
@@ -283,6 +283,31 @@ node's registry pod, the registry's lease and the Envoy Gateway data plane.
 - **Rights to add on the node, before Studio publishes through it:** the push identity (`studio-builder`, `studio-rc-builder`) needs `leases`
   (coordination.k8s.io: get, list, create, update, patch, delete) and pods/portforward in `pronto-registry`, and get/list on `services` in
   `envoy-gateway-system` (`services/buildkit-tenants/metal.nu` in bsoneca/pronto; with a kubeconfig also pods/portforward there). The preflight names the Role it misses.
+
+### Quiesce and `hooks.beforeJobs` (PRONTO-740 S4c)
+
+For a release whose schema Jobs must not meet live writers (Bonk Chess's flip onto upstream's timers), the Node names the Deployments to hold at 0:
+
+```cue
+quiesce: {
+	deployments: ["brawl-chess-crud", "brawl-chess-ticker"]   // each must be a Deployment of the render, never Electric or the metrics export
+	when:        ["nu", "node/hooks/timers.nu", "when"]        // required with deployments
+	seconds:     90                                            // the default: how long their pods may take to go
+}
+hooks: beforeJobs: [["nu", "node/hooks/timers.nu", "adopt"]]
+```
+
+Between `copy-schema` and the Jobs: the engine runs `quiesce.when` in the app's folder, which prints exactly one word. `quiesce` scales each named
+Deployment that exists to 0, writing its replica count in the annotation `pronto.dev/quiesced-replicas` in the same patch, and waits until no pod of its selector is left
+(`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with nothing scaled. Then
+`hooks.beforeJobs` run (also on `skip`), like `hooks.afterJobs` and with the same environment.
+
+Every failure path puts the recorded replicas back and drops the annotation (one patch each), before `rollout undo`: a failed `when`, scale, wait, hook,
+Job, rollout or later step. `kubectl rollout undo` restores a pod template, never `spec.replicas`, which is why the engine owns this. A release that died
+while quiesced (a lost tunnel, a killed process) is put back by the next release of an app with `quiesce.deployments`, before it reads or writes anything else, or by
+`nu node/release.nu --unquiesce [--app <dir>] [--preview <name>]`, which does only that and goes with no other flag. Step 12 applies the Deployments at the render's replicas, drops the
+annotation once their rollouts pass, and prints `quiesced <names> for <s> s`. A tenant's release refuses `quiesce` and `hooks.beforeJobs`, as it does `hooks.afterJobs`.
+With the empty defaults none of this runs: no extra read or write. For the same reason the preflight restore does not run for an app that has dropped `quiesce.deployments`: a stale annotation left by a release that died before the app dropped it needs `--unquiesce`.
 
 ### Tests
 
