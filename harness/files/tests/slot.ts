@@ -2455,13 +2455,16 @@ export type Identity = { pid: number; start: number };
 // What a wedge is read from: the CPU of the drivers under `tops`, not of the stack they test. The integrate's tree holds
 // process-compose and its postgres, caddy and standins, which tick whatever the drivers do (PRONTO-1896: check-visual's deno and its
 // chrome sat at 0% for 2 h beside a stack that never stopped using CPU). So the CPU is summed over `tops` and their descendants
-// but those under a process-compose; `members` is the whole tree with the start times of this very read, what is told TERM on a stall.
+// but those under a process-compose, except the browsers there: a scenario run by the stack drives its browser from inside it, and a
+// browser at work is the run's progress (#1988: fun-fights, 10 min of browser, was called wedged). `members` is the whole tree with the
+// start times of this very read, what is told TERM on a stall.
+export const isBrowser = (cmd: string) => /chrom(e|ium)|headless[_-]shell|firefox|webkit/i.test(cmd.split(" --")[0]);
 export const driverCpu = (rows: readonly PsRow[], tops: readonly number[]): { cpu: number; members: Identity[] } => {
   const tree = new Set([...tops, ...descendants(rows, tops)]);
   const pc = rows.filter((r) => tree.has(r.pid) && /(^|\/)process-compose(\s|$)/.test(r.cmd)).map((r) => r.pid);
   const stack = new Set([...pc, ...descendants(rows, pc)]);
   const inTree = rows.filter((r) => tree.has(r.pid));
-  return { cpu: inTree.filter((r) => !stack.has(r.pid)).reduce((n, r) => n + r.cpu, 0),
+  return { cpu: inTree.filter((r) => !stack.has(r.pid) || isBrowser(r.cmd)).reduce((n, r) => n + r.cpu, 0),
     members: inTree.map((r) => ({ pid: r.pid, start: r.start })).sort((a, b) => a.pid - b.pid) };
 };
 // The members of an earlier sample that are still the same processes in `rows`: same pid and the same start time.

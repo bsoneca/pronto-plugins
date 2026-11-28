@@ -102,6 +102,8 @@ sudo bin/pronto-machine shm          # shared memory, once per Mac (--remove to 
 
 ## Tests
 
+`deno test -A machine/tests/slot_wedge_test.ts`: what the wedge detector counts as progress (a scenario's browser under the stack, not the stack's ticks).
+
 `deno test -A machine/tests/cue_test.ts`: the wrapper against a fake cue, each case with its own
 PATH, HOME and pool: what passes through at once, what claims, what it learns, stdin and signals, two
 wrappers on one PATH, what vet and export replay, and the budget (evaluations that overlap or wait,
