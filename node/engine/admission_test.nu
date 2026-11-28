@@ -384,6 +384,8 @@ def test_the_roles_and_services_of_a_cluster [] {
 	assert ($effective | str contains ": variables.database") "the owner defaults to the database's name"
 	let storage = (one-rule clusters "size and class of its storage")
 	for k in (schema '#TenantStorageKeys') { assert ($storage | str contains $"'($k)'") $k }
+	for k in (schema '#TenantClusterDefaults.storage') { assert ($storage | str contains $"'($k)'") $k }
+	assert equal (one-rule clusters "leaves storage.resizeInUseVolumes at the CRD default") "!has(variables.spec.storage) || !has(variables.spec.storage.resizeInUseVolumes) || variables.spec.storage.resizeInUseVolumes == true"
 	let stop = (one-rule clusters "seconds to stop")
 	assert ($stop | str contains $"<= (schema '#TenantMaxStopSeconds')") $stop
 	for k in [stopDelay smartShutdownTimeout] { assert ($stop | str contains $"variables.spec.($k)") $k }
@@ -528,6 +530,7 @@ def cases [ns: string]: nothing -> list {
 		["a Cluster with a managed role named cnpg_x" (do $cluster {managed: {roles: [{name: cnpg_x, login: true}]}}) clusters]
 		["a Cluster with a managed role named postgres" (do $cluster {managed: {roles: [{name: postgres, login: true}]}}) clusters]
 		["a Cluster with a managed role in a pg_ role" (do $cluster {managed: {roles: [{name: r, login: true, inRoles: [pg_monitor]}]}}) clusters]
+		["a Cluster with a resize policy of its own" (do $cluster {storage: {size: 1Gi, resizeInUseVolumes: false}}) clusters]
 		["a Cluster with a pvcTemplate of its own" (do $cluster {storage: {size: 1Gi, pvcTemplate: {accessModes: [ReadWriteOnce]}}}) clusters]
 		["a Cluster that waits a day to stop" (do $cluster {stopDelay: 86400}) clusters]
 		["a Cluster with shared_buffers past the bound in its own unit (8 kB blocks)" (do $cluster {postgresql: {parameters: {shared_buffers: "1048577"}}}) clusters]
@@ -646,9 +649,15 @@ def legacy-cluster-leaves-the-superuser [context: string, ns: string]: nothing -
 	let get = {|| ^kubectl --context $context -n $ns get cluster.postgresql.cnpg.io legacy-db -o json | from json }
 	let before = (do $get)
 	if ($before.spec.enableSuperuserAccess? | default false) != true or ($before.spec.superuserSecret?.name? | default "") != "legacy-db-postgres" { return [$"the legacy Cluster was not made as one: ($before.spec | to json)"] }
-	let half = ({spec: {superuserSecret: null}} | to json --raw)
-	let r = (^kubectl --context $context -n $ns patch cluster.postgresql.cnpg.io legacy-db --type merge --dry-run=server -p $half | complete)
-	if (verdict $r) != "clusters" { $failed = ($failed | append $"a patch that only drops the superuserSecret: wanted 'clusters', got '(verdict $r)'") }
+	# each half patch is refused by the rule it targets, named by its message (a refusal by another rule is no answer)
+	for h in [
+		{why: "drops the superuserSecret and leaves the superuser on", patch: {spec: {superuserSecret: null}}, says: "sets enableSuperuserAccess: false"}
+		{why: "turns the superuser off and keeps the superuserSecret", patch: {spec: {enableSuperuserAccess: false}}, says: "sets only the fields the engine renders"}  # the key allowlist answers first; "sets no superuserSecret" is its twin
+		{why: "turns on a resize policy of its own", patch: {spec: {enableSuperuserAccess: false, superuserSecret: null, storage: {resizeInUseVolumes: false}}}, says: "leaves storage.resizeInUseVolumes at the CRD default"}
+	] {
+		let r = (^kubectl --context $context -n $ns patch cluster.postgresql.cnpg.io legacy-db --type merge --dry-run=server -p ($h.patch | to json --raw) | complete)
+		if (verdict $r) != "clusters" or not ($r.stderr | str contains $h.says) { $failed = ($failed | append $"a patch that ($h.why): wanted the clusters rule '($h.says)', got '($r.stderr | str trim)'") }
+	}
 	let kubeconfig = (mktemp --suffix .kubeconfig)
 	^kubectl --context $context config view --minify --flatten | save -f $kubeconfig
 	let rendered = [{apiVersion: postgresql.cnpg.io/v1, kind: Cluster, metadata: {name: legacy-db, namespace: $ns}, spec: (cluster-spec legacy)}]
