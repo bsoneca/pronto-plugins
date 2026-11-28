@@ -1365,13 +1365,13 @@ def record-want [at: record, version: string, owned: any]: nothing -> record {
 # A name as a regular expression's literal.
 def re-escape [name: string]: nothing -> string { $name | str replace -a -r '([.\-+*?()\[\]{}|^$\\])' '\$1' }
 
-# The brace depth at the start of each line: `{` and `}` count outside `"..."` strings, `"""` multi-line strings and `//` comments.
-def line-depths [lines: list<string>]: nothing -> list<int> {
+# The brace depth, and whether it starts inside a `"""` string, at the start of each line: `{` and `}` count outside `"..."` strings, `"""` multi-line strings and `//` comments.
+def line-depths [lines: list<string>]: nothing -> list<record<d: int, ml: bool>> {
 	mut depth = 0
 	mut ml = false
 	mut out = []
 	for line in $lines {
-		$out = ($out | append $depth)
+		$out = ($out | append {d: $depth, ml: $ml})
 		let cs = ($line | split chars)
 		mut j = 0
 		mut instr = false
@@ -1408,13 +1408,15 @@ export def splice-default [text: string, flag: string, value: any]: nothing -> s
 	let lines = ($text | split row "\n")
 	let esc = (re-escape $flag)
 	let depths = (line-depths $lines)
-	let tops = ($lines | enumerate | where {|l| ($depths | get $l.index) == 0 and $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
+	let tops = ($lines | enumerate | where {|l| (($depths | get $l.index).d == 0) and not ($depths | get $l.index).ml and $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
 	# The nested shape: `<name>: {` at depth 1 of a column-0 `flags: {` block (the scanner is string- and comment-aware).
 	mut nested = []
 	mut inflags = false
 	for l in ($lines | enumerate) {
-		let d = ($depths | get $l.index)
-		if $d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $d == 1 and $inflags and $l.item =~ $'^\s*"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
+		let dd = ($depths | get $l.index)
+		let d = $dd.d
+		if $dd.ml {
+		} else if $d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $d == 1 and $inflags and $l.item =~ $'^\s*"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
 	}
 	let opens = ($tops | append $nested)
 	if ($opens | length) != 1 { error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening `flags: ($flag): \{` in column 0 or `($flag): \{` inside `flags: \{`, not one"} }
@@ -1516,7 +1518,7 @@ def record-source [wapp: path, trust: record]: nothing -> string {
 	if not ($there | str starts-with $"($wapp | path expand)/") { error make {msg: $"flags: record: flagsRecord.file ($src) resolves outside the app's folder \(a symlink is followed\)"} }
 	if ($there | path type) != "file" { error make {msg: $"flags: record: flagsRecord.file ($src) is no file in the app"} }
 	# A generated spec is rewritten by the app's generate, so a splice into it would be undone: its source is named by flagsRecord.file.
-	if $src == "flags_spec.cue" and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
+	if $there == ($wapp | path join "flags_spec.cue" | path expand) and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
 	$src
 }
 
@@ -1595,7 +1597,7 @@ def record-work [at: record, app: path, version: string, cases: string, want: li
 	mut text = (open --raw $file)
 	for d in $diffs { $text = (splice-default $text $d.flag $d.live) }
 	$text | save -f --raw $file
-	let declared = ($src != "flags_spec.cue")
+	let declared = (($file | path expand) != ($wapp | path join "flags_spec.cue" | path expand))
 	if not $declared { record-verify $wapp $trust $spec $diffs }
 	record-generate $wapp $trust
 	if $declared { record-verify $wapp $trust $spec $diffs }
@@ -1769,7 +1771,7 @@ export def record [app: path, --expect: string, --version: string, --flags: list
 	let r = (record-back $at $app ($version | default (generation $at)) "manual" (if ($flags | is-empty) { null } else { $flags }))
 	# A record by hand that wrote nothing is a failure, never a quiet exit 0 after a warning.
 	if $r == null { return }
-	if $r.record in ["pr" "stand-in"] or ($r.closed? | default "") != "" or ($r.record == "none" and ($r.stale? | default [] | is-empty)) { return }
+	if $r.record in ["pr" "stand-in"] or ($r.closed? | default "") != "" or ($r.record == "none" and ($r.stale? | default [] | is-empty) and ($r.note? | default "") == "") { return }
 	error make {msg: $"flags: record: nothing was recorded \(($r.record)(if ($r.note? | default "") != "" { ': ' + $r.note } else if ($r.stale? | default [] | is-not-empty) { ': stale ' + ($r.stale | str join ', ') } else { '' })\)"}
 }
 
