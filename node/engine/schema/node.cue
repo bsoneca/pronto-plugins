@@ -327,6 +327,8 @@ import (
 	keys: ["affinity", "failoverDelay", "logLevel", "maxSyncReplicas", "minSyncReplicas", "monitoring", "probes", "startDelay", "switchoverDelay"]
 	postgresql: ["syncReplicaElectionConstraint"]
 	initdb: ["encoding", "localeCType", "localeCollate"]
+	// `resizeInUseVolumes: true`: a stored Cluster carries it, so an update of the spec (PRONTO-2260's migration off the superuser) is judged with it.
+	storage: ["resizeInUseVolumes"]
 }
 
 // Each kind a tenant's publisher writes (#PublisherKinds), as the API group and resource an admission rule matches: one row per kind, no more and no fewer.
@@ -390,7 +392,7 @@ import (
 		parameters:  strings.Join([for p, _ in #TenantParameters {"'\(p)'"}], ", ")
 		roles:       strings.Join([for r in #TenantRefusedRoles {"'\(r)'"}], ", ")
 		databases:   strings.Join([for d in #TenantRefusedDatabases {"'\(d)'"}], ", ")
-		storage:     strings.Join([for k in #TenantStorageKeys {"'\(k)'"}], ", ")
+		storage:     strings.Join([for k in list.Concat([#TenantStorageKeys, #TenantClusterDefaults.storage]) {"'\(k)'"}], ", ")
 		clusterKeys: strings.Join([for k in list.Concat([#TenantClusterSpec.keys, #TenantClusterDefaults.keys]) {"'\(k)'"}], ", ")
 		pgKeys:      strings.Join([for k in list.Concat([#TenantClusterSpec.postgresql, #TenantClusterDefaults.postgresql]) {"'\(k)'"}], ", ")
 		bootKeys:    strings.Join([for k in #TenantClusterSpec.bootstrap {"'\(k)'"}], ", ")

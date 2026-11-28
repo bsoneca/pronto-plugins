@@ -7,7 +7,7 @@
 # the definitions tenant.nu's check-objects reads, so the first half holds, for each rule, that the policy carries it and that it carries what the schema says
 # (change a list of the schema and the policy moves with it). The second half, with `--kind new` (a kind cluster named admission-test-<pid>, deleted at the end, whatever
 # happens) or `--kind kind-admission-test-<n>` (one the caller made; refused unless its API server is on localhost and no namespace of it but this test's has the tenant label), the
-# CRDs of CloudNativePG 1.30 installed: `kubectl apply --server-side -f cnpg-1.30.1.yaml`), applies the policies with a Deny binding and asks the API server, as a
+# CRDs of CloudNativePG 1.30.1 installed when missing, as the ESO ones are), applies the policies with a Deny binding and asks the API server, as a
 # server-side dry run (the ExternalSecret CRDs of external-secrets 0.10.5 are installed when missing), whether each object is refused (by which policy) or admitted: a bad object per rule, and the good ones the engine renders. The dry run writes
 # nothing; the policies, the namespaces and the service accounts it makes are the caller's cluster's to delete.
 
@@ -15,8 +15,10 @@ const engine_dir = path self .
 const label = "studio.bsoneca.com/tenant"
 const policy_prefix = "studio-tenant"
 const eso_crds_sha256 = "a3c0c4fd076e4c6d316a1b04bc2e09c35bd79ef76377dbb4923a39c5f27083cc"
+const cnpg_bundle_sha256 = "37237f145d8138256ea25ae830f87759255665ff08f8d552fdd8224a5ec032fb"
 
 use std/assert
+use tenant.nu
 
 def main [--kind: string = ""] {
 	if $kind != "" and $kind != "new" { guard-cluster $kind }
@@ -427,6 +429,11 @@ def --wrapped kubectl-in [context: string, input: string, ...args: string]: noth
 	$input | ^kubectl --context $context ...$args | complete
 }
 
+# The spec the engine renders for a tenant's Cluster: no superuser, the engine's uid, the approved image.
+def cluster-spec [app: string = "app"]: nothing -> record {
+	{instances: 1, imageName: ($base | str replace "/app-database-base:" $"/($app)-database-base:"), enableSuperuserAccess: false, postgresUID: 999, postgresGID: 999, storage: {size: 1Gi}, bootstrap: {initdb: {database: app, owner: app}}, postgresql: {parameters: {max_connections: "100", shared_buffers: "256MB", statement_timeout: "30s", wal_level: logical, random_page_cost: "1.1"}}}
+}
+
 # Each case: what it is, the object, and whether the policies refuse it ("" admitted, else the policy that says so).
 def cases [ns: string]: nothing -> list {
 	let own = $"127.0.0.1:5000/($ns)/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -437,7 +444,7 @@ def cases [ns: string]: nothing -> list {
 	let deploymeta = {|meta| {apiVersion: apps/v1, kind: Deployment, metadata: {name: d, namespace: $ns}, spec: {selector: {matchLabels: {a: d}}, template: {metadata: ({labels: {a: d}} | merge $meta), spec: {containers: [{name: c, image: $own, securityContext: $safe}]}}}} }
 	let job = {|meta| {apiVersion: batch/v1, kind: Job, metadata: {name: j, namespace: $ns}, spec: {template: {metadata: $meta, spec: {restartPolicy: Never, containers: [{name: c, image: $own, securityContext: $safe}]}}}} }
 	let service = {|spec| {apiVersion: v1, kind: Service, metadata: {name: s, namespace: $ns}, spec: ({selector: {a: d}, ports: [{port: 80}]} | merge $spec)} }
-	let cluster = {|spec| {apiVersion: postgresql.cnpg.io/v1, kind: Cluster, metadata: {name: app-db, namespace: $ns}, spec: ({instances: 1, imageName: $base, enableSuperuserAccess: false, postgresUID: 999, postgresGID: 999, storage: {size: 1Gi}, bootstrap: {initdb: {database: app, owner: app}}, postgresql: {parameters: {max_connections: "100", shared_buffers: "256MB", statement_timeout: "30s", wal_level: logical, random_page_cost: "1.1"}}} | merge $spec)} }
+	let cluster = {|spec| {apiVersion: postgresql.cnpg.io/v1, kind: Cluster, metadata: {name: app-db, namespace: $ns}, spec: (cluster-spec | merge $spec)} }
 	let policy = "ValidatingAdmissionPolicy"
 	let rows = [
 		[what obj says];
@@ -592,6 +599,68 @@ def with-own-cluster [body: closure] {
 	if not $r.ok { error make {msg: $r.msg} }
 }
 
+# The CloudNativePG CRDs of the version the node runs (1.30.1), installed when the cluster has none: the CRDs of the release bundle alone, held to the digest the bundle had
+# when this was written (the operator in it is never applied, so no Cluster is reconciled).
+def ensure-cnpg-crds [context: string] {
+	let have = (^kubectl --context $context get crd clusters.postgresql.cnpg.io --ignore-not-found -o name | complete)
+	if ($have.stdout | str trim | is-not-empty) { return }
+	let file = (mktemp --suffix .yaml)
+	let got = (^curl -fsSL -o $file https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.30.1/cnpg-1.30.1.yaml | complete)
+	if $got.exit_code != 0 { rm -f $file; error make {msg: $"the CloudNativePG bundle could not be fetched: ($got.stderr | str trim)"} }
+	let sum = (open --raw $file | hash sha256)
+	if $sum != $cnpg_bundle_sha256 { rm -f $file; error make {msg: $"the CloudNativePG bundle of v1.30.1 is ($sum), not ($cnpg_bundle_sha256)"} }
+	# the bundle's documents that are CRDs (the file is read before it is removed)
+	let crds = (open --raw $file | split row "\n---\n" | where {|d| $d =~ '(?m)^kind: CustomResourceDefinition$' })
+	rm -f $file
+	assert (($crds | length) > 0) "the CloudNativePG bundle holds no CRD"
+	let applied = (kubectl-in $context ($crds | str join "\n---\n") apply --server-side --force-conflicts -f -)
+	assert equal $applied.exit_code 0 $applied.stderr
+	let up = (^kubectl --context $context wait --for=condition=Established crd/clusters.postgresql.cnpg.io --timeout=60s | complete)
+	assert equal $up.exit_code 0 $up.stderr
+}
+
+# A legacy tenant database: a Cluster made before the engine said enableSuperuserAccess false, with the superuserSecret upstream names. It is made before the policies are
+# applied (they would refuse it), as one that predates them is.
+def make-legacy-cluster [context: string, ns: string] {
+	let legacy = {apiVersion: postgresql.cnpg.io/v1, kind: Cluster, metadata: {name: legacy-db, namespace: $ns}, spec: (cluster-spec legacy | upsert enableSuperuserAccess true | upsert superuserSecret {name: legacy-db-postgres})}
+	# a cluster this test used before has its Deny bindings: the Cluster is deleted (no policy judges a delete) and the bindings go until it is made again
+	^kubectl --context $context -n $ns delete cluster.postgresql.cnpg.io legacy-db --ignore-not-found | complete | ignore
+	for b in (^kubectl --context $context get validatingadmissionpolicybinding -o name | complete | get stdout | lines | where {|l| $l =~ $"/($policy_prefix)-" }) {
+		^kubectl --context $context delete $b --ignore-not-found | complete | ignore
+	}
+	mut made = {exit_code: 1, stderr: ""}
+	for _ in 1..30 {
+		$made = (kubectl-in $context ($legacy | to json) apply -f -)
+		if $made.exit_code == 0 { break }
+		sleep 1sec
+	}
+	assert equal $made.exit_code 0 $made.stderr
+}
+
+# What a tenant release does to that Cluster (PRONTO-2163, after PRONTO-2260): the engine's own migrate-superuser, as the publisher would, leaves it with enableSuperuserAccess
+# false and no superuserSecret, so CloudNativePG sets the postgres role's password to NULL and the old password logs nobody in. Asked here of the API server: the policies
+# refuse a half patch of the legacy Cluster (the superuserSecret dropped, the superuser still on) and judge the engine's patch whole. That the postgres login then fails needs
+# the operator and a database: this kind cluster has neither (only the CRDs), so that last step is the node check's, not asked here.
+def legacy-cluster-leaves-the-superuser [context: string, ns: string]: nothing -> list<string> {
+	mut failed = []
+	let get = {|| ^kubectl --context $context -n $ns get cluster.postgresql.cnpg.io legacy-db -o json | from json }
+	let before = (do $get)
+	if ($before.spec.enableSuperuserAccess? | default false) != true or ($before.spec.superuserSecret?.name? | default "") != "legacy-db-postgres" { return [$"the legacy Cluster was not made as one: ($before.spec | to json)"] }
+	let half = ({spec: {superuserSecret: null}} | to json --raw)
+	let r = (^kubectl --context $context -n $ns patch cluster.postgresql.cnpg.io legacy-db --type merge --dry-run=server -p $half | complete)
+	if (verdict $r) != "clusters" { $failed = ($failed | append $"a patch that only drops the superuserSecret: wanted 'clusters', got '(verdict $r)'") }
+	let kubeconfig = (mktemp --suffix .kubeconfig)
+	^kubectl --context $context config view --minify --flatten | save -f $kubeconfig
+	let rendered = [{apiVersion: postgresql.cnpg.io/v1, kind: Cluster, metadata: {name: legacy-db, namespace: $ns}, spec: (cluster-spec legacy)}]
+	let moved = (try { with-env {KUBECONFIG: $kubeconfig} { tenant migrate-superuser $ns $rendered [$before] } } catch {|e| rm -f $kubeconfig; error make {msg: $"the engine's migration of the legacy Cluster: ($e.msg)"} })
+	rm -f $kubeconfig
+	if $moved != [legacy-db] { $failed = ($failed | append $"the engine migrated ($moved | to json), not [legacy-db]") }
+	let after = (do $get)
+	if ($after.spec.enableSuperuserAccess? | default null) != false { $failed = ($failed | append $"after the migration enableSuperuserAccess is ($after.spec.enableSuperuserAccess? | default null), not false") }
+	if ($after.spec.superuserSecret? | default null) != null { $failed = ($failed | append $"after the migration the Cluster still names the superuserSecret ($after.spec.superuserSecret | to json)") }
+	$failed
+}
+
 def verdict [r: record]: nothing -> string {
 	if $r.exit_code == 0 { "" } else if ($r.stderr =~ "ValidatingAdmissionPolicy '([a-z-]+)'") { $r.stderr | parse --regex "ValidatingAdmissionPolicy '(?<p>[a-z-]+)'" | get p | first | str replace $"($policy_prefix)-engine-" "" } else { $"other: ($r.stderr | str trim)" }
 }
@@ -599,13 +668,11 @@ def verdict [r: record]: nothing -> string {
 def test_the_api_server [context: string] {
 	guard-cluster $context
 	print $"test the API server of ($context) refuses each bad object by its policy and admits the good ones, a namespace without the tenant label is not judged, and a controller's pod is not either..."
+	ensure-cnpg-crds $context
 	let crd = (^kubectl --context $context get crd clusters.postgresql.cnpg.io --ignore-not-found -o name | complete)
 	let has_cnpg = ($crd.stdout | str trim | is-not-empty)
-	if not $has_cnpg { print "  (no CloudNativePG CRD in the cluster: the Cluster cases are not asked)" }
 	ensure-eso-crds $context
-	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects")
-	let applied = (kubectl-in $context ({apiVersion: v1, kind: List, items: $objects} | to json) apply --server-side --force-conflicts --field-manager admission-test -f -)
-	assert equal $applied.exit_code 0 $applied.stderr
+	# the namespaces and the legacy Cluster come before the policies, which would refuse that Cluster
 	for ns in [[$tenant_ns true] [$plain_ns false]] {
 		let meta = if $ns.1 { {name: $ns.0, labels: {($label): "true"}} } else { {name: $ns.0} }
 		let made = (kubectl-in $context ({apiVersion: v1, kind: Namespace, metadata: $meta} | to json) apply -f -)
@@ -615,6 +682,10 @@ def test_the_api_server [context: string] {
 			assert equal $m.exit_code 0 $m.stderr
 		}
 	}
+	if $has_cnpg { make-legacy-cluster $context $tenant_ns }
+	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects")
+	let applied = (kubectl-in $context ({apiVersion: v1, kind: List, items: $objects} | to json) apply --server-side --force-conflicts --field-manager admission-test -f -)
+	assert equal $applied.exit_code 0 $applied.stderr
 	# a policy and its binding take a moment to be served: ask for a refusal until it comes
 	let probe = (cases $tenant_ns | where what == "a NodePort Service" | first)
 	mut served = false
@@ -637,11 +708,12 @@ def test_the_api_server [context: string] {
 	for c in (cases $plain_ns | where {|c| $c.says != "" and not ($c.says | str starts-with "crd:") }) {
 		if (not $has_cnpg) and ($c.obj.kind == Cluster) { continue }
 		let got = (verdict (kubectl-in $context ($c.obj | to json) apply --dry-run=server -f -))
-		if $got != "" { $failed = ($failed | append $"(plain namespace) ($c.what): admitted by no policy, got '($got)'") }
+		if $got != "" { $failed = ($failed | append $"\(plain namespace\) ($c.what): admitted by no policy, got '($got)'") }
 	}
 	# a controller makes pods only from templates the policy judged: its request is not judged
 	let bad = (cases $tenant_ns | where what == "a pod of an image outside the registry's path" | first)
 	let r = ($bad.obj | to json | ^kubectl --context $context --as system:serviceaccount:kube-system:replicaset-controller apply --dry-run=server -f - | complete)
 	if (verdict $r) != "" { $failed = ($failed | append $"a pod of the ReplicaSet controller was judged: ($r.stderr | str trim)") }
+	if $has_cnpg { $failed = ($failed | append (legacy-cluster-leaves-the-superuser $context $tenant_ns)) }
 	assert equal $failed [] ($failed | str join "\n")
 }
