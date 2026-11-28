@@ -1362,10 +1362,6 @@ def record-want [at: record, version: string, owned: any]: nothing -> record {
 	{want: ($rows | where {|r| $r.value == $r.live } | select flag value), moved: ($rows | where {|r| $r.value != $r.live } | get flag)}
 }
 
-# The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
-# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` at depth 1 of a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
-# the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
-# or is no literal (a reference, an expression): the tool does not guess what such a default means.
 # A name as a regular expression's literal.
 def re-escape [name: string]: nothing -> string { $name | str replace -a -r '([.\-+*?()\[\]{}|^$\\])' '\$1' }
 
@@ -1404,6 +1400,10 @@ def line-depths [lines: list<string>]: nothing -> list<int> {
 	$out
 }
 
+# The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
+# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` at depth 1 of a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
+# the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
+# or is no literal (a reference, an expression): the tool does not guess what such a default means.
 export def splice-default [text: string, flag: string, value: any]: nothing -> string {
 	let lines = ($text | split row "\n")
 	let esc = (re-escape $flag)
@@ -1427,6 +1427,7 @@ export def splice-default [text: string, flag: string, value: any]: nothing -> s
 	mut depth = 0
 	mut closed = false
 	mut hits = []
+	mut ml = false
 	mut i = $opens.0
 	while $i < ($lines | length) and not $closed {
 		let cs = ($lines | get $i | split chars)
@@ -1434,8 +1435,14 @@ export def splice-default [text: string, flag: string, value: any]: nothing -> s
 		mut instr = false
 		while $j < ($cs | length) {
 			let c = ($cs | get $j)
-			if $instr {
+			let three = (($cs | skip $j | take 3 | str join) == '"""')
+			if $ml {
+				if $three { $ml = false; $j = $j + 2 } else if $c == "\\" { $j = $j + 1 }
+			} else if $instr {
 				if $c == "\\" { $j = $j + 1 } else if $c == "\"" { $instr = false }
+			} else if $three {
+				$ml = true
+				$j = $j + 2
 			} else if $c == "\"" {
 				$instr = true
 			} else if $c == "/" and ($cs | get -o ($j + 1)) == "/" {
@@ -1509,7 +1516,7 @@ def record-source [wapp: path, trust: record]: nothing -> string {
 	if not ($there | str starts-with $"($wapp | path expand)/") { error make {msg: $"flags: record: flagsRecord.file ($src) resolves outside the app's folder \(a symlink is followed\)"} }
 	if ($there | path type) != "file" { error make {msg: $"flags: record: flagsRecord.file ($src) is no file in the app"} }
 	# A generated spec is rewritten by the app's generate, so a splice into it would be undone: its source is named by flagsRecord.file.
-	if $rec == null and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
+	if $src == "flags_spec.cue" and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
 	$src
 }
 
@@ -1762,7 +1769,7 @@ export def record [app: path, --expect: string, --version: string, --flags: list
 	let r = (record-back $at $app ($version | default (generation $at)) "manual" (if ($flags | is-empty) { null } else { $flags }))
 	# A record by hand that wrote nothing is a failure, never a quiet exit 0 after a warning.
 	if $r == null { return }
-	if $r.record in ["pr" "stand-in"] or ($r.closed? | default "") != "" { return }
+	if $r.record in ["pr" "stand-in"] or ($r.closed? | default "") != "" or ($r.record == "none" and ($r.stale? | default [] | is-empty)) { return }
 	error make {msg: $"flags: record: nothing was recorded \(($r.record)(if ($r.note? | default "") != "" { ': ' + $r.note } else if ($r.stale? | default [] | is-not-empty) { ': stale ' + ($r.stale | str join ', ') } else { '' })\)"}
 }
 
