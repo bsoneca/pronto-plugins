@@ -1363,23 +1363,58 @@ def record-want [at: record, version: string, owned: any]: nothing -> record {
 }
 
 # The text of a flag's block in flags_spec.cue with the literal of its depth-1 `default:` replaced by `value`, and
-# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` inside a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
+# nothing else touched. The block opens at `flags: <name>: {` in column 0, or at `<name>: {` at depth 1 of a column-0 `flags: {` block, and ends at its matching `}`. Refused, with
 # the text unchanged, where the block is not there exactly once, or the default is not there exactly once at depth 1,
 # or is no literal (a reference, an expression): the tool does not guess what such a default means.
 # A name as a regular expression's literal.
 def re-escape [name: string]: nothing -> string { $name | str replace -a -r '([.\-+*?()\[\]{}|^$\\])' '\$1' }
 
+# The brace depth at the start of each line: `{` and `}` count outside `"..."` strings, `"""` multi-line strings and `//` comments.
+def line-depths [lines: list<string>]: nothing -> list<int> {
+	mut depth = 0
+	mut ml = false
+	mut out = []
+	for line in $lines {
+		$out = ($out | append $depth)
+		let cs = ($line | split chars)
+		mut j = 0
+		mut instr = false
+		while $j < ($cs | length) {
+			let c = ($cs | get $j)
+			let three = (($cs | skip $j | take 3 | str join) == '"""')
+			if $ml {
+				if $three { $ml = false; $j = $j + 2 } else if $c == "\\" { $j = $j + 1 }
+			} else if $instr {
+				if $c == "\\" { $j = $j + 1 } else if $c == "\"" { $instr = false }
+			} else if $three {
+				$ml = true
+				$j = $j + 2
+			} else if $c == "\"" {
+				$instr = true
+			} else if $c == "/" and ($cs | get -o ($j + 1)) == "/" {
+				break
+			} else if $c == "{" {
+				$depth = $depth + 1
+			} else if $c == "}" {
+				$depth = $depth - 1
+			}
+			$j = $j + 1
+		}
+	}
+	$out
+}
+
 export def splice-default [text: string, flag: string, value: any]: nothing -> string {
 	let lines = ($text | split row "\n")
 	let esc = (re-escape $flag)
-	let tops = ($lines | enumerate | where {|l| $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
-	# The nested shape: `<name>: {` inside a column-0 `flags: {` block, which ends at the next column-0 `}`.
+	let depths = (line-depths $lines)
+	let tops = ($lines | enumerate | where {|l| ($depths | get $l.index) == 0 and $l.item =~ $'^flags:\s+"?($esc)"?:\s*\{' } | get index)
+	# The nested shape: `<name>: {` at depth 1 of a column-0 `flags: {` block (the scanner is string- and comment-aware).
 	mut nested = []
-	mut inside = false
+	mut inflags = false
 	for l in ($lines | enumerate) {
-		if $inside {
-			if $l.item =~ '^\}' { $inside = false } else if $l.item =~ $'^\s+"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
-		} else if $l.item =~ '^flags:\s*\{\s*(//.*)?$' { $inside = true }
+		let d = ($depths | get $l.index)
+		if $d == 0 { $inflags = ($l.item =~ '^flags:\s*\{') } else if $d == 1 and $inflags and $l.item =~ $'^\s*"?($esc)"?:\s*\{' { $nested = ($nested | append $l.index) }
 	}
 	let opens = ($tops | append $nested)
 	if ($opens | length) != 1 { error make {msg: $"flags: record: ($flag) has ($opens | length) blocks opening `flags: ($flag): \{` in column 0 or `($flag): \{` inside `flags: \{`, not one"} }
@@ -1463,7 +1498,7 @@ def record-open-pr [repo: string, branch: string, --strict]: nothing -> any {
 	$same | where {|p| ($p.author?.login? | default "") == $who } | get -o 0
 }
 
-# The file the recorder edits, relative to the app's folder: flagsRecord.file (flags_plugin.cue), else flags_spec.cue.
+# The file the recorder edits, relative to the app's folder: flagsRecord.file (flags_plugin.cue), else flags_spec.cue (refused when that says it is generated).
 # An app whose flags_spec.cue is generated names its source of truth there. Refused where it is absolute, leaves the
 # app's folder, or is no file in the scratch tree.
 def record-source [wapp: path, trust: record]: nothing -> string {
@@ -1473,6 +1508,8 @@ def record-source [wapp: path, trust: record]: nothing -> string {
 	let there = ($wapp | path join $src | path expand)
 	if not ($there | str starts-with $"($wapp | path expand)/") { error make {msg: $"flags: record: flagsRecord.file ($src) resolves outside the app's folder \(a symlink is followed\)"} }
 	if ($there | path type) != "file" { error make {msg: $"flags: record: flagsRecord.file ($src) is no file in the app"} }
+	# A generated spec is rewritten by the app's generate, so a splice into it would be undone: its source is named by flagsRecord.file.
+	if $rec == null and ((open --raw $there | lines | first 5 | any {|l| $l =~ '(?i)generated.*do not edit' })) { error make {msg: $"flags: record: ($src) says it is generated and not to be edited: set flagsRecord.file to the source it is generated from"} }
 	$src
 }
 
@@ -1684,12 +1721,14 @@ def record-close [app: path, owned: any, stale: list<string>]: nothing -> string
 # flag the spec holds differently and the push did not write is `drift`'s, never recorded. Values come from the version
 # written, and only where live still holds them (else record: skipped). Skipped under a dry run, and where
 # PRONTO_FLAGS_RECORD says off. PRONTO_FLAGS_RECORD_BIN stands in for the pull request, in tests: it is run once
-# per flag to record, as `<bin> <flag> <value as JSON> <version>`. Never fails the caller, whose write stands.
+# per flag to record, as `<bin> <flag> <value as JSON> <version>`. Never fails the caller, whose write stands: it returns the outcome
+# ({record: pr|stand-in|none|skipped|failed, flags, pr, note?, closed?}), or null where nothing was attempted (a dry run, record off, no
+# flags owned), and `record` (by hand) turns anything but a written record or a closed stale one into an error.
 def record-back [at: record, app: path, version: string, cases: string, owned: any]: nothing -> any {
 	if (dry) or ($env.PRONTO_FLAGS_RECORD? | default "") in ["0" "off"] { return null }
 	if $owned != null and ($owned | is-empty) { return null }
 	let stand = ($env.PRONTO_FLAGS_RECORD_BIN? | default "")
-	if $stand == "" and (has-kubeconfig $at) { print -e "flags: record skipped: it runs the app's generate, which a kubeconfig mirror's credential must not sit beside"; return null }
+	if $stand == "" and (has-kubeconfig $at) { print -e "flags: record skipped: it runs the app's generate, which a kubeconfig mirror's credential must not sit beside"; return {record: "skipped", flags: "", pr: "", note: "kubeconfig mirror"} }
 	let base = {event: "flags.record", app: ($app | path expand | path basename), target: $at.url, version: $version, cases: $cases}
 	let file = (journal-file $app)
 	let note = {|rec: record|
@@ -1703,7 +1742,8 @@ def record-back [at: record, app: path, version: string, cases: string, owned: a
 			if ($e.msg | str contains "stale info") { record-attempt $at $app $version $cases $owned $stand } else { error make {msg: $e.msg} }
 		}
 	} catch {|e|
-		print -e $"flags: WARNING: version ($version) is live but was NOT recorded in flags_spec.cue \(`pronto-flags drift` says what is missing\): ($e.msg | lines | first)"
+		let src = (try { record-source $app {} } catch { "flags_spec.cue" })
+		print -e $"flags: WARNING: version ($version) is live but was NOT recorded in ($src) \(`pronto-flags drift` says what is missing\): ($e.msg | lines | first)"
 		{record: "failed", flags: "", pr: "", note: ($e.msg | lines | first)}
 	}
 	let closed = if $stand == "" and $r.record == "none" { record-close $app $owned ($r.stale? | default []) } else { "" }
