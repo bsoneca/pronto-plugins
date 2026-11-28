@@ -697,7 +697,8 @@ let rec3 = (recorded | length)
 let sk = (rlive [record $app --version $v_f1 --flags premium])
 check ($sk.exit_code != 0 and ($sk.stderr | str contains "moved on") and (recorded | length) == $rec3 and ((open --raw $"($dir)/journal.jsonl" | lines | last | from json).record == "skipped")) "record: live moved on since the version: skipped, said, noted, and the exit is not 0"
 let skn = (rlive [record $app --version $v_f1 --flags "premium,theme"])
-check ($skn.exit_code != 0 and ($skn.stderr | str contains "moved on")) "record: --flags a,b where a has nothing to record and b moved on: still exits non-zero"
+let sknj = (open --raw $"($dir)/journal.jsonl" | lines | last | from json)
+check ($sknj.record == "none" and ($sknj.note | str contains "premium not recorded") and $skn.exit_code != 0 and ($skn.stderr | str contains "moved on")) "record: --flags a,b where theme has nothing to record and premium moved on: the outcome is none with a note, and it exits non-zero"
 
 # (7) The splice: a canonical block changes only the literal; a reference, a second default or no default is refused.
 let canon = $"($dir)/canon.cue"
