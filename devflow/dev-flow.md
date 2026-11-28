@@ -310,7 +310,9 @@ rather than building it.
 One workflow keeps the board in step with GitHub: pronto-plugins' `devflow-board.yml`, which each
 repository calls from its own `plane.yml`. It finds the item by the
 `PRONTO-<n>` key (the project's `identifier`) in the PR's title or branch, and calls the board's API
-with a token held as the `PLANE_TOKEN` secret (`connect plane` sets it from the token's source):
+with a token held as the `PLANE_TOKEN` secret (`connect plane` sets it from the token's source). A caller
+whose token is a secret of a GitHub environment passes `with: {environment: <name>}` to the workflow
+(and no `secrets:`), which then runs its job in that environment:
 
 | event | the board |
 | --- | --- |

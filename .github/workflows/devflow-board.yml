@@ -18,6 +18,11 @@
 #       secrets:
 #         PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
 #
+# A caller whose token is a secret of a GitHub environment (not of the repository) names it
+# (`with: {environment: <name>}`, PRONTO-2269): the board job then runs in that environment and
+# reads PLANE_TOKEN from it, so the caller passes no `secrets:`. The default, no environment, keeps
+# the repository secret above.
+#
 # A caller pins this file by commit (zizmor's unpinned-uses, which bsoneca/pronto's security check
 # enforces) and moves the pin when this file changes. The hook it runs is still main's pronto-plugins
 # (`plugins-ref`), whatever the pull request changes, so a change to the hook needs no new pin.
@@ -42,9 +47,14 @@ on:
         description: The pronto-plugins branch whose hook runs.
         type: string
         default: main
+      environment:
+        description: The GitHub environment the job runs in, whose secrets hold PLANE_TOKEN. Empty, no environment.
+        type: string
+        default: ''
     secrets:
       PLANE_TOKEN:
-        required: true
+        description: The board's token. Omit it when `environment` holds it.
+        required: false
 
 permissions:
   contents: read
@@ -57,6 +67,7 @@ jobs:
   board:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 10
+    environment: ${{ inputs.environment || null }}
     # One event of a pull request at a time, in order: Review before Merged.
     concurrency:
       group: plane-${{ github.repository }}-${{ github.event.pull_request.number }}
