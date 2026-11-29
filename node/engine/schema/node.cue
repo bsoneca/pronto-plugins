@@ -945,6 +945,12 @@ import (
 	// sort differently from byte order, and distinct prefixes are what make the two orders agree. Replayed sorted by name (#TuneInitdb).
 	replays: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
 	_replayPrefixes: list.UniqueItems() & [for r in replays {strings.SliceRunes(r, 0, 3)}]
+	// Upstream's workloads the app replaces with its own, by name (PRONTO-2365): its render emits a Deployment and Service `<name>` for ticker,
+	// rclone-s3 and imgproxy (and a PersistentVolumeClaim for rclone-s3, whose storage no node operator serves), and the app states them in `services` or
+	// `blobs` instead. For each name the engine leaves out upstream's Deployment `<app>-<name>`, Service `<name>`, PersistentVolumeClaim and
+	// PodDisruptionBudget `<app>-<name>` and renders the app's own; a name the app does not emit itself, or a tenant's release, is refused.
+	// A render that has an object of the app's own beside upstream's of a name not listed here is still refused (`violations`).
+	replaces: *[] | list.UniqueItems() & [...=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]
 	hooks: {
 		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
 		beforeJobs: *[] | [...[...string]]
@@ -1003,7 +1009,13 @@ import (
 	// the app's cluster.json, so a service the app declares here would have none (PRONTO-1884: aprende's /ofrep answered 502).
 	let serviceNames = [for n, _ in release.services {n}]
 	// A tenant's namespace is its provisioner's and so are its policies: upstream's Namespace and NetworkPolicies are not written.
-	_patched: [for o in upstream if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) {
+	let replaced = {for n in release.replaces {
+		"Deployment/\(release.name)-\(n)":              true
+		"Service/\(n)":                                  true
+		"PersistentVolumeClaim/\(release.name)-\(n)":   true
+		"PodDisruptionBudget/\(release.name)-\(n)":     true
+	}}
+	_patched: [for o in upstream if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
 		if !(o.kind == "Deployment" && o.metadata.name == caddyName) {
 			[
 				if o.kind == "Cluster" if len(dbBase) > 0 {
@@ -1313,6 +1325,10 @@ import (
 		// tenant's release (a game named studio included) never has them.
 		[for n, s in release.services if s.jail || s.google != _|_ || len(s.egress) > 0 if publisher || release.name != "studio" || n != "builder" {
 			"service \(n) of \(release.name) sets jail, google or egress, which only Studio's builder (app studio, service builder) may (PRONTO-1882)"
+		}],
+		[if publisher if len(release.replaces) > 0 {"a tenant's release replaces none of upstream's workloads: replaces is for the app's own release"}],
+		[for n in release.replaces if len([for o in _services if o.kind == "Deployment" && o.metadata.name == "\(release.name)-\(n)" {o}]) == 0 {
+			"replaces names \(n), but services and blobs emit no Deployment/\(release.name)-\(n) to take its place"
 		}],
 		// what an app's services may not be
 		[for i, o in _services for j, p in _services if j > i if o.kind == p.kind && o.metadata.name == p.metadata.name {
