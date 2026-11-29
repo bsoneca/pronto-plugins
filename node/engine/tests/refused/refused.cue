@@ -100,6 +100,8 @@ serviceSecretReserved:  schema.#Release & _base & {services: billing: {port: 868
 serviceFilesDotDot:     schema.#Release & _base & {services: billing: {port: 8688, files: "/etc/../x": "cm"}}
 serviceSeedAbsolute:    schema.#Release & _base & {services: billing: {port: 8688, files: "/etc/f": "cm", seed: cm: "/etc/passwd"}}
 serviceNamedClock:      schema.#Release & _base & {services: "pulse-clock": port: 8688}
+replacesDatabase:       schema.#Release & _base & {replaces: ["database"], services: database: port: 8688} // PRONTO-2365: a core Service is not droppable
+replacesCrud:           schema.#Release & _base & {replaces: ["crud"], services: crud: port: 8688}
 clockPathQuote:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x\"; id; \""}} // PRONTO-2272
 clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x$(id)"}}
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}

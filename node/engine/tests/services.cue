@@ -65,6 +65,7 @@ _upstreamRuntime: [
 	for n in ["ticker", "rclone-s3", "imgproxy"] {apiVersion: "v1", kind: "Service", metadata: {name: n, namespace: "app"}},
 	{apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: {name: "app-rclone-s3", namespace: "app"}},
 	{apiVersion: "policy/v1", kind: "PodDisruptionBudget", metadata: {name: "app-ticker", namespace: "app"}},
+	for n in ["ticker", "rclone-s3", "imgproxy"] {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "app-\(n)", namespace: "app"}},
 ]
 _upstreamNoVolume: [for o in _upstreamRuntime if o.kind == "Deployment" || o.kind == "Service" {o}]
 _replacingServices: {ticker: {port: 9998, clock: {schedule: "* * * * *", path: "/poke"}}}
@@ -153,7 +154,7 @@ cases: {
 			ticker:  _r.named["Deployment/app-ticker"].spec.template.spec.containers[0].image
 			rclone:  _r.named["Deployment/app-rclone-s3"].spec.template.spec.containers[0].image
 			imgprox: _r.named["Deployment/app-imgproxy"].spec.template.spec.containers[0].image
-			gone:    [for k in ["PersistentVolumeClaim/app-rclone-s3", "PodDisruptionBudget/app-ticker"] if _r.named[k] != _|_ {k}]
+			gone:    [for k in ["PersistentVolumeClaim/app-rclone-s3", "PodDisruptionBudget/app-ticker", "NetworkPolicy/app-ticker", "NetworkPolicy/app-rclone-s3", "NetworkPolicy/app-imgproxy"] if _r.named[k] != _|_ {k}]
 			crud:    _r.named["Deployment/app-crud"].metadata.name
 		}
 		_want: {

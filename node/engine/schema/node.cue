@@ -945,12 +945,14 @@ import (
 	// sort differently from byte order, and distinct prefixes are what make the two orders agree. Replayed sorted by name (#TuneInitdb).
 	replays: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
 	_replayPrefixes: list.UniqueItems() & [for r in replays {strings.SliceRunes(r, 0, 3)}]
-	// Upstream's workloads the app replaces with its own, by name (PRONTO-2365): its render emits a Deployment and Service `<name>` for ticker,
+	// Upstream's runtime workloads the app replaces with its own (PRONTO-2365): its render emits a Deployment and Service `<name>` for ticker,
 	// rclone-s3 and imgproxy (and a PersistentVolumeClaim for rclone-s3, whose storage no node operator serves), and the app states them in `services` or
-	// `blobs` instead. For each name the engine leaves out upstream's Deployment `<app>-<name>`, Service `<name>`, PersistentVolumeClaim and
-	// PodDisruptionBudget `<app>-<name>` and renders the app's own; a name the app does not emit itself, or a tenant's release, is refused.
+	// `blobs` instead. Only these three names exist here, so no core Service (`database`, `crud`) can be dropped. For each name the engine leaves out
+	// upstream's Deployment, PersistentVolumeClaim, PodDisruptionBudget and NetworkPolicy `<app>-<name>` and Service `<name>` and renders the app's own
+	// (the object names use the release's name, a preview's included: a preview's namespace differs, not its names); a name the app does not emit
+	// itself, or a tenant's release, is refused. The engine never prunes: a release that first replaces a name lists the live upstream objects in `retire`.
 	// A render that has an object of the app's own beside upstream's of a name not listed here is still refused (`violations`).
-	replaces: *[] | list.UniqueItems() & [...=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]
+	replaces: *[] | list.UniqueItems() & [..."ticker" | "rclone-s3" | "imgproxy"]
 	hooks: {
 		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
 		beforeJobs: *[] | [...[...string]]
@@ -1014,6 +1016,7 @@ import (
 		"Service/\(n)":                                  true
 		"PersistentVolumeClaim/\(release.name)-\(n)":   true
 		"PodDisruptionBudget/\(release.name)-\(n)":     true
+		"NetworkPolicy/\(release.name)-\(n)":           true
 	}}
 	_patched: [for o in upstream if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
 		if !(o.kind == "Deployment" && o.metadata.name == caddyName) {
