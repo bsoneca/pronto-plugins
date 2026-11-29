@@ -161,7 +161,10 @@ Deno.test("route puts the bind into the file, once", async () => {
 // The line Caddy reads, as the door runs: loopback by default, 0.0.0.0 where a container or pod sets it.
 Deno.test("caddy adapts the bind to loopback by default and to 0.0.0.0 under PRONTO_DOOR_BIND", async (t) => {
   const caddyBin = Deno.env.get("CADDY") ?? "caddy";
-  const probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output().catch(() => null);
+  let probe: Deno.CommandOutput | null = null;
+  try {
+    probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output();
+  } catch { /* not installed */ }
   if (!probe?.success) return void console.log("caddy is not on PATH: the adapt case is skipped here, and the engine's door check holds the line");
   const dir = await Deno.makeTempDir();
   try {
