@@ -507,3 +507,30 @@ cases: "a scenario names what it shares: a few plain names, never a space or a p
 		{call: "harness.sharesRefused", args: [[5]], matches: "shares", why: "a name is a string"},
 	]
 }
+
+// The schema guard of tests/lint.ts (PRONTO-2395): a pgroll migration the live release applied is what that release held.
+cases: "a pgroll migration the live release applied and the tree holds with other bytes is edited, one new since or unchanged is not": {
+	suite: "harness"
+	steps: [
+		{call: "harness.editedApplied", args: [{"33_billing_trial": "a", "34_army_table": "b"}, {"33_billing_trial": "a2", "34_army_table": "b", "50_new": "c"}], expect: ["33_billing_trial"]},
+		{call: "harness.editedApplied", args: [{"33_billing_trial": "a"}, {"50_new": "c"}], expect: [], why: "a migration the tree no longer holds is no edit; this guard is not the order guard"},
+	]
+}
+cases: "the pgroll sources are read from the COPY lines of the generated Dockerfile.migrate": {
+	suite: "harness"
+	steps: [
+		{call: "harness.migrationSources", args: ["FROM x\nCOPY services/database/pgroll/16_analysis.json /pgroll/16_analysis.json\nCOPY a.sh /migrate.sh\n"], expect: [["16_analysis", "services/database/pgroll/16_analysis.json"]]},
+	]
+}
+
+_inlineDockerfile: "FROM x\nCOPY <<'PGROLL' /pgroll/34_army_table.json\n{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}\nPGROLL\nCOPY <<'PGROLL' /pgroll/35_trophies.json\n{\"operations\":[\n  {\"sql\": {\"up\": \"SELECT 2;\"}}\n]}\nPGROLL\nCOPY a.sh /migrate.sh\nCOPY services/database/pgroll/36_x.json /pgroll/36_x.json\n"
+cases: "a migration a release carries inline is read as data: the guard sees an edit of 34, and a key's order or a space is none": {
+	suite: "harness"
+	steps: [
+		{call: "harness.inlineBodies", args: [_inlineDockerfile], expect: [
+			["34_army_table", "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}"],
+			["35_trophies", "{\"operations\":[\n  {\"sql\": {\"up\": \"SELECT 2;\"}}\n]}"],
+		], why: "the heredoc's body, not the `<<'PGROLL'` word; the file-COPY form (36_x) is the other reader's"},
+		{call: "harness.editedBodies", args: [{"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}", "35_trophies": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 2;\"}}]}"}, {"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1; SELECT 9;\"}}]}", "35_trophies": "{\"operations\": [ {\"sql\": {\"up\": \"SELECT 2;\"}} ]}"}], expect: ["34_army_table"], why: "an edited body is found, the same JSON spaced differently is not"},
+	]
+}

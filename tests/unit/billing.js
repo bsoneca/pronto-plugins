@@ -1,6 +1,7 @@
 // The billing suite's measures: a plan name vetted against the very `name:` line of
 // billing/app/billing_plugin.cue (with billing/rules.cue as _billingRules), through the `cue` on the PATH,
 // so the broker's parsePublished and the CUE spec are tried on the same inputs.
+import { RULES } from '../../billing/rules.ts';
 const root = new URL('../../billing/', import.meta.url).pathname;
 
 /** Whether the app's CUE spec accepts `name` as a plan's name. */
@@ -38,4 +39,23 @@ export async function kept(name) {
   const { parsePublished } = await import('../../billing/broker/core.ts');
   const r = parsePublished({ owner: 'o'.repeat(43), plans: { a: { name, interval: 'month', prices: { usd: 499 } } } });
   return r.ok ? r.published.plans.a.name : null;
+}
+
+/**
+ * The SQL of the trial's two migrations in billing_plugin.cue as an app's generate writes them (the
+ * state list filled in, the block's indent taken off): what the first hashes to, and whether the second's
+ * ask writes billing.trial (PRONTO-2395: the first is production's, applied once, and never edited).
+ */
+export async function trialMigrations() {
+  const plugin = await Deno.readTextFile(`${root}app/billing_plugin.cue`);
+  const body = (name) => {
+    const at = plugin.indexOf(`${name}: string`);
+    const from = plugin.indexOf('"""', at) + 3;
+    const sql = plugin.slice(from, plugin.indexOf('\n\t"""}]', from)).replace(/^\n/, '').replace(/^\t/gm, '');
+    return sql.replace(/\\\(strings\.Join\(\[for.*?, ", "\)\)/, RULES.trialStates.map((s) => `'${s}'`).join(', '));
+  };
+  const trial = body('_billingTrialMigration'), ticket = body('_billingTrialTicketMigration');
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trial)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const ask = /CREATE OR REPLACE FUNCTION public\.billing_trial_ask[\s\S]*?END \$f\$;/.exec(ticket)[0];
+  return { trialSha256: hash, askWritesTrial: /(?:INSERT INTO|UPDATE)\s+billing\.trial\b/.test(ask), takeKeepsTicket: /UPDATE billing\.trial_ticket k SET taken_at = now\(\)/.test(ticket) && !/DELETE FROM billing\.trial_ticket k\s+WHERE k\.account = billing_trial_take/.test(ticket), askSparesTaken: ask.includes('k.taken_at IS NULL AND k.made_at'), askWritesTicket: ask.includes('INSERT INTO billing.trial_ticket'), ticketCreates: ticket.includes('CREATE TABLE IF NOT EXISTS billing.trial_ticket'), trialCreatesTicket: trial.includes('trial_ticket') };
 }

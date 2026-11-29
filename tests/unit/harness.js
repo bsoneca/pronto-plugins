@@ -297,3 +297,13 @@ export async function sharesRefused(shares) {
     await Deno.remove(dir, { recursive: true });
   }
 }
+
+// The applied-migration guard of tests/lint.ts (PRONTO-2395): the pgroll sources a generated Dockerfile.migrate copies,
+// and which of the live release's, by name, the tree holds with other bytes.
+import { edited, sources } from "../../harness/files/tests/lint.ts";
+export const migrationSources = (dockerfile) => [...sources(dockerfile)];
+export const editedApplied = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
+// A release's image holds its migrations inline (COPY <<'PGROLL' /pgroll/<name>.json), and a key's order is no edit.
+import { inline } from "../../harness/files/tests/lint.ts";
+export const inlineBodies = (dockerfile) => [...inline(dockerfile)];
+export const editedBodies = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));

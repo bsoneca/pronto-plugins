@@ -27,3 +27,23 @@ cases: {
 		{call: "billing.grantVerdict", args: [false, 2000, false], expect: "fail"},
 	]}
 }
+
+// PRONTO-2395: pgroll skips a migration it has applied, so the trial's migration is what production applied on
+// 2026-11-07 (its sha-256 below) and stays so; what it got wrong, a consent overwritten by the next ask, is the
+// ticket migration's: each ask its own row, and billing_trial_ask never writes billing.trial.
+cases: "the trial's migration is production's as applied, and the ticket migration keeps a recorded consent": {suite: "billing", steps: [
+	{call: "billingNames.trialMigrations"}, {keep: "m"},
+	{get: "trialSha256", expect: "5bfb59507777baa039b760151fba33695868fb5dea77fcf900264ce51631307c", why: "an applied migration is never edited; this is the body production holds"},
+	{use: "m"},
+	{get: "trialCreatesTicket", expect: false, why: "billing.trial_ticket is the forward migration's"},
+	{use: "m"},
+	{get: "ticketCreates", expect: true},
+	{use: "m"},
+	{get: "askWritesTicket", expect: true, why: "an ask is its own ticket row, two tabs or a refresh never meet"},
+	{use: "m"},
+	{get: "askWritesTrial", expect: false, why: "the consent recorded in billing.trial is not written by an ask, by insert or by update"},
+	{use: "m"},
+	{get: "takeKeepsTicket", expect: true, why: "a taken ticket is marked, not deleted: it keeps its terms and its made_at"},
+	{use: "m"},
+	{get: "askSparesTaken", expect: true, why: "an ask's cleanup deletes only untaken stale tickets"},
+]}

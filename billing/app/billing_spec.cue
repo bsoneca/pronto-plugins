@@ -29,6 +29,9 @@ _billingGrantsMigration: "billing_02"
 // The free trial's migration (billing_plugin.cue), after those. It only adds a table and
 // functions, so an app that offers no trial carries it unused.
 _billingTrialMigration: "billing_03"
+// The trial's tickets (billing_plugin.cue), after it: an applied migration is never edited, so what
+// the trial's migration got wrong is replaced by this one, which holds on a live database and a fresh one.
+_billingTrialTicketMigration: "billing_04"
 // The flag the trial is behind, off or on per account by pronto-flags (needs _billingFlags);
 // empty, the trial is on wherever `billing.trial` is set:
 // _billingTrialFlag: "free_trial"
