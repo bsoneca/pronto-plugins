@@ -360,6 +360,23 @@ export function appOf(config: AppStoreConfig, tx: { bundleId: string; environmen
   return { app, plan };
 }
 
+/** The tenant an Apple notification is for, read from its payload's bundle id and the operator's configuration, or null where it
+ * names none. Apple's notification names no tenant (a player's request does), so a broker in two modes (main.ts's twoModes) asks
+ * this to choose between them. Nothing here is believed: the payload's signature is not checked, and the mode chosen verifies the
+ * whole notification again, refusing a bundle it does not hold. The tenant is the bundle's, as one configuration holds it, never
+ * what an earlier request left behind. */
+export function tenantOfNotification(config: Pick<AppStoreConfig, "apps">, body: string): string | null {
+  try {
+    const signed = JSON.parse(body)?.signedPayload;
+    const part = typeof signed === "string" ? signed.split(".")[1] : undefined;
+    if (!part) return null;
+    const bundleId = JSON.parse(new TextDecoder().decode(fromBase64url(part)))?.data?.bundleId;
+    return config.apps.find((a) => a.bundleId === bundleId)?.tenant ?? null;
+  } catch {
+    return null;
+  }
+}
+
 const API = { Production: "https://api.storekit.itunes.apple.com", Sandbox: "https://api.storekit-sandbox.itunes.apple.com" } as const;
 /** App Store Server API's subscription status: 1 is active; 2 expired, 3 in billing retry, 4 in grace period, 5 revoked.
  * An active subscription holds a plan, as an active or trialing Stripe one does (core.ts's entitlementOf); one in its grace period
