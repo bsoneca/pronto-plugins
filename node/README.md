@@ -297,7 +297,7 @@ quiesce: {
 hooks: beforeJobs: [["nu", "node/hooks/timers.nu", "adopt"]]
 ```
 
-Between `copy-schema` and the Jobs: the engine runs `quiesce.when` in the app's folder, which prints exactly one word. `quiesce` scales each named
+Before the release's first write (never under `--check`), right after a leftover quiesce is put back, the engine runs `quiesce.when` in the app's folder, which prints exactly one word; `busy` or a bad word therefore stops it with nothing applied or scaled, and `skip` goes on without scaling. Between `copy-schema` and the Jobs, on `quiesce`, the engine scales each named
 Deployment that exists to 0, writing its replica count in the annotation `pronto.dev/quiesced-replicas` in the same patch, and waits until no pod of its selector is left
 (`seconds` for all, then the release fails). `skip` scales nothing. `busy`, any other word, or a failed command fails the release with nothing scaled. Then
 `hooks.beforeJobs` run (also on `skip`), like `hooks.afterJobs` and with the same environment.

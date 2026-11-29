@@ -14,7 +14,8 @@
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
 # pronto.dev/quiesced-replicas), pods_stuck (a scaled-down Deployment's pods never go), patch_fail_deployment (a name whose patch
-# fails). A patch of a Deployment sets its replicas (and moves its generation) and its annotation (null drops it); a Deployment's
+# fails), patch_fail_restore (a name whose patch that drops the annotation fails), no_selector (a name whose Deployment has no matchLabels), no_replicas (a name whose apply leaves its
+# replicas as they are, as a render without spec.replicas does). A patch of a Deployment sets its replicas (and moves its generation) and its annotation (null drops it); a Deployment's
 # pods, asked by its selector `fake-quiesce=<name>`, are one while its replicas are above 0.
 import json, os, sys
 
@@ -80,7 +81,7 @@ def dep_json(name):
     if exists("quiesced/" + name):
         ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
     return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
-            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": {"fake-quiesce": name}}}}
+            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})}}}
 
 # `auth can-i`: yes, but for what auth_deny names (a line of it that the question holds), and `create namespaces`, which only an
 # operator may (auth_operator makes the KUBECONFIG one).
@@ -195,6 +196,8 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
     if not exists("revision/" + name):
         fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
     body = json.loads(opt("-p"))
+    if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
     os.makedirs(d + "/replicas", exist_ok=True)
     os.makedirs(d + "/quiesced", exist_ok=True)
     os.makedirs(d + "/generation", exist_ok=True)
@@ -257,7 +260,7 @@ if verb == "apply":
             kind, name = o.get("kind"), o["metadata"]["name"]
             if kind == "Namespace":
                 open(d + "/namespaces/" + name, "w").write(json.dumps(o.get("metadata", {}).get("labels", {})))
-            if kind == "Deployment" and "replicas" in o.get("spec", {}):
+            if kind == "Deployment" and "replicas" in o.get("spec", {}) and read("no_replicas") != name:
                 os.makedirs(d + "/replicas", exist_ok=True)
                 open(d + "/replicas/" + name, "w").write(str(o["spec"]["replicas"]))
             if kind == "Deployment" and name not in read("unchanged").split():

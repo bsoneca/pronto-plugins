@@ -1172,6 +1172,9 @@ import (
 		[for n in release.quiesce.deployments if len([for o in _with if o.kind == "Deployment" if o.metadata.name == n {o}]) == 0 {
 			"quiesce names \(n), which is no Deployment of the render (\(strings.Join([for o in _with if o.kind == "Deployment" {o.metadata.name}], ", ")))"
 		}],
+		[for n in release.quiesce.deployments for o in _all if o.kind == "Deployment" && o.metadata.name == n if o.spec.replicas == _|_ {
+			"quiesce names \(n), which renders no spec.replicas (set scale or replicas), so nothing says how many pods come back"
+		}],
 		[for n in release.quiesce.deployments if n == "\(release.name)-electric" || n == "\(release.name)-metrics-export" {
 			"quiesce names \(n), which the release keeps running: Electric holds the replication slot and the metrics export is not a writer"
 		}],
