@@ -757,7 +757,7 @@ export def preflight [app_info: record, node: record, fwd: record, --check, --ad
 	}
 	# the files the services seed, before anything is built or written
 	seed-files $app_info.dir $node | ignore
-	# the Secrets the services read are checked after the render (check-read-secrets): the render may make them
+	# the Secrets the services read are checked over a placeholder render before the build (early-secret-check) and again after the real one (check-read-secrets): the render may make them
 	$secrets
 }
 
@@ -776,6 +776,18 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 		if $tenant { error make {msg: $"Node.services read the Secret ($name), which is not in ($node.namespace) nor made by the render: a tenant's release decrypts none, so its provisioner puts it there"} }
 		error make {msg: $"Node.services read the Secret ($name), which is neither in the SOPS file nor in ($node.namespace) nor made by the render"}
 	}
+}
+
+# The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
+# `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
+# not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
+export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
+	let placeholders = (render placeholder-pushed $services "release")
+	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
+	let data = (render release-data $app_info.dir $compose $facts $pushed "")
+	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
+	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
+	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
 }
 
 # The files the services' `seed` names, by ConfigMap: each in the app's folder (a link out of it is refused) and present, and
@@ -1066,6 +1078,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	let facts = (render facts $app_info.dir)
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+	early-secret-check $app_info $node $compose $facts $services [] --tenant
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
 	let lease = if $building { tenant with-push $push_kubeconfig { registry lease-acquire $node.build $node.name $node.namespace } } else { "" }
@@ -1243,6 +1256,7 @@ def main [
 				} else {
 					let secrets = (preflight $app_info $node $fwd --check=$check --adopt=$adopt --build=$build --schema-from $schema_from)
 					let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+					early-secret-check $app_info $node $compose $facts $services $secrets
 					# The registry's lease (a release, and a check that builds: both push): held while this release pushes and until it ends, so
 					# no other release collects the registry's garbage under its pushes (registry.nu).
 					let lease = if (not $check) or $build { registry lease-acquire $node.build $node.name $node.namespace } else { "" }

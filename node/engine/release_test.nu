@@ -352,6 +352,7 @@ def main [] {
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
+	test_a_secret_nobody_provides_is_refused_before_anything_is_built
 	test_a_second_release_of_a_namespace_is_refused_before_any_write
 	test_an_expired_namespace_lease_is_taken_over
 	test_a_takeover_that_loses_the_race_is_refused
@@ -4327,7 +4328,6 @@ def test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace [] {
 	assert equal $default_name.exit_code 0 "an ExternalSecret with no target name makes the Secret of its own name"
 	let tenant = (in-world $w -c (script $w $"check-read-secrets ($node) [] [] [] --tenant"))
 	assert (has $tenant.stderr "which is not in aprende nor made by the render: a tenant's release decrypts none") $tenant.stderr
-	"" | save -f ($w.state | path join secrets live-secret) 
 	mkdir ($w.state | path join secrets)
 	"" | save -f ($w.state | path join secrets live-secret)
 	let live = (in-world $w -c (script $w $"check-read-secrets {namespace: aprende, services: {n: {secrets: {A: live-secret}}}} [] [] []"))
@@ -4342,5 +4342,20 @@ def test_each_hook_renews_the_lease [] {
 	let r = (in-world $w -c (script $w $body))
 	assert equal $r.exit_code 0 $r.stderr
 	assert equal ((calls $w) | where {|c| $c | str starts-with "patch lease pronto-release" } | length) 2
+	rm -rf $w.dir
+}
+
+def test_a_secret_nobody_provides_is_refused_before_anything_is_built [] {
+	print "test a Secret a service reads that the SOPS file, the namespace and the render all lack is refused at the start: no image is built or pushed, no registry lease is taken..."
+	let w = (sandbox)
+	with-services $w
+	rm -f ($w.state | path join secrets notify-vapid)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "Node.services read the Secret notify-vapid, which is neither in the SOPS file nor in aprende nor made by the render") $r.stderr
+	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "no image was built"
+	assert (not ($w.dir | path join crane.log | path exists)) "nothing was pushed"
+	assert (not ((calls $w) | any {|c| $c | str contains "registry-lease-" })) "no registry lease was taken"
+	assert equal (writes $w) []
 	rm -rf $w.dir
 }
