@@ -96,7 +96,7 @@ export def main [
 	let work = (mktemp -d)
 	mkdir $"($work)/broker/vendor"
 	cp $"($here)/oidc.ts" $work
-	cp $"($here)/broker/main.ts" $"($here)/broker/core.ts" $"($here)/broker/phone.ts" $"($here)/broker/otp.ts" $"($here)/broker/door.ts" $"($here)/broker/store.ts" $"($work)/broker/"
+	cp $"($here)/broker/main.ts" $"($here)/broker/core.ts" $"($here)/broker/phone.ts" $"($here)/broker/otp.ts" $"($here)/broker/door.ts" $"($here)/broker/store.ts" $"($here)/broker/connect_retry.ts" $"($work)/broker/"
 	cp $"($here)/broker/phone_spec.json" $"($work)/broker/"
 	cp $"($here)/broker/facebook.ts" $"($here)/broker/facebook_spec.json" $"($work)/broker/"
 	cp $"($here)/broker/vendor/postgres.js" $"($work)/broker/vendor/"

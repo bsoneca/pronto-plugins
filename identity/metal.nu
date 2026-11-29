@@ -44,6 +44,7 @@ const files = [
 	{key: "facebook_spec.json", from: "broker/facebook_spec.json", path: "broker/facebook_spec.json"}
 	{key: "door.ts", from: "broker/door.ts", path: "broker/door.ts"}
 	{key: "store.ts", from: "broker/store.ts", path: "broker/store.ts"}
+	{key: "connect_retry.ts", from: "broker/connect_retry.ts", path: "broker/connect_retry.ts"}
 	{key: "postgres.js", from: "broker/vendor/postgres.js", path: "broker/vendor/postgres.js"}
 ]
 
