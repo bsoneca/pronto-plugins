@@ -201,8 +201,15 @@ import (
 				force_destroy:               false
 				lifecycle: prevent_destroy: true
 				versioning: enabled:        b.versioning
-				if b.deleteAfterDays != _|_ {
-					lifecycle_rule: [{action: type: "Delete", condition: age: b.deleteAfterDays}]
+				// Each rule is its own: `deleteAfterDays` ends objects by age, `keepNoncurrentDays` ends only versions that stopped being live (ARCHIVED).
+				if b.deleteAfterDays != _|_ || b.keepNoncurrentDays != _|_ {
+					lifecycle_rule: list.Concat([
+						[if b.deleteAfterDays != _|_ {{action: type: "Delete", condition: age: b.deleteAfterDays}}],
+						[if b.keepNoncurrentDays != _|_ {{action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: b.keepNoncurrentDays}}}],
+					])
+				}
+				if b.softDeleteDays != _|_ {
+					soft_delete_policy: [{retention_duration_seconds: b.softDeleteDays * 86400}]
 				}
 			}
 			if !b.made {

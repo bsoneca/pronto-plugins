@@ -452,6 +452,13 @@ import "list"
 	versioning:       *false | bool
 	// Objects deleted this many days after they are written.
 	deleteAfterDays?: int & >0
+	// A deleted object, a noncurrent version included, can be restored for this many days (Cloud Storage soft delete: 7 to 90). Versioning alone is no
+	// protection against a delete by generation, which removes a noncurrent version too; soft delete keeps even that. Absent: the provider's default.
+	softDeleteDays?: int & >=7 & <=90
+	// Noncurrent versions are deleted this many days after they stopped being the live one (a rule that matches noncurrent versions only: it never ends a live
+	// object, and it is not `deleteAfterDays`, which ends objects by age). Needs versioning, which it turns on.
+	keepNoncurrentDays?: int & >0
+	if keepNoncurrentDays != _|_ {versioning: true}
 	iam: [Role=string]: #Members
 	// Made here rather than adopted: it was not there to import.
 	made: *false | bool
