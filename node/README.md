@@ -309,6 +309,12 @@ while quiesced (a lost tunnel, a killed process) is put back by the next release
 annotation once their rollouts pass, and prints `quiesced <names> for <s> s`. A tenant's release refuses `quiesce` and `hooks.beforeJobs`, as it does `hooks.afterJobs`.
 With the empty defaults none of this runs: no extra read or write. For the same reason the preflight restore does not run for an app that has dropped `quiesce.deployments`: a stale annotation left by a release that died before the app dropped it needs `--unquiesce`.
 
+### A preview's secrets (PRONTO-2271)
+
+A release applies `Node.secrets` (default `secrets.metal.enc.yaml`). A preview reads only `secrets.<preview>.enc.yaml` in the app's folder, and none when it is absent
+(the services' Secrets must then be in the namespace). It refuses a set `Node.secrets`, the preview name `metal`, and a file that is a link, before `sops` runs.
+One age key decrypts every file: this guards against accidents, not against a hostile committer.
+
 ### Tests
 
 ```

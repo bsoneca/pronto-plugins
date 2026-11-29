@@ -1327,11 +1327,19 @@ def test_a_preview_refuses_a_sops_file_that_is_not_its_own [] {
 		assert ($r.exit_code != 0) $"($named) was not refused"
 		assert (has $r.stderr "reads only secrets.rc.enc.yaml") $r.stderr
 	}
+	let m = (in-world $w -c (script $w ((inputs $w --preview metal) + " preflight $app_info $node $fwd --check")))
+	assert ($m.exit_code != 0) "--preview metal was not refused"
+	assert (not (has $m.stderr "sops -d")) $m.stderr
 	"" | save -f ($w.dir | path join outside.enc.yaml)
 	^ln -s ($w.dir | path join outside.enc.yaml) ($w.app | path join secrets.rc.enc.yaml)
 	let l = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check")))
 	assert ($l.exit_code != 0) "a linked file was not refused"
-	assert (has $l.stderr "resolves outside") $l.stderr
+	assert (has $l.stderr "is a link") $l.stderr
+	rm -f ($w.app | path join secrets.rc.enc.yaml)
+	^ln -s ($w.app | path join secrets.other.enc.yaml) ($w.app | path join secrets.rc.enc.yaml)
+	let i = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check")))
+	assert ($i.exit_code != 0) "a link inside the app was not refused"
+	assert (has $i.stderr "is a link") $i.stderr
 	assert equal (sops-calls $w) []
 	rm -rf $w.dir
 }
