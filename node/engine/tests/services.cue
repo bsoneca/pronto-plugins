@@ -489,15 +489,39 @@ cases: {
 			config:     _retargeted.spec.template.metadata.annotations."dapr.io/config"
 		}
 		_want: {
-			plain:      ["PRONTO_UPSTREAM_BILLING=localhost:3500", "PRONTO_UPSTREAM_FLAGD=localhost:3500"]
-			retargeted: ["PRONTO_UPSTREAM_BILLING=localhost:3500", "PRONTO_UPSTREAM_FLAGD=localhost:3500"]
+			plain:      ["PRONTO_DOOR_BIND=0.0.0.0", "PRONTO_UPSTREAM_BILLING=localhost:3500", "PRONTO_UPSTREAM_FLAGD=localhost:3500"]
+			retargeted: ["PRONTO_DOOR_BIND=0.0.0.0", "PRONTO_UPSTREAM_BILLING=localhost:3500", "PRONTO_UPSTREAM_FLAGD=localhost:3500"]
 			config:     "app-caddy-invoke-only"
 		}
 	}
-	"a release with no service leaves the door's environment as upstream has it": {
+	// PRONTO-669: doorguard binds the door's Caddyfile to loopback unless PRONTO_DOOR_BIND says otherwise, and a pod bound to loopback
+	// is unreachable (its Service, its probes and the gateway dial the pod's address), so the production would go down.
+	"a release with no service sets only PRONTO_DOOR_BIND=0.0.0.0 on the door: a pod bound to loopback is unreachable": {
 		_c: (_withServices & {release: {}}).named["Deployment/app-caddy"].spec.template.spec.containers[0]
-		_got:  _c.env != _|_
-		_want: false
+		_got:  [for e in _c.env {"\(e.name)=\(e.value)"}]
+		_want: ["PRONTO_DOOR_BIND=0.0.0.0"]
+	}
+	"a door whose upstream Deployment binds to loopback is made to listen on every interface": {
+		_m: schema.#Manifests & {
+			app:       {name: "app", namespace: "app", image: pushed: _pushedImages}
+			"release": schema.#Release & _base
+			upstream: [for o in (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects {
+				if !(o.kind == "Deployment" && o.metadata.name == "app-caddy") {o}
+				if o.kind == "Deployment" && o.metadata.name == "app-caddy" {
+					for k, v in o if k != "spec" {(k): v}
+					spec: {
+						for k, v in o.spec if k != "template" {(k): v}
+						template: spec: containers: [{
+							for k, v in o.spec.template.spec.containers[0] {(k): v}
+							env: [{name: "PRONTO_DOOR_BIND", value: "127.0.0.1"}, {name: "OTHER", value: "x"}]
+						}]
+					}
+				}
+			}]
+		}
+		_env: [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-caddy" for e in o.spec.template.spec.containers[0].env {"\(e.name)=\(e.value)"}]
+		_got:  _env
+		_want: ["OTHER=x", "PRONTO_DOOR_BIND=0.0.0.0"]
 	}
 	"a variable the door already has for a service is left as it is": {
 		_m: schema.#Manifests & {
@@ -519,7 +543,7 @@ cases: {
 		}
 		_env: [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-caddy" for e in o.spec.template.spec.containers[0].env {"\(e.name)=\(e.value)"}]
 		_got:  _env
-		_want: ["PRONTO_UPSTREAM_FLAGD=flagd:8693", "OTHER=x"]
+		_want: ["PRONTO_UPSTREAM_FLAGD=flagd:8693", "OTHER=x", "PRONTO_DOOR_BIND=0.0.0.0"]
 	}
 }
 

@@ -154,6 +154,33 @@ export def verify-door-guard [staged: string] {
 	if not ($text | str contains 'path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)') {
 		error make {msg: "docker/Caddyfile carries an older Dapr guard whose pattern is case-sensitive (PRONTO-916): /CRUD/v1.0/metadata would reach the sidecar. Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes."}
 	}
+	# PRONTO-669: the door listens on loopback unless PRONTO_DOOR_BIND says otherwise. Asked of caddy, not read off the text: with the
+	# variable unset every listener of the adapted config must be 127.0.0.1 or [::1], whatever the Caddyfile's shape (an indented site, a
+	# `bind 0.0.0.0` the app carries). The engine's Deployment sets PRONTO_DOOR_BIND=0.0.0.0 (schema/node.cue's #AddUpstreams), so the
+	# pod's door is reachable; a door built without doorguard's bind listens on every interface wherever it runs, a LAN included.
+	let stray = ($text | lines | where {|l| ($l =~ r#'^\s*["'`]?bind["'`]?(\s|$)'#) and $l != "  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}" })
+	if ($stray | is-not-empty) {
+		error make {msg: ("docker/Caddyfile has a `bind` line that is not doorguard's (PRONTO-669): `" + ($stray | first | str trim) + "` sets the door's address. Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes.")}
+	}
+	if (which caddy | is-empty) {
+		error make {msg: "caddy is not on the PATH: the door check asks it which addresses docker/Caddyfile listens on (PRONTO-669). The app's mise pins it (github:caddyserver/caddy)"}
+	}
+	# a placeholder with no default (`{$ORIGIN}`) is the image's entrypoint's to fill: any value adapts
+	let fill = ($text | parse --regex '\{\$(?<n>[A-Z0-9_]+)\}' | get n | uniq | where {|n| $n != "PRONTO_DOOR_BIND" } | each {|n| $"($n)=x" })
+	# Unset, every listener is loopback. Set to 127.0.0.2, every listener is exactly that: a bind that reads another variable
+	# (`bind {$LAN:127.0.0.1}`), or none, answers 127.0.0.1 or every interface there and not what the variable says.
+	for run in [{set: null, ok: '^((tcp|udp)/)?(127\.0\.0\.1|\[::1\]):[0-9]+(-[0-9]+)?$', what: "unset"}, {set: "127.0.0.2", ok: '^((tcp|udp)/)?127\.0\.0\.2:[0-9]+(-[0-9]+)?$', what: "127.0.0.2"}] {
+		let assign = (if $run.set == null { [] } else { [$"PRONTO_DOOR_BIND=($run.set)"] })
+		let adapted = (^env -u PRONTO_DOOR_BIND ...$fill ...$assign caddy adapt --config $file --adapter caddyfile | complete)
+		if $adapted.exit_code != 0 {
+			error make {msg: $"caddy cannot adapt docker/Caddyfile \(PRONTO-669\), so the door's listeners are unknown; doorguard writes sites as `address {` at the start of a line: ($adapted.stderr | lines | last 3 | str join ' ')"}
+		}
+		let listens = ($adapted.stdout | from json | get -o apps.http.servers | default {} | values | each {|v| $v.listen? | default [] } | flatten)
+		let wide = ($listens | where {|a| not ($a =~ $run.ok) })
+		if ($listens | is-empty) or ($wide | is-not-empty) {
+			error make {msg: ("docker/Caddyfile's door listens beyond what PRONTO_DOOR_BIND says (" + $run.what + ") (PRONTO-669): " + (if ($listens | is-empty) { "it has no listener" } else { $wide | str join ", " }) + ". Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes; a site doorguard cannot read (indented, or `bind` set by hand) is written as `address {` at the start of a line.")}
+		}
+	}
 }
 
 # Builds the services' images on the node's buildkitd and pushes them to its registry, tagged `tag`

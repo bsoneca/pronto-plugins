@@ -1430,9 +1430,35 @@ def test_the_door_image_is_built_only_with_the_dapr_guard [] {
 	assert ($bad.exit_code != 0) "a Caddyfile without the guard fails the build"
 	assert (has $bad.stderr "lacks the Dapr guard") $bad.stderr
 	assert (has $bad.stderr "doorguard") $bad.stderr
-	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join docker Caddyfile)
+	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n\n:{$PORT:8080} {\n  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}\n  import app\n}\n" | save -f ($w.app | path join docker Caddyfile)
 	let ok = (in-world $w $release_nu --app $w.app --check --build)
 	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	# PRONTO-669: the door's listeners are asked of caddy with PRONTO_DOOR_BIND unset: any beyond loopback fails the build, whatever the
+	# Caddyfile's shape, naming the plugin
+	let guard = "(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n\n"
+	let bind = "  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}\n"
+	let wide = {
+		"a site with no bind": ":{$PORT:8080} {\n  import app\n}\n"
+		"one site bound and another not": $":{$PORT:8080} {\n($bind)  import app\n}\n\nhttps://localhost:{$CADDY_DOOR_PORT:8443} {\n  import app\n}\n"
+		"a site on one line": ":{$PORT:8080} { import app }\n"
+		"a site with its brace on the next line": ":{$PORT:8080}\n{\n  import app\n}\n"
+		"an indented site": "  :{$PORT:8080} {\n    import app\n  }\n"
+		"a bind the app set by hand": $":{$PORT:8080} {\n($bind)  bind 0.0.0.0\n  import app\n}\n"
+		"a bind by hand instead of the guard's": ":{$PORT:8080} {\n  bind 0.0.0.0\n  import app\n}\n"
+		"a quoted bind": ":{$PORT:8080} {\n  \"bind\" {$LAN:127.0.0.1}\n  import app\n}\n"
+		"a bind that reads another variable": ":{$PORT:8080} {\n  bind {$LAN:127.0.0.1}\n  import app\n}\n"
+	}
+	for c in ($wide | transpose name caddyfile) {
+		($guard + $c.caddyfile) | save -f ($w.app | path join docker Caddyfile)
+		let r = (in-world $w $release_nu --app $w.app --check --build)
+		assert ($r.exit_code != 0) $"($c.name) fails the build"
+		assert (has $r.stderr "PRONTO-669") $"($c.name): ($r.stderr)"
+		assert (has $r.stderr "doorguard") $"($c.name): ($r.stderr)"
+	}
+	# bound, with the guard's own line, the door listens on loopback and the build goes on
+	($guard + $":{$PORT:8080} {\n($bind)  import app\n}\n\nhttps://localhost:{$CADDY_DOOR_PORT:8443} {\n($bind)  import app\n}\n") | save -f ($w.app | path join docker Caddyfile)
+	let bound = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $bound.exit_code 0 $"($bound.stdout)\n($bound.stderr)"
 	# PRONTO-916: a guard whose pattern is case-sensitive is the bypass: the build refuses it, naming the refresh
 	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi ^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join docker Caddyfile)
 	let stale = (in-world $w $release_nu --app $w.app --check --build)
