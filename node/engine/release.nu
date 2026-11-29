@@ -149,9 +149,22 @@ export def decrypt-secrets [file: string, namespace: string, --without: list<str
 		| each {|d| $d | upsert metadata.namespace $namespace }
 }
 
-# The file the app's secrets are in, or null.
+# The file the app's secrets are in, or null. A preview reads its own `secrets.<preview>.enc.yaml` and nothing else (PRONTO-2271):
+# never production's file (`Node.secrets`, `secrets.metal.enc.yaml`) nor another preview's, so a preview's namespace never holds
+# production's secrets; a `Node.secrets` that names another file, or a file that is a link out of the app's folder, is refused.
 def secrets-file [app_dir: string, node: record]: nothing -> any {
-	let f = ($app_dir | path join ($node.secrets? | default "secrets.metal.enc.yaml"))
+	let preview = ($node.preview? | default "")
+	let name = if ($preview | is-empty) { $node.secrets? | default "secrets.metal.enc.yaml" } else {
+		let own = $"secrets.($preview).enc.yaml"
+		if ($node.secrets? | is-not-empty) and $node.secrets != $own {
+			error make {msg: $"the preview ($preview) reads only ($own), not ($node.secrets): Node.secrets is production's file and a preview never decrypts another release's"}
+		}
+		$own
+	}
+	let f = ($app_dir | path join $name)
+	if ($preview | is-not-empty) and ($f | path exists) and (($f | path expand) != ($app_dir | path expand | path join $name)) {
+		error make {msg: $"the preview ($preview)'s secrets file ($name) resolves outside ($app_dir): it is refused"}
+	}
 	if ($f | path exists) { $f } else if ($node.secrets? | is-not-empty) { error make {msg: $"Node.secrets names ($node.secrets), which is not in ($app_dir)"} } else { null }
 }
 
