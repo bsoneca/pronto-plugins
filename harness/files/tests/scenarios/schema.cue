@@ -37,7 +37,7 @@ deployedParallel: int & >=parallel | *parallel
 flakes: {
 	app?:     string
 	priority: "P0" | "P1" | *"P2" | "P3"
-	file: [...string] | *["deno", "run", "-A", "https://raw.githubusercontent.com/bsoneca/pronto-plugins/e8e32262a51ac2b17b55e8afa0447c9a1301ef2b/devflow/board.ts", "file"]
+	file: [...string] | *["deno", "run", "-A", "https://raw.githubusercontent.com/bsoneca/pronto-plugins/f998910e0f10e8a0a87289d0828025a6fa83f224/devflow/board.ts", "file"]
 	// Runs nothing any more: a failed scenario is never run again for its verdict, only a wedged renderer is
 	// (AGENTS.md). Kept so the apps that set it (Bonk Chess, Prontoweeper) still hold to this schema.
 	retry: bool | *false
