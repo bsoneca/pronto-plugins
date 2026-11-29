@@ -41,6 +41,7 @@ use rollback.nu
 use build.nu [stamp]
 use push.nu
 use registry.nu
+use nslease.nu
 use tenant.nu
 
 # The operators the preflight reads: where each runs and the image tag that states its version.
@@ -831,111 +832,147 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let cluster_read = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 	if $cluster_read.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db failed, so its image to put back is unknown: ($cluster_read.stderr | str trim)"} }
 	let previous_image = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json | get -o spec.imageName }
-	# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
-	# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
-	let quiescing = ($node.quiesce.deployments | is-not-empty)
-	if $quiescing and (unquiesce $ns --only $node.quiesce.deployments | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
-	# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
-	# release with nothing written; `skip` goes on without scaling. Never under --check, which returned above.
-	let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
-	if $word == "busy" { error make {msg: "quiesce.when says busy: nothing was applied or scaled, the release stops here"} }
-	let before = (rollback revisions ($deployments | get metadata.name) $ns)
-	# A tenant's render has no Namespace: its provisioner made it.
-	if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
-	dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
-	# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
-	# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
-	# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
-	# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
-	let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
-	for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
-	# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
-	# trusts, is invalidated before the first write that can change it, so a release that fails halfway can never leave an old
-	# commit marked verified over new images. A first release has no record.
-	invalidate-verified $ns
-	# 5. secrets
-	apply-secrets $secrets
-	let oidc = (render oidc-secrets $compose $app_info.dir)
-	if ($oidc | is-not-empty) {
-		oidc-secret $app $ns $oidc | to json | kubectl-ok apply --server-side --field-manager=pronto-oidc -f -
-	}
-	seed-configmaps $app_info.dir $node
-	# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
+	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
+	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
+	# cannot hold the Lease releases without it (the Role is the provisioner's).
+	let leasing = if $tenant { tenant lease-rights $ns } else { true }
+	if not $leasing { print $"node: (stamp) the publisher may not hold the pronto-release Lease of ($ns): releasing without the per-namespace lock" }
+	let seconds = (nslease duration-for $node.waits $node.quiesce.seconds)
+	let first = if $leasing { nslease acquire $ns --seconds $seconds --fresh-ok=(not $tenant) } else { "" }
+	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace --adopt=$adopt; nslease acquire $ns --seconds $seconds } else { $first }
 	try {
-		print $"node: (stamp) applying manifests for ($app)"
-		apply-objects ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) --adopt=$adopt
-		# 8. the database, on its image
-		let db_image = (of-kind $objects Cluster | first | get spec.imageName)
-		let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
-		try { wait-primary $app $ns $db_image $node.waits.primary } catch {|e|
-			# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
-			if $previous_image != null and (not $tenant or (tenant approved-cluster-image $previous_image $node)) {
-				print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
-				let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
-				if $put.exit_code != 0 { error make {msg: $"($e.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+		# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
+		# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
+		let quiescing = ($node.quiesce.deployments | is-not-empty)
+		if $quiescing and (unquiesce $ns --only $node.quiesce.deployments | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
+		# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
+		# release with nothing written; `skip` goes on without scaling. Never under --check, which returned above.
+		let word = if $quiescing { quiesce-ask $node.quiesce.when $app_info.dir $node.context $ns $app } else { "skip" }
+		if $word == "busy" { error make {msg: "quiesce.when says busy: nothing was applied or scaled, the release stops here"} }
+		if $ns_lease != "" { nslease renew $ns $ns_lease }
+		let before = (rollback revisions ($deployments | get metadata.name) $ns)
+		# A tenant's render has no Namespace: its provisioner made it.
+		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
+		dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
+		# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
+		# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
+		# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
+		# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
+		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
+		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
+		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
+		# trusts, is invalidated before the first write that can change it, so a release that fails halfway can never leave an old
+		# commit marked verified over new images. A first release has no record.
+		invalidate-verified $ns
+		# 5. secrets
+		apply-secrets $secrets
+		let oidc = (render oidc-secrets $compose $app_info.dir)
+		if ($oidc | is-not-empty) {
+			oidc-secret $app $ns $oidc | to json | kubectl-ok apply --server-side --field-manager=pronto-oidc -f -
+		}
+		seed-configmaps $app_info.dir $node
+		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
+		try {
+			print $"node: (stamp) applying manifests for ($app)"
+			apply-objects ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) --adopt=$adopt
+			# 8. the database, on its image
+			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
+			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
+			try { wait-primary $app $ns $db_image $node.waits.primary } catch {|e|
+				# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
+				if $previous_image != null and (not $tenant or (tenant approved-cluster-image $previous_image $node)) {
+					print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
+					let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
+					if $put.exit_code != 0 { error make {msg: $"($e.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+				}
+				error make {msg: $e.msg}
 			}
-			error make {msg: $e.msg}
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns; if $ns_lease != "" { nslease renew $ns $ns_lease } }
+			# 8c. on `quiesce` (asked before the first write) the writers stop, their replicas recorded; 8d the hooks that move the data
+			let quiesced_at = (date now)
+			let quiesced = if $word == "quiesce" { quiesce-stop $node.quiesce.deployments $ns $node.quiesce.seconds } else { [] }
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			run-hooks $node.hooks.beforeJobs $app_info.dir $node.context $ns $app
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			# 9. the schema Jobs, in jobOrder
+			for j in $node.jobOrder {
+				let job = ($jobs | where {|o| $o.metadata.name == $"($app)-($j)" })
+				if ($job | is-not-empty) {
+					runtime run-job ($job | first | to json) $"($app)-($j)" $ns --timeout-s $node.waits.job
+					if $ns_lease != "" { nslease renew $ns $ns_lease }
+				}
+			}
+			# 10. hooks
+			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			# 11. roles, the service token
+			wait-roles $app $ns $node.waits.primary
+			let runtime_services = (runtime runtime-services $compose)
+			let own = (render own-images $node)
+			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
+			# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
+			let rolled = ($deployments | each {|d| if $d.metadata.name == $"($app)-crud" { runtime fresh-schema-runtime ($d | to json) | from yaml } else { $d } })
+			apply-objects $rolled --adopt=$adopt
+			ensure-replicas $quiesced $ns
+			let runtime_names = ($runtime_services | columns)
+			for name in $runtime_names {
+				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+			}
+			let components = ["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] }) | append $own | uniq
+			# the metrics export has no sidecar: its rollout alone
+			for d in ($components | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
+				print $"node: (stamp) waiting for ($d) rollout"
+				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+			}
+			# the Deployments are out at the render's replicas: their record is spent
+			for n in $quiesced { kubectl-ok annotate deployment $n -n $ns $"($quiesced_annotation)-" }
+			if ($quiesced | is-not-empty) { print $"node: (stamp) quiesced ($quiesced | str join ', ') for (((date now) - $quiesced_at) / 1sec | math round | into int) s" }
+			# 13. the mesh is intrinsic: a pod without its sidecar is a failed release
+			check-daprd $app $ns $components
+			# 13b. the public door must not answer the Dapr sidecar's own API
+			let gateways = (of-kind $objects Gateway)
+			if ($gateways | is-empty) { error make {msg: "the render has no Gateway, so the door cannot be checked"} }
+			# The door check reaches the Envoy Gateway data plane: a tenant's publisher may not, the push identity may.
+			if $tenant {
+				tenant with-push $push_kubeconfig { check-door $node ($gateways | first | get metadata.name) --direct=($push_kubeconfig | is-empty) }
+			} else {
+				check-door $node ($gateways | first | get metadata.name)
+			}
+		} catch {|e|
+			print -e $"node: (stamp) the release failed: ($e.msg)"
+			# Whether the namespace is still this release's comes first (five reads, 3 s apart): another release may have taken it (this one's Lease expired, or was
+			# deleted), and what is there is then its. Its quiesced writers are not scaled back up and nothing is undone. A Lease that cannot be read is not known to
+			# be another's, and is not acted on either.
+			let verdict = if $ns_lease == "" { "ours" } else { nslease verdict $ns $ns_lease }
+			let ours = ($verdict == "ours")
+			let lost = match $verdict {
+				"taken" => "; another release holds the pronto-release Lease of this namespace: its Deployments were not scaled back up and nothing was rolled back"
+				"unknown" => "; could not read the pronto-release Lease of this namespace: its Deployments were not scaled back up and nothing was rolled back"
+				_ => ""
+			}
+			if $verdict == "taken" { print -e $"node: (stamp) another release holds the pronto-release Lease of ($ns): nothing is rolled back" }
+			if $verdict == "unknown" { print -e $"node: (stamp) could not read the pronto-release Lease of ($ns): nothing is rolled back" }
+			# the writers come back first, so they return even if the undo throws
+			let unheld = if $quiescing and $ours { try { unquiesce-retry $ns $node.quiesce.deployments | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
+			let back = if not $ours { {undone: [], failed: []} } else { try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} } }
+			if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
+			error make {msg: ($e.msg + $lost + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
 		}
-		if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys }
-		if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns }
-		# 8c. on `quiesce` (asked before the first write) the writers stop, their replicas recorded; 8d the hooks that move the data
-		let quiesced_at = (date now)
-		let quiesced = if $word == "quiesce" { quiesce-stop $node.quiesce.deployments $ns $node.quiesce.seconds } else { [] }
-		run-hooks $node.hooks.beforeJobs $app_info.dir $node.context $ns $app
-		# 9. the schema Jobs, in jobOrder
-		for j in $node.jobOrder {
-			let job = ($jobs | where {|o| $o.metadata.name == $"($app)-($j)" })
-			if ($job | is-not-empty) { runtime run-job ($job | first | to json) $"($app)-($j)" $ns --timeout-s $node.waits.job }
+		# 14. retire what an earlier release left (the Lease renewed first: the record is the release's last write)
+		if $ns_lease != "" { nslease renew $ns $ns_lease }
+		for r in $retire {
+			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
-		# 10. hooks
-		run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app
-		# 11. roles, the service token
-		wait-roles $app $ns $node.waits.primary
-		let runtime_services = (runtime runtime-services $compose)
-		let own = (render own-images $node)
-		if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
-		# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
-		let rolled = ($deployments | each {|d| if $d.metadata.name == $"($app)-crud" { runtime fresh-schema-runtime ($d | to json) | from yaml } else { $d } })
-		apply-objects $rolled --adopt=$adopt
-		ensure-replicas $quiesced $ns
-		let runtime_names = ($runtime_services | columns)
-		for name in $runtime_names {
-			kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
-		}
-		let components = ["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] }) | append $own | uniq
-		# the metrics export has no sidecar: its rollout alone
-		for d in ($components | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
-			print $"node: (stamp) waiting for ($d) rollout"
-			kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
-		}
-		# the Deployments are out at the render's replicas: their record is spent
-		for n in $quiesced { kubectl-ok annotate deployment $n -n $ns $"($quiesced_annotation)-" }
-		if ($quiesced | is-not-empty) { print $"node: (stamp) quiesced ($quiesced | str join ', ') for (((date now) - $quiesced_at) / 1sec | math round | into int) s" }
-		# 13. the mesh is intrinsic: a pod without its sidecar is a failed release
-		check-daprd $app $ns $components
-		# 13b. the public door must not answer the Dapr sidecar's own API
-		let gateways = (of-kind $objects Gateway)
-		if ($gateways | is-empty) { error make {msg: "the render has no Gateway, so the door cannot be checked"} }
-		# The door check reaches the Envoy Gateway data plane: a tenant's publisher may not, the push identity may.
-		if $tenant {
-			tenant with-push $push_kubeconfig { check-door $node ($gateways | first | get metadata.name) --direct=($push_kubeconfig | is-empty) }
-		} else {
-			check-door $node ($gateways | first | get metadata.name)
-		}
-	} catch {|e|
-		print -e $"node: (stamp) the release failed: ($e.msg)"
-		# the writers come back first, so they return even if the undo throws
-		let unheld = if $quiescing { try { unquiesce-retry $ns $node.quiesce.deployments | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
-		let back = (try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} })
-		if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
-		error make {msg: ($e.msg + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
+		# 15. record
+		record-release $app_info.dir $node $pushed --tenant=$tenant
+	} finally {
+		# the Lease goes whatever happened (after the undo, and after the record): nothing but this release's own is deleted
+		if $ns_lease != "" { try { nslease free $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in ($seconds) s: ($d.msg)" } }
 	}
-	# 14. retire what an earlier release left
-	for r in $retire {
-		kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
-	}
-	# 15. record
-	record-release $app_info.dir $node $pushed --tenant=$tenant
 	print $"\n[SUCCESS] Released ($app) to ($node.context): https://($node.host)/"
 }
 

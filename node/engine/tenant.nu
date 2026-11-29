@@ -979,6 +979,13 @@ def --wrapped can-i [...args: string]: nothing -> bool {
 	($r.stdout | str trim) == "yes"
 }
 
+# Whether the publisher may hold the namespace's release Lease (nslease.nu): the five verbs on it. A Role that lacks them leaves the
+# release without the Lease (the caller says so), as the Roles the provisioner made before PRONTO-2273 do.
+export def lease-rights [ns: string]: nothing -> bool {
+	["create leases.coordination.k8s.io" "get leases.coordination.k8s.io/pronto-release" "patch leases.coordination.k8s.io/pronto-release" "update leases.coordination.k8s.io/pronto-release" "delete leases.coordination.k8s.io/pronto-release"]
+	| all {|q| can-i ...($q | split row " ") -n $ns }
+}
+
 # The namespace is the provisioner's and the KUBECONFIG its publisher's, though a publisher cannot read a namespace: the rights to release in
 # it are asked, an operator's (it may create namespaces) is refused, and the namespace's own record (the ConfigMap pronto-release) must
 # be absent or say this app, which only a tenant's release writes: one app per tenant namespace.
