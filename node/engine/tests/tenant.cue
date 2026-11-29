@@ -107,6 +107,16 @@ cases: {
 		}
 		_want: {deployment: ["app-flagd"], policies: []}
 	}
+	"a tenant's service may set kubeToken false and clusterCa: neither is a violation, and the pod carries them (PRONTO-2275)": {
+		_t: schema.#Manifests & {
+			release: schema.#Release & _tenantBase & {services: flagd: {port: 8693, kubeToken: false, clusterCa: "/etc/ssl/k8s"}}
+			upstream: list.Concat([(_fixture & {ns: _tenantNs, host: _tenantHost, reg: release.environment.registry}).objects, _tenantExtra])
+			app: {name: "app", namespace: _tenantNs, image: pushed: {flagd: {tag: "release", digest: "sha256:\(_d)"}, "database-base": {tag: "18", digest: "sha256:\(_d)"}}}
+		}
+		_pod: [for o in _t.objects if o.kind == "Deployment" && o.metadata.name == "app-flagd" {o.spec.template.spec}][0]
+		_got: {violations: _t.violations, automount: _pod.automountServiceAccountToken, ca: [for v in _pod.volumes {v.name}]}
+		_want: {violations: [], automount: false, ca: ["cluster-ca"]}
+	}
 	"a tenant's Cluster runs the approved database base it was pushed, under its own registry path": {
 		_t: schema.#Manifests & {
 			release:  schema.#Release & _tenantBase

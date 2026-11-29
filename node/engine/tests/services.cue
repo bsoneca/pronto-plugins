@@ -84,6 +84,43 @@ cases: {
 			pods:     "billing"
 		}
 	}
+	"a service's default render is unchanged by clusterCa and kubeToken: no volume, no mount, no automount setting (PRONTO-2275)": {
+		_default: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"]
+		_explicit: (_withServices & {release: services: billing: {port: 8688, kubeToken: true}}).named["Deployment/app-billing"]
+		_spec: _default.spec.template.spec
+		_got: {
+			same:      _default == _explicit
+			automount: _spec.automountServiceAccountToken != _|_
+			volumes:   _spec.volumes != _|_
+			mounts:    _spec.containers[0].volumeMounts != _|_
+		}
+		_want: {same: true, automount: false, volumes: false, mounts: false}
+	}
+	"clusterCa adds exactly the kube-root-ca.crt volume and a read-only mount at that directory, and nothing else (PRONTO-2275)": {
+		_base: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec
+		_with: (_withServices & {release: services: billing: {port: 8688, clusterCa: "/etc/ssl/k8s"}}).named["Deployment/app-billing"].spec.template.spec
+		_got: {
+			volumes:   _with.volumes
+			mounts:    _with.containers[0].volumeMounts
+			automount: _with.automountServiceAccountToken != _|_
+			rest:      {for k, v in _with if k != "volumes" && k != "containers" {(k): v}} == {for k, v in _base if k != "volumes" && k != "containers" {(k): v}}
+		}
+		_want: {
+			volumes:   [{name: "cluster-ca", configMap: name: "kube-root-ca.crt"}]
+			mounts:    [{name: "cluster-ca", mountPath: "/etc/ssl/k8s", readOnly: true}]
+			automount: false
+			rest:      true
+		}
+	}
+	"kubeToken false sets automountServiceAccountToken false on the pod and changes nothing else (PRONTO-2275)": {
+		_base: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec
+		_off:  (_withServices & {release: services: billing: {port: 8688, kubeToken: false}}).named["Deployment/app-billing"].spec.template.spec
+		_got: {
+			automount: _off.automountServiceAccountToken
+			rest:      {for k, v in _off if k != "automountServiceAccountToken" {(k): v}} == {for k, v in _base {(k): v}}
+		}
+		_want: {automount: false, rest: true}
+	}
 	"the origin is the release's host, a preview's own, unless the service names it": {
 		_prod:  [for e in (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec.containers[0].env if e.name == "ORIGIN" {e.value}]
 		_named: [for e in (_withServices & {release: services: billing: {port: 8688, env: ORIGIN: "https://o.example"}}).named["Deployment/app-billing"].spec.template.spec.containers[0].env if e.name == "ORIGIN" {e.value}]
