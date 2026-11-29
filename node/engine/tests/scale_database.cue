@@ -1,6 +1,8 @@
 package tests
 
 import (
+	"strings"
+
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
 )
 
@@ -35,7 +37,7 @@ _initdbOf: {
 	out: (schema.#TuneInitdb & {release: schema.#Release & _base & {"replays": replays}, in: {
 		apiVersion: "batch/v1"
 		kind:       "Job"
-		metadata: {name: "app-initdb", namespace: "app"}
+		metadata:   {name: "app-initdb", namespace: "app"}
 		spec: template: spec: containers: [{name: "initdb", image: "i", "command": command}]
 	}}).out.spec.template.spec.containers[0]
 }
@@ -63,16 +65,21 @@ cases: {
 		}
 		_want: {
 			command: ["bash", "-c", "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nset -euo pipefail\necho built"]
-			image: =~"app-database:17@sha256:"
+			image:   =~"app-database:17@sha256:"
 		}
 	}
 	"PRONTO-2251: the initdb Job replays the app's raw migrations after upstream's 005 to 008, on an already built database, before it ends": {
 		_script: "marker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
-		_got: (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql", "780_turmas.sql"]}).out.command[2]
-		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nmarker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  for f in 680_flags.sql 780_turmas.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
+		_got:    (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql", "780_turmas.sql"]}).out.command[2]
+		_want:   "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nmarker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  for f in 680_flags.sql 780_turmas.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
+	}
+	"PRONTO-2351: raw migrations listed out of order replay sorted by name, as a fresh database runs them": {
+		_script: "marker=x\nif built; then\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+		_got:    strings.Contains((_initdbOf & {command: ["bash", "-c", _script], replays: ["796_og.sql", "009_api_regrant.sql", "680_flags.sql", "674_session.sql"]}).out.command[2], "for f in 009_api_regrant.sql 674_session.sql 680_flags.sql 796_og.sql; do")
+		_want:   true
 	}
 	"an app with no raw migrations gets upstream's script, only after the wait": {
-		_got: (_initdbOf & {command: ["bash", "-c", "a\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
+		_got:  (_initdbOf & {command: ["bash", "-c", "a\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
 		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\na\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
 	}
 	"scale sets the named Deployments' replicas and leaves the rest as upstream renders them": {
