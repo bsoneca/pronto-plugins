@@ -241,8 +241,10 @@ export def database-base [--within: string = ""]: string -> any {
 			# control file), by an absolute destination or by a relative one after a WORKDIR into them, is something the base lacks.
 			# A relative destination is allowed only while no WORKDIR is set, or the WORKDIR is initdb.d itself.
 			let dest = ($line | split row " " | where $it != "" | last)
+			# Only a plain token is read: a variable (`$D/`, `${D}`), a quote, the JSON form or any other character may spell a place this does not see, so the
+			# full image is kept; and no `..` segment, absolute or relative, which climbs out of the folder the rest of the rule names.
+			if not ($dest =~ '^[A-Za-z0-9._/-]+$') or ($dest =~ '(^|/)\.\.(/|$)') { return null }
 			let relative = ($dest =~ '^[^/]')
-			if $relative and ($dest | str contains "..") { return null }
 			if $relative and ($workdir | is-not-empty) and $workdir != "/docker-entrypoint-initdb.d" { return null }
 			if not $relative and not ($dest =~ '^/docker-entrypoint-initdb\.d/') { return null }
 		}
