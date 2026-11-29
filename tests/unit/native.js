@@ -109,3 +109,23 @@ export function iosPinsDrift() {
   const app = pins(exportOf("./ios/export", "files", ["app=emit"])[".config/mise/conf.d/ios.toml"].text);
   return Object.keys(app).filter((tool) => repo[tool] !== app[tool]).map((tool) => `${tool}: repo ${repo[tool]}, app ${app[tool]}`);
 }
+
+/** Where __native_open may hand an address (native/bridges.cue `open`, PRONTO-1878): each host's engine names the schemes and asks its policy before it hands an address on,
+ * and the cases the hosts' own tests loop over (Android's android_cases.json, iOS's open.json) are the contract's. */
+export function openPolicy() {
+  const open = exportOf("./native", "open");
+  const kotlin = read("android/template/terminal/app/src/main/kotlin/TerminalEngine.kt");
+  const swift = read("ios/template/Sources/TerminalEngine.swift");
+  const lacks = (text) => open.schemes.filter((scheme) => !text.includes(`"${scheme}"`));
+  const android = JSON.parse(exportOf("./android/export", "files", ["app=emit"])["android/app/src/test/resources/android_cases.json"].text);
+  const ios = exportOf("./ios/export", "files", ["app=emit"])["ios/Tests/Resources/open.json"].text;
+  return {
+    kotlinLacks: lacks(kotlin),
+    swiftLacks: lacks(swift),
+    kotlinAsks: kotlin.includes("OpenPolicy.allows(url, ownScheme)") && kotlin.includes("if (OpenPolicy.allows(url, ownScheme)) onOpen(url)"),
+    swiftAsks: swift.includes("if TerminalEngine.opens(url, own: config.ownScheme) { config.onOpen(url) }"),
+    androidCases: JSON.stringify(android.open) === JSON.stringify(open.cases),
+    iosCases: ios === JSON.stringify(open.cases),
+    refusals: open.cases.filter((c) => !c.allowed).length,
+  };
+}

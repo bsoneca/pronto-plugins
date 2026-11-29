@@ -90,3 +90,45 @@ callbacks: {
 for _, b in bridges if b.answers != _|_ {
 	callbacks: (b.answers.name): args: b.answers.args
 }
+
+// Where `__native_open` may hand an address (PRONTO-1878): the page can ask for any string, and the system opens whatever it is
+// given (javascript:, file:, intent:, tel:, sms:, another app's scheme), so the host passes on only these schemes and the app's
+// own (the engine's `ownScheme`, which the host sets; none by default). Anything else, or an address with no scheme at the very start, is refused and
+// logged. A scheme is compared lowercased. Each host holds its code to `cases` (Android's OpenTest.kt through android_cases.json,
+// iOS's EngineTests through ios/Tests/Resources/open.json).
+open: {
+	schemes: ["https", "mailto"]
+	cases: [...#OpenCase]
+}
+
+#OpenCase: {
+	why: string
+	url: string
+	// The app's own scheme, as the host sets it on the engine; empty when it has none.
+	own:     *"" | string
+	allowed: bool
+}
+
+open: cases: [
+	{why: "https is the page's way out", url: "https://example.com/pay?x=1", allowed: true},
+	{why: "a scheme is read lowercased", url: "HTTPS://example.com", allowed: true},
+	{why: "mailto opens the mail app", url: "mailto:help@example.com?subject=hi", allowed: true},
+	{why: "plain http is not passed on", url: "http://example.com", allowed: false},
+	{why: "javascript: would run in whatever opens it", url: "javascript:alert(1)", allowed: false},
+	{why: "a control character inside the scheme is no scheme", url: "java\tscript:alert(1)", allowed: false},
+	{why: "leading space: a platform may trim it and open what follows", url: " javascript:alert(1)", allowed: false},
+	{why: "file: reads the device's files", url: "file:///etc/passwd", allowed: false},
+	{why: "data: carries a page of its own", url: "data:text/html,<script>alert(1)</script>", allowed: false},
+	{why: "intent: starts any activity on Android", url: "intent://x#Intent;scheme=http;package=com.evil;end", allowed: false},
+	{why: "tel: dials", url: "tel:+15550100", allowed: false},
+	{why: "sms: composes a message", url: "sms:+15550100?body=x", allowed: false},
+	{why: "ftp: is not a way out", url: "ftp://example.com/x", allowed: false},
+	{why: "another app's scheme is that app's, not ours", url: "otherapp://open?x=1", allowed: false},
+	{why: "an address with no scheme is refused", url: "/relative/path", allowed: false},
+	{why: "text with no colon is refused", url: "https", allowed: false},
+	{why: "an empty address is refused", url: "", allowed: false},
+	{why: "the app's own scheme is passed on", url: "myapp://open/1", own: "myapp", allowed: true},
+	{why: "the app's own scheme is read lowercased too", url: "MyApp://open/1", own: "myapp", allowed: true},
+	{why: "with no own scheme, nothing but https and mailto passes", url: "myapp://open/1", allowed: false},
+	{why: "the own scheme is exact, not a prefix", url: "myapp2://open/1", own: "myapp", allowed: false},
+]

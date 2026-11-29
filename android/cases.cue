@@ -1,5 +1,7 @@
 package android
 
+import "github.com/bsoneca/pronto-plugins/native"
+
 // The JVM unit cases of the host's native code (Fill.kt, Ask in Fill.kt, SealedStore.kt's Seal, Unlock.kt), as data:
 // the inputs and what each must give, refusals included. Exported to every app as app/src/test/resources/android_cases.json
 // (host.cue); each Kotlin test class is a loop that reads it and calls the native code, so a case is added here, never in Kotlin.
@@ -21,6 +23,9 @@ _sha: {
 }
 
 _cases: {
+	// OpenPolicy.allows(url, own) (TerminalEngine.kt): where __native_open may hand an address; the one list is native/bridges.cue's.
+	open: native.open.cases
+
 	// Signer.tokens(current, past): the current signer first, then each certificate it rotated from.
 	signer: [
 		{why: "the current signer first, then each it rotated from", current: ["02"], past: ["01"], want: [_sha["02"], _sha["01"]]},

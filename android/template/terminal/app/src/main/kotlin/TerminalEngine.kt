@@ -51,6 +51,8 @@ class TerminalEngine(
     private val onOpen: (String) -> Unit,
     // The data key one biometric prompt opened (Unlock.kt), when the app asks for an unlock.
     private val unlocked: SecretKey? = null,
+    // The app's own URL scheme, which __native_open may hand on besides https and mailto (OpenPolicy); none by default.
+    private val ownScheme: String? = null,
 ) : AutoCloseable {
     private val js = Executors.newSingleThreadExecutor { Thread(null, it, "pronto-quickjs", 16L * 1024 * 1024).apply { isDaemon = true } }
     private val dispatcher = js.asCoroutineDispatcher()
@@ -115,7 +117,11 @@ class TerminalEngine(
         qjs.function("__native_zone") { _ -> java.util.TimeZone.getDefault().id }
         qjs.function("__native_reload") { _ -> onReload() }
         qjs.function("__native_exit") { _ -> onExit() }
-        qjs.function("__native_open") { a -> onOpen(a[0] as String); null }
+        qjs.function("__native_open") { a ->
+            val url = a[0] as String
+            if (OpenPolicy.allows(url, ownScheme)) onOpen(url) else Log.w("pronto", "open refused: an address with the scheme \"${url.substringBefore(':', "").take(20)}\"")
+            null
+        }
         qjs.function("__native_asset") { a -> asset(a[0] as String) }
         qjs.function("__native_timer") { a ->
             val id = (a[0] as Number).toLong()
@@ -315,5 +321,16 @@ class TerminalEngine(
         js.submit { if (::qjs.isInitialized) qjs.close() }.get()
         js.shutdown()
         net.shutdown()
+    }
+}
+
+/** Where `__native_open` may hand an address (native/bridges.cue `open`): https, mailto and the app's own scheme, compared lowercased; any other scheme, or none at the very start, is refused. */
+object OpenPolicy {
+    private val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):")
+    private val passed = setOf("https", "mailto")
+
+    fun allows(url: String, own: String?): Boolean {
+        val s = scheme.find(url)?.groupValues?.get(1)?.lowercase() ?: return false
+        return s in passed || (!own.isNullOrEmpty() && s == own.lowercase())
     }
 }

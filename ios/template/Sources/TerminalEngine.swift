@@ -23,6 +23,18 @@ final class TerminalEngine: @unchecked Sendable {
         var onReload: @Sendable () -> Void = {}
         var onExit: @Sendable () -> Void = {}
         var onOpen: @Sendable (String) -> Void = { _ in }
+        /// The app's own URL scheme, which `__native_open` may hand on besides https and mailto; none by default.
+        var ownScheme: String?
+    }
+
+    /// Where `__native_open` may hand an address (native/bridges.cue `open`): https, mailto and the app's own scheme, compared lowercased;
+    /// any other scheme, or none at the very start, is refused.
+    static func opens(_ url: String, own: String?) -> Bool {
+        guard let end = url.firstIndex(of: ":"), let first = url.first, first.isASCII, first.isLetter else { return false }
+        let scheme = url[..<end]
+        guard scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+.-".contains($0)) }) else { return false }
+        let s = scheme.lowercased()
+        return s == "https" || s == "mailto" || (own.map { !$0.isEmpty && s == $0.lowercased() } ?? false)
     }
 
     /// The scripts the engine evaluates, in order: JavaScriptCore's gaps, SES, then the terminal bundle when the host has one.
@@ -123,7 +135,10 @@ final class TerminalEngine: @unchecked Sendable {
         bind("__native_start", { () -> Any? in config.start } as @convention(block) () -> Any?)
         bind("__native_reload", { () -> Any? in config.onReload(); return nil } as @convention(block) () -> Any?)
         bind("__native_exit", { () -> Any? in config.onExit(); return nil } as @convention(block) () -> Any?)
-        bind("__native_open", { (url: String) -> Any? in config.onOpen(url); return nil } as @convention(block) (String) -> Any?)
+        bind("__native_open", { (url: String) -> Any? in
+            if TerminalEngine.opens(url, own: config.ownScheme) { config.onOpen(url) } else { config.log("warn", "open refused: an address with the scheme \"\(url.prefix(while: { $0 != ":" }).prefix(20))\"") }
+            return nil
+        } as @convention(block) (String) -> Any?)
         bind("__native_asset", { [weak self] (path: String) -> Any? in
             guard let text = self?.asset(path) else {
                 JSContext.current()?.exception = JSValue(newErrorFromMessage: "no asset \(path)", in: JSContext.current())
