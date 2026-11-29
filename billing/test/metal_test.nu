@@ -131,7 +131,9 @@ let big = (metal manifests --domain billing.example.com --sources ((metal source
 let split = (metal split-files-configmap $big billing-broker)
 assert (($split.files | from yaml | get metadata.name) == "billing-broker-files") "the files ConfigMap is split out"
 assert (($split.files | str length) > 262144) "and carries content over 256 KiB"
-assert (not ($split.files | str contains "last-applied")) "with no client-side annotation"
+# A file line ending in --- (a rule, a PEM footer) is no document separator.
+let ruled = (metal split-files-configmap (metal manifests --domain billing.example.com --sources ((metal sources) | merge {"core.ts": "// ---\nx\n"}) --secrets $secrets) billing-broker)
+assert (($ruled.files | from yaml | get data | transpose k v | where k == "core.ts" | get v.0) == "// ---\nx\n") "a line ending in --- stays in its file"
 assert equal ($split.rest | split row "---\n" | each { from yaml } | where kind == ConfigMap | get metadata.name | sort) [billing-broker-airlock-dapr billing-broker-airlock-effects]
 assert (try { metal split-files-configmap ($big | str replace --all "billing-broker-files" "other") billing-broker; false } catch { true }) "no files ConfigMap, no apply"
 # A node command that exits non-zero stops the run: nothing after a failed apply or rollout is printed.

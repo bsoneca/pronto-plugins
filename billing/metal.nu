@@ -213,7 +213,7 @@ export def checked [r: record, what: string]: nothing -> string {
 # The broker's files ConfigMap, apart from the rest of the objects: it holds every file's text, over the
 # 256 KiB a client-side apply's last-applied annotation may be, so it is applied server-side.
 export def split-files-configmap [yaml: string, name: string]: nothing -> record<files: string, rest: string> {
-	let docs = ($yaml | split row "---\n" | where {|d| $d | str trim | is-not-empty })
+	let docs = ($yaml | split row --regex '(?m)^---\n' | where {|d| $d | str trim | is-not-empty })
 	let mine = {|d| let o = ($d | from yaml); $o.kind == "ConfigMap" and $o.metadata.name == $"($name)-files" }
 	let files = ($docs | where {|d| do $mine $d })
 	if ($files | length) != 1 { error make {msg: $"the objects hold ($files | length) ConfigMaps named ($name)-files, not one"} }
@@ -277,7 +277,7 @@ export def main [
 	let primary = (do $remote $"($kubectl) get cluster.postgresql.cnpg.io/($service)-db -n ($namespace) -o jsonpath='{.status.currentPrimary}'" | str trim)
 	if ($primary | is-empty) { error make {msg: $"the broker's database ($service)-db names no primary"} }
 	open --raw $"($here)/broker/schema.sql" | do $remote $"($kubectl) exec -i -n ($namespace) ($primary) -c postgres -- psql -X -v ON_ERROR_STOP=1 -U postgres -d (broker-role)" | print
-	# The files ConfigMap first and server-side (--force-conflicts takes it over from the client-side apply that made it,
+	# The files ConfigMap first and server-side, under its own field manager (the default `kubectl` one keeps writing the oversized last-applied annotation) (--force-conflicts takes it over from the client-side apply that made it,
 	# for this field manager only); then the rest.
 	let parts = (split-files-configmap $yaml $service)
 	$parts.files | do $remote $"($kubectl) apply --server-side --force-conflicts --field-manager=pronto-billing -f -" | print
@@ -289,7 +289,7 @@ export def main [
 	# the gateway: the broker answers, signing with the key the domain's current broker publishes.
 	let get = {|what: string| "" | do $remote $"($kubectl) get ($what) -n ($namespace) -o json" | from json }
 	let pod = (newest-pod (do $get $"deployment/($service)") (do $get $"rs -l app.kubernetes.io/name=($service)") (do $get $"pods -l app.kubernetes.io/name=($service)"))
-	let pod_health = ("" | do $remote $"curl -fsS --max-time 10 -o /dev/null -w '%{http_code}' http://($pod.ip):($port)/health" | str trim)
+	let pod_health = ("" | do $remote $"curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://($pod.ip):($port)/health" | str trim)
 	if $pod_health != "200" { error make {msg: $"the new pod ($pod.ip) of ReplicaSet ($pod.hash) answered ($pod_health) on /health"} }
 	let gateway = (do $remote $"($kubectl) get svc -n envoy-gateway-system pronto-gateway -o jsonpath='{.spec.clusterIP}'" | str trim)
 	let health = (do $remote $"curl -fsS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: ($domain)' http://($gateway)/health" | str trim)
