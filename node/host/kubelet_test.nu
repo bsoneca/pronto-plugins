@@ -17,6 +17,7 @@ def main [] {
 	test_the_hardening_args_are_opt_in_and_exact
 	test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes
 	test_seccomp_default_needs_k3s_1_27
+	test_the_hardening_args_are_read_from_the_annotation_as_pairs
 	test_another_file_with_kube_apiserver_arg_refuses_only_when_it_is_ours
 	test_cue_refuses_a_hardening_value_that_is_not_a_bool
 	test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
@@ -125,7 +126,7 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
 # noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
-def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1"]: nothing -> record {
+def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = ""]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
 	let root = ($dir | path join root)
 	let live = $root + $live_path
@@ -143,6 +144,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 		if $text != null { $text | save --raw $f.1 }
 	}
 	if ($start | get -o running) != null { $start.running | save --raw ($dir | path join running) }
+	if $annotation != "" { $annotation | save --raw ($dir | path join annotation) }
 	if $other != "" { $other | save --raw ($root | path join etc rancher k3s config.yaml) }
 	mkdir ($root | path join proc)
 	$"MemTotal: 8000000 kB\nMemAvailable: ($mem * 1024) kB\n" | save --raw ($root | path join proc meminfo)
@@ -166,7 +168,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *jsonpath*) if [ -e "$d/running" ] && grep -q "seccomp-default=true" "$d/running"; then echo "[\"server\",\"--kubelet-arg\",\"seccomp-default=true\"]"; else echo "[\"server\"]"; fi;; *) echo node1;; esac'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *jsonpath*) [ "$MODE" != annerr ] || { echo "kubectl: forbidden" >&2; exit 1; }; n=$(cat "$d/acount" 2>/dev/null || echo 0); echo $((n+1)) >"$d/acount"; if [ "$MODE" = annlag ] && [ "$n" -eq 1 ]; then echo "[\"server\"]"; exit 0; fi; if [ -e "$d/annotation" ]; then cat "$d/annotation"; exit 0; fi; a="\"server\""; if [ -e "$d/running" ]; then grep -q seccomp-default=true "$d/running" && a="$a,\"--kubelet-arg\",\"seccomp-default=true\""; grep -q DenyServiceExternalIPs "$d/running" && a="$a,\"--kube-apiserver-arg\",\"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\""; fi; echo "[$a]";; *) echo node1;; esac'
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
 	# An error out of apply-kubelet (the lock is released first) is code 99 with its message.
@@ -407,6 +409,36 @@ def test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes [
 	# Neither changes: the file's text alone (a comment) restarts nothing, as before.
 	let same = (scenario ok {live: ((kubelet-config $deny) | str replace "# node/host" "# an older node/host"), running: (kubelet-config $deny)} --k $deny --was $deny)
 	assert equal [$same.code $same.restarts] [0 0]
+}
+
+def test_the_hardening_args_are_read_from_the_annotation_as_pairs [] {
+	print "test the node's k3s.io/node-args annotation decides seccomp-default and DenyServiceExternalIPs: a pair, a failed read, a lagging and a stale one..."
+	let base = (valid)
+	let seccomp = ($base | merge {seccompDefault: true})
+	let deny = ($base | merge {denyServiceExternalIPs: true})
+	# The file is as #Host says and configz matches, but the annotation says the node does not run the arg: stale, so k3s restarts.
+	let stale = (scenario ok {live: (kubelet-config $seccomp), running: (kubelet-config $base)} --k $seccomp --was $seccomp)
+	assert equal [$stale.code $stale.restarts] [0 1]
+	let staled = (scenario ok {live: (kubelet-config $deny), running: (kubelet-config $base)} --k $deny --was $deny)
+	assert equal [$staled.code $staled.restarts] [0 1]
+	# The annotation already says it: nothing restarts.
+	let held = (scenario ok {live: (kubelet-config $seccomp), running: (kubelet-config $seccomp)} --k $seccomp --was $seccomp)
+	assert equal [$held.code $held.restarts] [0 0]
+	let heldd = (scenario ok {live: (kubelet-config $deny), running: (kubelet-config $deny)} --k $deny --was $deny)
+	assert equal [$heldd.code $heldd.restarts] [0 0]
+	# An annotation that lags after the restart (the first read after it still shows the old args) is read again, not rolled back.
+	let lag = (scenario annlag {live: "old: file\n"} --k $seccomp)
+	assert equal [$lag.code $lag.restarts $lag.live] [0 1 (kubelet-config $seccomp)]
+	# An annotation that cannot be read is unreadable: nothing is written or restarted.
+	let err = (scenario annerr {live: "old: file\n"} --k $seccomp)
+	assert equal [$err.code $err.restarts $err.live] [1 0 "old: file\n"]
+	# The value without its flag (another arg's, or a stray word) is not the arg: the node never takes it, so it rolls back.
+	let loose = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $seccomp --was $base --annotation '["server","--kubelet-arg","max-pods=250","seccomp-default=true"]')
+	assert equal [$loose.code $loose.restarts $loose.live] [1 2 (kubelet-config $base)]
+	let wrongflag = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $seccomp --was $base --annotation '["server","--kube-apiserver-arg","seccomp-default=true"]')
+	assert equal [$wrongflag.code $wrongflag.restarts] [1 2]
+	let looseapi = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $deny --was $base --annotation '["server","--kubelet-arg","enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs"]')
+	assert equal [$looseapi.code $looseapi.restarts] [1 2]
 }
 
 def test_seccomp_default_needs_k3s_1_27 [] {
