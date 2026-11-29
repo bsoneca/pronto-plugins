@@ -100,6 +100,9 @@ serviceSecretReserved:  schema.#Release & _base & {services: billing: {port: 868
 serviceFilesDotDot:     schema.#Release & _base & {services: billing: {port: 8688, files: "/etc/../x": "cm"}}
 serviceSeedAbsolute:    schema.#Release & _base & {services: billing: {port: 8688, files: "/etc/f": "cm", seed: cm: "/etc/passwd"}}
 serviceNamedClock:      schema.#Release & _base & {services: "pulse-clock": port: 8688}
+serviceHealthRelative:  schema.#Release & _base & {services: billing: {port: 8688, health: "auth/keyguard"}} // PRONTO-2361
+serviceHealthQuery:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x?a=b"}}
+serviceHealthQuote:     schema.#Release & _base & {services: billing: {port: 8688, health: "/x\"; id; \""}}
 clockPathQuote:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x\"; id; \""}} // PRONTO-2272
 clockPathSubshell:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x$(id)"}}
 clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x`id`"}}
