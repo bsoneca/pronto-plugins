@@ -149,10 +149,28 @@ export def decrypt-secrets [file: string, namespace: string, --without: list<str
 		| each {|d| $d | upsert metadata.namespace $namespace }
 }
 
-# The file the app's secrets are in, or null.
+# The file the app's secrets are in, or null. A preview reads its own `secrets.<preview>.enc.yaml` and nothing else (PRONTO-2271):
+# it refuses any `Node.secrets` (production's setting), a preview whose own file is production's (`--preview metal`), and a file that is
+# a link (out of the app's folder or inside it), all before sops runs. A guard against accidents: one age key decrypts every file.
 def secrets-file [app_dir: string, node: record]: nothing -> any {
-	let f = ($app_dir | path join ($node.secrets? | default "secrets.metal.enc.yaml"))
-	if ($f | path exists) { $f } else if ($node.secrets? | is-not-empty) { error make {msg: $"Node.secrets names ($node.secrets), which is not in ($app_dir)"} } else { null }
+	let preview = ($node.preview? | default "")
+	if ($preview | is-empty) {
+		let f = ($app_dir | path join ($node.secrets? | default "secrets.metal.enc.yaml"))
+		return (if ($f | path exists) { $f } else if ($node.secrets? | is-not-empty) { error make {msg: $"Node.secrets names ($node.secrets), which is not in ($app_dir)"} } else { null })
+	}
+	let own = $"secrets.($preview).enc.yaml"
+	if ($node.secrets? | is-not-empty) {
+		error make {msg: $"the preview ($preview) reads only ($own): Node.secrets is production's setting and a preview never decrypts another release's file"}
+	}
+	if $own == "secrets.metal.enc.yaml" {
+		error make {msg: $"the preview ($preview) would read ($own), production's SOPS file: name the preview otherwise"}
+	}
+	let f = ($app_dir | path join $own)
+	if not ($f | path exists) { return null }
+	if (($f | path type) == "symlink") or (($f | path expand) != ($app_dir | path expand | path join $own)) {
+		error make {msg: $"the preview ($preview)'s secrets file ($own) is a link (or resolves outside ($app_dir)): it is refused"}
+	}
+	$f
 }
 
 # Applies the Secrets server-side as pronto-sops, so one made by hand before is taken over.

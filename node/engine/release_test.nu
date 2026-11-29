@@ -45,6 +45,7 @@ def sandbox [--fixture: string = "aprende"]: nothing -> record {
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
+echo "$*" >> "$d/sops.log"
 case "$*" in
   "-d "*) cat "$d/sops.yaml" ;;
   *) echo "sops: unexpected $*" >&2; exit 1 ;;
@@ -255,6 +256,9 @@ def main [] {
 	test_operators_that_differ_are_refused_before_any_write
 	test_backups_need_their_secret
 	test_sops_secrets_go_to_the_namespace_of_the_preview
+	test_a_preview_decrypts_only_its_own_sops_file
+	test_a_preview_without_its_own_sops_file_decrypts_nothing
+	test_a_preview_refuses_a_sops_file_that_is_not_its_own
 	test_hooks_run_in_the_app_with_the_release_named
 	test_quiesce_is_asked_first_and_scaled_after_copy_schema_and_before_the_hook
 	test_quiesce_stops_the_writers_between_copy_schema_and_the_jobs_and_step_12_clears_the_record
@@ -1275,11 +1279,68 @@ def test_sops_keeps_secrets_alone_and_no_backup_credentials_for_a_preview [] {
 	print "test only Secrets of the SOPS file are applied, and a preview gets no backup credentials..."
 	let w = (sandbox)
 	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: keep\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: notasecret\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: aprende-backup-s3\n" | save -f ($w.dir | path join sops.yaml)
-	"" | save -f ($w.app | path join secrets.metal.enc.yaml)
+	"" | save -f ($w.app | path join secrets.rc.enc.yaml)
 	let body = (inputs $w --preview rc) + " let node = ($node | upsert backups {credentials: 'aprende-backup-s3', bucket: 'b', path: 'p'}); preflight $app_info $node $fwd --check | each {|s| $s.metadata.name + '@' + $s.metadata.namespace } | to json --raw"
 	let r = (in-world $w -c (script $w $body))
 	assert equal $r.exit_code 0 $r.stderr
 	assert equal ($r.stdout | str trim) '["keep@aprende-rc"]'
+	rm -rf $w.dir
+}
+
+# The files the fake sops was asked to decrypt, one per call (file names only, never a value).
+def sops-calls [w: record]: nothing -> list<string> {
+	let f = ($w.dir | path join sops.log)
+	if ($f | path exists) { open --raw $f | lines } else { [] }
+}
+
+def test_a_preview_decrypts_only_its_own_sops_file [] {
+	print "test a preview decrypts secrets.<preview>.enc.yaml and never production's or another preview's file..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: keep\n" | save -f ($w.dir | path join sops.yaml)
+	for f in [secrets.metal.enc.yaml secrets.other.enc.yaml secrets.rc.enc.yaml] { "" | save -f ($w.app | path join $f) }
+	let r = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check | each {|s| $s.metadata.name + '@' + $s.metadata.namespace } | to json --raw")))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | str trim) '["keep@aprende-rc"]'
+	assert equal (sops-calls $w | each {|c| $c | split row "/" | last }) ["secrets.rc.enc.yaml"]
+	rm -rf $w.dir
+}
+
+def test_a_preview_without_its_own_sops_file_decrypts_nothing [] {
+	print "test a preview with no file of its own never falls back to production's SOPS file..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: keep\n" | save -f ($w.dir | path join sops.yaml)
+	"" | save -f ($w.app | path join secrets.metal.enc.yaml)
+	let r = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check | length")))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | str trim) "0"
+	assert equal (sops-calls $w) []
+	rm -rf $w.dir
+}
+
+def test_a_preview_refuses_a_sops_file_that_is_not_its_own [] {
+	print "test a preview whose Node.secrets names another file, or whose file links out of the app, is refused before sops runs..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: keep\n" | save -f ($w.dir | path join sops.yaml)
+	for f in [secrets.metal.enc.yaml secrets.other.enc.yaml] { "" | save -f ($w.app | path join $f) }
+	for named in [secrets.metal.enc.yaml secrets.other.enc.yaml] {
+		let r = (in-world $w -c (script $w ((inputs $w --preview rc) + $" let node = \($node | upsert secrets '($named)'\); preflight $app_info $node $fwd --check")))
+		assert ($r.exit_code != 0) $"($named) was not refused"
+		assert (has $r.stderr "reads only secrets.rc.enc.yaml") $r.stderr
+	}
+	let m = (in-world $w -c (script $w ((inputs $w --preview metal) + " preflight $app_info $node $fwd --check")))
+	assert ($m.exit_code != 0) "--preview metal was not refused"
+	assert (not (has $m.stderr "sops -d")) $m.stderr
+	"" | save -f ($w.dir | path join outside.enc.yaml)
+	^ln -s ($w.dir | path join outside.enc.yaml) ($w.app | path join secrets.rc.enc.yaml)
+	let l = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check")))
+	assert ($l.exit_code != 0) "a linked file was not refused"
+	assert (has $l.stderr "is a link") $l.stderr
+	rm -f ($w.app | path join secrets.rc.enc.yaml)
+	^ln -s ($w.app | path join secrets.other.enc.yaml) ($w.app | path join secrets.rc.enc.yaml)
+	let i = (in-world $w -c (script $w ((inputs $w --preview rc) + " preflight $app_info $node $fwd --check")))
+	assert ($i.exit_code != 0) "a link inside the app was not refused"
+	assert (has $i.stderr "is a link") $i.stderr
+	assert equal (sops-calls $w) []
 	rm -rf $w.dir
 }
 
