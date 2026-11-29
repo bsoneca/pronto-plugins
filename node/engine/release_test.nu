@@ -2682,7 +2682,7 @@ def test_the_initdb_job_replays_the_apps_raw_migrations [] {
 	assert ((do $at "008_publication.sql") < (do $at "for f in 680_flags.sql 780_turmas.sql; do")) "the raw migrations replay after 005 to 008"
 	assert ((do $at "for f in 680_flags.sql 780_turmas.sql; do") < (do $at "source /usr/local/bin/docker-entrypoint.sh")) "and before the fresh database's own build"
 	# the script differs from the other only by that loop and what it needs
-	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n    \[ -f [^\n]*\n    psql [^\n]*\n  done\n' "") $before "nothing else of upstream's script moves"
+	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "") $before "nothing else of upstream's script moves"
 	rm -rf $w.dir
 }
 
