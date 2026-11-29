@@ -356,6 +356,7 @@ def main [] {
 	test_a_failing_release_whose_lease_was_taken_over_undoes_nothing
 	test_a_steal_during_a_job_is_noticed_at_the_next_step_and_undoes_nothing
 	test_a_lease_that_cannot_be_read_is_a_warning_and_the_catch_undoes_nothing
+	test_a_steal_after_quiesce_leaves_the_other_releases_quiesced_writers_alone
 	test_a_fresh_namespace_takes_the_lease_once_its_namespace_exists
 	test_the_lease_duration_outlasts_the_longest_wait
 	test_a_release_leaves_no_namespace_lease_and_a_failed_one_drops_its_own
@@ -4239,6 +4240,8 @@ def test_a_lease_that_cannot_be_read_is_a_warning_and_the_catch_undoes_nothing [
 	let r = (lease-release-app $w)
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "was not read to renew it") $r.stderr
+	assert (not (has $r.stderr "no longer holds")) "an unreadable Lease is not a lost one"
+	assert ((calls $w) | any {|c| $c | str starts-with "rollout status" }) "the release reached its rollout"
 	assert (has $r.stderr "could not read the pronto-release Lease of aprende: nothing is rolled back") $r.stderr
 	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
 	rm -rf $w.dir
@@ -4262,8 +4265,21 @@ def test_a_fresh_namespace_takes_the_lease_once_its_namespace_exists [] {
 def test_the_lease_duration_outlasts_the_longest_wait [] {
 	print "test the Lease's duration is at least 1800 s and twice the longest single wait plus five minutes..."
 	let w = (sandbox)
-	let r = (in-world $w -c ("use " + ($engine_dir | path join nslease.nu) + "; [(nslease duration-for {job: 600, rollout: 180, primary: 300, standbys: 300}) (nslease duration-for {job: 60, rollout: 10, primary: 30, standbys: 30})] | to json --raw"))
+	let r = (in-world $w -c ("use " + ($engine_dir | path join nslease.nu) + "; [(nslease duration-for {job: 600, rollout: 180, primary: 300, standbys: 300} 90) (nslease duration-for {job: 60, rollout: 10, primary: 30, standbys: 30} 1200)] | to json --raw"))
 	assert equal $r.exit_code 0 $r.stderr
-	assert equal ($r.stdout | str trim) "[2100,1800]"
+	assert equal ($r.stdout | str trim) "[2100,2700]"
+	rm -rf $w.dir
+}
+
+def test_a_steal_after_quiesce_leaves_the_other_releases_quiesced_writers_alone [] {
+	print "test a release that lost its Lease after it quiesced does not scale the writers back up or undo: the other release's record is untouched..."
+	let w = (quiesce-world)
+	"" | save -f ($w.state | path join lease_steal_job)
+	let r = (quiesce-release $w quiesce)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "another release holds the pronto-release Lease of this namespace: its Deployments were not scaled back up and nothing was rolled back") $r.stderr
+	assert equal (replicas-of $w crud) "0" "the writers are left as they are"
+	assert (held-by $w crud) "the quiesce record is left"
+	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
 	rm -rf $w.dir
 }

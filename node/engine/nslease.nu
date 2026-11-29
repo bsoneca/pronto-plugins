@@ -19,9 +19,11 @@ const lease_name = "pronto-release"
 const duration = 1800
 
 # The Lease's duration for a release: every renewal comes after a bounded wait, so it must outlast the longest single one
-# (a Job, five rollouts' worth for a runtime service, the primary, the standbys) twice over, plus five minutes.
-export def duration-for [waits: record]: nothing -> int {
-	let longest = ([$waits.job ($waits.rollout * 5) $waits.primary $waits.standbys] | math max)
+# (a Job, five rollouts' worth for a runtime service, the primary, the standbys, the quiesce's wait for the writers' pods) twice over,
+# plus five minutes. A hook has no time limit of its own (it is renewed after, not during): one that runs longer than the duration
+# loses the Lease (node/README.md).
+export def duration-for [waits: record, quiesce_seconds: int]: nothing -> int {
+	let longest = ([$waits.job ($waits.rollout * 5) $waits.primary $waits.standbys $quiesce_seconds] | math max)
 	[$duration (2 * $longest + 300)] | math max
 }
 
@@ -64,12 +66,12 @@ export def acquire [ns: string, --seconds: int = 1800, --fresh-ok, --tries: int 
 }
 
 # Whether this release still holds the Lease: "ours", "taken" (another holds it, or it is gone) or "unknown" (the read failed, after `tries`
-# reads a second apart).
-export def verdict [ns: string, holder: string, --tries: int = 3]: nothing -> string {
+# reads, 3 s apart, as `unquiesce-retry` does).
+export def verdict [ns: string, holder: string, --tries: int = 5, --wait: duration = 3sec]: nothing -> string {
 	for attempt in 1..$tries {
 		let l = (try { {ok: true, lease: (lease-get $ns $lease_name)} } catch { {ok: false, lease: null} })
 		if $l.ok { return (if $l.lease != null and ($l.lease | get -o spec.holderIdentity) == $holder { "ours" } else { "taken" }) }
-		if $attempt < $tries { sleep 1sec }
+		if $attempt < $tries { sleep $wait }
 	}
 	"unknown"
 }
@@ -78,10 +80,12 @@ export def verdict [ns: string, holder: string, --tries: int = 3]: nothing -> st
 # between the read and the patch), so the release stops, as another one has the namespace. A read or a patch that fails is a warning: the
 # Lease's duration is the margin, and the next renewal tries again.
 export def renew [ns: string, holder: string] {
-	let l = (try { lease-get $ns $lease_name } catch {|e|
-		print -e $"node: (stamp) warning: the release Lease ($lease_name) of ($ns) was not read to renew it: ($e.msg)"
+	let read = (try { {ok: true, lease: (lease-get $ns $lease_name)} } catch {|e| {ok: false, lease: null, msg: $e.msg} })
+	if not $read.ok {
+		print -e $"node: (stamp) warning: the release Lease ($lease_name) of ($ns) was not read to renew it: ($read.msg)"
 		return
-	})
+	}
+	let l = $read.lease
 	let lost = {|| error make {msg: $"this release no longer holds the ($lease_name) Lease of ($ns): another release has taken the namespace"} }
 	if $l == null or ($l | get -o spec.holderIdentity) != $holder { do $lost }
 	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now)}}
