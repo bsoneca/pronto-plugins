@@ -26,6 +26,7 @@ def main [] {
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
 	test_raw_migrations_need_the_initdb_anchor
+	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
 	test_a_tenant_release_writes_only_what_its_publisher_may
@@ -43,6 +44,16 @@ def test_a_clock_path_cannot_carry_shell [] {
 def test_raw_migrations_need_the_initdb_anchor [] {
 	print "test raw migrations to replay and an initdb script without the text they go before are refused (PRONTO-2251)..."
 	assert ((refused noAnchor) | str contains "initdb script has the text the raw migrations")
+}
+
+def test_a_replay_name_must_be_nnn_snake_sql [] {
+	print "test a replay name that is not NNN_snake_case.sql, or shares its 3-digit prefix with another, is refused (PRONTO-2351)..."
+	for e in [replayBadName replayNoPrefix replayWidePrefix replayHyphen replayDot] {
+		let r = (refused $e)
+		assert ($r | str contains "out of bound") $"($e): ($r)"
+	}
+	let shared = (refused replaySharedPrefix)
+	assert ($shared | str contains "does not satisfy list.UniqueItems") $"replaySharedPrefix: ($shared)"
 }
 
 def test_an_origin_must_be_https [] {

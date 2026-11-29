@@ -172,3 +172,12 @@ noAnchor: (schema.#TuneInitdb & {
 		spec: template: spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", "set -e\necho built"]}]
 	}
 }).out
+
+// PRONTO-2351: a replay name that is not NNN_snake_case.sql (its collation order and byte order could differ from a fresh database's): refused.
+replayBadName:    schema.#Release & _base & {replays: ["680_Flags.sql"]}
+replayNoPrefix:   schema.#Release & _base & {replays: ["flags.sql"]}
+replayWidePrefix: schema.#Release & _base & {replays: ["0680_flags.sql"]}
+replayHyphen:     schema.#Release & _base & {replays: ["680_my-flags.sql"]}
+replayDot:        schema.#Release & _base & {replays: ["680_a.b.sql"]}
+// A shared prefix: the collation and byte orders of 680_a and 680_b could differ once a name like 680_a_b joins them.
+replaySharedPrefix: schema.#Release & _base & {replays: ["680_a.sql", "680_b.sql"]}
