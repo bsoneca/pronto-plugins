@@ -350,6 +350,8 @@ def main [] {
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
+	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
+	test_each_hook_renews_the_lease
 	test_a_second_release_of_a_namespace_is_refused_before_any_write
 	test_an_expired_namespace_lease_is_taken_over
 	test_a_takeover_that_loses_the_race_is_refused
@@ -1129,13 +1131,13 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 }
 
 def test_a_service_secret_must_be_in_the_sops_file_or_the_namespace [] {
-	print "test a Secret a service reads that is neither in the SOPS file nor in the namespace refuses the release before any write, and a seed with no file is refused..."
+	print "test a Secret a service reads that is in none of the SOPS file, the namespace and the render refuses the release after the render and before any write, and a seed with no file is refused..."
 	let w = (sandbox)
 	with-services $w
 	rm -f ($w.state | path join secrets notify-vapid)
-	let r = (in-world $w -c (script $w $"(inputs $w) preflight $app_info $node $fwd"))
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json flagd notifier rclone-s3 imgproxy)"))
 	assert ($r.exit_code != 0)
-	assert (has $r.stderr "Node.services read the Secret notify-vapid, which is neither in the SOPS file nor in aprende") $r.stderr
+	assert (has $r.stderr "Node.services read the Secret notify-vapid, which is neither in the SOPS file nor in aprende nor made by the render") $r.stderr
 	assert equal (writes $w) []
 	"" | save -f ($w.state | path join secrets notify-vapid)
 	let ok = (in-world $w -c (script $w $"(inputs $w) preflight $app_info $node $fwd | ignore"))
@@ -4307,5 +4309,38 @@ def test_a_steal_after_quiesce_leaves_the_other_releases_quiesced_writers_alone 
 	assert equal (replicas-of $w crud) "0" "the writers are left as they are"
 	assert (held-by $w crud) "the quiesce record is left"
 	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
+	rm -rf $w.dir
+}
+
+def test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace [] {
+	print "test a Secret the render makes (a Secret object, an ExternalSecret's target, the engine's oidc Secret) passes on a fresh namespace, one nobody provides is refused, and the tenant says so as its provisioner's..."
+	let w = (sandbox)
+	rm -rf ($w.state | path join secrets)
+	let node = '{namespace: aprende, services: {notifier: {secrets: {A: "made-secret", B: "target-secret", C: "aprende-oidc"}}}}'
+	let objects = '[{kind: Secret, metadata: {name: made-secret}} {kind: ExternalSecret, metadata: {name: es}, spec: {target: {name: target-secret}}}]'
+	let ok = (in-world $w -c (script $w $"check-read-secrets ($node) ($objects) [] [aprende-oidc]"))
+	assert equal $ok.exit_code 0 $ok.stderr
+	let bare = (in-world $w -c (script $w $"check-read-secrets ($node) [] [] []"))
+	assert ($bare.exit_code != 0)
+	assert (has $bare.stderr "Node.services read the Secret made-secret, which is neither in the SOPS file nor in aprende nor made by the render") $bare.stderr
+	let default_name = (in-world $w -c (script $w $"check-read-secrets {namespace: aprende, services: {n: {secrets: {A: es}}}} [{kind: ExternalSecret, metadata: {name: es}, spec: {}}] [] []"))
+	assert equal $default_name.exit_code 0 "an ExternalSecret with no target name makes the Secret of its own name"
+	let tenant = (in-world $w -c (script $w $"check-read-secrets ($node) [] [] [] --tenant"))
+	assert (has $tenant.stderr "which is not in aprende nor made by the render: a tenant's release decrypts none") $tenant.stderr
+	"" | save -f ($w.state | path join secrets live-secret) 
+	mkdir ($w.state | path join secrets)
+	"" | save -f ($w.state | path join secrets live-secret)
+	let live = (in-world $w -c (script $w $"check-read-secrets {namespace: aprende, services: {n: {secrets: {A: live-secret}}}} [] [] []"))
+	assert equal $live.exit_code 0 "a Secret live in the namespace still passes"
+	rm -rf $w.dir
+}
+
+def test_each_hook_renews_the_lease [] {
+	print "test run-hooks renews the namespace's Lease after each hook, not after the list..."
+	let w = (sandbox)
+	let body = $"use ($engine_dir | path join nslease.nu); let l = \(nslease acquire aprende\); run-hooks [[echo a] [echo b]] . c aprende aprende --lease $l"
+	let r = (in-world $w -c (script $w $body))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ((calls $w) | where {|c| $c | str starts-with "patch lease pronto-release" } | length) 2
 	rm -rf $w.dir
 }

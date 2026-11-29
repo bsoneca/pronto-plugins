@@ -247,12 +247,14 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 }
 
 # The commands of hooks.afterJobs, in the app's folder, told where the release is.
-export def run-hooks [hooks: list, app_dir: string, context: string, namespace: string, app: string] {
+export def run-hooks [hooks: list, app_dir: string, context: string, namespace: string, app: string, --lease: string = ""] {
 	for h in $hooks {
 		print $"node: (stamp) hook: ($h | str join ' ')"
 		let r = (with-env {NODE_CONTEXT: $context, NODE_NAMESPACE: $namespace, NODE_APP: $app} { do { cd $app_dir; ^$h.0 ...($h | skip 1) } | complete })
 		if ($r.stdout | str trim | is-not-empty) { print ($r.stdout | str trim --right) }
 		if $r.exit_code != 0 { error make {msg: $"hook ($h | str join ' ') failed: ($r.stderr | str trim)"} }
+		# the namespace's Lease renewed after each hook (a hook has no time limit of its own)
+		if $lease != "" { nslease renew $namespace $lease }
 	}
 }
 
@@ -755,14 +757,25 @@ export def preflight [app_info: record, node: record, fwd: record, --check, --ad
 	}
 	# the files the services seed, before anything is built or written
 	seed-files $app_info.dir $node | ignore
-	# the Secrets the services read: in the SOPS file or already in the namespace
-	for name in ($node.services? | default {} | values | each {|s| $s.secrets? | default {} | values } | flatten | uniq) {
-		if ($secrets | where {|s| $s.metadata.name == $name } | is-empty) {
-			let live = ((^kubectl get secret $name -n $node.namespace | complete).exit_code == 0)
-			if not $live { error make {msg: $"Node.services read the Secret ($name), which is neither in the SOPS file nor in ($node.namespace)"} }
-		}
-	}
+	# the Secrets the services read are checked after the render (check-read-secrets): the render may make them
 	$secrets
+}
+
+# The Secrets the services read, checked after the render (before any write, `--check` included): each is in the SOPS file, made by the
+# render (a Secret object, an ExternalSecret's `spec.target.name`, or the engine's own `<app>-oidc`, named in `engine_made`), or already
+# live in the namespace. A fresh namespace has none live, so a Secret the render makes must not be asked of it.
+export def check-read-secrets [node: record, objects: list, secrets: list, engine_made: list<string>, --tenant] {
+	let made = ($objects | where kind == Secret | each {|o| $o.metadata.name })
+		| append ($objects | where kind == ExternalSecret | each {|o| $o | get -o spec.target.name | default $o.metadata.name })
+		| append ($secrets | each {|s| $s.metadata.name })
+		| append $engine_made
+	for name in ($node.services? | default {} | values | each {|s| $s.secrets? | default {} | values } | flatten | uniq) {
+		if $name in $made { continue }
+		let live = ((^kubectl get secret $name -n $node.namespace | complete).exit_code == 0)
+		if $live { continue }
+		if $tenant { error make {msg: $"Node.services read the Secret ($name), which is not in ($node.namespace) nor made by the render: a tenant's release decrypts none, so its provisioner puts it there"} }
+		error make {msg: $"Node.services read the Secret ($name), which is neither in the SOPS file nor in ($node.namespace) nor made by the render"}
+	}
 }
 
 # The files the services' `seed` names, by ConfigMap: each in the app's folder (a link out of it is refused) and present, and
@@ -813,6 +826,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let live_clusters = if $tenant { tenant live-cluster-items $node.namespace } else { [] }
 	if $tenant { tenant check-objects $objects $node (tenant publisher-kinds) (tenant cluster-names $live_clusters) (tenant live-superuser-secrets $live_clusters) (tenant migrating-secrets $live_clusters $objects) }
 	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
+	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
+	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
 	let parts = (namespace-split $objects)
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
@@ -894,8 +909,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let quiesced_at = (date now)
 			let quiesced = if $word == "quiesce" { quiesce-stop $node.quiesce.deployments $ns $node.quiesce.seconds } else { [] }
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
-			run-hooks $node.hooks.beforeJobs $app_info.dir $node.context $ns $app
-			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			run-hooks $node.hooks.beforeJobs $app_info.dir $node.context $ns $app --lease $ns_lease
 			# 9. the schema Jobs, in jobOrder
 			for j in $node.jobOrder {
 				let job = ($jobs | where {|o| $o.metadata.name == $"($app)-($j)" })
@@ -905,8 +919,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				}
 			}
 			# 10. hooks
-			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app
-			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app --lease $ns_lease
 			# 11. roles, the service token
 			wait-roles $app $ns $node.waits.primary
 			let runtime_services = (runtime runtime-services $compose)
@@ -1002,10 +1015,6 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 	let seeds = (seed-files $app_info.dir $node)
 	tenant check-seeds $seeds
 	check-tracked-seeds $app_info.dir $seeds
-	for name in ($node.services? | default {} | values | each {|s| $s.secrets? | default {} | values } | flatten | uniq) {
-		let live = ((^kubectl get secret $name -n $node.namespace | complete).exit_code == 0)
-		if not $live { error make {msg: $"Node.services read the Secret ($name), which is not in ($node.namespace): a tenant's release decrypts none, so its provisioner puts it there"} }
-	}
 }
 
 # A tenant's seed is copied into a ConfigMap by this process from the checkout, where an ignored or untracked file is whatever the machine
