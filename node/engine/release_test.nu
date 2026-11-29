@@ -2619,6 +2619,18 @@ HEALTHCHECK --interval=1s CMD [\"pg_isready\"]
 	assert ((do $with $stage "docker-image://bonitao/mecha-database:0.22.0") | is-empty) "a base not pinned by digest"
 	assert ((do $with $"($stage)COPY ext/vector.so /usr/lib/postgresql/17/lib/\n" $"docker-image://($base)") | is-empty) "a file into postgres's own folders"
 	assert ((do $with $"($stage)ENV LD_LIBRARY_PATH=/opt/lib\n" $"docker-image://($base)") | is-empty) "an ENV"
+	# A relative COPY lands in the stage's WORKDIR (PRONTO-2278): into postgres's own folders it keeps the full image, into initdb.d or the root it does not.
+	let head = "FROM libraries_mecha-database-image AS database\n"
+	let ok = {name: "libraries_mecha-database-image", ref: $base}
+	assert ((do $with $"($head)WORKDIR /usr/lib/postgresql/17/lib\nCOPY vector.so .\n" $"docker-image://($base)") | is-empty) "a relative COPY after a WORKDIR into postgres's lib"
+	assert ((do $with $"($head)WORKDIR /usr/share/postgresql/17/extension\nCOPY vector.control ./\n" $"docker-image://($base)") | is-empty) "a relative COPY with a trailing ./ after a WORKDIR into postgres's share"
+	assert ((do $with $"($head)WORKDIR /monorepo\nCOPY x.sql .\n" $"docker-image://($base)") | is-empty) "a relative COPY after any other WORKDIR is not known to be harmless"
+	assert ((do $with $"($head)COPY x.so ../usr/lib/\n" $"docker-image://($base)") | is-empty) "a destination that climbs"
+	assert equal (do $with $"($head)COPY x.sql .\n" $"docker-image://($base)") $ok "a relative COPY with no WORKDIR lands in the root"
+	assert equal (do $with $"($head)COPY x.sql /docker-entrypoint-initdb.d/\n" $"docker-image://($base)") $ok "a COPY into initdb.d"
+	assert equal (do $with $"($head)WORKDIR /docker-entrypoint-initdb.d\nCOPY x.sql .\n" $"docker-image://($base)") $ok "a relative COPY after WORKDIR initdb.d"
+	assert equal (do $with $"($head)WORKDIR /docker-entrypoint-initdb.d/\nCOPY x.sql ./\n" $"docker-image://($base)") $ok "the same with trailing slashes"
+	assert ((do $with $"($head)WORKDIR /docker-entrypoint-initdb.d\nWORKDIR /usr/lib/postgresql/17/lib\nCOPY x.so .\n" $"docker-image://($base)") | is-empty) "the last WORKDIR counts"
 	rm -rf $dir
 }
 
