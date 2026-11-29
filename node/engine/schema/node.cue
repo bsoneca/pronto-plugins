@@ -940,9 +940,11 @@ import (
 	// image's /docker-entrypoint-initdb.d, in the order the app lists them. Upstream's initdb Job replays only 005 to 008 and the mecha actors' file on a database it
 	// already built, so a raw migration (flags, the app's own functions) never reached a node's database after its first release; #TuneInitdb replays these too, after
 	// those, on every release. Each is idempotent by the rule (CREATE ... IF NOT EXISTS, DROP FUNCTION IF EXISTS before CREATE): the same rule the gcp target's
-	// `replays` rests on. A name is a file name, never a path, since it is written into the Job's script, and is NNN_snake_case.sql, the one shape whose
-	// byte order and the image's collation order agree. Replayed sorted by name (#TuneInitdb).
+	// `replays` rests on. A name is a file name, never a path, since it is written into the Job's script, and is NNN_snake_case.sql with a
+	// 3-digit prefix of its own (one initdb slot each): the image's collation skips `_` and `.` on its first pass, so names that share a prefix (100_a, 100_a_b, 100_ab)
+	// sort differently from byte order, and distinct prefixes are what make the two orders agree. Replayed sorted by name (#TuneInitdb).
 	replays: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
+	_replayPrefixes: list.UniqueItems() & [for r in replays {strings.SliceRunes(r, 0, 3)}]
 	hooks: {
 		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
 		beforeJobs: *[] | [...[...string]]
@@ -1987,7 +1989,8 @@ import (
 	// so a release whose script no longer holds it fails here, named, instead of quietly replaying none.
 	let anchor = "  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
 	// The names replay sorted, whatever order the app lists its rawMigrations in. A fresh database runs the initdb files by a bash glob (docker_process_init_files), which orders
-	// them by the image's collation (en_US.utf8), not by byte; the two agree only for NNN_snake_case.sql names, which `replays` enforces, so a sorted replay matches a fresh run.
+	// them by the image's collation (en_US.utf8), not by byte. The two orders agree when every name has a distinct 3-digit prefix and is NNN_snake_case.sql, which `replays`
+	// enforces, so a sorted replay matches a fresh run.
 	// Every tuned script runs with pgroll's capture off (PGOPTIONS, exported in `wait` below), as the gcp target's whole script does: on a database with pgroll installed every DDL of a
 	// replay, upstream's 005 to 008 included, would otherwise be recorded as an inferred migration, a chain that grows with each release. A raw migration whose replay fails is tried up
 	// to three times, five seconds apart (a migration that sets a short lock_timeout while the old pods still serve loses a lock race once and wins the next try); the Job fails on the third.
