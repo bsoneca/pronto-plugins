@@ -507,3 +507,18 @@ cases: "a scenario names what it shares: a few plain names, never a space or a p
 		{call: "harness.sharesRefused", args: [[5]], matches: "shares", why: "a name is a string"},
 	]
 }
+
+// The schema guard of tests/lint.ts (PRONTO-2395): a pgroll migration the live release applied is what that release held.
+cases: "a pgroll migration the live release applied and the tree holds with other bytes is edited, one new since or unchanged is not": {
+	suite: "harness"
+	steps: [
+		{call: "harness.editedApplied", args: [{"33_billing_trial": "a", "34_army_table": "b"}, {"33_billing_trial": "a2", "34_army_table": "b", "50_new": "c"}], expect: ["33_billing_trial"]},
+		{call: "harness.editedApplied", args: [{"33_billing_trial": "a"}, {"50_new": "c"}], expect: [], why: "a migration the tree no longer holds is no edit; this guard is not the order guard"},
+	]
+}
+cases: "the pgroll sources are read from the COPY lines of the generated Dockerfile.migrate": {
+	suite: "harness"
+	steps: [
+		{call: "harness.migrationSources", args: ["FROM x\nCOPY services/database/pgroll/16_analysis.json /pgroll/16_analysis.json\nCOPY a.sh /migrate.sh\n"], expect: [["16_analysis", "services/database/pgroll/16_analysis.json"]]},
+	]
+}

@@ -23,7 +23,10 @@
 // created again (#619). And the pgroll migrations of .bayt/Dockerfile.migrate: migrate.sh refuses
 // one that sorts (plain byte order) before the last one the live database applied (#624). The live
 // one is the release record's (~/.cache/pronto/releases/<release>.jsonl, where this Mac released
-// the app); main's last is checked too, which the live one never passes. Lints, not a SQL parser.
+// the app); main's last is checked too, which the live one never passes. And a pgroll migration the live
+// release applied is byte for byte what that release held: pgroll skips a name it has applied, so an edit
+// reaches a fresh database and never the live one (PRONTO-2395: a billing migration edited after it was
+// applied left production without a table). A change goes in a new migration. Lints, not a SQL parser.
 //
 // image: a file a check driver reads when it runs must be in the image that runs it. The image
 // is what .bayt/Dockerfile.<target> copies (its COPY globs, its parent images', less the
@@ -356,6 +359,16 @@ export function names(dockerfile: string): string[] {
   return [...new Set([...dockerfile.matchAll(/\/pgroll\/([^\s/]+)\.json/g)].map((m) => m[1]))].sort(byteOrder);
 }
 
+// The source file of each pgroll migration a generated .bayt/Dockerfile.migrate copies, by name.
+export function sources(dockerfile: string): Map<string, string> {
+  return new Map([...dockerfile.matchAll(/^COPY\s+(\S+)\s+\/pgroll\/([^\s/]+)\.json\s*$/gm)].map((m) => [m[2], m[1]]));
+}
+
+// The names `released` held that `current` holds with other bytes: an applied migration edited.
+export function edited(released: Map<string, string>, current: Map<string, string>): string[] {
+  return [...released.keys()].filter((n) => current.has(n) && current.get(n) !== released.get(n)).sort(byteOrder);
+}
+
 // The names in `current`, new since `released`, that do not sort after the last of `released`.
 export function outOfOrder(released: string[], current: string[]): string[] {
   if (!released.length) return [];
@@ -406,6 +419,17 @@ const liveCommit = async (): Promise<string | null> => {
   return lives.length ? lives[lives.length - 1].commit : null;
 };
 
+// The bytes of each pgroll migration source at `commit` (null where git cannot show the Dockerfile), and in the tree.
+const migrationBytes = async (dockerfile: string, commit: string | null): Promise<Map<string, string> | null> => {
+  const prefix = (await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? "";
+  const out = new Map<string, string>();
+  for (const [n, src] of sources(dockerfile)) {
+    const body = commit === null ? await text(src) : await run("git", ["show", `${commit}:${prefix}${src}`]);
+    if (body !== null) out.set(n, body);
+  }
+  return out;
+};
+
 export async function schemaProblems(): Promise<string[]> {
   const bad: string[] = [];
   const dir = "services/database/migrations";
@@ -426,6 +450,12 @@ export async function schemaProblems(): Promise<string[]> {
       const released = await namesAt(commit);
       if (released === null) continue;
       for (const n of outOfOrder(released, current)) bad.push(`.bayt/Dockerfile.migrate: ${n} sorts before ${released[released.length - 1]}, the last of ${what} (LC_ALL=C): migrate.sh refuses it`);
+    }
+    if (live) {
+      const old = await run("git", ["show", `${live}:${(await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? ""}.bayt/Dockerfile.migrate`]);
+      const was = old === null ? null : await migrationBytes(old, live);
+      const now = await migrationBytes(migrate!, null);
+      if (was && now) for (const n of edited(was, now)) bad.push(`${sources(migrate!).get(n)}: applied by the live release (${live.slice(0, 12)}) and edited since: pgroll skips an applied name, so production never gets it (put the change in a new migration)`);
     }
   }
   return bad;

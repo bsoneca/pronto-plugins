@@ -39,3 +39,22 @@ export async function kept(name) {
   const r = parsePublished({ owner: 'o'.repeat(43), plans: { a: { name, interval: 'month', prices: { usd: 499 } } } });
   return r.ok ? r.published.plans.a.name : null;
 }
+
+/**
+ * The SQL of the trial's two migrations in billing_plugin.cue as an app's generate writes them (the
+ * state list filled in, the block's indent taken off): what the first hashes to, and whether the second's
+ * ask writes billing.trial (PRONTO-2395: the first is production's, applied once, and never edited).
+ */
+export async function trialMigrations() {
+  const plugin = await Deno.readTextFile(`${root}app/billing_plugin.cue`);
+  const body = (name) => {
+    const at = plugin.indexOf(`${name}: string`);
+    const from = plugin.indexOf('"""', at) + 3;
+    const sql = plugin.slice(from, plugin.indexOf('\n\t"""}]', from)).replace(/^\n/, '').replace(/^\t/gm, '');
+    return sql.replace(/\\\(strings\.Join\(\[for.*?, \", \"\)\)/, "'running', 'cancelled', 'converted', 'ended', 'failed'");
+  };
+  const trial = body('_billingTrialMigration'), ticket = body('_billingTrialTicketMigration');
+  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(trial)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const ask = /CREATE OR REPLACE FUNCTION public\.billing_trial_ask[\s\S]*?END \$f\$;/.exec(ticket)[0];
+  return { trialSha256: hash, askWritesTrial: /INSERT INTO billing\.trial\b(?!_ticket)/.test(ask), askWritesTicket: ask.includes('INSERT INTO billing.trial_ticket'), ticketCreates: ticket.includes('CREATE TABLE IF NOT EXISTS billing.trial_ticket'), trialCreatesTicket: trial.includes('trial_ticket') };
+}
