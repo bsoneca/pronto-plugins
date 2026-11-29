@@ -17,6 +17,7 @@
 // operator's, and an app's roles must not reach these tables. The store only checks at start that they are there.
 
 import { RULES } from "../rules.ts";
+import { type Retry, waitForDatabase } from "./connect_retry.ts";
 
 const [CLAIMED, DONE] = RULES.claimStates;
 const STATES = RULES.claimStates.map((x) => `'${x}'`).join(", ");
@@ -286,10 +287,12 @@ export class PostgresStore implements Store {
   constructor(readonly sql: Sql) {}
 
   /** Connect to `url` and check that the tables are there: the broker makes none. */
-  static async connect(url: string): Promise<PostgresStore> {
+  static async connect(url: string, retry?: Retry): Promise<PostgresStore> {
     const { default: postgres } = await import("./vendor/postgres.js");
     // A held lock keeps its connection for as long as its Checkout takes: room for several at once.
     const store = new PostgresStore(postgres(url, { max: 10, idle_timeout: 30, connect_timeout: 10, onnotice: () => {} }) as unknown as Sql);
+    // A database that is not accepting yet is waited for (PRONTO-1645), not a crash; verify's failures (a missing table) are answers and fail at once.
+    await waitForDatabase(store.sql, retry);
     await store.verify();
     return store;
   }

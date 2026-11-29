@@ -12,6 +12,7 @@
 // (CREATE TABLE IF NOT EXISTS, tried again if a replica starting at the same moment made a table first).
 // Values are JSON text; the broker never reads one with SQL.
 import { base64url, fromBase64url, type Jwk, jwkThumbprint } from "../oidc.ts";
+import { type Retry, waitForDatabase } from "./connect_retry.ts";
 
 export interface Store {
   /** Keep `value` under (kind, key) for `ttlMs`, replacing any earlier one and its wrong-guess count. */
@@ -119,9 +120,11 @@ export class PostgresStore implements Store {
   constructor(readonly sql: Sql) {}
 
   /** Connect to `url` and make sure the tables are there. */
-  static async connect(url: string): Promise<PostgresStore> {
+  static async connect(url: string, retry?: Retry): Promise<PostgresStore> {
     const { default: postgres } = await import("./vendor/postgres.js");
     const store = new PostgresStore(postgres(url, { max: 5, idle_timeout: 30, connect_timeout: 10, onnotice: () => {} }) as unknown as Sql);
+    // A database that is not accepting yet is waited for (PRONTO-1645), not a crash; what it answers with an error still fails at once.
+    await waitForDatabase(store.sql, retry);
     await store.migrate();
     return store;
   }
