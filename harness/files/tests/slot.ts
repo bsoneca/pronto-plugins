@@ -9,7 +9,7 @@
 // memory (a cue's own resident size is read while it runs, to correct its claim; the machine's free
 // memory is read as a veto on starting another evaluation or a heavy claim).
 //
-//   Ports. Slot n's ports are 33000 + 100·(n-1) onward: the door (CADDY_DOOR_PORT, and
+//   Ports. Slot n's ports are STACK_PORT_BASE (33000) + 100·(n-1) onward: the door (CADDY_DOOR_PORT, and
 //   CADDY_TLS_HOST_PORT, which ORIGIN names) first, then each ${<VAR>_PORT:-<n>} variable of
 //   .bayt/process-compose.yaml by name, then each port it writes as a literal by number. Above the
 //   10000-32767 bayt and pronto-identity hash an app's ports into, below macOS's ephemeral 49152: 160
@@ -242,12 +242,25 @@ const stackHeadWaitMs = positive(Deno.env.get("STACK_HEAD_WAIT"), 600) * 1000;
 const cueGomax = () => positive(Deno.env.get("GOMAXPROCS"), Math.max(1, Math.min(positive(Deno.env.get("CUE_MAX_CORES"), 7), budget)));
 const say = (s: string) => console.error(`slot: ${s}`);
 
+// Slot ports start at STACK_PORT_BASE (default 33000), so a pr runner account's stacks get their own range (PRONTO-2270).
+// An integer from 1024 up whose highest slot (`slots`) still ends at 65535 or below.
+export const slots = 160;
+export const portBase = (v: string | undefined): number => {
+  if (v === undefined || v === "") return 33000;
+  const n = Number(v), top = 65535 - (100 * slots - 1);
+  if (!/^[0-9]+$/.test(v.trim()) || n < 1024 || n > top) throw new Error(`STACK_PORT_BASE must be an integer from 1024 to ${top} (the highest of ${slots} slots must end at or below 65535), got ${JSON.stringify(v)}`);
+  return n;
+};
+const stackPortBase = portBase(Deno.env.get("STACK_PORT_BASE"));
+// The door of slot n: the first port of its range of 100.
+export const doorOf = (n: number, base = stackPortBase) => base + 100 * (n - 1);
+
 // queued and admitted: when the claim asked for its slot and when it got it (ms since the epoch).
 export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
 export const layout = (compose: string, n: number) => {
-  const base = 33000 + 100 * (n - 1);
+  const base = doorOf(n);
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
   const literals = [...new Set([
@@ -1233,7 +1246,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           holders.push({ ...w, job: m[1] === "job", release: isRelease, pid });
         }
         else if (m[1] === "job") await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
-        else if (staleSlot(false, (await answering(33000 + 100 * (Number(m[2]) - 1))).length > 0)) await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
+        else if (staleSlot(false, (await answering(doorOf(Number(m[2])))).length > 0)) await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
       }
       const { used } = held(holders);
       // Another account's live release, read-only (STACK_HOLD_POOL), holds as one of this pool's does.
@@ -1345,7 +1358,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         return { n: 0, dir, door: 0, ports: {}, text: "" };
       }
       const busy: string[] = [];
-      for (const n of asked ? [asked] : Array.from({ length: 160 }, (_, i) => i + 1)) {
+      for (const n of asked ? [asked] : Array.from({ length: slots }, (_, i) => i + 1)) {
         let held: number;
         try { held = await holder(`slot-${n}`); } catch (err) { busy.push(`${n}: ${(err as Error).message}`); continue; }
         if (await alive(held)) { busy.push(`${n} held by ${held}`); continue; }
