@@ -1,5 +1,5 @@
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { BEGIN, BLOCK, END, GUARD, guarded, has, MARKER, route } from "./guard.ts";
+import { BEGIN, BIND, BLOCK, bound, END, GUARD, guarded, has, hasBind, isSite, MARKER, route } from "./guard.ts";
 
 const caddy = `(app) {
   encode zstd gzip
@@ -12,6 +12,15 @@ const caddy = `(app) {
       respond 200
     }
   }
+}
+
+:{$PORT:8080} {
+  import app
+}
+
+https://localhost:{$CADDY_DOOR_PORT:8443} {
+  tls internal
+  import app
 }
 `;
 
@@ -30,7 +39,7 @@ Deno.test("it is idempotent", () => {
 });
 
 Deno.test("a Caddyfile with no handle throws", () => {
-  assertThrows(() => guarded("(app) {\n  encode gzip\n}\n"), Error, "no top-level `handle");
+  assertThrows(() => guarded(":8080 {\n  encode gzip\n}\n"), Error, "no top-level `handle");
 });
 
 Deno.test("route writes the file once", async () => {
@@ -102,6 +111,76 @@ Deno.test("route updates a Caddyfile that carries the old line, and leaves the r
     assertEquals(once, guarded(caddy));
     await route(dir);
     assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), once);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+// PRONTO-669: the door listens on loopback unless PRONTO_DOOR_BIND says otherwise.
+Deno.test("every site block opens with the bind, and the snippet and the global options do not", () => {
+  const out = guarded("{\n  admin off\n}\n\n" + caddy).split("\n");
+  for (const l of out) assertEquals(isSite(l), l === ":{$PORT:8080} {" || l.startsWith("https://localhost:") || l.startsWith("https://caddy:"), l);
+  assertEquals(out.filter((l) => l === BIND).length, 2, "two sites, two binds");
+  assertEquals(out[out.indexOf(":{$PORT:8080} {") + 1], BIND);
+  assertEquals(out[out.indexOf("https://localhost:{$CADDY_DOOR_PORT:8443} {") + 1], BIND);
+  assertEquals(out[out.indexOf("(app) {") + 1], "  encode zstd gzip", "the snippet is left as it is");
+  assertEquals(out[1], "  admin off");
+  assert(hasBind(guarded(caddy)) && !hasBind(caddy));
+});
+
+Deno.test("the bind defaults to loopback, IPv4 and IPv6, and takes PRONTO_DOOR_BIND", () => {
+  assertEquals(BIND, "  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}");
+});
+
+Deno.test("the bind is added once: bound() and guarded() are idempotent, and a Caddyfile that has it keeps one", () => {
+  assertEquals(bound(bound(caddy)), bound(caddy));
+  assertEquals(guarded(guarded(caddy)), guarded(caddy));
+  assertEquals(guarded(caddy).split("\n").filter((l) => l === BIND).length, 2);
+});
+
+Deno.test("a Caddyfile with no site block throws", () => {
+  assertThrows(() => bound("(app) {\n  handle /x {\n    respond 200\n  }\n}\n"), Error, "no site block");
+  assertThrows(() => guarded("(app) {\n  handle /x {\n    respond 200\n  }\n}\n"), Error, "no site block");
+});
+
+Deno.test("route puts the bind into the file, once", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy);
+    await route(dir);
+    await route(dir);
+    const text = await Deno.readTextFile(`${dir}/docker/Caddyfile`);
+    assertEquals(text.split("\n").filter((l) => l === BIND).length, 2);
+    assert(hasBind(text));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+// The line Caddy reads, as the door runs: loopback by default, 0.0.0.0 where a container or pod sets it.
+Deno.test("caddy adapts the bind to loopback by default and to 0.0.0.0 under PRONTO_DOOR_BIND", async (t) => {
+  const caddyBin = Deno.env.get("CADDY") ?? "caddy";
+  const probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output().catch(() => null);
+  if (!probe?.success) return void console.log("caddy is not on PATH: the adapt case is skipped here, and the engine's door check holds the line");
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/Caddyfile`, guarded(caddy));
+    const listens = async (bind?: string) => {
+      const env: Record<string, string> = { PORT: "8080", CADDY_DOOR_PORT: "8443" };
+      if (bind !== undefined) env.PRONTO_DOOR_BIND = bind;
+      const out = await new Deno.Command(caddyBin, { args: ["adapt", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"], env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+      assert(out.success, new TextDecoder().decode(out.stderr));
+      return Object.values(JSON.parse(new TextDecoder().decode(out.stdout)).apps.http.servers as Record<string, { listen: string[] }>).flatMap((x) => x.listen).sort();
+    };
+    await t.step("default", async () => {
+      const l = await listens();
+      assert(l.length > 0 && l.every((a) => a.startsWith("127.0.0.1:") || a.startsWith("[::1]:")), l.join(","));
+    });
+    await t.step("0.0.0.0", async () => {
+      const l = await listens("0.0.0.0");
+      assert(l.length > 0 && l.every((a) => a.startsWith("0.0.0.0:")), l.join(","));
+    });
   } finally {
     await Deno.remove(dir, { recursive: true });
   }

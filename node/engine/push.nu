@@ -154,6 +154,15 @@ export def verify-door-guard [staged: string] {
 	if not ($text | str contains 'path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)') {
 		error make {msg: "docker/Caddyfile carries an older Dapr guard whose pattern is case-sensitive (PRONTO-916): /CRUD/v1.0/metadata would reach the sidecar. Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes."}
 	}
+	# PRONTO-669: every site block of the door opens with doorguard's bind (loopback unless PRONTO_DOOR_BIND says otherwise). The
+	# engine's Deployment sets PRONTO_DOOR_BIND=0.0.0.0 (schema/node.cue's #AddUpstreams), so the pod's door is reachable; a door built
+	# without the line listens on every interface wherever it runs, a host stack on the LAN included.
+	let bind = "  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}"
+	let lines = ($text | lines)
+	let unbound = ($lines | enumerate | where {|l| ($l.item =~ '^[^\s#({}].*\{\s*$') and (($lines | get -o ($l.index + 1)) != $bind) } | get item)
+	if ($unbound | is-not-empty) {
+		error make {msg: ("docker/Caddyfile has a site block that does not bind to PRONTO_DOOR_BIND (PRONTO-669): " + ($unbound | first) + " listens on every interface. Refresh the doorguard plugin (`bin/pronto-doorguard <app-dir>`, then the app's generate) and commit the Caddyfile it writes.")}
+	}
 }
 
 # Builds the services' images on the node's buildkitd and pushes them to its registry, tagged `tag`

@@ -8,6 +8,14 @@ case: Caddy's `handle /crud/*` matcher and its `strip_prefix` ignore case while 
 pattern is `(?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)` (`/CRUD/v1.0/metadata` once missed a
 case-sensitive one and reached daprd as `/v1.0/metadata`, PRONTO-916).
 
+## The bind (PRONTO-669)
+
+The same step puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}` as the first line of every site block (`:{$PORT:8080} {`, `https://localhost:… {`,
+`https://caddy:… {`), once, and fails where the Caddyfile has no site block. A door the app runs on the host (`launch`, `integrate@host`)
+therefore listens on loopback, not on the LAN. A container or pod sets `PRONTO_DOOR_BIND=0.0.0.0` (a door bound to loopback is
+unreachable from outside it): the app's `compose.yaml` for every door service, and the node engine for the pod. A person testing a phone on the
+LAN sets `PRONTO_DOOR_BIND=0.0.0.0` by hand before `launch`. The node release refuses a Caddyfile with a site block that lacks the bind.
+
 ## Adopting it
 
 ```sh
@@ -25,4 +33,4 @@ The node release (`node/engine/push.nu`) refuses to build an app whose docker/Ca
 block, or carries an older case-sensitive one, naming this plugin; the door check then asks `/img` and `/blobs`
 (and `-alpha1`) and the upper-case spellings `/CRUD`, `/Img` and `/BLOBS`, and fails on anything but 404.
 
-Test: `deno test --no-config --allow-read --allow-write doorguard/guard_test.ts`.
+Test: `deno test --no-config --allow-read --allow-write --allow-run --allow-env doorguard/guard_test.ts` (the last case adapts the Caddyfile with `caddy` when it is on PATH).

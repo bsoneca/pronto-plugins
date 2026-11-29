@@ -1430,9 +1430,20 @@ def test_the_door_image_is_built_only_with_the_dapr_guard [] {
 	assert ($bad.exit_code != 0) "a Caddyfile without the guard fails the build"
 	assert (has $bad.stderr "lacks the Dapr guard") $bad.stderr
 	assert (has $bad.stderr "doorguard") $bad.stderr
-	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join docker Caddyfile)
+	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n\n:{$PORT:8080} {\n  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}\n  import app\n}\n" | save -f ($w.app | path join docker Caddyfile)
 	let ok = (in-world $w $release_nu --app $w.app --check --build)
 	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	# PRONTO-669: a door with a site block that does not open with doorguard's bind listens on every interface wherever it runs: the build refuses it
+	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n\n:{$PORT:8080} {\n  import app\n}\n" | save -f ($w.app | path join docker Caddyfile)
+	let unbound = (in-world $w $release_nu --app $w.app --check --build)
+	assert ($unbound.exit_code != 0) "a site block with no bind fails the build"
+	assert (has $unbound.stderr "does not bind to PRONTO_DOOR_BIND") $unbound.stderr
+	assert (has $unbound.stderr "doorguard") $unbound.stderr
+	# one site bound and another not is refused too: every listener counts
+	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n}\n\n:{$PORT:8080} {\n  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}\n  import app\n}\n\nhttps://localhost:{$CADDY_DOOR_PORT:8443} {\n  import app\n}\n" | save -f ($w.app | path join docker Caddyfile)
+	let half = (in-world $w $release_nu --app $w.app --check --build)
+	assert ($half.exit_code != 0) "a second site block with no bind fails the build"
+	assert (has $half.stderr "https://localhost:") $half.stderr
 	# PRONTO-916: a guard whose pattern is case-sensitive is the bypass: the build refuses it, naming the refresh
 	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi ^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join docker Caddyfile)
 	let stale = (in-world $w $release_nu --app $w.app --check --build)

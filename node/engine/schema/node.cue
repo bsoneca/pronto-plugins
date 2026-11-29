@@ -1402,9 +1402,11 @@ import (
 										if c.name == "caddy" {
 											let have = [if c.env != _|_ for e in c.env {e.name}]
 											let add = [for n in names for var in ["PRONTO_UPSTREAM_\(strings.ToUpper(strings.Replace(n, "-", "_", -1)))"] if !list.Contains(have, var) {name: var, value: "localhost:3500"}]
+											// PRONTO-669: the door's Caddyfile binds to loopback unless PRONTO_DOOR_BIND says otherwise (doorguard), and a pod
+											// bound to loopback is unreachable for its Service, its probes and the gateway. The pod's door listens on every
+											// interface, whatever upstream's Deployment carries, so any value it has is replaced.
 											for k, v in c if k != "env" {(k): v}
-											if len(add) == 0 if c.env != _|_ {env: c.env}
-											if len(add) > 0 {env: list.Concat([[if c.env != _|_ for e in c.env {e}], add])}
+											env: list.Concat([[if c.env != _|_ for e in c.env if e.name != "PRONTO_DOOR_BIND" {e}], add, [{name: "PRONTO_DOOR_BIND", value: "0.0.0.0"}]])
 										}
 									}]
 								}

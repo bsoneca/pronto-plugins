@@ -218,7 +218,7 @@ def restore-shared-dapr [o: record]: nothing -> record {
 }
 
 # The door's Deployment as upstream renders it: the engine's `PRONTO_UPSTREAM_<NAME>=localhost:3500` for each service of the release
-# (node.cue's #AddUpstreams) taken out of the caddy container's environment, only where the value is the engine's.
+# (node.cue's #AddUpstreams) and its `PRONTO_DOOR_BIND=0.0.0.0` (PRONTO-669) taken out of the caddy container's environment, only where the value is the engine's.
 def restore-door-upstreams [o: record, own: list]: nothing -> record {
 	# upstream names these seven itself, so the engine adds none of them
 	let upstreams = [CRUD AUTH ELECTRIC TICKER RCLONE_S3 IMGPROXY RENDER] | each {|n| $"PRONTO_UPSTREAM_($n)" }
@@ -226,7 +226,7 @@ def restore-door-upstreams [o: record, own: list]: nothing -> record {
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
 			if $c.name == "caddy" and ($c | get -o env | is-not-empty) {
-				let kept = ($c.env | where {|e| not ($e.name in $added and ($e | get -o value) == "localhost:3500") })
+				let kept = ($c.env | where {|e| not (($e.name in $added and ($e | get -o value) == "localhost:3500") or ($e.name == "PRONTO_DOOR_BIND" and ($e | get -o value) == "0.0.0.0")) })
 				if ($kept | is-empty) { $c | reject env } else { $c | update env $kept }
 			} else { $c }
 		}

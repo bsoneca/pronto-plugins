@@ -202,6 +202,12 @@ the rest to the sidecar with a `dapr-app-id`, so `/img/v1.0/metadata` was a 500 
 block fails the build (`verify-door-guard` in `push.nu`), naming the plugin. The door check asks `/img` and `/blobs` (and
 `-alpha1`) and fails on anything but the door's own 404, a 5xx included.
 
+The door listens on loopback unless `PRONTO_DOOR_BIND` says otherwise (PRONTO-669). doorguard also puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}`
+first in every site block of the Caddyfile, so a host stack (`launch`, `integrate@host`) is not readable from the LAN. A pod bound to
+loopback is unreachable (its Service, probes and gateway dial the pod's address), so the engine sets `PRONTO_DOOR_BIND=0.0.0.0` on the
+door's container, replacing any value upstream's Deployment has (`#AddUpstreams`), and `verify-door-guard` fails the build of a Caddyfile
+with a site block that lacks the bind. A phone on the LAN testing a host stack opts in by setting `PRONTO_DOOR_BIND=0.0.0.0` by hand.
+
 ### Known risks
 
 - A `RUN` step of a Dockerfile built on the operator's buildkitd runs without a process sandbox on the node's
