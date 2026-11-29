@@ -49,3 +49,31 @@ export const settleRun = (o: { ran: string[]; failed: string[]; pageErrorIds: st
   const green = o.browser.state !== "closed" || o.pageErrors.length ? [] : o.ran.filter((id) => !failedAll.has(id));
   return { failedAll, green };
 };
+
+// Which scenarios may run together (PRONTO-1290): at most `width` at once, the queue's order kept, and never two that share a
+// name in `shares`, a resource they contend for on the one stack (two seekers at one clock pair with each other's seeks, whoever
+// they meant to meet). A scenario whose names are taken waits, and the next in the queue that is free runs in its place, so the
+// width stays full while any scenario can run. `run` is called once per scenario, with the queue taken from as it goes; a
+// rejection of any run rejects this, as a Promise.all of workers did.
+export async function runShared<T extends { shares?: readonly string[] }>(queue: T[], width: number, run: (s: T) => Promise<void>): Promise<void> {
+  const busy = new Set<string>();
+  let active = 0;
+  await new Promise<void>((done, fail) => {
+    const pump = () => {
+      while (active < width) {
+        const at = queue.findIndex((s) => !(s.shares ?? []).some((x) => busy.has(x)));
+        if (at < 0) break;
+        const [s] = queue.splice(at, 1);
+        for (const x of s.shares ?? []) busy.add(x);
+        active++;
+        run(s).then(() => {}, fail).finally(() => {
+          for (const x of s.shares ?? []) busy.delete(x);
+          active--;
+          pump();
+        });
+      }
+      if (active === 0 && queue.length === 0) done();
+    };
+    pump();
+  });
+}

@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
-import { closing, settleRun, writeVerdict } from "./scenarios/verdict.ts";
+import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
@@ -1090,19 +1090,18 @@ const failed: string[] = [];
 const silentFails = new Set<string>();
 const t0 = Date.now();
 if (slow) console.log(`scenarios: ${gate ? "the scenarios marked slow" : "every scenario"}, every page with ${slow}`);
-await Promise.all(Array.from({ length: Math.min(isDeployed ? spec.deployedParallel : spec.parallel, queue.length) }, async () => {
-  for (let s = queue.shift(); s; s = queue.shift()) {
-    if (!take(s.id)) continue;
-    ran.push(s.id);
-    let r = new Run(s), f = await r.run();
-    // A throttled renderer's wedge is run again, twice at most, and said so. An unthrottled page that stopped
-    // answering, one paused in the app's own loop, or a crashed renderer is never run again: it fails (AGENTS.md: a
-    // flake is fixed at its cause; only a wedged browser is run again).
-    for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s); f = await r.run(); }
-    if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
-    if (f) { console.log(f); failed.push(s.id); }
-  }
-}));
+// Never two scenarios that share a name (`shares`) at once: they contend for something of the one stack (a clock a seek pairs at).
+await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parallel, queue.length), async (s) => {
+  if (!take(s.id)) return;
+  ran.push(s.id);
+  let r = new Run(s), f = await r.run();
+  // A throttled renderer's wedge is run again, twice at most, and said so. An unthrottled page that stopped
+  // answering, one paused in the app's own loop, or a crashed renderer is never run again: it fails (AGENTS.md: a
+  // flake is fixed at its cause; only a wedged browser is run again).
+  for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s); f = await r.run(); }
+  if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
+  if (f) { console.log(f); failed.push(s.id); }
+});
 // The flake report (schema.cue's `flakes`): each scenario that failed beside others, run again alone
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
 const flaked: string[] = [];
