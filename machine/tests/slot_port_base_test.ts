@@ -4,10 +4,14 @@ import { doorOf, layout, portConfig, recordedDoor } from "../slot.ts";
 
 const slotUrl = new URL("../slot.ts", import.meta.url).href;
 const run = async (env: Record<string, string>, code: string) => {
+  // A script file run with `deno run`, flags first: the ci deno rejects `-A` after `eval`.
+  const script = Deno.makeTempFileSync({ suffix: ".ts" });
+  Deno.writeTextFileSync(script, code);
   const o = await new Deno.Command(Deno.execPath(), {
-    args: ["eval", "--no-config", "--no-lock", "-A", code],
+    args: ["run", "--no-config", "--no-lock", "-A", script],
     env: { ...env, STACK_POOL: Deno.makeTempDirSync() }, stdout: "piped", stderr: "piped", clearEnv: false,
   }).output();
+  Deno.removeSync(script);
   return { ok: o.success, out: new TextDecoder().decode(o.stdout).trim(), err: new TextDecoder().decode(o.stderr) };
 };
 const compose = "a: ${DB_PORT:-5432}\nb: ${CADDY_DOOR_PORT:-8080}\n";
