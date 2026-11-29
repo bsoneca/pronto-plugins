@@ -54,7 +54,7 @@ const oddSite = (l: string, prev: string | undefined) =>
  * carries is the bypass this closes: the door's address is PRONTO_DOOR_BIND's alone). Throws where there is no site block or a site
  * the splice cannot read; the engine's door check asks `caddy adapt` for the rest (an indented site). */
 export function bound(caddyfile: string): string {
-  const lines = caddyfile.split("\n").filter((l) => !/^\s*bind(\s|$)/.test(l));
+  const lines = caddyfile.split("\n").filter((l) => !/^\s*["'`]?bind["'`]?(\s|$)/.test(l));
   lines.forEach((l, i) => {
     if (oddSite(l, lines[i - 1])) throw new Error(`doorguard: docker/Caddyfile site \`${l}\` is on one line or has its brace on the next: write it as \`address {\` so the bind can follow it`);
   });
@@ -84,7 +84,7 @@ export const has = (caddyfile: string) => caddyfile.includes(MARKER) && caddyfil
 /** Whether every site block of a Caddyfile opens with the bind and no other line binds (the engine's door check asks caddy itself). */
 export function hasBind(caddyfile: string): boolean {
   const lines = caddyfile.split("\n");
-  return lines.every((l, i) => !isSite(l) || lines[i + 1] === BIND) && lines.every((l) => l === BIND || !/^\s*bind(\s|$)/.test(l));
+  return lines.every((l, i) => !isSite(l) || lines[i + 1] === BIND) && lines.every((l) => l === BIND || !/^\s*["'`]?bind["'`]?(\s|$)/.test(l));
 }
 
 /** Puts the guard into the app's docker/Caddyfile, written only when its text changes. */

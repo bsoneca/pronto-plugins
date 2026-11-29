@@ -41,11 +41,13 @@ export def image [app: string] {
 # route a door-only app never uses, but its Caddyfile will not parse without
 # one, so it gets a random one rather than compose's public default. A
 # variable this does not know refuses, rather than a door starting without it.
+# PRONTO_DOOR_BIND=0.0.0.0 is always set (PRONTO-669): doorguard binds the door to loopback unless it says
+# otherwise, and Cloud Run's startup probe and traffic reach the instance's address, not loopback.
 def door-env [origin: string] {
 	let names = (open .bayt/compose.caddy.yaml | get services | values | first | get environment? | default {} | columns)
-	let unknown = ($names | where {|n| $n not-in [ORIGIN ELECTRIC_SECRET]})
+	let unknown = ($names | where {|n| $n not-in [ORIGIN ELECTRIC_SECRET PRONTO_DOOR_BIND]})
 	if ($unknown | is-not-empty) { error make {msg: $"the door reads ($unknown | str join ', '), which pronto-gcp does not set"} }
-	[[name value]; [ORIGIN $origin] [ELECTRIC_SECRET (random chars --length 40)]] | where {|e| $e.name in $names}
+	([[name value]; [ORIGIN $origin] [ELECTRIC_SECRET (random chars --length 40)]] | where {|e| $e.name in $names}) | append {name: PRONTO_DOOR_BIND, value: "0.0.0.0"}
 }
 
 # The image answers as the deployed door will: on :8080, with its environment.

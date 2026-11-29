@@ -222,3 +222,11 @@ Deno.test("the real doors' Caddyfiles splice cleanly where a copy of one is at h
   assertEquals(guarded(guarded(text)), guarded(text));
   assert(hasBind(guarded(text)));
 });
+
+Deno.test("a quoted or variable bind is a bind: dropped by the splice and refused by hasBind", () => {
+  for (const line of ['  "bind" {$LAN:127.0.0.1}', "  'bind' 0.0.0.0", "  `bind` 0.0.0.0", "  bind {$LAN:127.0.0.1}", "\tbind"]) {
+    const withLine = caddy.replace(":{$PORT:8080} {", `:{$PORT:8080} {\n${line}`);
+    assert(hasBind(guarded(withLine)) && guarded(withLine) === guarded(caddy), line);
+    assert(!hasBind(withLine), line);
+  }
+});

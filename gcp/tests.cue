@@ -37,5 +37,10 @@ seeded: [for p, f in _t.files if f.seed {p}] & [".goreleaser.yaml"]
 noCerts: strings.Contains(_t.files["gcp/gcp.nu"].text, "--exclude ./.certs") & true
 doorOnly: strings.Contains(_t.files["gcp/gcp.nu"].text, "pronto-gcp releases a door alone") & true
 
+// PRONTO-669: the door-only Cloud Run door listens on every interface of its instance: the variable is always set, and the
+// compose's own list may name it without the release refusing it.
+doorBind: strings.Contains(_t.files["gcp/gcp.nu"].text, "append {name: PRONTO_DOOR_BIND, value: \"0.0.0.0\"}") & true
+doorBindAllowed: strings.Contains(_t.files["gcp/gcp.nu"].text, "[ORIGIN ELECTRIC_SECRET PRONTO_DOOR_BIND]") & true
+
 // Plain `release` is the preview alone: sayt's builtin ceremony is off.
 previewAlone: _rules.builtin & null

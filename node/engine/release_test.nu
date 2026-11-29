@@ -1445,6 +1445,8 @@ def test_the_door_image_is_built_only_with_the_dapr_guard [] {
 		"an indented site": "  :{$PORT:8080} {\n    import app\n  }\n"
 		"a bind the app set by hand": $":{$PORT:8080} {\n($bind)  bind 0.0.0.0\n  import app\n}\n"
 		"a bind by hand instead of the guard's": ":{$PORT:8080} {\n  bind 0.0.0.0\n  import app\n}\n"
+		"a quoted bind": ":{$PORT:8080} {\n  \"bind\" {$LAN:127.0.0.1}\n  import app\n}\n"
+		"a bind that reads another variable": ":{$PORT:8080} {\n  bind {$LAN:127.0.0.1}\n  import app\n}\n"
 	}
 	for c in ($wide | transpose name caddyfile) {
 		($guard + $c.caddyfile) | save -f ($w.app | path join docker Caddyfile)
