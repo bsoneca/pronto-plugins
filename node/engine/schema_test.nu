@@ -23,11 +23,20 @@ def main [] {
 	test_ssh_must_be_user_at_host
 	test_a_preview_cannot_take_the_production_host
 	test_a_service_is_only_what_it_says
+	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	print "\nAll node schema tests passed."
+}
+
+def test_a_clock_path_cannot_carry_shell [] {
+	print "test a clock path with a quote, $(...), a backtick, a space, ; or a query is refused by the schema (PRONTO-2272)..."
+	for e in [clockPathQuote clockPathSubshell clockPathBacktick clockPathSpace clockPathQuery] {
+		let r = (refused $e)
+		assert ($r | str contains "clock.path") $"($e): ($r)"
+	}
 }
 
 def test_an_origin_must_be_https [] {

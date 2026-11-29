@@ -741,7 +741,8 @@ import (
 	// bearer, as Cloud Scheduler pokes mecha's ticker on Cloud Run. A missed minute is the next one's: no retry.
 	clock?: {
 		schedule: *"* * * * *" | string
-		path:     *"/poke" | =~"^/"
+		// No quote, $, backtick, space, ? or # (PRONTO-2272): the CronJob also hands it to sh as an argument, never inside the script.
+		path:     *"/poke" | =~"^/[A-Za-z0-9._~/-]*$"
 	}
 	// Connects to the app's own database as one of `database.logins`, its URL in the variable `env` (an exporter's
 	// SQLEXPORTER_TARGET_DSN), read from the login's Secret.
@@ -1651,8 +1652,8 @@ import (
 								command: ["sh", "-c", """
 									u=http://\(n).\(ns).svc.cluster.local:\(s.port)
 									for i in $(seq 10); do [ "$(curl -s -o /dev/null -m 1 -w '%{http_code}' "$u/")" != 000 ] && break; sleep 2; done
-									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u\(s.clock.path)?caller=k8s-cronjob"
-									"""]
+									exec curl -fsS -m 50 -X POST -H "Authorization: Bearer $SERVICE_JWT" "$u$1?caller=k8s-cronjob"
+									""", "clock", s.clock.path]
 								resources: limits: {cpu: "100m", memory: "32Mi"}
 							}]
 						}
