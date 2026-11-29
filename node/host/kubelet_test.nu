@@ -134,8 +134,10 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	mkdir ($dir | path join nodebin)
 	let k = (if ($k | is-empty) { valid } else { $k })
 	(kubelet-config $k) | save --raw ($dir | path join desired.yaml)
-	{kubeletconfig: (want-configz $k)} | to json | save --raw ($dir | path join configz.new)
-	{kubeletconfig: (if ($was | is-empty) { (want-configz $k) | update maxPods 110 } else { want-configz $was })} | to json | save --raw ($dir | path join configz.old)
+	# The real kubelet prints seccompDefault false in configz whatever --seccomp-default says (a KubeletFlags field), so the fake does too:
+	# the flag shows only in the node's k3s.io/node-args annotation (the kubectl shim below), which a fake that carried it in configz hid (PRONTO-1935).
+	{kubeletconfig: ((want-configz $k) | update seccompDefault false)} | to json | save --raw ($dir | path join configz.new)
+	{kubeletconfig: ((if ($was | is-empty) { (want-configz $k) | update maxPods 110 } else { want-configz $was }) | update seccompDefault false)} | to json | save --raw ($dir | path join configz.old)
 	for f in [[live $live] [pending $"($live).pending"] [prev $"($live).prev"]] {
 		let text = ($start | get -o $f.0)
 		if $text != null { $text | save --raw $f.1 }
@@ -164,7 +166,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	do $nshim mkdir 'd=$(dirname "$0")/..; if [ "$MODE" = nomkdir ] && [ "$1" = -p ]; then echo "mkdir: Permission denied" >&2; exit 1; fi; exec /bin/mkdir "$@"'
 	do $nshim timeout 'd=$(dirname "$0")/..; echo "$*" >>"$d/timeout.log"; shift; exec "$@"'
 	do $nshim df '[ "$DF_PCT" = -1 ] && exit 0; case "$*" in *-Pi*) p=$DFI_PCT;; *containerd*) p=$DF_IMG_PCT;; *) p=$DF_PCT;; esac; echo "Filesystem 1024-blocks Used Available Capacity Mounted"; echo "/dev/x 100 $p 100 ${p}% /"'
-	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *) echo node1;; esac'
+	do $nshim kubectl 'd=$(dirname "$0")/..; echo "$*" >>"$d/kubectl.log"; case "$*" in *--raw*) n=$(cat "$d/kcount" 2>/dev/null || echo 0); if [ "$MODE" = flaky ] && [ "$n" -lt 1 ]; then echo $((n+1)) >"$d/kcount"; exit 1; fi; case "$MODE" in noapi) exit 1;; empty) exit 0;; emptycfg) echo "{\\"kubeletconfig\\":{}}"; exit 0;; esac; if [ "$MODE" != stuck ] && [ "$MODE" != stuckfail ] && [ -e "$d/running" ] && cmp -s "$d/running" "$d/desired.yaml"; then cat "$d/configz.new"; else cat "$d/configz.old"; fi;; *jsonpath*) if [ -e "$d/running" ] && grep -q "seccomp-default=true" "$d/running"; then echo "[\"server\",\"--kubelet-arg\",\"seccomp-default=true\"]"; else echo "[\"server\"]"; fi;; *) echo node1;; esac'
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
 	# An error out of apply-kubelet (the lock is released first) is code 99 with its message.
@@ -397,7 +399,7 @@ def test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes [
 	# deny -> {}: the same, the other way.
 	let off = (scenario ok {live: (kubelet-config $deny), running: (kubelet-config $deny)} --k $base --was $base)
 	assert equal [$off.code $off.restarts $off.live] [0 1 (kubelet-config $base)]
-	# seccomp on and off: configz carries it.
+	# seccomp on and off: configz cannot carry it (a kubelet flag), the k3s.io/node-args annotation does.
 	let son = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $seccomp --was $base)
 	assert equal [$son.code $son.restarts] [0 1]
 	let soff = (scenario ok {live: (kubelet-config $seccomp), running: (kubelet-config $seccomp)} --k $base --was $seccomp)
