@@ -82,12 +82,12 @@ export def verify [remote: closure, kubectl: string, namespace: string, db: stri
 	let named = ("" | do $remote $"($kubectl) get cluster.postgresql.cnpg.io/($db) -n ($namespace) -o jsonpath='{.spec.plugins[*].parameters.barmanObjectName}'" | str trim)
 	if $named != $"($db)-backup" { error make {msg: $"($db) in ($namespace) archives through ObjectStore '($named)', not ($db)-backup"} }
 	if ($bucket | is-not-empty) {
-		let path = ("" | do $remote $"($kubectl) get objectstore.barmancloud.cnpg.io/($db)-backup -n ($namespace) -o jsonpath='{.spec.configuration.destinationPath}'" | str trim)
+		let path = ("" | do $remote $"($kubectl) get objectstore.barmancloud.cnpg.io/($db)-backup -n ($namespace) --ignore-not-found -o jsonpath='{.spec.configuration.destinationPath}'" | str trim)
 		if $path != $bucket { error make {msg: $"($db)-backup in ($namespace) archives to '($path)', not ($bucket)"} }
 	}
 	let sched = ("" | do $remote $"($kubectl) get scheduledbackup.postgresql.cnpg.io/($db) -n ($namespace) -o jsonpath='{.spec.cluster.name}'" | str trim)
 	if $sched != $db { error make {msg: $"($db) in ($namespace) has no ScheduledBackup after the apply"} }
-	let store = ("" | do $remote $"($kubectl) get objectstore.barmancloud.cnpg.io/($db)-backup -n ($namespace) -o jsonpath='{.metadata.name}'" | str trim)
+	let store = ("" | do $remote $"($kubectl) get objectstore.barmancloud.cnpg.io/($db)-backup -n ($namespace) --ignore-not-found -o jsonpath='{.metadata.name}'" | str trim)
 	if $store != $"($db)-backup" { error make {msg: $"($db) in ($namespace) has no ObjectStore ($db)-backup after the apply"} }
 	print $"($db): backup configured \(plugin, ScheduledBackup, ObjectStore)"
 }

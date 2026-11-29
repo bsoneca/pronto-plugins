@@ -202,6 +202,36 @@ def gc-secret [name: string, project: string]: nothing -> string {
 	$v
 }
 
+# A node command's result: its output when it exited 0, else an error naming it, so a failed apply or
+# rollout stops the run instead of being printed past (a ssh pipe's failure is no error in nu).
+export def checked [r: record, what: string]: nothing -> string {
+	if $r.exit_code != 0 { error make {msg: $"($what) failed on the node, exit code ($r.exit_code): ($r.stderr | str trim)"} }
+	if ($r.stderr | str trim | is-not-empty) { print --stderr ($r.stderr | str trim) }
+	$r.stdout
+}
+
+# The broker's files ConfigMap, apart from the rest of the objects: it holds every file's text, over the
+# 256 KiB a client-side apply's last-applied annotation may be, so it is applied server-side.
+export def split-files-configmap [yaml: string, name: string]: nothing -> record<files: string, rest: string> {
+	let docs = ($yaml | split row --regex '(?m)^---\n' | where {|d| $d | str trim | is-not-empty })
+	let mine = {|d| let o = ($d | from yaml); $o.kind == "ConfigMap" and $o.metadata.name == $"($name)-files" }
+	let files = ($docs | where {|d| do $mine $d })
+	if ($files | length) != 1 { error make {msg: $"the objects hold ($files | length) ConfigMaps named ($name)-files, not one"} }
+	{files: ($files | first), rest: ($docs | where {|d| not (do $mine $d) } | str join "---\n")}
+}
+
+# The pod to ask once a rollout is done: a Ready pod of the Deployment's newest ReplicaSet (the one at its
+# revision), never one left from before. Takes `kubectl get -o json` of the Deployment, its ReplicaSets and its pods.
+export def newest-pod [deploy: record, sets: record, pods: record]: nothing -> record {
+	let rev = ($deploy.metadata.annotations | get "deployment.kubernetes.io/revision")
+	let set = ($sets.items | where {|r| ($r.metadata.annotations? | default {} | get -o "deployment.kubernetes.io/revision") == $rev })
+	if ($set | is-empty) { error make {msg: $"no ReplicaSet at the Deployment's revision ($rev)"} }
+	let hash = ($set | first | get metadata.labels.pod-template-hash)
+	let ready = ($pods.items | where {|p| ($p.metadata.labels | get -o pod-template-hash) == $hash and ($p.metadata | get -o deletionTimestamp) == null and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) })
+	if ($ready | is-empty) { error make {msg: $"no Ready pod in the newest ReplicaSet ($hash)"} }
+	{hash: $hash, ip: ($ready | first | get status.podIP), ready: ($ready | length)}
+}
+
 export def main [
 	--ssh: string                  # The node, as the app's envs.Metal names it: user@203.0.113.7
 	--kubeconfig: string           # The cluster's kubeconfig on the node
@@ -225,7 +255,7 @@ export def main [
 	let keys = ($live_secrets ++ (if $sandbox { $sandbox_secrets } else { [] }))
 	let settings = ([{name: "BILLING_FEE_PERCENT", value: ($fee | into string)}] ++ (if $sandbox { [{name: "BILLING_SANDBOX_TENANTS", value: $sandbox_tenants}] } else { [] }))
 	let kubectl = $"env KUBECONFIG=($kubeconfig) kubectl"
-	let remote = {|cmd: string| $in | ^ssh -o BatchMode=yes $ssh $cmd }
+	let remote = {|cmd: string| let r = ($in | ^ssh -o BatchMode=yes $ssh $cmd | complete); checked $r $cmd }
 	let yaml = (manifests --domain $domain --sources (sources) --settings $settings --secrets ($keys | get var) --namespace $namespace --name $service --door-asked=$door_asked --backup $backup --backup-endpoint $backup_endpoint)
 	# The namespace first, so the Secret has somewhere to go before the pod that reads it.
 	$"apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ($namespace)\n" | do $remote $"($kubectl) apply -f -" | print
@@ -247,12 +277,20 @@ export def main [
 	let primary = (do $remote $"($kubectl) get cluster.postgresql.cnpg.io/($service)-db -n ($namespace) -o jsonpath='{.status.currentPrimary}'" | str trim)
 	if ($primary | is-empty) { error make {msg: $"the broker's database ($service)-db names no primary"} }
 	open --raw $"($here)/broker/schema.sql" | do $remote $"($kubectl) exec -i -n ($namespace) ($primary) -c postgres -- psql -X -v ON_ERROR_STOP=1 -U postgres -d (broker-role)" | print
-	$yaml | do $remote $"($kubectl) apply -f -" | print
+	# The files ConfigMap first and server-side, under its own field manager (the default `kubectl` one keeps writing the oversized last-applied annotation) (--force-conflicts takes it over from the client-side apply that made it,
+	# for this field manager only); then the rest.
+	let parts = (split-files-configmap $yaml $service)
+	$parts.files | do $remote $"($kubectl) apply --server-side --force-conflicts --field-manager=pronto-billing -f -" | print
+	$parts.rest | do $remote $"($kubectl) apply -f -" | print
 	if not $no_backup { db_backup verify $remote $kubectl $namespace $"($service)-db" $backup }
 	do $remote $"($kubectl) rollout restart deployment/($service)-airlock -n ($namespace) >/dev/null && ($kubectl) rollout status deployment/($service)-airlock -n ($namespace) --timeout=300s" | print
 	do $remote $"($kubectl) rollout restart deployment/($service) -n ($namespace) >/dev/null && ($kubectl) rollout status deployment/($service) -n ($namespace) --timeout=120s" | print
-	# Through the gateway as the tunnel reaches it, by host: the broker answers, signing with the key
-	# the domain's current broker publishes.
+	# Only a finished rollout gets here (a failed one stopped the run). Ask a pod of the new ReplicaSet itself, then
+	# the gateway: the broker answers, signing with the key the domain's current broker publishes.
+	let get = {|what: string| "" | do $remote $"($kubectl) get ($what) -n ($namespace) -o json" | from json }
+	let pod = (newest-pod (do $get $"deployment/($service)") (do $get $"rs -l app.kubernetes.io/name=($service)") (do $get $"pods -l app.kubernetes.io/name=($service)"))
+	let pod_health = ("" | do $remote $"curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://($pod.ip):($port)/health" | str trim)
+	if $pod_health != "200" { error make {msg: $"the new pod ($pod.ip) of ReplicaSet ($pod.hash) answered ($pod_health) on /health"} }
 	let gateway = (do $remote $"($kubectl) get svc -n envoy-gateway-system pronto-gateway -o jsonpath='{.spec.clusterIP}'" | str trim)
 	let health = (do $remote $"curl -fsS --max-time 10 -o /dev/null -w '%{http_code}' -H 'Host: ($domain)' http://($gateway)/health" | str trim)
 	if $health != "200" { error make {msg: $"the broker behind the gateway answered ($health) on /health"} }

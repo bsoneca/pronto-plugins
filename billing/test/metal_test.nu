@@ -125,4 +125,27 @@ for cmd in ["metal manifests" "metal"] {
 let keyless = (metal manifests --domain billing.example.com --sources (metal sources) --secrets [BROKER_SECRET BILLING_SIGNING_KEY] | split row "---\n" | each { from yaml })
 assert equal ($keyless | where kind == Deployment | get metadata.name) [billing-broker billing-broker-airlock]
 assert equal (($keyless | where kind == Deployment and metadata.name == billing-broker | first).spec.template.spec.containers | first | get env | where name == STRIPE_DOOR | length) 0
+# A files ConfigMap over 256 KiB (the limit of a client-side apply's last-applied annotation) is applied alone,
+# server-side; the rest of the objects go as before and no other ConfigMap is taken with it.
+let big = (metal manifests --domain billing.example.com --sources ((metal sources) | merge {"core.ts": ("x" | fill -w 300000 -c "x")}) --secrets $secrets)
+let split = (metal split-files-configmap $big billing-broker)
+assert (($split.files | from yaml | get metadata.name) == "billing-broker-files") "the files ConfigMap is split out"
+assert (($split.files | str length) > 262144) "and carries content over 256 KiB"
+# A file line ending in --- (a rule, a PEM footer) is no document separator.
+let ruled = (metal split-files-configmap (metal manifests --domain billing.example.com --sources ((metal sources) | merge {"core.ts": "// ---\nx\n"}) --secrets $secrets) billing-broker)
+assert (($ruled.files | from yaml | get data | transpose k v | where k == "core.ts" | get v.0) == "// ---\nx\n") "a line ending in --- stays in its file"
+assert equal ($split.rest | split row "---\n" | each { from yaml } | where kind == ConfigMap | get metadata.name | sort) [billing-broker-airlock-dapr billing-broker-airlock-effects]
+assert (try { metal split-files-configmap ($big | str replace --all "billing-broker-files" "other") billing-broker; false } catch { true }) "no files ConfigMap, no apply"
+# A node command that exits non-zero stops the run: nothing after a failed apply or rollout is printed.
+assert (try { metal checked {stdout: "", stderr: "Too long", exit_code: 1} "kubectl apply"; false } catch {|e| ($e.msg | str contains "Too long") and ($e.msg | str contains "kubectl apply") }) "a failed node command is an error"
+assert equal (metal checked {stdout: "ok", stderr: "", exit_code: 0} "x") "ok"
+# The final check asks a Ready pod of the Deployment's newest ReplicaSet, never one of an older one.
+let deploy = {metadata: {annotations: {"deployment.kubernetes.io/revision": "17"}}}
+let sets = {items: [
+	{metadata: {annotations: {"deployment.kubernetes.io/revision": "14"}, labels: {pod-template-hash: "old"}}}
+	{metadata: {annotations: {"deployment.kubernetes.io/revision": "17"}, labels: {pod-template-hash: "new"}}}
+]}
+let pod = {|hash, ip, ready| {metadata: {labels: {pod-template-hash: $hash}}, status: {podIP: $ip, conditions: [{type: "Ready", status: (if $ready { "True" } else { "False" })}]}}}
+assert equal (metal newest-pod $deploy $sets {items: [(do $pod old "10.0.0.1" true) (do $pod new "10.0.0.2" true)]}) {hash: "new", ip: "10.0.0.2", ready: 1}
+assert (try { metal newest-pod $deploy $sets {items: [(do $pod old "10.0.0.1" true) (do $pod new "10.0.0.2" false)]}; false } catch { true }) "the new ReplicaSet with no Ready pod is no answer, however many old ones are Ready"
 print "metal_test: door-asked ok"
