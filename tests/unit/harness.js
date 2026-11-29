@@ -278,7 +278,11 @@ export async function sharedRun(scenarios, width) {
   return { overlaps: [...new Set(overlaps)].sort(), order, most };
 }
 export async function sharedRunThrows() {
-  try { await runShared([{ id: "a" }, { id: "b", shares: ["x"] }], 2, (s) => s.id === "a" ? Promise.reject(new Error("boom")) : new Promise((r) => setTimeout(r, 5))); return "no error"; } catch (e) { return e.message; }
+  // The scenario that rejects takes the run down at once; the other one still ends, and is waited for, so no timer outlives the case.
+  let other;
+  const message = await runShared([{ id: "a" }, { id: "b", shares: ["x"] }], 2, (s) => s.id === "a" ? Promise.reject(new Error("boom")) : (other = new Promise((r) => setTimeout(r, 5)))).then(() => "no error", (e) => e.message);
+  await other;
+  return message;
 }
 
 // A scenario's `shares` held to the schema (PRONTO-1290): the first line of what cue refused, or null.
