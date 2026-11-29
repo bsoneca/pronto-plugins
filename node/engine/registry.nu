@@ -155,7 +155,7 @@ def with-lock [build: record, body: closure]: nothing -> string {
 # Mac, so one clock), which is what a lease's or the lock's age is read from, and the API server's `resourceVersion`, which a
 # takeover of a stale lock is made against.
 
-def micro-now []: nothing -> string { date now | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%S%.6fZ" }
+export def micro-now []: nothing -> string { date now | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%S%.6fZ" }
 
 def lease-object [name: string, ns: string, holder: string, labelled: bool]: nothing -> record {
 	{
@@ -166,7 +166,7 @@ def lease-object [name: string, ns: string, holder: string, labelled: bool]: not
 }
 
 # Seconds since a Lease was last renewed (its creation when it never was).
-def lease-age [item: record]: nothing -> int {
+export def lease-age [item: record]: nothing -> int {
 	let at = ($item | get -o spec.renewTime | default ($item | get -o metadata.creationTimestamp | default ""))
 	if ($at | is-empty) { return $hold_seconds }
 	((date now) - ($at | into datetime)) | into int | $in / 1_000_000_000 | into int
@@ -180,12 +180,12 @@ def leases [build: record]: nothing -> list<record<name: string, age: int>> {
 }
 
 # A Lease by name, or null when it does not exist (a failed read is an error).
-def lease-get [ns: string, name: string]: nothing -> any {
+export def lease-get [ns: string, name: string]: nothing -> any {
 	let r = (kubectl-out get lease $name -n $ns --ignore-not-found -o json)
 	if ($r | str trim | is-empty) { null } else { $r | from json }
 }
 
-def kubectl-stdin [verb: string, object: record]: nothing -> record {
+export def kubectl-stdin [verb: string, object: record]: nothing -> record {
 	$object | to json | ^kubectl $verb -f - | complete
 }
 

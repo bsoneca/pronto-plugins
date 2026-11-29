@@ -139,7 +139,7 @@ the database's primary on its image; `quiesce` and `hooks.beforeJobs` (extra, be
 reconciled and the service token; the Deployments (crud always rolls) and their rollouts; the Dapr sidecar of
 every pod; `retire` (extra); the ConfigMap `pronto-release` with `sha` (extra, what release-cron's `serving`
 reads). A failure at or after the objects puts back the quiesced Deployments' replicas, then, with `rollout undo`, only the Deployments whose revision
-moved (`rollback.nu`); the database and a restated seed are not rolled back. The last step prunes the node's
+moved (`rollback.nu`), and only while the release still holds the namespace's `pronto-release` Lease (`nslease.nu`: one release of a namespace at a time, taken before the first write, 1800 s without a renewal and it is a dead release's to take over, a refusal names its holder; a release killed with -9 leaves it for that long, so wait it out; a tenant's publisher Role must allow get, create, update, patch and delete on it, or the release says so and goes without); the database and a restated seed are not rolled back. The last step prunes the node's
 registry (`registry.nu`: the digests the cluster names are kept, the rest garbage-collected); a failure of it is
 a warning, never a failed release, and its outcome is recorded in the ConfigMap `pronto-release` (`pruned`, and
 `prune_error` when it failed).
