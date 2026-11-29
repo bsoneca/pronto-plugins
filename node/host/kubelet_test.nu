@@ -15,6 +15,9 @@ def main [] {
 	print "Running node kubelet tests...\n"
 	test_the_args_and_config_hold_the_full_eviction_map_and_the_log_limits
 	test_the_hardening_args_are_opt_in_and_exact
+	test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes
+	test_seccomp_default_needs_k3s_1_27
+	test_another_file_with_kube_apiserver_arg_refuses_only_when_it_is_ours
 	test_cue_refuses_a_hardening_value_that_is_not_a_bool
 	test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 	test_a_kubelet_that_takes_the_file_is_the_control
@@ -122,17 +125,17 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
 # noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
-def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked]: nothing -> record {
+def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1"]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
 	let root = ($dir | path join root)
 	let live = $root + $live_path
 	mkdir ($live | path dirname)
 	mkdir ($dir | path join bin)
 	mkdir ($dir | path join nodebin)
-	let k = (valid)
+	let k = (if ($k | is-empty) { valid } else { $k })
 	(kubelet-config $k) | save --raw ($dir | path join desired.yaml)
 	{kubeletconfig: (want-configz $k)} | to json | save --raw ($dir | path join configz.new)
-	{kubeletconfig: ((want-configz $k) | update maxPods 110)} | to json | save --raw ($dir | path join configz.old)
+	{kubeletconfig: (if ($was | is-empty) { (want-configz $k) | update maxPods 110 } else { want-configz $was })} | to json | save --raw ($dir | path join configz.old)
 	for f in [[live $live] [pending $"($live).pending"] [prev $"($live).prev"]] {
 		let text = ($start | get -o $f.0)
 		if $text != null { $text | save --raw $f.1 }
@@ -150,6 +153,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	let nshim = {|name, body| $"#!/usr/bin/env bash\n($body)\n" | save --raw ($dir | path join nodebin $name); chmod 755 ($dir | path join nodebin $name) }
 	do $shim ssh 'd=$(dirname "$0")/..; echo x >>"$d/ssh.count"; while [ "$1" = -o ]; do echo "$2" >>"$d/ssh.opts"; shift 2; done; shift; export FAKE_REMOTE=1; export PATH="$d/nodebin:$PATH"; if [ "$MODE" = ssh255raw ]; then case "$1" in *--raw*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255scan ]; then case "$1" in *"systemctl cat k3s"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255restart ]; then case "$1" in *"systemctl restart"*) echo "ssh: connection reset" >&2; exit 255;; esac; fi; if [ "$MODE" = ssh255 ]; then case "$1" in *owner*) echo "ssh: connect timed out" >&2; exit 255;; esac; fi; exec bash -c "$1"'
 	do $nshim sudo 'exec "$@"'
+	do $nshim k3s 'echo "k3s version $K3S_VERSION (abcdef12)"; echo "go version go1.22"'
 	do $nshim sha256sum 'exec shasum -a 256 "$@"'
 	do $nshim systemctl 'd=$(dirname "$0")/..; [ -n "$FAKE_REMOTE" ] || { echo "$*" >>"$d/local-systemctl.log"; exit 0; }; echo "$*" >>"$d/systemctl.log"; case "$1" in cat) [ "$MODE" != nounit ] || { echo "no such unit" >&2; exit 1; }; cat "$d/unitcat" 2>/dev/null; exit 0;; esac; n=$(grep -c "^restart" "$d/systemctl.log"); if [ "$MODE" = stuckfail ] && [ "$n" -ge 2 ]; then exit 1; fi; [ -e "$KUBELET_LIVE" ] && cp "$KUBELET_LIVE" "$d/running"; true'
 	do $nshim tee 'if [ "$MODE" = fulldisk ]; then head -c 12 >"$1"; exit 1; fi; if [ "$MODE" = shorttee ]; then head -c 12 >"$1"; exit 0; fi; exec /usr/bin/tee "$@"'
@@ -164,7 +168,7 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	"" | save --raw ($dir | path join systemctl.log)
 	let img = if $df_img == -2 { $df } else { $df_img }
 	# An error out of apply-kubelet (the lock is released first) is code 99 with its message.
-	let r = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })} {
+	let r = (with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')", KUBECTL: ($dir | path join nodebin kubectl), MODE: $mode, K3S_VERSION: $k3s, KUBELET_LIVE: $live, DF_PCT: $df, DF_IMG_PCT: $img, DFI_PCT: $dfi, RMFAIL_LOCK: (if $rmlock { "1" } else { "0" })} {
 		try { apply-kubelet $k --check=$check --node fake --root $root --polls 2 --pause 0sec } catch {|e| {code: 99, msg: $e.msg} }
 	})
 	let read = {|f| if ($f | path exists) { open --raw $f } else { null } }
@@ -371,7 +375,7 @@ def test_the_hardening_args_are_opt_in_and_exact [] {
 	assert str contains $text "  - \"seccomp-default=true\"\n"
 	assert str contains $text "kube-apiserver-arg:\n  - \"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\"\n"
 	assert equal (want-configz $on).seccompDefault true
-	assert equal ((want-configz (valid)) | get -o seccompDefault) null
+	assert equal (want-configz (valid)).seccompDefault false
 }
 
 def test_cue_refuses_a_hardening_value_that_is_not_a_bool [] {
@@ -380,6 +384,51 @@ def test_cue_refuses_a_hardening_value_that_is_not_a_bool [] {
 	assert (not (cue-ok $"($ok_values), seccompDefault: \"true,evil=1\"}")) "a string for seccompDefault"
 	assert (not (cue-ok $"($ok_values), denyServiceExternalIPs: \"NodeRestriction\"}")) "a string for denyServiceExternalIPs"
 	assert (not (cue-ok $"($ok_values), denyServiceExternalIPs: 1}")) "a number"
+}
+
+def test_a_change_to_either_hardening_value_restarts_k3s_whichever_way_it_goes [] {
+	print "test turning denyServiceExternalIPs or seccompDefault on or off restarts k3s (the API server's args are not in configz, a configz that matches says nothing of them)..."
+	let base = (valid)
+	let deny = ($base | merge {denyServiceExternalIPs: true})
+	let seccomp = ($base | merge {seccompDefault: true})
+	# {} -> deny: the kubelet already reports #Host's args, and k3s must still restart.
+	let on = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $deny --was $base)
+	assert equal [$on.code $on.restarts $on.live] [0 1 (kubelet-config $deny)]
+	# deny -> {}: the same, the other way.
+	let off = (scenario ok {live: (kubelet-config $deny), running: (kubelet-config $deny)} --k $base --was $base)
+	assert equal [$off.code $off.restarts $off.live] [0 1 (kubelet-config $base)]
+	# seccomp on and off: configz carries it.
+	let son = (scenario ok {live: (kubelet-config $base), running: (kubelet-config $base)} --k $seccomp --was $base)
+	assert equal [$son.code $son.restarts] [0 1]
+	let soff = (scenario ok {live: (kubelet-config $seccomp), running: (kubelet-config $seccomp)} --k $base --was $seccomp)
+	assert equal [$soff.code $soff.restarts] [0 1]
+	# Neither changes: the file's text alone (a comment) restarts nothing, as before.
+	let same = (scenario ok {live: ((kubelet-config $deny) | str replace "# node/host" "# an older node/host"), running: (kubelet-config $deny)} --k $deny --was $deny)
+	assert equal [$same.code $same.restarts] [0 0]
+}
+
+def test_seccomp_default_needs_k3s_1_27 [] {
+	print "test seccompDefault is refused on a k3s older than v1.27, and an unreadable version, with nothing changed..."
+	let seccomp = ((valid) | merge {seccompDefault: true})
+	let old = (scenario ok {live: "old: file\n"} --k $seccomp --k3s "v1.26.9+k3s1")
+	assert equal [$old.code $old.live $old.restarts] [1 "old: file\n" 0]
+	let unreadable = (scenario ok {live: "old: file\n"} --k $seccomp --k3s "unknown")
+	assert equal [$unreadable.code $unreadable.live $unreadable.restarts] [1 "old: file\n" 0]
+	let fine = (scenario ok {live: "old: file\n"} --k $seccomp --k3s "v1.27.0+k3s1")
+	assert equal [$fine.code $fine.restarts] [0 1]
+	# A node that does not ask for it is never asked its k3s version.
+	let none = (scenario ok {live: "old: file\n"} --k3s "v1.20.0+k3s1")
+	assert equal [$none.code $none.restarts] [0 1]
+}
+
+def test_another_file_with_kube_apiserver_arg_refuses_only_when_it_is_ours [] {
+	print "test another file that sets kube-apiserver-arg refuses an apply that sets it, and is none of ours otherwise..."
+	let deny = ((valid) | merge {denyServiceExternalIPs: true})
+	let other = "kube-apiserver-arg:\n  - \"audit-log-path=/x\"\n"
+	let refused = (scenario ok {live: "old: file\n"} --k $deny --other $other)
+	assert equal [$refused.code $refused.live $refused.restarts] [1 "old: file\n" 0]
+	let fine = (scenario ok {live: "old: file\n"} --other $other)
+	assert equal [$fine.code $fine.restarts] [0 1]
 }
 
 def test_values_are_vetted_before_anything_runs [] {

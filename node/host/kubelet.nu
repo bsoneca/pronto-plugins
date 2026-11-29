@@ -92,6 +92,12 @@ export def apiserver-args [k: record]: nothing -> list<string> {
 	if ($k.denyServiceExternalIPs? | default false) { ["enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs"] } else { [] }
 }
 
+# The part of the file that sets kube-apiserver-arg, or nothing.
+def api-block [t: string]: nothing -> string {
+	let i = ($t | str index-of "\nkube-apiserver-arg:")
+	if $i < 0 { "" } else { $t | str substring $i.. }
+}
+
 # The file's text; errors on an arg that is not one of the allowed shapes.
 export def kubelet-config [k: record]: nothing -> string {
 	let args = (kubelet-args $k)
@@ -122,7 +128,8 @@ export def want-configz [k: record]: nothing -> record {
 		imageGCLowThresholdPercent: $k.imageGC.low
 		containerLogMaxSize: $k.containerLogMaxSize
 		containerLogMaxFiles: $k.containerLogMaxFiles
-	} | (if ($k.seccompDefault? | default false) { merge {seccompDefault: true} } else { $in })
+		seccompDefault: ($k.seccompDefault? | default false)
+	}
 }
 
 # The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable", said}. Unreadable is a failed
@@ -139,9 +146,10 @@ def read-configz [node: string, want: record]: nothing -> record {
 	if ($cfg | describe --detailed).type != "record" { return {state: "unreadable", said: ($r.stdout | str trim | default "no answer")} }
 	# A kubeletconfig without the fields that are compared (an empty one, a partial one) says nothing about the args: unreadable,
 	# never "differs" (which allows a restart) and never an answer that passes the rollback's check.
-	let missing = ($want | columns | where {|c| ($cfg | get -o $c) == null })
+	# seccompDefault is read as false when the kubelet does not print it (an unset gate): a node that never set it is not "unreadable".
+	let missing = ($want | columns | where {|c| $c != "seccompDefault" and ($cfg | get -o $c) == null })
 	if not ($missing | is-empty) { return {state: "unreadable", said: $"the answer lacks ($missing | str join ', ')"} }
-	let got = ($want | columns | each {|c| {($c): ($cfg | get -o $c)}} | into record)
+	let got = ($want | columns | each {|c| {($c): (if $c == "seccompDefault" { $cfg | get -o seccompDefault | default false } else { $cfg | get -o $c })}} | into record)
 	{state: (if $got == $want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
@@ -168,12 +176,14 @@ def read-settled [node: string, want: record, polls: int, pause: duration, lock:
 }
 
 # The files, other than ours, under the k3s config that set kubelet-arg.
-def other-kubelet-arg [node: string, root: string, live: string]: nothing -> list<string> {
+def other-kubelet-arg [node: string, root: string, live: string, k: record]: nothing -> list<string> {
 	let base = $root + $dir
+	# kube-apiserver-arg is looked for only when this apply sets it: another file's is nothing of ours to replace otherwise.
+	let key = (if (apiserver-args $k | is-empty) { "kubelet-arg" } else { "kubelet-arg|kube-apiserver-arg" })
 	let envs = [$"($root)/etc/systemd/system/k3s.service.env" $"($root)/etc/default/k3s" $"($root)/etc/sysconfig/k3s"] | each {|f| $"'($f)'"} | str join " "
 	# An absent file is skipped; a file that exists and cannot be read (grep's status 2), or a unit systemctl cannot print, is an
 	# error, never a clean result. The text of this script holds no parenthesised word nu would run on this machine.
-	let scan = $"for f in '($base)/config.yaml' '($base)/config.yaml.d/'*.yaml '($base)/config.yaml.d/'*.yml ($envs); do [ -e \"$f\" ] || continue; [ \"$f\" != '($live)' ] || continue; grep -qE 'kubelet-arg|kube-apiserver-arg' \"$f\"; r=$?; [ $r -le 1 ] || { echo \"cannot read $f\" >&2; exit 2; }; [ $r -ne 0 ] || echo \"$f\"; done; u=$\(systemctl cat k3s 2>&1\) || { echo \"cannot read the k3s unit: $u\" >&2; exit 3; }; printf '%s\\n' \"$u\" | grep -qE 'kubelet-arg|kube-apiserver-arg' && echo 'the k3s unit'; true"
+	let scan = $"for f in '($base)/config.yaml' '($base)/config.yaml.d/'*.yaml '($base)/config.yaml.d/'*.yml ($envs); do [ -e \"$f\" ] || continue; [ \"$f\" != '($live)' ] || continue; grep -qE '($key)' \"$f\"; r=$?; [ $r -le 1 ] || { echo \"cannot read $f\" >&2; exit 2; }; [ $r -ne 0 ] || echo \"$f\"; done; u=$\(systemctl cat k3s 2>&1\) || { echo \"cannot read the k3s unit: $u\" >&2; exit 3; }; printf '%s\\n' \"$u\" | grep -qE '($key)' && echo 'the k3s unit'; true"
 	let out = (kmust (sh $node $scan) "looking for other kubelet-arg")
 	$out | lines | where {|l| $l != ""}
 }
@@ -268,10 +278,24 @@ def apply-locked [k: record, config: string, lock: string, --check, --node: stri
 	let prev = $"($live).prev"
 	let pending = $"($live).pending"
 	let tmp = $"($live).new"
-	let others = (other-kubelet-arg $node $root $live)
+	let others = (other-kubelet-arg $node $root $live $k)
 	if not ($others | is-empty) {
-		print --stderr $"k3s-kubelet: another file sets kubelet-arg, which would replace or be replaced by ours: ($others | str join ', '): nothing changed"
+		let key = (if (apiserver-args $k | is-empty) { "kubelet-arg" } else { "kubelet-arg or kube-apiserver-arg" })
+		print --stderr $"k3s-kubelet: another file sets ($key), which would replace or be replaced by ours: ($others | str join ', '): nothing changed"
 		return {code: 1}
+	}
+	# The kubelet's --seccomp-default needs k3s v1.27 (its kubelet's feature gate is beta and on from there): an older one would not start.
+	if ($k.seccompDefault? | default false) {
+		let v = (kmust (sh $node "k3s --version 2>/dev/null | head -1") "reading the k3s version" | str trim)
+		let m = ($v | parse --regex 'v(?<maj>[0-9]+)\.(?<min>[0-9]+)\.' | get -o 0)
+		if $m == null {
+			print --stderr $"k3s-kubelet: cannot read the k3s version \(($v | to json --raw)\), which seccompDefault needs to be v1.27 or later: nothing changed"
+			return {code: 1}
+		}
+		if ($m.maj | into int) < 1 or (($m.maj | into int) == 1 and ($m.min | into int) < 27) {
+			print --stderr $"k3s-kubelet: seccompDefault needs k3s v1.27 or later, this node runs ($v): nothing changed"
+			return {code: 1}
+		}
 	}
 	let current = (kmust (sh $node $"if [ -e '($live)' ]; then cat '($live)'; fi") "reading the file")
 	# The marker's existence says an earlier apply was not checked; what it holds only says what the rollback does.
@@ -379,6 +403,12 @@ def apply-locked [k: record, config: string, lock: string, --check, --node: stri
 				return {code: 1}
 			}
 			$before = $r.state
+			# The API server's args are not in the kubelet's configz: a kubelet that already reports #Host's args says nothing of them, so a
+			# change to them (added, removed or different) restarts k3s whatever it reads.
+			if $before == "match" and (api-block $current) != (api-block $config) {
+				print "the API server's args change: k3s must restart for them"
+				$before = "differs"
+			}
 		}
 		let sum = ($config | hash sha256)
 		if $before == "match" {
