@@ -32,7 +32,7 @@ to 131 on an 18-core Mac, renderers wedged, and a page's first request for its f
 **Mechanism.** `tests/slot.ts` is a static semaphore, the same file in every app. It admits by what
 a job declares, not by what it measures when it starts.
 
-- A **slot** is a stack's ports (`STACK_PORT_BASE`, default 33000, + 100 per slot) and its own copy of the app.
+- A **slot** is a stack's ports (`STACK_PORT_BASE`, default 33000, + 100 per slot, `STACK_SLOTS` of them, default 160; two accounts split the window with 33000 x 80 and 41000 x 80) and its own copy of the app.
 - A **weight** is a plain count of cores the holder keeps busy. Defaults: launch 1/2, stack 1,
   gate 3, rehearsal 6, scenarios pass 6, Premium lane 2.
 - The **budget** is every core but a reserve of 3: 15 on an 18-core Mac.
