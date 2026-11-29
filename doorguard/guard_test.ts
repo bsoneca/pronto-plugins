@@ -165,6 +165,7 @@ Deno.test("caddy adapts the bind to loopback by default and to 0.0.0.0 under PRO
   try {
     probe = await new Deno.Command(caddyBin, { args: ["version"], stdout: "null", stderr: "null" }).output();
   } catch { /* not installed */ }
+  if (!probe?.success && Deno.env.get("CI")) throw new Error("caddy is not on PATH in CI: the adapt case must run (ci.yml puts the pinned caddy there)");
   if (!probe?.success) return void console.log("caddy is not on PATH: the adapt case is skipped here, and the engine's door check holds the line");
   const dir = await Deno.makeTempDir();
   try {
@@ -174,11 +175,16 @@ Deno.test("caddy adapts the bind to loopback by default and to 0.0.0.0 under PRO
       if (bind !== undefined) env.PRONTO_DOOR_BIND = bind;
       const out = await new Deno.Command(caddyBin, { args: ["adapt", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"], env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
       assert(out.success, new TextDecoder().decode(out.stderr));
-      return Object.values(JSON.parse(new TextDecoder().decode(out.stdout)).apps.http.servers as Record<string, { listen: string[] }>).flatMap((x) => x.listen).sort();
+      const servers = JSON.parse(new TextDecoder().decode(out.stdout)).apps?.http?.servers ?? {};
+      return Object.values(servers as Record<string, { listen: string[] }>).flatMap((x) => x.listen).sort();
     };
     await t.step("default", async () => {
       const l = await listens();
       assert(l.length > 0 && l.every((a) => a.startsWith("127.0.0.1:") || a.startsWith("[::1]:")), l.join(","));
+    });
+    await t.step("empty: no listener at all, so a variable set to nothing is not an open door", async () => {
+      const l = await listens("");
+      assertEquals(l.filter((a) => !a.startsWith("127.0.0.1:") && !a.startsWith("[::1]:")), [], l.join(","));
     });
     await t.step("0.0.0.0", async () => {
       const l = await listens("0.0.0.0");
@@ -187,4 +193,32 @@ Deno.test("caddy adapts the bind to loopback by default and to 0.0.0.0 under PRO
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
+});
+
+// PRONTO-669 review: shapes the splice cannot or must not bind.
+Deno.test("a bind the app carries is replaced by the guard's, once, wherever it sits", () => {
+  const withBind = caddy.replace(":{$PORT:8080} {", ":{$PORT:8080} {\n  bind 0.0.0.0").replace("  encode zstd gzip", "  encode zstd gzip\n  bind 0.0.0.0");
+  const out = guarded(withBind);
+  assertEquals(out, guarded(caddy), "the same as a Caddyfile that never bound");
+  assert(!out.includes("0.0.0.0") && hasBind(out) && !hasBind(withBind));
+});
+
+Deno.test("a site on one line, or with its brace on the next, is refused rather than left on every interface", () => {
+  assertThrows(() => guarded(":8080 { import app }\n" + caddy), Error, "on one line");
+  assertThrows(() => guarded(":8080\n{\n  import app\n}\n" + caddy), Error, "brace on the next");
+  // the global options block opens the file with a lone brace and is not a site
+  assert(guarded("{\n  admin off\n}\n" + caddy).startsWith("{\n  admin off\n}\n"));
+});
+
+Deno.test("an indented site is not one the splice sees: the engine's caddy adapt check refuses it", () => {
+  const indented = "(app) {\n  encode gzip\n  handle /x {\n    respond 200\n  }\n}\n\n  :8080 {\n    import app\n  }\n";
+  assertThrows(() => guarded(indented), Error, "no site block");
+});
+
+Deno.test("the real doors' Caddyfiles splice cleanly where a copy of one is at hand", async () => {
+  const app = Deno.env.get("DOORGUARD_APP_CADDYFILE");
+  if (!app) return;
+  const text = await Deno.readTextFile(app);
+  assertEquals(guarded(guarded(text)), guarded(text));
+  assert(hasBind(guarded(text)));
 });

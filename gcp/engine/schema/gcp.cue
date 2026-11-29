@@ -470,6 +470,9 @@ import (
 					env: list.Concat([[
 						if R._origin != "" {{name: "ORIGIN", value: R._origin}},
 						if len(R._aliases) > 0 {{name: "PRONTO_ALIASES", value: strings.Join(R._aliases, " ")}},
+						// PRONTO-669: doorguard binds the door to loopback unless this says otherwise, and Cloud Run probes and
+						// routes to the instance's address, not loopback: the door listens on every interface here.
+						{name: "PRONTO_DOOR_BIND", value: "0.0.0.0"},
 						{name: "PRONTO_UPSTREAM_CRUD", value: "127.0.0.1:\(P.crud)"},
 						{name: "PRONTO_UPSTREAM_AUTH", value: "127.0.0.1:\(P.auth)"},
 						{name: "PRONTO_UPSTREAM_ELECTRIC", value: "127.0.0.1:\(P.electric)"},

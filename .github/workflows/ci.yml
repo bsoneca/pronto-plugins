@@ -34,6 +34,14 @@ jobs:
           case "$cue" in /*/cue) ;; *) echo "not the path of cue: $cue" >&2; exit 1 ;; esac
           test -x "$cue"
           dirname "$cue" >> "$GITHUB_PATH"
+      # doorguard's adapt case and the node engine's door check ask caddy itself which addresses a Caddyfile listens on (PRONTO-669):
+      # the version the apps pin (.mise.toml of each), put on the PATH like cue. CI fails, not skips, where it is missing.
+      - name: Put the apps' caddy on the PATH
+        run: |
+          caddy=$(sayt --script tools.nu mise exec github:caddyserver/caddy@2.11.7 -- sh -c 'command -v caddy' | tail -n 1)
+          case "$caddy" in /*/caddy) ;; *) echo "not the path of caddy: $caddy" >&2; exit 1 ;; esac
+          test -x "$caddy"
+          dirname "$caddy" >> "$GITHUB_PATH"
       - name: Vet each host
         run: |
           sayt --script tools.nu cue vet -c ./native

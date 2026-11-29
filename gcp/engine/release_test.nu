@@ -108,6 +108,7 @@ def main [] {
 	test_preflight_names_the_file_and_clouds_run_message
 	test_preflight_passes_a_sidecar_apart_whose_compose_sets_port
 	test_sql_flags_keep_cloud_sqls_least_slots_and_senders
+	test_the_door_listens_on_every_interface_of_its_instance
 	print "\nAll release-gcp tests passed."
 }
 
@@ -326,6 +327,21 @@ def preflight-app [sidecar_env: string]: nothing -> string {
 	$"#!/bin/sh\necho '($compose | to json --raw)'\n" | save -f ($app | path join docker)
 	chmod +x ($app | path join docker)
 	$app
+}
+
+# PRONTO-669: doorguard binds an app's door to loopback unless PRONTO_DOOR_BIND says otherwise; Cloud Run's startup probe and its
+# traffic reach the instance's address, so a door bound to loopback never starts: the caddy container sets it to 0.0.0.0.
+def test_the_door_listens_on_every_interface_of_its_instance [] {
+	print "test the Cloud Run door's container sets PRONTO_DOOR_BIND=0.0.0.0, and no other container does..."
+	let app = (preflight-app '{"X": "1"}')
+	let registry = ($env.CUE_REGISTRY? | default "github.com/bonisoft3/pronto=ghcr.io/bsoneca/cue-modules,github.com/bonisoft3/mecha=ghcr.io/bsoneca/cue-modules,registry.cue.works")
+	let res = (with-env {CUE_REGISTRY: $registry} { do { cd $app; ^cue export . --expression 'gcpRelease.service.spec.template.spec.containers' --out json } | complete })
+	rm -r $app
+	assert equal $res.exit_code 0 $res.stderr
+	let containers = ($res.stdout | from json)
+	let binds = ($containers | each {|c| {name: $c.name, bind: ($c.env? | default [] | where name == "PRONTO_DOOR_BIND" | get -o value)} })
+	assert equal ($binds | where name == "caddy" | first | get bind) ["0.0.0.0"] $"the door's container: ($binds | to nuon)"
+	assert equal ($binds | where name != "caddy" | where {|b| $b.bind | is-not-empty } | length) 0 $"only the door is bound: ($binds | to nuon)"
 }
 
 # Cloud SQL refuses fewer than 10 replication slots or WAL senders (studio's release, 2026-11-14:

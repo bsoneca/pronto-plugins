@@ -14,7 +14,10 @@ The same step puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}` as the first line 
 `https://caddy:… {`), once, and fails where the Caddyfile has no site block. A door the app runs on the host (`launch`, `integrate@host`)
 therefore listens on loopback, not on the LAN. A container or pod sets `PRONTO_DOOR_BIND=0.0.0.0` (a door bound to loopback is
 unreachable from outside it): the app's `compose.yaml` for every door service, and the node engine for the pod. A person testing a phone on the
-LAN sets `PRONTO_DOOR_BIND=0.0.0.0` by hand before `launch`. The node release refuses a Caddyfile with a site block that lacks the bind.
+LAN sets `PRONTO_DOOR_BIND=0.0.0.0` by hand before `launch`. Set it to the literal `0.0.0.0`: **an empty `PRONTO_DOOR_BIND` means no
+listener at all** (Caddy takes the empty value over the default), a door that never starts, not an open one. The splice drops any other
+`bind` line an app carries, and fails on a site written on one line or with its brace on the next. The node release does not trust the text: it runs `caddy adapt` over the Caddyfile with `PRONTO_DOOR_BIND` unset and refuses a build where any
+listener is not `127.0.0.1` or `[::1]` (an indented site, a `bind 0.0.0.0`), and any `bind` line that is not exactly the guard's.
 
 ## Adopting it
 
