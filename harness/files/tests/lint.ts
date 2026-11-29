@@ -359,14 +359,29 @@ export function names(dockerfile: string): string[] {
   return [...new Set([...dockerfile.matchAll(/\/pgroll\/([^\s/]+)\.json/g)].map((m) => m[1]))].sort(byteOrder);
 }
 
-// The source file of each pgroll migration a generated .bayt/Dockerfile.migrate copies, by name.
+// The source file of each pgroll migration a generated .bayt/Dockerfile.migrate copies from the tree, by name.
 export function sources(dockerfile: string): Map<string, string> {
-  return new Map([...dockerfile.matchAll(/^COPY\s+(\S+)\s+\/pgroll\/([^\s/]+)\.json\s*$/gm)].map((m) => [m[2], m[1]]));
+  return new Map([...dockerfile.matchAll(/^COPY\s+(?!<<)(\S+)\s+\/pgroll\/([^\s/]+)\.json\s*$/gm)].map((m) => [m[2], m[1]]));
 }
+
+// The body of each pgroll migration a Dockerfile.migrate carries inline (COPY <<'TAG' /pgroll/<name>.json ... TAG), by name:
+// how a release's image holds them (the live release's, a34150a5).
+export function inline(dockerfile: string): Map<string, string> {
+  return new Map([...dockerfile.matchAll(/^COPY\s+<<-?['"]?(\w+)['"]?\s+\/pgroll\/([^\s/]+)\.json[ \t]*\n([\s\S]*?)\n\1[ \t]*$/gm)].map((m) => [m[2], m[3]]));
+}
+
+// A migration's JSON as data, so a key's order or a space is no edit (a body that is not JSON stays as it is).
+export const canonical = (body: string): string => {
+  try {
+    return JSON.stringify(JSON.parse(body));
+  } catch {
+    return body;
+  }
+};
 
 // The names `released` held that `current` holds with other bytes: an applied migration edited.
 export function edited(released: Map<string, string>, current: Map<string, string>): string[] {
-  return [...released.keys()].filter((n) => current.has(n) && current.get(n) !== released.get(n)).sort(byteOrder);
+  return [...released.keys()].filter((n) => current.has(n) && canonical(current.get(n)!) !== canonical(released.get(n)!)).sort(byteOrder);
 }
 
 // The names in `current`, new since `released`, that do not sort after the last of `released`.
@@ -419,10 +434,10 @@ const liveCommit = async (): Promise<string | null> => {
   return lives.length ? lives[lives.length - 1].commit : null;
 };
 
-// The bytes of each pgroll migration source at `commit` (null where git cannot show the Dockerfile), and in the tree.
-const migrationBytes = async (dockerfile: string, commit: string | null): Promise<Map<string, string> | null> => {
+// The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`.
+const migrationBytes = async (dockerfile: string, commit: string | null): Promise<Map<string, string>> => {
   const prefix = (await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? "";
-  const out = new Map<string, string>();
+  const out = inline(dockerfile);
   for (const [n, src] of sources(dockerfile)) {
     const body = commit === null ? await text(src) : await run("git", ["show", `${commit}:${prefix}${src}`]);
     if (body !== null) out.set(n, body);
@@ -455,7 +470,7 @@ export async function schemaProblems(): Promise<string[]> {
       const old = await run("git", ["show", `${live}:${(await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? ""}.bayt/Dockerfile.migrate`]);
       const was = old === null ? null : await migrationBytes(old, live);
       const now = await migrationBytes(migrate!, null);
-      if (was && now) for (const n of edited(was, now)) bad.push(`${sources(migrate!).get(n)}: applied by the live release (${live.slice(0, 12)}) and edited since: pgroll skips an applied name, so production never gets it (put the change in a new migration)`);
+      if (was && now) for (const n of edited(was, now)) bad.push(`pgroll/${n}.json: applied by the live release (${live.slice(0, 12)}) and edited since: pgroll skips an applied name, so production never gets it (put the change in a new migration)`);
     }
   }
   return bad;

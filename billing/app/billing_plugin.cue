@@ -329,8 +329,9 @@ _billingTrialTicketMigration: string
 code: state: migrations: "\(_billingTrialTicketMigration)": operations: [{sql: up: """
 	CREATE TABLE IF NOT EXISTS billing.trial_ticket (
 	  ticket text PRIMARY KEY, account uuid NOT NULL, plan text, amount integer, currency text,
-	  charges_at timestamptz, terms text, made_at timestamptz NOT NULL DEFAULT now()
+	  charges_at timestamptz, terms text, made_at timestamptz NOT NULL DEFAULT now(), taken_at timestamptz
 	);
+	ALTER TABLE billing.trial_ticket ADD COLUMN IF NOT EXISTS taken_at timestamptz;
 	CREATE INDEX IF NOT EXISTS trial_ticket_account ON billing.trial_ticket (account);
 	REVOKE ALL ON TABLE billing.trial_ticket FROM PUBLIC;
 
@@ -343,8 +344,8 @@ code: state: migrations: "\(_billingTrialTicketMigration)": operations: [{sql: u
 	  IF plan IS NOT NULL AND EXISTS (SELECT 1 FROM billing.trial t WHERE t.account = billing_trial_ask.account AND t.state IS NOT NULL) THEN
 	    RAISE EXCEPTION 'the free trial is spent' USING ERRCODE = 'check_violation';
 	  END IF;
-	  -- Tickets of an account never pile up: its unspent ones older than a day go.
-	  DELETE FROM billing.trial_ticket k WHERE k.account = billing_trial_ask.account AND k.made_at < now() - interval '1 day';
+	  -- Tickets of an account never pile up: its untaken ones older than a day go. A taken one stays, the record of what was consented to.
+	  DELETE FROM billing.trial_ticket k WHERE k.account = billing_trial_ask.account AND k.taken_at IS NULL AND k.made_at < now() - interval '1 day';
 	  INSERT INTO billing.trial_ticket (ticket, account, plan, amount, currency, charges_at, terms)
 	    VALUES (made, account, plan, amount, currency, charges_at, terms);
 	  RETURN made;
@@ -352,11 +353,11 @@ code: state: migrations: "\(_billingTrialTicketMigration)": operations: [{sql: u
 	REVOKE ALL ON FUNCTION public.billing_trial_ask(uuid, text, integer, text, timestamptz, text) FROM PUBLIC;
 	GRANT EXECUTE ON FUNCTION public.billing_trial_ask(uuid, text, integer, text, timestamptz, text) TO service;
 
-	-- The consent a ticket stands for, once: the ticket is spent as it is taken, and no other is touched.
+	-- The consent a ticket stands for, once: the ticket is marked taken as it is taken (it keeps its terms and its time), and no other is touched.
 	CREATE OR REPLACE FUNCTION public.billing_trial_take(account uuid, ticket text) RETURNS json
 	LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
-	  DELETE FROM billing.trial_ticket k
-	  WHERE k.account = billing_trial_take.account AND k.ticket = billing_trial_take.ticket
+	  UPDATE billing.trial_ticket k SET taken_at = now()
+	  WHERE k.account = billing_trial_take.account AND k.ticket = billing_trial_take.ticket AND k.taken_at IS NULL
 	  RETURNING json_build_object('plan', k.plan, 'amount', k.amount, 'currency', k.currency, 'charges_at', k.charges_at, 'terms', k.terms)
 	$f$;
 	REVOKE ALL ON FUNCTION public.billing_trial_take(uuid, text) FROM PUBLIC;

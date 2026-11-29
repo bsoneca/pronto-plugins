@@ -41,5 +41,9 @@ cases: "the trial's migration is production's as applied, and the ticket migrati
 	{use: "m"},
 	{get: "askWritesTicket", expect: true, why: "an ask is its own ticket row, two tabs or a refresh never meet"},
 	{use: "m"},
-	{get: "askWritesTrial", expect: false, why: "the consent recorded in billing.trial is not written by an ask"},
+	{get: "askWritesTrial", expect: false, why: "the consent recorded in billing.trial is not written by an ask, by insert or by update"},
+	{use: "m"},
+	{get: "takeKeepsTicket", expect: true, why: "a taken ticket is marked, not deleted: it keeps its terms and its made_at"},
+	{use: "m"},
+	{get: "askSparesTaken", expect: true, why: "an ask's cleanup deletes only untaken stale tickets"},
 ]}

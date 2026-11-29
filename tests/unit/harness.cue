@@ -522,3 +522,15 @@ cases: "the pgroll sources are read from the COPY lines of the generated Dockerf
 		{call: "harness.migrationSources", args: ["FROM x\nCOPY services/database/pgroll/16_analysis.json /pgroll/16_analysis.json\nCOPY a.sh /migrate.sh\n"], expect: [["16_analysis", "services/database/pgroll/16_analysis.json"]]},
 	]
 }
+
+_inlineDockerfile: "FROM x\nCOPY <<'PGROLL' /pgroll/34_army_table.json\n{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}\nPGROLL\nCOPY <<'PGROLL' /pgroll/35_trophies.json\n{\"operations\":[\n  {\"sql\": {\"up\": \"SELECT 2;\"}}\n]}\nPGROLL\nCOPY a.sh /migrate.sh\nCOPY services/database/pgroll/36_x.json /pgroll/36_x.json\n"
+cases: "a migration a release carries inline is read as data: the guard sees an edit of 34, and a key's order or a space is none": {
+	suite: "harness"
+	steps: [
+		{call: "harness.inlineBodies", args: [_inlineDockerfile], expect: [
+			["34_army_table", "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}"],
+			["35_trophies", "{\"operations\":[\n  {\"sql\": {\"up\": \"SELECT 2;\"}}\n]}"],
+		], why: "the heredoc's body, not the `<<'PGROLL'` word; the file-COPY form (36_x) is the other reader's"},
+		{call: "harness.editedBodies", args: [{"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}", "35_trophies": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 2;\"}}]}"}, {"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1; SELECT 9;\"}}]}", "35_trophies": "{\"operations\": [ {\"sql\": {\"up\": \"SELECT 2;\"}} ]}"}], expect: ["34_army_table"], why: "an edited body is found, the same JSON spaced differently is not"},
+	]
+}
