@@ -6,6 +6,8 @@
 //
 // This file is written into the app's own package (analytics_plugin.cue), so every name here is
 // prefixed: it sits beside the program's.
+@experiment(aliasv2)
+
 package analytics
 
 import (
@@ -73,6 +75,7 @@ import (
 		x!:      #AnalyticsLabel
 		series!: #AnalyticsLabel
 	}
+
 	// Width out of 24, and height in grid rows.
 	w: *6 | int & >=3 & <=24
 	h: *5 | int & >=3
@@ -87,21 +90,23 @@ import (
 	let sel = "business_[a-z0-9_]+(\\{[^}]*\\})?"
 	let ranged = regexp.ReplaceAll("([a-z_]+)\\((\(sel)\\[[^\\]]+\\])\\)", expr, "\(by) (${1}(@${2}))")
 	rangeOutsideAFunction: regexp.Match("(^|[^@a-z0-9_])\(sel)\\[", ranged) & false
-	once: strings.Replace(regexp.ReplaceAll("(^|[^@a-z0-9_])(\(sel))", ranged, "${1}\(by) (${2})"), "@business_", "business_", -1)
+	once:                  strings.Replace(regexp.ReplaceAll("(^|[^@a-z0-9_])(\(sel))", ranged, "${1}\(by) (${2})"), "@business_", "business_", -1)
 }
 
 #AnalyticsRow: {
-	title!: string & !=""
+	title!:  string & !=""
 	panels!: [#AnalyticsPanel, ...#AnalyticsPanel]
 }
 
-#Analytics: A={
+#Analytics: {
+	let A = self
+
 	// The app, as its metrics are labelled where several apps' share one Grafana and one Managed
 	// Service for Prometheus: the program's package, which the host fills in, and a title.
 	app!:  =~"^[a-z][a-z0-9_-]*$"
 	title: *app | string & !=""
 
-	metrics: [Name=string]: #BusinessMetric & {_named: Name & #BusinessName}
+	metrics: [string]~(Name,_): #BusinessMetric & {_named: Name & #BusinessName}
 	rows: [...#AnalyticsRow]
 
 	// How often the exporter may ask the database: a scrape inside this is answered from the last.
@@ -195,7 +200,7 @@ import (
 		}
 		target: {
 			data_source_name: "postgres://analytics_reader@localhost/placeholder"
-			collectors: ["business", "process"]
+			collectors:       ["business", "process"]
 		}
 		collectors: [{
 			collector_name: "business"
@@ -204,9 +209,9 @@ import (
 				metric_name: n
 				type:        m.type
 				help:        m.help
-				key_labels: list.Concat([["app"], m.labels])
-				values: ["value"]
-				query_ref: n
+				key_labels:  list.Concat([["app"], m.labels])
+				values:      ["value"]
+				query_ref:   n
 			}]
 			queries: [for n in _names let m = A.metrics[n] {
 				query_name: n
@@ -220,8 +225,8 @@ import (
 				metric_name: "process_start_time_seconds"
 				type:        "gauge"
 				help:        "When the totals begin, in unix seconds: a fixed instant before the first row (the exporter publishes no process metrics of its own)."
-				values: ["value"]
-				query_ref: "process_start_time_seconds"
+				values:      ["value"]
+				query_ref:   "process_start_time_seconds"
 			}]
 			queries: [{
 				query_name: "process_start_time_seconds"
@@ -233,30 +238,30 @@ import (
 	// The dashboard: one per app, on the shared Grafana, with the app a variable. Rows lay their
 	// panels left to right and wrap at 24; a row is as tall as its tallest panel.
 	_lines: [for r in A.rows {math.Ceil(list.Sum([for p in r.panels {p.w}]) / 24)}]
-	_rowH: [for r in A.rows {list.Max([for p in r.panels {p.h}])}]
-	_top: [for i, _ in A.rows {list.Sum([0, for j, _ in A.rows if j < i {1 + _lines[j]*_rowH[j]}])}]
+	_rowH:  [for r in A.rows {list.Max([for p in r.panels {p.h}])}]
+	_top:   [for i, _ in A.rows {list.Sum([0, for j, _ in A.rows if j < i {1 + _lines[j]*_rowH[j]}])}]
 	dashboard: {
-		uid:   "business-\(A.app)"
-		title: "\(A.title) business"
-		tags: ["business", A.app]
+		uid:           "business-\(A.app)"
+		title:         "\(A.title) business"
+		tags:          ["business", A.app]
 		schemaVersion: 39
-		time: {from: "now-30d", to: "now"}
-		refresh: "5m"
-		links: [{title: "Umami: visits and referrers", type: "link", url: A.umami.console, targetBlank: true, icon: "external link"}]
+		time:          {from: "now-30d", to: "now"}
+		refresh:       "5m"
+		links:         [{title: "Umami: visits and referrers", type: "link", url: A.umami.console, targetBlank: true, icon: "external link"}]
 		templating: list: [{
 			name:  "datasource"
 			type:  "datasource"
 			query: "prometheus"
 		}, {
-			name:  "app"
-			type:  "query"
-			label: "App"
+			name:       "app"
+			type:       "query"
+			label:      "App"
 			datasource: {type: "prometheus", uid: "${datasource}"}
 			query:      "label_values(business_accounts, app)"
 			definition: "label_values(business_accounts, app)"
 			refresh:    2
 			sort:       1
-			current: {text: A.app, value: A.app}
+			current:    {text: A.app, value: A.app}
 		}]
 		let ds = {type: "prometheus", uid: "${datasource}"}
 		panels: list.Concat([for ri, r in A.rows {
@@ -269,13 +274,14 @@ import (
 						title:       p.title
 						datasource:  ds
 						description: p.description
-						gridPos: {x: mod(before, 24), y: _top[ri] + 1 + div(before, 24)*_rowH[ri], w: p.w, h: p.h}
+						gridPos:     {x: mod(before, 24), y: _top[ri] + 1 + div(before, 24)*_rowH[ri], w: p.w, h: p.h}
 						fieldConfig: defaults: {unit: p.unit, noValue: "no data"}
 						targets: [{refId: "A", expr: p.once, legendFormat: p.legend, if p.kind == "table" || p.kind == "barchart" {format: "table", instant: true}, if p.kind == "stat" {instant: true, range: false}}]
 						// A stat reads the value now, an instant query: a range query's points fall on its
 						// step, so a series younger than that step (a store just emptied, PRONTO-189) read
 						// "no data" though it had a value.
 						if p.kind == "stat" {options: {reduceOptions: {calcs: ["lastNotNull"]}}}
+
 						// Grafana pivots the table into one column a series: sorted by the axis, the
 						// missing cells zero so a bar is not skipped.
 						if p.kind == "barchart" {
@@ -284,10 +290,10 @@ import (
 								{id: "groupingToMatrix", options: {rowField: p.x, columnField: p.series, valueField: "Value", emptyValue: "zero"}},
 							]
 							options: {
-								stacking: [if p.stack {"normal"}, "none"][0]
+								stacking:           [if p.stack {"normal"}, "none"][0]
 								xTickLabelRotation: -45
-								legend: {displayMode: "list", placement: "bottom", showLegend: true}
-								showValue: "auto"
+								legend:             {displayMode: "list", placement: "bottom", showLegend: true}
+								showValue:          "auto"
 							}
 						}
 					}
@@ -296,8 +302,8 @@ import (
 	}
 
 	out: {
-		"analytics.views.sql": views
-		"analytics.loader.json": {website: A.umami.website, script: A.umami.script}
+		"analytics.views.sql":               views
+		"analytics.loader.json":             {website: A.umami.website, script: A.umami.script}
 		"analytics.sql_exporter.yml":        yaml.Marshal(_exporter)
 		"analytics.business.dashboard.json": dashboard
 	}
@@ -307,7 +313,7 @@ import (
 // become Cloud Monitoring policies) are handed here, and one that so much as names a business metric (or a selector by `__name__` that could
 // match one) fails the app's vet: a number the operator reads must not wake anyone.
 #AnalyticsUnalerted: {
-	alerts: [...{alert: string, expr: string, ...}]
+	alerts:    [...{alert: string, expr: string, ...}]
 	offending: [for a in alerts if strings.Contains(a.expr, "business") {a.alert}]
 	offending: []
 }

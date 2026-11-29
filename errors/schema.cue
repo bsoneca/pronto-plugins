@@ -5,6 +5,8 @@
 //
 // This file is written into the app's own package (errors_plugin.cue), so every name here is
 // prefixed: it sits beside the program's.
+@experiment(aliasv2)
+
 package errors
 
 import "strings"
@@ -12,7 +14,9 @@ import "strings"
 // What the app says of its project at GlitchTip. `project` and `key` are the ones `bin/pronto-errors
 // metal` prints for the app's project; the key is public by design (every page sends it), so it
 // is written here, not kept secret. Until both are written the reporter does nothing.
-#Errors: E={
+#Errors: {
+	let E = self
+
 	// GlitchTip's id of the project, which the operator makes with `metal --projects`. 0: none yet.
 	project: *0 | int & >=0
 	// The project's public key: 32 hex digits. Empty: none yet.
@@ -35,7 +39,7 @@ import "strings"
 		namespace: *"errors" | =~"^[a-z0-9-]+$"
 	}
 	if server != _|_ {
-		upstream: "https://\(server.domain)"
+		upstream:     "https://\(server.domain)"
 		_serverToken: "ssh -o BatchMode=yes \(server.ssh) 'KUBECONFIG=\(server.kubeconfig) kubectl get secret upload -n \(server.namespace) -o jsonpath={.data.token} | base64 -d'"
 		// What `bin/pronto-errors metal <app-dir>` reads.
 		metal: {ssh: server.ssh, kubeconfig: server.kubeconfig, domain: server.domain, namespace: server.namespace, projects: [if slug != "" {slug}]}
@@ -78,7 +82,7 @@ import "strings"
 	// ids, `tester` the production actor's name.
 	scenarios: {
 		accepts: [...string]
-		tester: *"Tester" | string
+		tester:  *"Tester" | string
 	}
 	// The host the reports go to, which a page must never ask for itself.
 	_upstreamHost: strings.Split(strings.TrimPrefix(E.upstream, "https://"), ":")[0]
@@ -86,13 +90,13 @@ import "strings"
 	// The files the generate step writes: the reporter's settings, beside its module, and what the
 	// upload of the maps reads.
 	out: {
-		"errors.loader.json": {project: E.project, key: E.key, prefix: E.prefix, flag: E.flag, detailFlag: E.detailFlag}
+		"errors.loader.json":     {project: E.project, key: E.key, prefix: E.prefix, flag: E.flag, detailFlag: E.detailFlag}
 		"errors.sourcemaps.json": {upstream: E.upstream, org: E.org, slug: E.slug, files: E.sourcemaps.files, build: E.sourcemaps.build, token: E.sourcemaps.token}
 		if E.project != 0 && E.key != "" {
 			"errors.scenarios.json": {
 				(E.flag): {
 					accepts: E.scenarios.accepts
-					flags: [E.flag]
+					flags:   [E.flag]
 					actors: eli: name: "Eli"
 					steps: [
 						{by: "eli", open: "/?probe={run}", flag: E.flag},
@@ -104,7 +108,7 @@ import "strings"
 				if E.detailFlag != "" {
 					(E.detailFlag): {
 						accepts: E.scenarios.accepts
-						flags: [E.detailFlag]
+						flags:   [E.detailFlag]
 						actors: eli: name: "Eli"
 						steps: [
 							{by: "eli", open: "/?probe={run}", flag: E.detailFlag},
@@ -112,8 +116,8 @@ import "strings"
 						]
 					}
 					"\(E.detailFlag)_tester": {
-						accepts: E.scenarios.accepts
-						flags: [E.detailFlag]
+						accepts:    E.scenarios.accepts
+						flags:      [E.detailFlag]
 						production: true
 						actors: tess: name: E.scenarios.tester
 						steps: [
@@ -125,8 +129,8 @@ import "strings"
 					}
 				}
 				"\(E.flag)_tester": {
-					accepts: E.scenarios.accepts
-					flags: [E.flag]
+					accepts:    E.scenarios.accepts
+					flags:      [E.flag]
 					production: true
 					actors: tess: name: E.scenarios.tester
 					steps: [
