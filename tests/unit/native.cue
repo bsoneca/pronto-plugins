@@ -65,6 +65,11 @@ cases: {
 		{call: "native.exportFails", args: ["./ios/export", "files", ["app=emit", "label=Emit (beta)"]], expect: false, why: "and parentheses alone are a label"},
 	]}
 
+	"__native_open hands on only https, mailto and the app's own scheme, on both hosts, over the contract's cases (PRONTO-1878)": {suite: "native", steps: [
+		{call: "native.openPolicy", holds: {kotlinLacks: [], swiftLacks: [], kotlinAsks: true, swiftAsks: true, androidCases: true, iosCases: true}, why: "the page can ask for any string and the system opens it: both hosts name the schemes and ask the policy first, and the hosts' own tests loop over the contract's cases, so the lists cannot drift"},
+		{call: "native.openPolicy", holds: {refusals: 16}, why: "the cases hold the refusals the review named: javascript:, file:, data:, intent:, tel:, sms:, plain http, another app's scheme, no scheme, and the tricks of whitespace and control characters"},
+	]}
+
 	"iOS's generated files are the golden's": {suite: "native", steps: [
 		{call: "native.golden", args: ["terminal", ["app=emit"], "ios"], expect: [], why: "the default host"},
 		{call: "native.golden", args: ["full", ["app=pass_vault", "label=Keep", "base=https://keep.example", "package=demo", "config=" + json.Marshal({scenarios: ["a.cue"], unlock: "biometric", marketingVersion: "1.2.0", buildNumber: 5, entitlements: {"com.apple.developer.associated-domains": ["webcredentials:keep.example"]}})], "ios"], expect: [], why: "unlocked, versioned, entitled, in an app whose name has an underscore"},

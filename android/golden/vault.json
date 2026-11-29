@@ -20,7 +20,7 @@
   "android/app/src/test/kotlin/dev/pronto/emit/AskTest.kt": "09559a1095aa0e3eb2fb6acbc1c3b20b39baae599a9042aac80e0f55666df278",
   "android/app/src/test/kotlin/dev/pronto/emit/Cases.kt": "4bca0783051c486658c816fedfa4291c33958408f5c2dfe83b4085d036646bbe",
   "android/app/src/test/kotlin/dev/pronto/emit/FillTest.kt": "e793900154dc338d31eee8af10b14f70e0f4f128ed0bd50d307edb90a1e3f964",
-  "android/app/src/test/resources/android_cases.json": "0e63ca827ece651ca0d63529a3caedb7e6425f7b6cec33784892d261450832f9",
+  "android/app/src/test/resources/android_cases.json": "0f4d05f5517c553e75c7ec3c095784ea83717623b98d246a8c05ec23f194e380",
   "android/build.gradle.kts": "6749b91704cd87e83f19518decb4b889d6f879c36f2d2a145fe8610f6149074d",
   "android/gradle.properties": "8b60c3ad6f99f448bda8afb0e7e3b2f9f967624262f2ca123e5e5dcf159f5b46",
   "android/settings.gradle.kts": "e411832affdd1fd5ac3808328b44f4780d3f6ae43c54a1f30e99d550b2171b97"

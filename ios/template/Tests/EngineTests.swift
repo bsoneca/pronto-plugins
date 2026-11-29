@@ -53,6 +53,28 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(failed, [])
     }
 
+    /// Where `__native_open` may hand an address, over the cases in open.json (native/bridges.cue `open`): what the page asks for
+    /// reaches the host's `onOpen` only when its scheme is https, mailto or the app's own.
+    func testOpenHandsOnlyAllowedSchemes() throws {
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try resource("open.json").utf8)) as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let url = try XCTUnwrap(c["url"] as? String), why = try XCTUnwrap(c["why"] as? String)
+            let own = try XCTUnwrap(c["own"] as? String), allowed = try XCTUnwrap(c["allowed"] as? Bool)
+            final class Seen: @unchecked Sendable { var urls: [String] = [] }
+            let seen = Seen()
+            var config = TerminalEngine.Config()
+            config.ownScheme = own.isEmpty ? nil : own
+            config.onOpen = { seen.urls.append($0) }
+            let engine = TerminalEngine(config)
+            engine.start()
+            let literal = String(data: try JSONSerialization.data(withJSONObject: [url]), encoding: .utf8)!.dropFirst().dropLast()
+            _ = engine.evaluate("__native_open(\(literal)); undefined")
+            XCTAssertEqual(seen.urls, allowed ? [url] : [], why)
+            XCTAssertEqual(TerminalEngine.opens(url, own: own.isEmpty ? nil : own), allowed, why)
+        }
+    }
+
     func testGlobalsOwedAreThere() throws {
         let engine = started()
         let kinds = engine.evaluate("JSON.stringify(['console', 'queueMicrotask', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Intl', 'Compartment'].map((k) => typeof globalThis[k]))")

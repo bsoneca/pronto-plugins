@@ -147,6 +147,8 @@ _weight: 2
 		"ios/Tests/Resources/passkeys.js": {seed: false, text: native.sources.passkeys}
 		"ios/Tests/Resources/battery.js": {seed: false, text: native.sources.battery}
 		"ios/Tests/Resources/battery.json": {seed: false, text: json.Marshal(native.battery)}
+		// Where __native_open may hand an address: the cases both hosts hold their code to (native/bridges.cue).
+		"ios/Tests/Resources/open.json": {seed: false, text: json.Marshal(native.open.cases)}
 		for path, tmpl in _template {
 			let filled = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(tmpl,
 			"__DEVELOPER_DIR__", _developerDir, -1),

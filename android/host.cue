@@ -74,6 +74,7 @@ _terminal: {
 	"app/src/main/kotlin/Unlock.kt":         _ @embed(file="template/terminal/app/src/main/kotlin/Unlock.kt", type=text)
 	"app/src/test/kotlin/UnlockTest.kt":     _ @embed(file="template/terminal/app/src/test/kotlin/UnlockTest.kt", type=text)
 	"app/src/test/kotlin/StorageTest.kt":    _ @embed(file="template/terminal/app/src/test/kotlin/StorageTest.kt", type=text)
+	"app/src/test/kotlin/OpenTest.kt":       _ @embed(file="template/terminal/app/src/test/kotlin/OpenTest.kt", type=text)
 	// The autofill's pure half, the same file as the vault's: the terminal asks the same handler.
 	"app/src/main/kotlin/Fill.kt":           _template["app/src/main/kotlin/Fill.kt"]
 	"app/src/test/kotlin/FillTest.kt":       _template["app/src/test/kotlin/FillTest.kt"]
