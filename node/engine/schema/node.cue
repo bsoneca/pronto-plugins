@@ -730,6 +730,12 @@ import (
 	// flags, which `pronto-flags push` writes): the pod does not start until it is there, and a change reaches the files in
 	// about a minute.
 	files: {[=~"^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$" & !~"(^|/)\\.\\.?(/|$)"]: =~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" & strings.MaxRunes(50)}
+	// The cluster's CA bundle (the ConfigMap kube-root-ca.crt that Kubernetes puts in every namespace), mounted read-only at this directory
+	// as `ca.crt`, for a service that calls the API server or another in-cluster endpoint over TLS. Its own field: `files` names no ConfigMap with a dot.
+	clusterCa?: =~"^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$" & !~"(^|/)\\.\\.?(/|$)"
+	// Whether the pod gets its service account's token mounted (Kubernetes' default). False sets automountServiceAccountToken: false,
+	// for a service that never calls the API server; a `google` token is a projected volume of its own and still mounts.
+	kubeToken: *true | bool
 	// What a ConfigMap of `files` is made from when it is not there yet, by name: a file of the app, its key the file's name.
 	// Once, on the release that finds it missing; a release never writes over one that exists (a push owns it after).
 	seed: {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: =~"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$" & !~"(^|/)\\.\\.(/|$)"}
@@ -1538,6 +1544,7 @@ import (
 					spec: {
 						// A Service's links would give AUTH_PORT=tcp://... to a pod that reads AUTH_PORT as its port.
 						enableServiceLinks: false
+						if !s.kubeToken {automountServiceAccountToken: false}
 						if s.google != _|_ {serviceAccountName: "\(release.name)-\(n)"}
 						if s.jail {
 							hostUsers: false
@@ -1571,19 +1578,21 @@ import (
 							startupProbe:   {tcpSocket: port: s.port, periodSeconds: 2, failureThreshold: 60}
 							readinessProbe: {tcpSocket: port: s.port, periodSeconds: 5}
 							"resources":    podResources
-							if len(s.files) > 0 || len(s.scratch) > 0 || s.google != _|_ {
+							if len(s.files) > 0 || len(s.scratch) > 0 || s.google != _|_ || s.clusterCa != _|_ {
 								volumeMounts: list.Concat([
 									[for dir, cm in s.files {name: "files-\(cm)", mountPath: dir, readOnly: true}],
 									[for dir, _ in s.scratch {name: "scratch-\(strings.SliceRunes(hex.Encode(sha256.Sum256(dir)), 0, 12))", mountPath: dir}],
 									[if s.google != _|_ {{name: "google-token", mountPath: "/var/run/secrets/gcp", readOnly: true}}],
+									[if s.clusterCa != _|_ {{name: "cluster-ca", mountPath: s.clusterCa, readOnly: true}}],
 								])
 							}
 						}]
-						if len(s.files) > 0 || len(s.scratch) > 0 || s.google != _|_ {
+						if len(s.files) > 0 || len(s.scratch) > 0 || s.google != _|_ || s.clusterCa != _|_ {
 							volumes: list.Concat([
 								// one volume a ConfigMap, whatever directories read it
 								[for cm, _ in {for _, c in s.files {(c): true}} {name: "files-\(cm)", configMap: "name": cm}],
 								[for dir, size in s.scratch {name: "scratch-\(strings.SliceRunes(hex.Encode(sha256.Sum256(dir)), 0, 12))", emptyDir: sizeLimit: size}],
+								[if s.clusterCa != _|_ {{name: "cluster-ca", configMap: "name": "kube-root-ca.crt"}}],
 								[if s.google != _|_ {{name: "google-token", projected: sources: [{serviceAccountToken: {path: "token", audience: s.google.audience, expirationSeconds: 3600}}]}}],
 							])
 						}
