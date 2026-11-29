@@ -226,17 +226,27 @@ export def database-base [--within: string = ""]: string -> any {
 	let body = ($steps | skip ($stage.index + 1) | first (($upto - $stage.index - 1) | into int))
 	let ctx = ($build | get -o additional_contexts | default {} | get -o $from | default "")
 	if not ($ctx | str starts-with "docker-image://") or not ($ctx | str contains "@sha256:") { return null }
+	# The stage's WORKDIR so far ("" before any): a relative COPY destination lands there.
+	mut workdir = ""
 	for line in $body {
 		let op = ($line | split row " " | first)
+		if ($op =~ '(?i)^WORKDIR$') { $workdir = ($line | split row " " | where $it != "" | skip 1 | str join " " | str trim --right --char "/") }
 		# An ENV the base lacks would change what postgres reads, so it disqualifies like a RUN.
 		if not ($op =~ '(?i)^(ARG|WORKDIR|ENTRYPOINT|CMD|HEALTHCHECK|EXPOSE|LABEL|USER|STOPSIGNAL|COPY)$') { return null }
 		if ($op =~ '(?i)^COPY$') {
 			let src = ($line | parse --regex '--from=(?<f>\S+)' | get -o f.0)
 			if ($src | is-not-empty) and $src != $from { return null }
-			# Files land where the schema Jobs replay them (initdb.d) or in the stage's own working folder; a file placed
-			# in postgres's own folders (an extension's library or control file) is something the base lacks.
+			# Files land where the schema Jobs replay them (initdb.d) or, for a relative destination, in the stage's working folder,
+			# which is the image's root until a WORKDIR moves it: a file placed in postgres's own folders (an extension's library or
+			# control file), by an absolute destination or by a relative one after a WORKDIR into them, is something the base lacks.
+			# A relative destination is allowed only while no WORKDIR is set, or the WORKDIR is initdb.d itself.
 			let dest = ($line | split row " " | where $it != "" | last)
-			if not ($dest =~ '^(/docker-entrypoint-initdb\.d/|[^/])') { return null }
+			# Only a plain token is read: a variable (`$D/`, `${D}`), a quote, the JSON form or any other character may spell a place this does not see, so the
+			# full image is kept; and no `..` segment, absolute or relative, which climbs out of the folder the rest of the rule names.
+			if not ($dest =~ '^[A-Za-z0-9._/-]+$') or ($dest =~ '(^|/)\.\.(/|$)') { return null }
+			let relative = ($dest =~ '^[^/]')
+			if $relative and ($workdir | is-not-empty) and $workdir != "/docker-entrypoint-initdb.d" { return null }
+			if not $relative and not ($dest =~ '^/docker-entrypoint-initdb\.d/') { return null }
 		}
 	}
 	{ref: ($ctx | str replace "docker-image://" ""), name: $from}
