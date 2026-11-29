@@ -172,3 +172,6 @@ noAnchor: (schema.#TuneInitdb & {
 		spec: template: spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", "set -e\necho built"]}]
 	}
 }).out
+
+// PRONTO-2351: a replay name that is not NNN_snake_case.sql (its collation order and byte order could differ from a fresh database's): refused.
+replayBadName: schema.#Release & _base & {replays: ["680_Flags.sql"]}
