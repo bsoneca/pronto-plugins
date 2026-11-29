@@ -99,7 +99,12 @@ import (
 }
 
 #Analytics: {
-	let A = self
+	let A_app = app
+	let A_interval = interval
+	let A_metrics = metrics
+	let A_rows = rows
+	let A_title = title
+	let A_umami = umami
 
 	// The app, as its metrics are labelled where several apps' share one Grafana and one Managed
 	// Service for Prometheus: the program's package, which the host fills in, and a title.
@@ -125,17 +130,17 @@ import (
 		console: *"https://umami.invalid" | =~"^https://"
 	}
 
-	_names: list.SortStrings([for n, _ in A.metrics {n}])
+	_names: list.SortStrings([for n, _ in A_metrics {n}])
 
 	// A counter is named `_total` and a gauge is not, as Prometheus names them.
-	_misnamed: [for n, m in A.metrics if (m.type == "counter") != strings.HasSuffix(n, "_total") {n}]
+	_misnamed: [for n, m in A_metrics if (m.type == "counter") != strings.HasSuffix(n, "_total") {n}]
 	_misnamed: []
 
 	// A panel's expression names the metrics it reads; each must be declared.
-	_read: [for r in A.rows for p in r.panels for tok in strings.Split(strings.Join([for c in strings.Split(p.expr, "") {
+	_read: [for r in A_rows for p in r.panels for tok in strings.Split(strings.Join([for c in strings.Split(p.expr, "") {
 		[if c =~ "^[a-z0-9_]$" {c}, " "][0]
 	}], ""), " ") if strings.HasPrefix(tok, "business_") {tok}]
-	_undeclared: [for t in _read if A.metrics[t] == _|_ {t}]
+	_undeclared: [for t in _read if A_metrics[t] == _|_ {t}]
 	_undeclared: []
 
 	// The views and the role they are read by, replayed on every release like the app's other raw
@@ -157,7 +162,7 @@ import (
 		"GRANT USAGE ON SCHEMA analytics TO analytics_viewer;",
 	], [for n in _names {
 		let v = strings.TrimPrefix(n, "business_")
-		let m = A.metrics[n]
+		let m = A_metrics[n]
 		let body = strings.TrimSpace(m.select)
 		let cols = strings.Join([for l in m.labels {"q.\"\(l)\"::text, "}], "")
 		let decl = strings.Join([for l in m.labels {"\"\(l)\" text, "}], "") + "value double precision"
@@ -167,7 +172,7 @@ import (
 		// view over the app's own functions (the plan prices, the funnel) would be refused the
 		// role. This one runs as its owner and is granted to the role, whose reach is these and the
 		// views over them, each an aggregate.
-		"DROP VIEW IF EXISTS analytics.\(v);\nDROP FUNCTION IF EXISTS analytics.\(v)_rows();\nCREATE FUNCTION analytics.\(v)_rows() RETURNS TABLE (\(decl)) LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$\n#variable_conflict use_column\nBEGIN\n\(guard)  RETURN QUERY SELECT \(cols)q.value::double precision FROM (\n\(body)\n  ) q;\nEND $f$;\nREVOKE ALL ON FUNCTION analytics.\(v)_rows() FROM PUBLIC;\nGRANT EXECUTE ON FUNCTION analytics.\(v)_rows() TO analytics_viewer;\nCREATE VIEW analytics.\(v) AS SELECT '\(A.app)'::text AS app, s.* FROM analytics.\(v)_rows() s;"
+		"DROP VIEW IF EXISTS analytics.\(v);\nDROP FUNCTION IF EXISTS analytics.\(v)_rows();\nCREATE FUNCTION analytics.\(v)_rows() RETURNS TABLE (\(decl)) LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $f$\n#variable_conflict use_column\nBEGIN\n\(guard)  RETURN QUERY SELECT \(cols)q.value::double precision FROM (\n\(body)\n  ) q;\nEND $f$;\nREVOKE ALL ON FUNCTION analytics.\(v)_rows() FROM PUBLIC;\nGRANT EXECUTE ON FUNCTION analytics.\(v)_rows() TO analytics_viewer;\nCREATE VIEW analytics.\(v) AS SELECT '\(A_app)'::text AS app, s.* FROM analytics.\(v)_rows() s;"
 	}], [
 		"GRANT SELECT ON ALL TABLES IN SCHEMA analytics TO analytics_viewer;",
 		"DO $r$ BEGIN",
@@ -194,7 +199,7 @@ import (
 		global: {
 			scrape_timeout:        "20s"
 			scrape_timeout_offset: "500ms"
-			min_interval:          A.interval
+			min_interval:          A_interval
 			max_connections:       2
 			max_idle_connections:  1
 		}
@@ -204,8 +209,8 @@ import (
 		}
 		collectors: [{
 			collector_name: "business"
-			min_interval:   A.interval
-			metrics: [for n in _names let m = A.metrics[n] {
+			min_interval:   A_interval
+			metrics: [for n in _names let m = A_metrics[n] {
 				metric_name: n
 				type:        m.type
 				help:        m.help
@@ -213,14 +218,14 @@ import (
 				values:      ["value"]
 				query_ref:   n
 			}]
-			queries: [for n in _names let m = A.metrics[n] {
+			queries: [for n in _names let m = A_metrics[n] {
 				query_name: n
 				query:      "SELECT \(strings.Join(list.Concat([["app"], [for l in m.labels {"\"\(l)\""}], ["value"]]), ", ")) FROM analytics.\(strings.TrimPrefix(n, "business_"))"
 			}]
 		}, {
 			// The start time the sidecar looks for (#AnalyticsStartTime): one gauge, no labels.
 			collector_name: "process"
-			min_interval:   A.interval
+			min_interval:   A_interval
 			metrics: [{
 				metric_name: "process_start_time_seconds"
 				type:        "gauge"
@@ -237,17 +242,17 @@ import (
 
 	// The dashboard: one per app, on the shared Grafana, with the app a variable. Rows lay their
 	// panels left to right and wrap at 24; a row is as tall as its tallest panel.
-	_lines: [for r in A.rows {math.Ceil(list.Sum([for p in r.panels {p.w}]) / 24)}]
-	_rowH:  [for r in A.rows {list.Max([for p in r.panels {p.h}])}]
-	_top:   [for i, _ in A.rows {list.Sum([0, for j, _ in A.rows if j < i {1 + _lines[j]*_rowH[j]}])}]
+	_lines: [for r in A_rows {math.Ceil(list.Sum([for p in r.panels {p.w}]) / 24)}]
+	_rowH:  [for r in A_rows {list.Max([for p in r.panels {p.h}])}]
+	_top:   [for i, _ in A_rows {list.Sum([0, for j, _ in A_rows if j < i {1 + _lines[j]*_rowH[j]}])}]
 	dashboard: {
-		uid:           "business-\(A.app)"
-		title:         "\(A.title) business"
-		tags:          ["business", A.app]
+		uid:           "business-\(A_app)"
+		title:         "\(A_title) business"
+		tags:          ["business", A_app]
 		schemaVersion: 39
 		time:          {from: "now-30d", to: "now"}
 		refresh:       "5m"
-		links:         [{title: "Umami: visits and referrers", type: "link", url: A.umami.console, targetBlank: true, icon: "external link"}]
+		links:         [{title: "Umami: visits and referrers", type: "link", url: A_umami.console, targetBlank: true, icon: "external link"}]
 		templating: list: [{
 			name:  "datasource"
 			type:  "datasource"
@@ -261,10 +266,10 @@ import (
 			definition: "label_values(business_accounts, app)"
 			refresh:    2
 			sort:       1
-			current:    {text: A.app, value: A.app}
+			current:    {text: A_app, value: A_app}
 		}]
 		let ds = {type: "prometheus", uid: "${datasource}"}
-		panels: list.Concat([for ri, r in A.rows {
+		panels: list.Concat([for ri, r in A_rows {
 			list.Concat([[{id: ri*100 + 1, type: "row", title: r.title, gridPos: {x: 0, y: _top[ri], w: 24, h: 1}, collapsed: false, panels: []}],
 				[for pi, p in r.panels {
 					let before = list.Sum([0, for j, q in r.panels if j < pi {q.w}])
@@ -303,7 +308,7 @@ import (
 
 	out: {
 		"analytics.views.sql":               views
-		"analytics.loader.json":             {website: A.umami.website, script: A.umami.script}
+		"analytics.loader.json":             {website: A_umami.website, script: A_umami.script}
 		"analytics.sql_exporter.yml":        yaml.Marshal(_exporter)
 		"analytics.business.dashboard.json": dashboard
 	}

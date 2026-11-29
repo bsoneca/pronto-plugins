@@ -144,7 +144,16 @@ _journeysHours: {
 }
 
 #Journeys: {
-	let J = self
+	let J_days = _days
+	let J_idleMs = _idleMs
+	let J_known = _known
+	let J_app = app
+	let J_buckets = buckets
+	let J_errors = errors
+	let J_limit = limit
+	let J_spec = spec
+	let J_title = title
+	let J_window = window
 
 	// The app, as its alerts and dashboard are named where several apps'
 	// share one Grafana and one Cloud Monitoring: the program's package,
@@ -184,24 +193,24 @@ _journeysHours: {
 		perError:   *20 | int & >0
 		seconds:    *60 | int & >0
 	}
-	_days: strconv.Atoi(strings.TrimSuffix(J.window, "d"))
+	_days: strconv.Atoi(strings.TrimSuffix(J_window, "d"))
 	// The ratio windows: every burn window, and the budget window once even
 	// where it is one of them.
-	_ratioWindows: list.Concat([_journeysWindows, [if !list.Contains(_journeysWindows, J.window) {J.window}]])
+	_ratioWindows: list.Concat([_journeysWindows, [if !list.Contains(_journeysWindows, J_window) {J_window}]])
 
 	_violations: list.Concat([
-		[for n, j in J.spec for m in j.moments
+		[for n, j in J_spec for m in j.moments
 		let p = strings.Split(m, ".")
-		if J._known[p[0]] == _|_ {
+		if J_known[p[0]] == _|_ {
 			"journey \(n) moment \(m) names no screen \(p[0])"
 		}],
-		[for n, j in J.spec for m in j.moments
+		[for n, j in J_spec for m in j.moments
 		let p = strings.Split(m, ".")
-		if J._known[p[0]] != _|_
-		if !list.Contains(J._known[p[0]], p[1]) {
-			"journey \(n) moment \(m) names no gesture \(p[1]) on screen \(p[0]); it has \(strings.Join(J._known[p[0]], ", "))"
+		if J_known[p[0]] != _|_
+		if !list.Contains(J_known[p[0]], p[1]) {
+			"journey \(n) moment \(m) names no gesture \(p[1]) on screen \(p[0]); it has \(strings.Join(J_known[p[0]], ", "))"
 		}],
-		[for n, j in J.spec if len({for m in j.moments {(m): true}}) != len(j.moments) {
+		[for n, j in J_spec if len({for m in j.moments {(m): true}}) != len(j.moments) {
 			"journey \(n) repeats a moment"
 		}],
 	])
@@ -210,7 +219,7 @@ _journeysHours: {
 	// The SLIs, one per journey and kind. `errors` is a PromQL ratio of bad to
 	// valid over the range `w`, which each record unifies in; a journey that has
 	// never failed has no bad series, and reads 0 rather than no data.
-	_slis: [for n, j in J.spec for s in [
+	_slis: [for n, j in J_spec for s in [
 		{
 			kind:   "availability"
 			budget: (100 - j.slo.availability) / 100
@@ -257,7 +266,7 @@ _journeysHours: {
 			severity: b.severity
 			for:      "2m"
 			expr:     "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)"
-			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J.window) in \(b.long))"
+			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J_window) in \(b.long))"
 		}],
 		// A journey no run reaches reads as no data, never as healthy: a
 		// collector down, a release without telemetry, an app with nowhere to
@@ -267,7 +276,7 @@ _journeysHours: {
 		// A journey readers take rarely says how long a quiet spell may be
 		// (`quiet`), so its silence is no false alarm, and one too rare to say
 		// has none (`quiet: false`).
-		[for n, j in J.spec if j.quiet != false {
+		[for n, j in J_spec if j.quiet != false {
 			alert:    "JourneyNoData"
 			hours:    (_journeysHours & {in: j.quiet}).out
 			journey:  n
@@ -288,7 +297,7 @@ _journeysHours: {
 		// no week of zero runs, and one with a week missing is not judged at
 		// all, see `_journeysDrop`). No run today reads 0, not no data, so a
 		// total drop pages too.
-		[for n, j in J.spec {
+		[for n, j in J_spec {
 			// Good and bad runs only: they close when the run ends, while an
 			// abandoned one closes after `idle`, so during an outage the runs
 			// begun before it would keep the count up for that long.
@@ -311,7 +320,7 @@ _journeysHours: {
 	])
 
 	// vmalert's rule file, one group per journey.
-	rules: groups: [for n, j in J.spec {
+	rules: groups: [for n, j in J_spec {
 		name:     "journey-\(n)"
 		interval: "30s"
 		rules: [for a in alerts if a.journey == n {
@@ -331,14 +340,14 @@ _journeysHours: {
 	// evaluates them as often as the look back's tier allows (`_journeysTiers`).
 	_seconds: {"2m": "120s", "15m": "900s"}
 	alertPolicies: [for a in alerts {
-		name:          "\(J.app)-\(a.journey)-\(strings.ToLower(strings.TrimPrefix(a.alert, "Journey")))"
-		displayName:   "\(J.title): \(a.journey) \(a.alert)"
+		name:          "\(J_app)-\(a.journey)-\(strings.ToLower(strings.TrimPrefix(a.alert, "Journey")))"
+		displayName:   "\(J_title): \(a.journey) \(a.alert)"
 		expr:          a.expr
 		duration:      [if a.hours > 25 {"0s"}, _seconds[a.for]][0]
 		interval:      [for t in _journeysTiers if a.hours <= t.upto {t.seconds}][0]
 		severity:      a.severity
 		documentation: "\(a.summary) (owner: \(a.owner))"
-		labels:        {journey: a.journey, owner: a.owner, severity: a.severity, app: J.app}
+		labels:        {journey: a.journey, owner: a.owner, severity: a.severity, app: J_app}
 	}]
 
 	// The collector: Vector, reading the terminal's telemetry batches and
@@ -348,14 +357,14 @@ _journeysHours: {
 	// refusal that opens a run belongs to one already closed, so it is counted
 	// on its moment and not as a run of its own. `invalid` — the reader's own input refused by a form — neither moves nor
 	// closes a run.
-	_mark: [for n, j in J.spec for i, m in j.moments {
+	_mark: [for n, j in J_spec for i, m in j.moments {
 		journey: n
 		moment:  m
 		step:    i
 		last:    i == len(j.moments)-1
 	}]
 	_idleMs: {
-		for n, j in J.spec {
+		for n, j in J_spec {
 			let v = strconv.Atoi(strings.TrimRight(j.idle, "mh"))
 			(n): v * [if strings.HasSuffix(j.idle, "h") {3600000}, 60000][0]
 		}
@@ -383,8 +392,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["events"]
 				key_field:   "{{ session }}"
-				threshold:   J.limit.events
-				window_secs: J.limit.seconds
+				threshold:   J_limit.events
+				window_secs: J_limit.seconds
 			}
 			// A beacon can be delivered twice; a trace is minted once per gesture,
 			// so a repeat of (session, trace, type, outcome) is the same event.
@@ -409,8 +418,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["errors_in"]
 				key_field:   "{{ session }}"
-				threshold:   J.errors.perSession
-				window_secs: J.errors.seconds
+				threshold:   J_errors.perSession
+				window_secs: J_errors.seconds
 			}
 			// A beacon can be delivered twice: the same session, instant and error.
 			errors_once: {
@@ -477,8 +486,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["errors_clean"]
 				key_field:   "{{ fingerprint }}"
-				threshold:   J.errors.perError
-				window_secs: J.errors.seconds
+				threshold:   J_errors.perError
+				window_secs: J_errors.seconds
 			}
 			errors_log: {
 				type:   "remap"
@@ -498,12 +507,12 @@ _journeysHours: {
 						"if is_integer(.ms) || is_float(.ms) { base.seconds = to_float!(.ms) / 1000.0 }",
 						"out = []"],
 					[for k in _mark {
-						"if m == \"\(k.moment)\" { out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J.spec[k.journey].unstarted), \"closed\": bad || (\(k.last) && .outcome == \"ok\") })) }"
+						"if m == \"\(k.moment)\" { out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J_spec[k.journey].unstarted), \"closed\": bad || (\(k.last) && .outcome == \"ok\") })) }"
 					}],
 					["if length(out) == 0 { abort }", ". = out"],
 				]), "\n")
 			}
-			for n, _ in J.spec {
+			for n, _ in J_spec {
 				"runs-\(n)": {
 					type:      "filter"
 					inputs:    ["moments"]
@@ -514,13 +523,13 @@ _journeysHours: {
 					inputs:           ["runs-\(n)"]
 					group_by:         ["session"]
 					ends_when:        ".closed == true"
-					expire_after_ms:  J._idleMs[n]
+					expire_after_ms:  J_idleMs[n]
 					merge_strategies: {journey: "retain", closed: "retain", bad: "retain", outcome: "retain", step: "max", late: "discard", started: "discard", unstarted: "discard"}
 				}
 			}
 			ended: {
 				type:          "remap"
-				inputs:        [for n, _ in J.spec {"reduce-\(n)"}]
+				inputs:        [for n, _ in J_spec {"reduce-\(n)"}]
 				drop_on_abort: true
 				// A run is the journey from its first moment. One a late refusal
 				// opened is none: that refusal is counted on its moment. One that
@@ -606,12 +615,12 @@ _journeysHours: {
 			// A series not updated within this is dropped from the export, which
 			// would read a quiet journey's counters as gaps across its budget
 			// window: keep them as long as the window itself.
-			flush_period_secs: J._days * 86400
+			flush_period_secs: J_days * 86400
 			// The latency SLIs' boundaries among a general spread, so each `le`
 			// a rule reads is a bucket that exists.
 			// Floats throughout: list.Contains holds an int 1 apart from a parsed
 			// 1.0, and a "1s" target would export its boundary twice.
-			let slo = [for x in J.buckets {strconv.ParseFloat(x, 64)}]
+			let slo = [for x in J_buckets {strconv.ParseFloat(x, 64)}]
 			buckets: list.Sort(list.Concat([
 				[for b in [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0] if !list.Contains(slo, b) {b}],
 				slo,
@@ -638,7 +647,7 @@ _journeysHours: {
 			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {screen: p[0], gesture: p[1]}}]
 			outputs: [{
 				extract_from: "moments"
-				conditions:   [{type: "vrl", source: ".journey == \"\(k.journey)\" && .step == \(k.step) && .started == \(k.step == 0) && .unstarted == \(J.spec[k.journey].unstarted) && .closed == \(k.last) && .seconds == 0.04"}]
+				conditions:   [{type: "vrl", source: ".journey == \"\(k.journey)\" && .step == \(k.step) && .started == \(k.step == 0) && .unstarted == \(J_spec[k.journey].unstarted) && .closed == \(k.last) && .seconds == 0.04"}]
 			}]
 		}],
 		[for c in [
@@ -802,12 +811,12 @@ _journeysHours: {
 	// dashboard reads the same in a local VictoriaMetrics and in Managed
 	// Service for Prometheus. Named for the app, as several apps' dashboards
 	// share one Grafana.
-	_names:     list.SortStrings([for n, _ in J.spec {n}])
+	_names:     list.SortStrings([for n, _ in J_spec {n}])
 	_rowHeight: 14
 	dashboard: {
-		uid:           "journeys-\(J.app)"
-		title:         "\(J.title) journeys"
-		tags:          ["journeys", J.app]
+		uid:           "journeys-\(J_app)"
+		title:         "\(J_title) journeys"
+		tags:          ["journeys", J_app]
 		schemaVersion: 39
 		time:          {from: "now-24h", to: "now"}
 		refresh:       "1m"
@@ -822,7 +831,7 @@ _journeysHours: {
 		// neutral and red starts below any budget a journey can overspend.
 		let budgetSteps = {mode: "absolute", steps: [{color: "text", value: null}, {color: "red", value: -1e9}, {color: "orange", value: 0.2}, {color: "green", value: 0.5}]}
 		panels: list.Concat([for i, n in _names
-		let j = J.spec[n]
+		let j = J_spec[n]
 		let top = i * _rowHeight
 		let base = i * 10
 		let avail = [for s in _slis if s.journey == n if s.kind == "availability" {s}][0]
@@ -833,12 +842,12 @@ _journeysHours: {
 				{
 					id:          base + 2
 					type:        "stat"
-					title:       "Success rate (\(J.window))"
+					title:       "Success rate (\(J_window))"
 					datasource:  ds
 					gridPos:     {x: 0, y: top + 1, w: 5, h: 5}
 					description: "Runs that reached \(j.moments[len(j.moments)-1]) of the runs the reader finished or the app failed; the target is \(j.slo.availability)%."
 					fieldConfig: defaults: {unit: "percentunit", decimals: 3, noValue: "no runs", thresholds: {mode: "absolute", steps: [{color: "red", value: null}, {color: "green", value: j.slo.availability / 100}]}}
-					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J.window)"]))"}]
+					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J_window)"]))"}]
 				},
 				{
 					id:         base + 3
@@ -847,7 +856,7 @@ _journeysHours: {
 					datasource: ds
 					gridPos:    {x: 5, y: top + 1, w: 5, h: 5}
 					fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, noValue: "no runs", thresholds: budgetSteps}
-					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J.window)"])) / \(avail.budget)"}]
+					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J_window)"])) / \(avail.budget)"}]
 				},
 				{
 					id:         base + 4
@@ -861,11 +870,11 @@ _journeysHours: {
 				{
 					id:         base + 5
 					type:       "stat"
-					title:      "Moment latency p95 (\(J.window))"
+					title:      "Moment latency p95 (\(J_window))"
 					datasource: ds
 					gridPos:    {x: 14, y: top + 1, w: 5, h: 5}
 					fieldConfig: defaults: {unit: "s", decimals: 2, noValue: "no timings"}
-					targets: [{refId: "A", expr: "histogram_quantile(0.95, sum by (le) (increase(journey_moment_seconds_bucket{\(sel)}[\(J.window)])))"}]
+					targets: [{refId: "A", expr: "histogram_quantile(0.95, sum by (le) (increase(journey_moment_seconds_bucket{\(sel)}[\(J_window)])))"}]
 				},
 				{
 					id:         base + 6
@@ -876,7 +885,7 @@ _journeysHours: {
 					if len(lat) > 0 {
 						description: "Moments under \(j.slo.latency.under): the target is \(j.slo.latency.percent)%."
 						fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, noValue: "no timings", thresholds: budgetSteps}
-						targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/latency/\(J.window)"])) / \(lat[0].budget)"}]
+						targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/latency/\(J_window)"])) / \(lat[0].budget)"}]
 					}
 					if len(lat) == 0 {
 						fieldConfig: defaults: {noValue: "no latency SLO", color: {mode: "fixed", fixedColor: "text"}}

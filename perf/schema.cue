@@ -90,7 +90,14 @@ _perfLoadNets:      ["4g", "3g", "2g", "slow-2g", "unknown"]
 _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Context", first_load: "FirstLoad"}
 
 #Perf: {
-	let P = self
+	let P_days = _days
+	let P_buckets = buckets
+	let P_firstLoad = firstLoad
+	let P_limit = limit
+	let P_owner = owner
+	let P_sample = sample
+	let P_slo = slo
+	let P_window = window
 
 	// The fraction of sessions that report, decided once per tab.
 	sample: *1 | number & >0 & <=1
@@ -133,15 +140,15 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 		min: *20 | int & >0
 	}
 
-	_days:         strconv.Atoi(strings.TrimSuffix(P.window, "d"))
-	_ratioWindows: list.Concat([_perfWindows, [if !list.Contains(_perfWindows, P.window) {P.window}]])
+	_days:         strconv.Atoi(strings.TrimSuffix(P_window, "d"))
+	_ratioWindows: list.Concat([_perfWindows, [if !list.Contains(_perfWindows, P_window) {P_window}]])
 
 	// Each histogram's boundaries, the SLO's own among them, ascending.
 	buckets: {
 		for k, spread in _perfSpread {
 			let target = [
-				if k == "frame" && P.slo.frames != null {[(_perfSeconds & {in: P.slo.frames.under}).value]},
-				if k == "interaction" && P.slo.interaction != null {[(_perfSeconds & {in: P.slo.interaction.under}).value]},
+				if k == "frame" && P_slo.frames != null {[(_perfSeconds & {in: P_slo.frames.under}).value]},
+				if k == "interaction" && P_slo.interaction != null {[(_perfSeconds & {in: P_slo.interaction.under}).value]},
 				[],
 			][0]
 			(k): list.Sort(list.Concat([[for b in spread if !list.Contains(target, b) {b}], target]), list.Ascending)
@@ -149,9 +156,9 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 	}
 	// A first load's seconds, the budget's boundary among them, ascending.
 	loadSeconds: list.Sort(list.Concat([
-		[if P.firstLoad == null for b in _perfLoadSeconds {b}],
-		[if P.firstLoad != null for b in _perfLoadSeconds if b != (_perfSeconds & {in: P.firstLoad.under}).value {b}],
-		[if P.firstLoad != null {(_perfSeconds & {in: P.firstLoad.under}).value}],
+		[if P_firstLoad == null for b in _perfLoadSeconds {b}],
+		[if P_firstLoad != null for b in _perfLoadSeconds if b != (_perfSeconds & {in: P_firstLoad.under}).value {b}],
+		[if P_firstLoad != null {(_perfSeconds & {in: P_firstLoad.under}).value}],
 	]), list.Ascending)
 	_loadLes: {
 		seconds:   list.Concat([[for b in loadSeconds {strconv.FormatFloat(b, 103, -1, 64)}], ["+Inf"]])
@@ -162,21 +169,21 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 
 	// The SLIs: a PromQL ratio of bad to all over the range `w`.
 	_slis: list.Concat([
-		[if P.slo.frames != null {
-			let le = strings.Replace((_perfSeconds & {in: P.slo.frames.under}).out, ".", "[.]", -1) + "([.]0)?"
+		[if P_slo.frames != null {
+			let le = strings.Replace((_perfSeconds & {in: P_slo.frames.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "frames"
-			budget: (100 - P.slo.frames.percent) / 100
+			budget: (100 - P_slo.frames.percent) / 100
 			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_frame_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_frame_seconds_count[\(W.w)]))"}
 		}],
-		[if P.slo.interaction != null {
-			let le = strings.Replace((_perfSeconds & {in: P.slo.interaction.under}).out, ".", "[.]", -1) + "([.]0)?"
+		[if P_slo.interaction != null {
+			let le = strings.Replace((_perfSeconds & {in: P_slo.interaction.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "interaction"
-			budget: (100 - P.slo.interaction.percent) / 100
+			budget: (100 - P_slo.interaction.percent) / 100
 			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_interaction_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_interaction_seconds_count[\(W.w)]))"}
 		}],
-		[if P.slo.context != null {
+		[if P_slo.context != null {
 			kind:   "context"
-			budget: (100 - P.slo.context.percent) / 100
+			budget: (100 - P_slo.context.percent) / 100
 			// Losses per session: a session that loses twice spends twice.
 			errors: {let W = self, w: string, expr: "(sum(increase(perf_webgl_context_lost_total[\(W.w)])) or vector(0)) / sum(increase(perf_sessions_total[\(W.w)]))"}
 		}],
@@ -201,20 +208,20 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 				alert:  "Perf\(_perfTitle[s.kind])Burn\(b.name)"
 				expr:   "perf:\(s.kind)_errors:ratio_rate\(b.long) > \(factor) * \(s.budget) and perf:\(s.kind)_errors:ratio_rate\(b.short) > \(factor) * \(s.budget)"
 				for:    "2m"
-				labels: {slo: s.kind, owner: P.owner, severity: b.severity}
-				annotations: summary: "\(s.kind) is spending its budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(P.window) in \(b.long))"
+				labels: {slo: s.kind, owner: P_owner, severity: b.severity}
+				annotations: summary: "\(s.kind) is spending its budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(P_window) in \(b.long))"
 			}],
 			// The first load's budget, if the app set one: the share of first visits on the
 			// device and connection that reach the stage within it, over six hours, with
 			// enough visits to say.
-			[if P.firstLoad != null {
-				let sel = "stage=\"\(P.firstLoad.stage)\",visit=\"first\",form=\"\(P.firstLoad.form)\",net=\"\(P.firstLoad.net)\""
-				let le = strings.Replace((_perfSeconds & {in: P.firstLoad.under}).out, ".", "[.]", -1) + "([.]0)?"
+			[if P_firstLoad != null {
+				let sel = "stage=\"\(P_firstLoad.stage)\",visit=\"first\",form=\"\(P_firstLoad.form)\",net=\"\(P_firstLoad.net)\""
+				let le = strings.Replace((_perfSeconds & {in: P_firstLoad.under}).out, ".", "[.]", -1) + "([.]0)?"
 				alert:  "PerfFirstLoadOverBudget"
-				expr:   "(sum(increase(perf_first_load_seconds_bucket{\(sel),le=~\"\(le)\"}[6h])) / sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) < \(P.firstLoad.percent/100)) and sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) >= \(P.firstLoad.min)"
+				expr:   "(sum(increase(perf_first_load_seconds_bucket{\(sel),le=~\"\(le)\"}[6h])) / sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) < \(P_firstLoad.percent/100)) and sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) >= \(P_firstLoad.min)"
 				for:    "30m"
-				labels: {owner: P.owner, severity: "ticket"}
-				annotations: summary: "fewer than \(P.firstLoad.percent)% of first visits on \(P.firstLoad.form) over \(P.firstLoad.net) reach \(P.firstLoad.stage) within \(P.firstLoad.under)"
+				labels: {owner: P_owner, severity: "ticket"}
+				annotations: summary: "fewer than \(P_firstLoad.percent)% of first visits on \(P_firstLoad.form) over \(P_firstLoad.net) reach \(P_firstLoad.stage) within \(P_firstLoad.under)"
 			}],
 			// No session reported reads as no data, never as healthy: a
 			// collector down, or a release with nowhere to post, say so here.
@@ -222,7 +229,7 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 				alert:  "PerfNoData"
 				expr:   "(sum(increase(perf_sessions_total[6h])) or vector(0)) == 0"
 				for:    "15m"
-				labels: {owner: P.owner, severity: "ticket"}
+				labels: {owner: P_owner, severity: "ticket"}
 				annotations: summary: "no session has reported for six hours: the perf SLOs are measuring nothing"
 			}],
 		])
@@ -313,8 +320,8 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 				type:        "throttle"
 				inputs:      ["events"]
 				key_field:   "{{ session }}"
-				threshold:   P.limit.events
-				window_secs: P.limit.seconds
+				threshold:   P_limit.events
+				window_secs: P_limit.seconds
 			}
 			// A beacon can be delivered twice; each report carries an id of its own.
 			once: {
@@ -408,7 +415,7 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 			address: "0.0.0.0:9599"
 			// A quiet series stays exported across the budget window, so a
 			// burn reads it rather than a gap.
-			flush_period_secs: P._days * 86400
+			flush_period_secs: P_days * 86400
 		}
 	}
 
@@ -557,11 +564,11 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 			[for i, s in _slis {
 				id:         1 + i
 				type:       "stat"
-				title:      "\(_perfTitle[s.kind]) budget left (\(P.window))"
+				title:      "\(_perfTitle[s.kind]) budget left (\(P_window))"
 				datasource: ds
 				gridPos:    {x: i * 6, y: 0, w: 6, h: 4}
 				fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, thresholds: budgetSteps}
-				targets: [{refId: "A", expr: "1 - perf:\(s.kind)_errors:ratio_rate\(P.window) / on(slo) perf:\(s.kind)_budget"}]
+				targets: [{refId: "A", expr: "1 - perf:\(s.kind)_errors:ratio_rate\(P_window) / on(slo) perf:\(s.kind)_budget"}]
 			}],
 			[{
 				id:         10
@@ -766,8 +773,8 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 
 	// What the reporter is given: the sample and each histogram's boundaries.
 	reporter: {
-		sample:  P.sample
-		buckets: P.buckets
+		sample:  P_sample
+		buckets: P_buckets
 	}
 
 	out: {
