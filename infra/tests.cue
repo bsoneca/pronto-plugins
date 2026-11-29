@@ -97,7 +97,7 @@ _softPlan: #Plan & {
 }
 _softTofu: _softPlan.tofu.resource.google_storage_bucket
 softDeleteRendered: _softTofu.soft_only.soft_delete_policy & [{retention_duration_seconds: 2592000}]
-softOnlyHasNoRule: _softTofu.soft_only.lifecycle_rule == _|_
+softOnlyHasNoRule: (_softTofu.soft_only.lifecycle_rule == _|_) & true
 noncurrentRuleOnly: _softTofu.kept.lifecycle_rule & [{action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: 90}}]
 noncurrentTurnsOnVersioning: _softTofu.kept.versioning.enabled & true
 bothRules: _softTofu.both_rules.lifecycle_rule & [{action: type: "Delete", condition: age: 7}, {action: type: "Delete", condition: {with_state: "ARCHIVED", days_since_noncurrent_time: 90}}]
@@ -105,6 +105,7 @@ plainHasNeither: [_softTofu.plain.soft_delete_policy == _|_, _softTofu.plain.lif
 softDeleteTooShort: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 6}} & matchN(0, [#Project])
 softDeleteTooLong: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 91}} & matchN(0, [#Project])
 softDeleteEdges: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 7}} & matchN(1, [#Project])
+softDeleteUpperEdge: _ok & {buckets: "my-app-assets": _softBucket & {softDeleteDays: 90}} & matchN(1, [#Project])
 noncurrentNeedsDays: _ok & {buckets: "my-app-assets": _softBucket & {keepNoncurrentDays: 0}} & matchN(0, [#Project])
 noncurrentVersioningCannotBeOff: _ok & {buckets: "my-app-assets": _softBucket & {keepNoncurrentDays: 90, versioning: false}} & matchN(0, [#Project])
 bucketNeverForceDestroyed: _tofu.resource.google_storage_bucket.my_app_assets.force_destroy & false
