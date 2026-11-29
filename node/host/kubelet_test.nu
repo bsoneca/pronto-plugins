@@ -6,7 +6,7 @@
 # and the stand-in kubectl answers configz for what it runs. Nothing here touches a node.
 
 use std/assert
-use kubelet.nu [apply-kubelet kubelet-args kubelet-config want-configz]
+use kubelet.nu [apply-kubelet apiserver-args kubelet-args kubelet-config want-configz]
 
 const here = path self | path dirname
 const live_path = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
@@ -14,6 +14,8 @@ const live_path = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
 def main [] {
 	print "Running node kubelet tests...\n"
 	test_the_args_and_config_hold_the_full_eviction_map_and_the_log_limits
+	test_the_hardening_args_are_opt_in_and_exact
+	test_cue_refuses_a_hardening_value_that_is_not_a_bool
 	test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 	test_a_kubelet_that_takes_the_file_is_the_control
 	test_a_full_disk_leaves_the_live_file_as_it_was
@@ -355,6 +357,29 @@ def test_a_lock_from_before_a_reboot_is_taken_over_and_an_ssh_failure_is_not_a_h
 	let lost = (scenario ssh255 {live: "old: file\n"})
 	assert equal $lost.code 99
 	assert str contains $lost.msg "ssh failed"
+}
+
+def test_the_hardening_args_are_opt_in_and_exact [] {
+	print "test seccomp-default and DenyServiceExternalIPs are written only when a node says them, and exactly..."
+	assert equal (apiserver-args (valid)) []
+	assert (not ((kubelet-config (valid)) | str contains "\nkube-apiserver-arg:"))
+	assert (not ((kubelet-args (valid)) | any {|a| $a | str starts-with "seccomp-default"}))
+	let on = ((valid) | merge {seccompDefault: true, denyServiceExternalIPs: true})
+	assert ((kubelet-args $on) | any {|a| $a == "seccomp-default=true"}) "seccomp-default=true is a kubelet arg"
+	assert equal (apiserver-args $on) ["enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs"]
+	let text = (kubelet-config $on)
+	assert str contains $text "  - \"seccomp-default=true\"\n"
+	assert str contains $text "kube-apiserver-arg:\n  - \"enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs\"\n"
+	assert equal (want-configz $on).seccompDefault true
+	assert equal ((want-configz (valid)) | get -o seccompDefault) null
+}
+
+def test_cue_refuses_a_hardening_value_that_is_not_a_bool [] {
+	print "test #Host takes seccompDefault and denyServiceExternalIPs as booleans, nothing else (they become flags on the only node)..."
+	assert (cue-ok $"($ok_values), seccompDefault: true, denyServiceExternalIPs: true}") "the control"
+	assert (not (cue-ok $"($ok_values), seccompDefault: \"true,evil=1\"}")) "a string for seccompDefault"
+	assert (not (cue-ok $"($ok_values), denyServiceExternalIPs: \"NodeRestriction\"}")) "a string for denyServiceExternalIPs"
+	assert (not (cue-ok $"($ok_values), denyServiceExternalIPs: 1}")) "a number"
 }
 
 def test_values_are_vetted_before_anything_runs [] {

@@ -425,6 +425,7 @@ so a bound every node needs is written here once, with defaults, and each reposi
   on the node, not confirmed by a restart): a restart should stop k3s alone and leave the containers running; it is run under `timeout 180`.
   Every ssh has a connect timeout and keepalives, every kubectl a request timeout. Tests: `kubelet_test.nu` (fake ssh, sudo, tee, systemctl,
   df and kubectl).
+  Two opt-in hardening values (PRONTO-1935), both off unless a node says them: `seccompDefault: true` (the kubelet's `--seccomp-default`: a pod with no seccomp profile runs under the runtime's default; check `kubectl get pods -A -o json` for pods without one first) and `denyServiceExternalIPs: true` (the API server's `DenyServiceExternalIPs` admission plugin, CVE-2020-8554, written as `kube-apiserver-arg: enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs` in the same file, so the same apply and restart set it, and another file that sets `kube-apiserver-arg` refuses as one that sets `kubelet-arg` does). The kubelet's `configz` shows `seccompDefault`; the plugin is checked by hand: a Service with `externalIPs` is refused (`kubectl create --dry-run=server`).
 - `export/`: `cue export ./node/host/export -e files --out json`, what `bin/pronto-node --host <dir>` writes into `<dir>/node-host/`, byte for byte.
   A repository pins this repository's merge in a file of its own (`.github/node-host.pin`), apart from the engine's, so a host change
   does not regenerate every app's `node/`.

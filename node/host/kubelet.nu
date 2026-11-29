@@ -64,13 +64,19 @@ const allowed = [
 	'^image-gc-low-threshold=[1-9][0-9]?$'
 	'^container-log-max-size=[1-9][0-9]{0,3}(Ki|Mi)$'
 	'^container-log-max-files=([2-9]|1[0-9]|20)$'
+	'^seccomp-default=true$'
+]
+
+# The API server's args this script sets, whole: the admission plugins k3s enables (NodeRestriction) and DenyServiceExternalIPs.
+const allowed_apiserver = [
+	'^enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs$'
 ]
 
 # The kubelet's args, one key=value each, from the #Host kubelet values.
 export def kubelet-args [k: record]: nothing -> list<string> {
 	let h = $k.evictionHard
 	let r = $k.evictionMinimumReclaim
-	[
+	(([
 		$"max-pods=($k.maxPods)"
 		$"eviction-hard=memory.available<($h.memory),nodefs.available<($h.nodefs)%,nodefs.inodesFree<($h.nodefsInodes)%,imagefs.available<($h.imagefs)%,imagefs.inodesFree<($h.imagefsInodes)%"
 		$"eviction-minimum-reclaim=nodefs.available=($r.nodefs),imagefs.available=($r.imagefs)"
@@ -78,7 +84,12 @@ export def kubelet-args [k: record]: nothing -> list<string> {
 		$"image-gc-low-threshold=($k.imageGC.low)"
 		$"container-log-max-size=($k.containerLogMaxSize)"
 		$"container-log-max-files=($k.containerLogMaxFiles)"
-	]
+	]) ++ (if ($k.seccompDefault? | default false) { ["seccomp-default=true"] } else { [] }))
+}
+
+# The API server's args, from the same values: DenyServiceExternalIPs, with the plugin k3s enables.
+export def apiserver-args [k: record]: nothing -> list<string> {
+	if ($k.denyServiceExternalIPs? | default false) { ["enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs"] } else { [] }
 }
 
 # The file's text; errors on an arg that is not one of the allowed shapes.
@@ -87,7 +98,11 @@ export def kubelet-config [k: record]: nothing -> string {
 	for a in $args {
 		if not ($allowed | any {|re| $a =~ $re }) { error make {msg: $"k3s-kubelet: not an arg this script sets: ($a)"} }
 	}
-	"# node/host/kubelet.nu, from the node's #Host kubelet values. The one file with kubelet-arg.\nkubelet-arg:\n" + ($args | each {|a| $"  - \"($a)\"\n"} | str join "")
+	let api = (apiserver-args $k)
+	for a in $api {
+		if not ($allowed_apiserver | any {|re| $a =~ $re }) { error make {msg: $"k3s-kubelet: not an apiserver arg this script sets: ($a)"} }
+	}
+	"# node/host/kubelet.nu, from the node's #Host kubelet values. The one file with kubelet-arg and kube-apiserver-arg.\nkubelet-arg:\n" + ($args | each {|a| $"  - \"($a)\"\n"} | str join "") + (if ($api | is-empty) { "" } else { "kube-apiserver-arg:\n" + ($api | each {|a| $"  - \"($a)\"\n"} | str join "") })
 }
 
 # What the running kubelet reports when it was started with these (configz' kubeletconfig).
@@ -107,7 +122,7 @@ export def want-configz [k: record]: nothing -> record {
 		imageGCLowThresholdPercent: $k.imageGC.low
 		containerLogMaxSize: $k.containerLogMaxSize
 		containerLogMaxFiles: $k.containerLogMaxFiles
-	}
+	} | (if ($k.seccompDefault? | default false) { merge {seccompDefault: true} } else { $in })
 }
 
 # The kubelet's config as it reports it: {state: "match" | "differs" | "unreadable", said}. Unreadable is a failed
@@ -158,7 +173,7 @@ def other-kubelet-arg [node: string, root: string, live: string]: nothing -> lis
 	let envs = [$"($root)/etc/systemd/system/k3s.service.env" $"($root)/etc/default/k3s" $"($root)/etc/sysconfig/k3s"] | each {|f| $"'($f)'"} | str join " "
 	# An absent file is skipped; a file that exists and cannot be read (grep's status 2), or a unit systemctl cannot print, is an
 	# error, never a clean result. The text of this script holds no parenthesised word nu would run on this machine.
-	let scan = $"for f in '($base)/config.yaml' '($base)/config.yaml.d/'*.yaml '($base)/config.yaml.d/'*.yml ($envs); do [ -e \"$f\" ] || continue; [ \"$f\" != '($live)' ] || continue; grep -q 'kubelet-arg' \"$f\"; r=$?; [ $r -le 1 ] || { echo \"cannot read $f\" >&2; exit 2; }; [ $r -ne 0 ] || echo \"$f\"; done; u=$\(systemctl cat k3s 2>&1\) || { echo \"cannot read the k3s unit: $u\" >&2; exit 3; }; printf '%s\\n' \"$u\" | grep -q 'kubelet-arg' && echo 'the k3s unit'; true"
+	let scan = $"for f in '($base)/config.yaml' '($base)/config.yaml.d/'*.yaml '($base)/config.yaml.d/'*.yml ($envs); do [ -e \"$f\" ] || continue; [ \"$f\" != '($live)' ] || continue; grep -qE 'kubelet-arg|kube-apiserver-arg' \"$f\"; r=$?; [ $r -le 1 ] || { echo \"cannot read $f\" >&2; exit 2; }; [ $r -ne 0 ] || echo \"$f\"; done; u=$\(systemctl cat k3s 2>&1\) || { echo \"cannot read the k3s unit: $u\" >&2; exit 3; }; printf '%s\\n' \"$u\" | grep -qE 'kubelet-arg|kube-apiserver-arg' && echo 'the k3s unit'; true"
 	let out = (kmust (sh $node $scan) "looking for other kubelet-arg")
 	$out | lines | where {|l| $l != ""}
 }

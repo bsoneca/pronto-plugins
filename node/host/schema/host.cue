@@ -52,6 +52,17 @@ import "list"
 	// The container log: each file's size, and how many the runtime keeps.
 	containerLogMaxSize:  *"10Mi" | =~"^[1-9][0-9]{0,3}(Ki|Mi)$"
 	containerLogMaxFiles: *5 | (int & >=2 & <=20)
+
+	// Server-side backstops for tenant namespaces (PRONTO-1935), each opt-in: a node says it, since either one changes what the node
+	// admits or runs, and a node's pods and Services must be checked first.
+	//
+	// The kubelet's --seccomp-default: a pod that names no seccomp profile runs under the runtime's default one (RuntimeDefault)
+	// instead of Unconfined. Check what has no profile first: `kubectl get pods -A -o json`.
+	seccompDefault: *false | bool
+	// The API server's DenyServiceExternalIPs admission plugin (CVE-2020-8554: any Service's externalIPs captures the node's
+	// traffic). It is a kube-apiserver argument, not a kubelet one, and is set in the same k3s config file as the kubelet's, by the same
+	// apply and the same restart. It is added to NodeRestriction, which k3s enables, since the flag names the whole list.
+	denyServiceExternalIPs: *false | bool
 }
 
 // The addresses a node's pod range holds (k3s gives the node a /24 of the cluster CIDR): the most pods it can run.
