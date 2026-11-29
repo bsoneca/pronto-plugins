@@ -166,6 +166,7 @@ cases: {
 			policy:   _c.spec.concurrencyPolicy
 			image:    _c.spec.jobTemplate.spec.template.spec.containers[0].image
 			cmd:      _c.spec.jobTemplate.spec.template.spec.containers[0].command[2]
+			args:     _c.spec.jobTemplate.spec.template.spec.containers[0].command[3:]
 			token:    _c.spec.jobTemplate.spec.template.spec.containers[0].env[0].valueFrom.secretKeyRef
 			labels:   _c.spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]
 		}
@@ -174,9 +175,21 @@ cases: {
 			zone:     "Etc/UTC"
 			policy:   "Forbid"
 			image:    =~"^docker.io/curlimages/curl:[0-9.]+@sha256:[0-9a-f]{64}$"
-			cmd:      =~"u=http://pulse.app.svc.cluster.local:9998\n"
+			cmd:      =~"u=http://pulse.app.svc.cluster.local:9998\n" & =~"\"\\$u\\$1\\?caller=k8s-cronjob\"" & !~"/poke"
+			args:     ["clock", "/poke"]
 			token:    {name: "app-service-token", key: "SERVICE_JWT"}
 			labels:   "app"
+		}
+	}
+	"a clock's path reaches the script as an argument, never inside it (PRONTO-2272)": {
+		_c: (_withServices & {release: services: pulse: {port: 9998, clock: path: "/a/b-c_d.e~f"}}).named["CronJob/app-pulse-clock"]
+		_got: {
+			cmd:  _c.spec.jobTemplate.spec.template.spec.containers[0].command[2]
+			args: _c.spec.jobTemplate.spec.template.spec.containers[0].command[3:]
+		}
+		_want: {
+			cmd:  !~"/a/b-c_d"
+			args: ["clock", "/a/b-c_d.e~f"]
 		}
 	}
 	"a clock whose CronJob name would pass 52 characters is refused": {
