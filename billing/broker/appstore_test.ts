@@ -5,7 +5,7 @@ import { brokerKeys, type Entitlement, verifyEntitlement } from "../entitlement.
 import { Refused } from "../shared.ts";
 import { fakeStripe } from "./fake.ts";
 import { bodyLimitOf, endpointRefusal, stripe as stripeClient, withCappedBody } from "./stripe.ts";
-import { broker } from "./main.ts";
+import { broker, twoModes } from "./main.ts";
 import { type AppStoreConfig, appstoreConfigFrom, checkSandboxApps, heldOf, importApiKey, merged, verifySigned } from "./appstore.ts";
 import { MemoryStore } from "./store.ts";
 import { apiKeyPem, type Chain, makeChain, notification, transaction } from "./appstore_fixture.ts";
@@ -522,4 +522,29 @@ Deno.test("Apple's own shape: a P-384 root and intermediate signing with SHA-384
     return;
   }
   throw new Error("accepted under another root");
+});
+
+// Apple's notification names no tenant; the broker in two modes chose the live one for every one of them (PRONTO-1854), so a
+// sandbox tenant's notification was read against the live Stripe account. The bundle's tenant, from the configuration, chooses.
+Deno.test("two tenants' notifications go to the mode their bundle's tenant sells in, whatever came before", async () => {
+  const { config } = await setup({ sandbox: true });
+  const seen: string[] = [];
+  const mode = (name: string) => async (req: Request) => { seen.push(name); await req.body?.cancel(); return new Response(name); };
+  const handler = twoModes({
+    live: mode("live"), sandbox: mode("sandbox"), sandboxed: (t) => t === A, sandboxWebhookSecret: "whsec_sandbox", appstore: true, appstoreConfig: config,
+  });
+  const note = async (bundleId: string, signer: Chain = chain) =>
+    await (await handler(new Request(`${ISSUER}/appstore`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signedPayload: await signer.sign(notification({ type: "DID_RENEW", uuid: "n", bundleId, environment: bundleId === BUNDLE ? "Sandbox" : "Production" })) }) }))).text();
+  // Sandbox tenant A, live tenant B, alternating: each goes where its own bundle's tenant sells, never where the last one went.
+  assertEquals(await note(BUNDLE), "sandbox", "tenant A's bundle");
+  assertEquals(await note(OTHER_BUNDLE), "live", "tenant B's bundle");
+  assertEquals(await note(OTHER_BUNDLE), "live");
+  assertEquals(await note(BUNDLE), "sandbox");
+  // A bundle the operator holds for no tenant, a signature that is Apple's or not: the live broker, which refuses what it does not hold.
+  assertEquals(await note("com.example.unknown"), "live");
+  assertEquals(await note(BUNDLE, rogue), "sandbox", "routing believes nothing; the mode chosen refuses the signature");
+  for (const body of ["not json", "{}", JSON.stringify({ signedPayload: "a" }), JSON.stringify({ signedPayload: "a.b.c" }), JSON.stringify({ signedPayload: 7 })]) {
+    assertEquals(await (await handler(new Request(`${ISSUER}/appstore`, { method: "POST", body }))).text(), "live", body);
+  }
+  assertEquals(seen.length, 11, "each notification reached exactly one mode");
 });

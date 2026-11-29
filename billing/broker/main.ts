@@ -23,7 +23,7 @@ import {
 } from "./core.ts";
 import { bodyLimitOf, endpointRefusal, type Routed, type Stripe, StripeError, transportUsed, webhookSigned, withCappedBody } from "./stripe.ts";
 import { MemoryStore, type Store } from "./store.ts";
-import { appOf, AppStoreRefused, type AppStoreConfig, appstoreConfigFrom, checkSandboxApps, appstore, merged, transactionOf, verifySigned } from "./appstore.ts";
+import { appOf, tenantOfNotification, AppStoreRefused, type AppStoreConfig, appstoreConfigFrom, checkSandboxApps, appstore, merged, transactionOf, verifySigned } from "./appstore.ts";
 import { RULES } from "../rules.ts";
 
 /** Where a tenant publishes its owner and its plans. */
@@ -855,6 +855,8 @@ export function twoModes(p: {
   doorAsked?: boolean;
   /** Whether the brokers have the App Store (their `appstore`): its two paths exist. */
   appstore?: boolean;
+  /** The App Store's configuration, when the brokers have it: Apple's notification names no tenant, so its bundle's tenant chooses the mode. */
+  appstoreConfig?: AppStoreConfig;
 }) {
   return async function handler(request: Request, info?: Deno.ServeHandlerInfo): Promise<Response> {
     // The capped body is read once, here, before a broker is chosen, and the chosen broker is handed the request with
@@ -869,6 +871,9 @@ export function twoModes(p: {
       const payload = await req.clone().text();
       const sandboxSigned = await webhookSigned(p.sandboxWebhookSecret, payload, req.headers.get("stripe-signature"));
       return (sandboxSigned ? p.sandbox : p.live)(req, info);
+    } else if (req.method === "POST" && path === "/appstore" && p.appstoreConfig) {
+      // Apple's notification carries no tenant: its bundle's tenant (the configuration's, one per bundle) is the one it is for.
+      tenant = tenantOfNotification(p.appstoreConfig, await req.clone().text());
     } else if (bodyLimitOf(req.method, path) !== undefined) {
       try {
         tenant = JSON.parse(await req.clone().text())?.tenant;
@@ -950,7 +955,7 @@ if (import.meta.main) {
       const pattern = new RegExp(sandboxTenants);
       const sandbox = await broker({ ...settings, stripe: client(sandboxKey, `${door}/door/stripe-sandbox`), webhookSecret: sandboxWebhookSecret, mode: "sandbox" });
       console.warn(`billing: tenants matching ${sandboxTenants} sell through the sandbox`);
-      Deno.serve({ port }, asked(twoModes({ live, sandbox, sandboxed: (t) => pattern.test(t), sandboxWebhookSecret, doorAsked, appstore: settings.appstore !== undefined })));
+      Deno.serve({ port }, asked(twoModes({ live, sandbox, sandboxed: (t) => pattern.test(t), sandboxWebhookSecret, doorAsked, appstore: settings.appstore !== undefined, appstoreConfig: settings.appstore })));
     } else {
       Deno.serve({ port }, asked(live));
     }
