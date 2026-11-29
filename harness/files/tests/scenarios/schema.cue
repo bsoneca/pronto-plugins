@@ -121,6 +121,11 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 	// pages of the scenarios marked so, as the release rehearsal throttles every scenario (tests/slow.ts).
 	// Those that measure nothing about time run as fast as the machine allows.
 	slow?: true
+	// Names of what the scenario contends for on the one stack, so that two sharing a name never run at once (tests/scenarios.ts,
+	// scenarios/verdict.ts runShared; PRONTO-1290). The scenarios run side by side on one stack, and a lobby pairs a seek with any
+	// other at its clock, so two scenarios seeking at one clock cross-pair; each declares `shares: ["seek:5+0"]` for its clock. A name
+	// is the app's to give; scenarios with none are never held back.
+	shares?: [...=~"^[A-Za-z0-9_.:+-]+$"]
 	// Needs a stack's stand-in (billing's for Stripe, whose portal ends a trial at a press; the model's,
 	// replaying a recorded session): a deployed app has the real one, which has no such press or keys, so
 	// the runner skips these there, as it does a scenario that signs in with Google (`google`), which only

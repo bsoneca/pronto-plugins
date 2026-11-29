@@ -476,3 +476,34 @@ cases: "a browser that did not close cleanly fails every scenario that ran and r
 		{call: "harness.settled", args: [{ran: ["a", "b"], pageErrorIds: ["a", "z"], pageErrors: ["x"], browser: {state: "closed"}}], expect: {failedAll: ["a"], green: []}, why: "a scenario whose page threw is failed, and a page error records no green"},
 	]
 }
+
+// PRONTO-1290: scenarios that share a name never run at once, so two seekers at one clock cannot pair with each other's seeks.
+cases: "scenarios sharing a name never overlap; disjoint ones still run together": {
+	suite: "harness"
+	steps: [
+		{call: "harness.sharedRun", args: [[{id: "seek-a", shares: ["seek:5+0"], ms: 30}, {id: "seek-b", shares: ["seek:5+0"], ms: 30}, {id: "seek-c", shares: ["seek:3+2"], ms: 30}, {id: "plain", ms: 30}], 4], holds: {overlaps: ["plain+seek-a", "plain+seek-b", "plain+seek-c", "seek-a+seek-c", "seek-b+seek-c"]}, why: "seek-a and seek-b contend for the 5+0 clock and never meet; every other pair, the other clock's seeker and the one with no name included, ran together"},
+		{call: "harness.sharedRun", args: [[{id: "a", shares: ["x"]}, {id: "b", shares: ["x"]}, {id: "c", shares: ["x"]}], 3], holds: {most: 1, order: ["a", "b", "c"]}, why: "width three, one name: one at a time, in the queue's order"},
+	]
+}
+cases: "a held-back scenario lets the next free one run in its place, and the width stays full": {
+	suite: "harness"
+	steps: [
+		{call: "harness.sharedRun", args: [[{id: "a", shares: ["x"], ms: 60}, {id: "b", shares: ["x"], ms: 10}, {id: "c", ms: 10}, {id: "d", ms: 10}], 2], holds: {order: ["a", "c", "d", "b"], most: 2}, why: "b waits for a's name, so c and d take the second place in turn instead of the slot standing empty"},
+	]
+}
+cases: "a scenario that throws rejects the run, as before": {
+	suite: "harness"
+	steps: [
+		{call: "harness.sharedRunThrows", expect: "boom"},
+	]
+}
+
+cases: "a scenario names what it shares: a few plain names, never a space or a path": {
+	suite: "harness"
+	steps: [
+		{call: "harness.sharesRefused", args: [["seek:5+0", "seek:3+2"]], expect: null, why: "a lobby clock is named seek:<base>+<increment>"},
+		{call: "harness.sharesRefused", args: [[]], expect: null},
+		{call: "harness.sharesRefused", args: [["seek 5+0"]], matches: "shares", why: "a name with a space was accepted"},
+		{call: "harness.sharesRefused", args: [[5]], matches: "shares", why: "a name is a string"},
+	]
+}

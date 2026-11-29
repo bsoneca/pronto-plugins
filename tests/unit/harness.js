@@ -261,3 +261,35 @@ export function settled(o) {
   const r = settleRun({ failed: [], pageErrorIds: [], pageErrors: [], ...o });
   return { failedAll: [...r.failedAll].sort(), green: r.green };
 }
+
+// PRONTO-1290: the runner's scheduler. Each scenario "runs" for its `ms`, recording which started and ended when, so a case reads
+// the overlaps: who ran beside whom, and the most that ran at once.
+import { runShared } from "../../harness/files/tests/scenarios/verdict.ts";
+export async function sharedRun(scenarios, width) {
+  const live = new Set(), overlaps = [], order = [];
+  let most = 0;
+  const queue = scenarios.map((s) => ({ ...s }));
+  await runShared(queue, width, async (s) => {
+    for (const other of live) overlaps.push([other, s.id].sort().join("+"));
+    live.add(s.id); order.push(s.id); most = Math.max(most, live.size);
+    await new Promise((r) => setTimeout(r, s.ms ?? 10));
+    live.delete(s.id);
+  });
+  return { overlaps: [...new Set(overlaps)].sort(), order, most };
+}
+export async function sharedRunThrows() {
+  try { await runShared([{ id: "a" }, { id: "b", shares: ["x"] }], 2, (s) => s.id === "a" ? Promise.reject(new Error("boom")) : new Promise((r) => setTimeout(r, 5))); return "no error"; } catch (e) { return e.message; }
+}
+
+// A scenario's `shares` held to the schema (PRONTO-1290): the first line of what cue refused, or null.
+export async function sharesRefused(shares) {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.copyFile(schema, `${dir}/schema.cue`);
+    await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {}\nscenarios: t: {accepts: [], shares: ${JSON.stringify(shares)}, actors: {}, steps: []}\n`);
+    const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
+    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
