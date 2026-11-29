@@ -161,3 +161,14 @@ tenantNamespaceKube:       schema.#Release & _tbase & {tenant: namespace: "kube-
 tenantNamespaceRegistry:   schema.#Release & _tbase & {tenant: namespace: "pronto-registry"}
 tenantNamespaceDefault:    schema.#Release & _tbase & {tenant: namespace: "default"}
 tenantHostMissing:         schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", hosts: production: _thost, tenant: namespace: _tns}
+
+// PRONTO-2251: raw migrations to replay and an initdb script without the text they go before (upstream changed it): refused, not quietly replayed by none.
+noAnchor: (schema.#TuneInitdb & {
+	release: schema.#Release & _base & {replays: ["680_flags.sql"]}
+	in: {
+		apiVersion: "batch/v1"
+		kind:       "Job"
+		metadata: {name: "app-initdb", namespace: "app"}
+		spec: template: spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", "set -e\necho built"]}]
+	}
+}).out

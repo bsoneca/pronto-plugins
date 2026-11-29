@@ -240,7 +240,9 @@ def restore-initdb-wait [o: record]: nothing -> record {
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
 			if ($c | get -o command | default [] | length) == 3 and ($c.command.1 == "-c") and ($c.command.2 | str starts-with $wait) {
-				$c | update command [$c.command.0 "-c" ($c.command.2 | str substring ($wait | str length)..)]
+				# and the replay of the app's raw migrations (PRONTO-2251), placed before upstream's `exit 0` on an already built database
+				let script = ($c.command.2 | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n    \[ -f /docker-entrypoint-initdb.d/\$f \] \|\| [^\n]*\n    psql [^\n]*\n  done\n' "")
+				$c | update command [$c.command.0 "-c" $script]
 			} else { $c }
 		}
 	}

@@ -349,6 +349,7 @@ def main [] {
 	test_schema_from_is_refused_where_it_cannot_be_read
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
+	test_the_initdb_job_replays_the_apps_raw_migrations
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
@@ -2662,6 +2663,26 @@ def test_the_clusters_spec_does_not_move_with_the_databases_files [] {
 	# no base (a stage that adds something): the Cluster runs the full image, as upstream renders it
 	let full = (do $render (do $pushed "a" null))
 	assert ((do $cluster $full | get spec.imageName) | str contains $"aprende-database:17@sha256:('a' | fill -c a -w 64)") (do $cluster $full | get spec.imageName)
+	rm -rf $w.dir
+}
+
+def test_the_initdb_job_replays_the_apps_raw_migrations [] {
+	print "test the initdb Job replays the app's raw migrations (.pronto/check-inputs.json) on an already built database, after upstream's 005 to 008 and before its end, and an app with none gets upstream's script (PRONTO-2251)..."
+	let w = (sandbox)
+	let pushed = (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ("a" | fill -c "a" -w 64))}] } | into record)
+	let render = {|| let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) ''\) '' | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | from json }
+	let script_of = {|objs| $objs | where kind == Job and metadata.name == "aprende-initdb" | first | get spec.template.spec.containers.0.command.2 }
+	let before = (do $script_of (do $render))
+	assert (not ($before | str contains "a raw migration of the app")) "an app with no raw migrations is replayed none"
+	mkdir ($w.app | path join .pronto)
+	{rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}, {name: "780_turmas.sql", src: "sql/780_turmas.sql"}]} | to json | save -f ($w.app | path join .pronto check-inputs.json)
+	let after = (do $script_of (do $render))
+	let at = {|needle| $after | str index-of $needle }
+	assert (($after | str contains "for f in 680_flags.sql 780_turmas.sql; do")) $after
+	assert ((do $at "008_publication.sql") < (do $at "for f in 680_flags.sql 780_turmas.sql; do")) "the raw migrations replay after 005 to 008"
+	assert ((do $at "for f in 680_flags.sql 780_turmas.sql; do") < (do $at "source /usr/local/bin/docker-entrypoint.sh")) "and before the fresh database's own build"
+	# the script differs from the other only by that loop and what it needs
+	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n    \[ -f [^\n]*\n    psql [^\n]*\n  done\n' "") $before "nothing else of upstream's script moves"
 	rm -rf $w.dir
 }
 

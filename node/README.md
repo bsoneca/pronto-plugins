@@ -135,7 +135,7 @@ preflight (the operators' versions equal `#Operators`, the CRDs, GatewayClass `e
 Secret; the node's builder and registry running and answering through the tunnel); build (`push.nu`, below); the release data (upstream's own helpers,
 `runtime.nu`) and CUE's render; the Namespace, then a server dry run of the rest, which stops the release
 on a rejection; SOPS Secrets and the OIDC Secret (extra); every object but the Deployments and Jobs; wait for
-the database's primary on its image; `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder`; `hooks.afterJobs` (extra); the database's roles
+the database's primary on its image; `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder` (the initdb Job, on a database it already built, replays upstream's 005 to 008 and then every raw migration of the app's `rawMigrations`, by name from `.pronto/check-inputs.json`: `Node.replays`, filled by `render.nu`, each idempotent by the rule; PRONTO-2251); `hooks.afterJobs` (extra); the database's roles
 reconciled and the service token; the Deployments (crud always rolls) and their rollouts; the Dapr sidecar of
 every pod; `retire` (extra); the ConfigMap `pronto-release` with `sha` (extra, what release-cron's `serving`
 reads). A failure at or after the objects puts back the quiesced Deployments' replicas, then, with `rollout undo`, only the Deployments whose revision
