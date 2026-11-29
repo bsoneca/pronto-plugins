@@ -114,7 +114,7 @@ cases: {
 			app: {name: "app", namespace: _tenantNs, image: pushed: {flagd: {tag: "release", digest: "sha256:\(_d)"}, "database-base": {tag: "18", digest: "sha256:\(_d)"}}}
 		}
 		_pod: [for o in _t.objects if o.kind == "Deployment" && o.metadata.name == "app-flagd" {o.spec.template.spec}][0]
-		_got: {violations: _t.violations, automount: _pod.automountServiceAccountToken, ca: [for v in _pod.volumes {v.name}]}
+		_got: {violations: _t.violations, automount: [if _pod.automountServiceAccountToken != _|_ {_pod.automountServiceAccountToken}, "absent"][0], ca: [for v in _pod.volumes {v.name}]}
 		_want: {violations: [], automount: false, ca: ["cluster-ca"]}
 	}
 	"a tenant's Cluster runs the approved database base it was pushed, under its own registry path": {

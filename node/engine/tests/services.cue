@@ -116,7 +116,7 @@ cases: {
 		_base: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec
 		_off:  (_withServices & {release: services: billing: {port: 8688, kubeToken: false}}).named["Deployment/app-billing"].spec.template.spec
 		_got: {
-			automount: _off.automountServiceAccountToken
+			automount: [if _off.automountServiceAccountToken != _|_ {_off.automountServiceAccountToken}, "absent"][0]
 			rest:      {for k, v in _off if k != "automountServiceAccountToken" {(k): v}} == {for k, v in _base {(k): v}}
 		}
 		_want: {automount: false, rest: true}
