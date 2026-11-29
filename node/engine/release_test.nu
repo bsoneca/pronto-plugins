@@ -354,6 +354,10 @@ def main [] {
 	test_an_expired_namespace_lease_is_taken_over
 	test_a_takeover_that_loses_the_race_is_refused
 	test_a_failing_release_whose_lease_was_taken_over_undoes_nothing
+	test_a_steal_during_a_job_is_noticed_at_the_next_step_and_undoes_nothing
+	test_a_lease_that_cannot_be_read_is_a_warning_and_the_catch_undoes_nothing
+	test_a_fresh_namespace_takes_the_lease_once_its_namespace_exists
+	test_the_lease_duration_outlasts_the_longest_wait
 	test_a_release_leaves_no_namespace_lease_and_a_failed_one_drops_its_own
 	test_a_tenant_whose_role_cannot_hold_the_lease_releases_without_it
 	test_a_tenant_release_runs_as_its_publisher_alone
@@ -4161,7 +4165,8 @@ def test_a_failing_release_whose_lease_was_taken_over_undoes_nothing [] {
 	"" | save -f ($w.state | path join lease_steal)
 	let r = (lease-release-app $w)
 	assert ($r.exit_code != 0)
-	assert (has $r.stderr "exceeded its progress deadline") $r.stderr
+	# the renewal after the first rollout finds the Lease gone: that is the failure, and nothing is undone
+	assert (has $r.stderr "no longer holds the pronto-release Lease of aprende") $r.stderr
 	assert (has $r.stderr "another release holds the pronto-release Lease of aprende: nothing is rolled back") $r.stderr
 	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
 	assert equal (open --raw (ns-lease-path $w) | from json | get spec.holderIdentity) "other-host/7/thief" "the other release keeps its Lease"
@@ -4208,4 +4213,57 @@ def test_a_tenant_whose_role_cannot_hold_the_lease_releases_without_it [] {
 	assert (has $r2.stdout "may not hold the pronto-release Lease") $r2.stdout
 	assert (not ((written-objects $n) | any {|o| $o == $"Lease/pronto-release/($tenant_ns)" })) "no Lease was taken"
 	rm -rf $n.dir
+}
+
+def test_a_steal_during_a_job_is_noticed_at_the_next_step_and_undoes_nothing [] {
+	print "test a Lease taken over during a Job is noticed when the Job ends: the release stops there, no Deployment is rolled out or undone..."
+	let w = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+	"" | save -f ($w.state | path join lease_steal_job)
+	let r = (lease-release-app $w)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "no longer holds the pronto-release Lease of aprende") $r.stderr
+	assert (has $r.stderr "another release holds the pronto-release Lease of aprende: nothing is rolled back") $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
+	assert (not ((writes $w) | any {|c| $c | str contains "Deployment/" })) "no Deployment was applied after the steal"
+	assert equal (open --raw (ns-lease-path $w) | from json | get spec.holderIdentity) "other-host/7/thief"
+	rm -rf $w.dir
+}
+
+def test_a_lease_that_cannot_be_read_is_a_warning_and_the_catch_undoes_nothing [] {
+	print "test a Lease that cannot be read is a warning at each renewal, and a failing release that cannot read it says so and undoes nothing..."
+	let w = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+	"aprende-electric" | save -f ($w.state | path join rollout_fail)
+	"" | save -f ($w.state | path join lease_get_fail)
+	let r = (lease-release-app $w)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "was not read to renew it") $r.stderr
+	assert (has $r.stderr "could not read the pronto-release Lease of aprende: nothing is rolled back") $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
+	rm -rf $w.dir
+}
+
+def test_a_fresh_namespace_takes_the_lease_once_its_namespace_exists [] {
+	print "test a namespace that does not exist yet has its Namespace applied and then the Lease taken..."
+	let w = (sandbox)
+	"" | save -f ($w.state | path join lease_ns_missing)
+	let r = (lease-release-app $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let ns_at = ($log | enumerate | where {|e| $e.item =~ "apply -f - <- Namespace/aprende" } | get index | first)
+	let lease_at = ($log | enumerate | where {|e| $e.item =~ "create -f - <- Lease/pronto-release" } | get index)
+	assert equal ($lease_at | length) 2 "taken twice: once refused, once held"
+	assert (($lease_at | last) > $ns_at) "the Lease that is held comes after the Namespace"
+	assert (not (ns-lease-path $w | path exists))
+	rm -rf $w.dir
+}
+
+def test_the_lease_duration_outlasts_the_longest_wait [] {
+	print "test the Lease's duration is at least 1800 s and twice the longest single wait plus five minutes..."
+	let w = (sandbox)
+	let r = (in-world $w -c ("use " + ($engine_dir | path join nslease.nu) + "; [(nslease duration-for {job: 600, rollout: 180, primary: 300, standbys: 300}) (nslease duration-for {job: 60, rollout: 10, primary: 30, standbys: 30})] | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	assert equal ($r.stdout | str trim) "[2100,1800]"
+	rm -rf $w.dir
 }

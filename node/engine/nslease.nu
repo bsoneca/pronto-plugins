@@ -4,6 +4,9 @@
 # `<hostname>/<pid>/<random>`; a Lease whose `renewTime` + `leaseDurationSeconds` is past is a dead release's, and is taken over
 # against the resourceVersion read (a conflict means someone else took it first, so the answer is a refusal).
 #
+# The Lease's age is read from this Mac's clock against the `renewTime` its holder wrote with its own, so two engines must agree to
+# within seconds (NTP): a clock minutes apart takes a live release's Lease for expired, or an expired one for live.
+#
 # A release killed with -9 leaves the Lease for up to `duration` seconds: the refusal names the holder and when it was last
 # renewed, so wait it out rather than delete it. (The registry's Leases, registry.nu, are another mechanism: they guard garbage
 # collection, not releases.)
@@ -12,14 +15,21 @@ use build.nu [stamp]
 use registry.nu [micro-now lease-age lease-get kubectl-stdin]
 
 const lease_name = "pronto-release"
-# How long a Lease holds without a renewal before it is taken for a dead release's.
+# How long a Lease holds without a renewal at least, before it is taken for a dead release's.
 const duration = 1800
 
-def lease-object [ns: string, holder: string]: nothing -> record {
+# The Lease's duration for a release: every renewal comes after a bounded wait, so it must outlast the longest single one
+# (a Job, five rollouts' worth for a runtime service, the primary, the standbys) twice over, plus five minutes.
+export def duration-for [waits: record]: nothing -> int {
+	let longest = ([$waits.job ($waits.rollout * 5) $waits.primary $waits.standbys] | math max)
+	[$duration (2 * $longest + 300)] | math max
+}
+
+def lease-object [ns: string, holder: string, seconds: int]: nothing -> record {
 	{
 		apiVersion: "coordination.k8s.io/v1", kind: "Lease"
 		metadata: {name: $lease_name, namespace: $ns}
-		spec: {holderIdentity: $holder, leaseDurationSeconds: $duration, renewTime: (micro-now)}
+		spec: {holderIdentity: $holder, leaseDurationSeconds: $seconds, renewTime: (micro-now)}
 	}
 }
 
@@ -30,18 +40,21 @@ def holder-of [held: record]: nothing -> string {
 
 # The Lease taken for this release, answering its holder identity. Refuses, naming the holder, while another release's fresh Lease
 # is there. With `--fresh-ok` a namespace that does not exist yet answers "" (nothing to hold: take it again once the Namespace is applied).
-export def acquire [ns: string, --fresh-ok]: nothing -> any {
+export def acquire [ns: string, --seconds: int = 1800, --fresh-ok, --tries: int = 3]: nothing -> any {
 	let holder = $"((sys host).hostname)/($nu.pid)/(random chars --length 8 | str lowercase)"
-	let made = (kubectl-stdin create (lease-object $ns $holder))
+	let made = (kubectl-stdin create (lease-object $ns $holder $seconds))
 	if $made.exit_code == 0 { return $holder }
 	if $fresh_ok and ($made.stderr =~ $'namespaces "($ns)" not found') { return "" }
 	if not ($made.stderr =~ "AlreadyExists") { error make {msg: $"taking the release Lease ($lease_name) of ($ns) failed: ($made.stderr | str trim)"} }
 	let held = (lease-get $ns $lease_name)
-	# it went between the create and the read: once more
-	if $held == null { return (acquire $ns --fresh-ok=$fresh_ok) }
+	# it went between the create and the read: again, three times at most
+	if $held == null {
+		if $tries <= 1 { error make {msg: $"the release Lease ($lease_name) of ($ns) keeps appearing and disappearing: release again"} }
+		return (acquire $ns --seconds $seconds --fresh-ok=$fresh_ok --tries ($tries - 1))
+	}
 	let refusal = $"another release of ($ns) holds ($lease_name) \((holder-of $held)\): wait for it, or for the Lease to expire"
 	if (lease-age $held) < ($held | get -o spec.leaseDurationSeconds | default $duration) { error make {msg: $refusal} }
-	let swapped = (kubectl-stdin replace (lease-object $ns $holder | upsert metadata.resourceVersion $held.metadata.resourceVersion))
+	let swapped = (kubectl-stdin replace (lease-object $ns $holder $seconds | upsert metadata.resourceVersion $held.metadata.resourceVersion))
 	if $swapped.exit_code == 0 {
 		print -e $"node: (stamp) took over the expired ($lease_name) Lease of ($ns) \((holder-of $held)\)"
 		return $holder
@@ -50,23 +63,36 @@ export def acquire [ns: string, --fresh-ok]: nothing -> any {
 	error make {msg: $"taking over the expired release Lease ($lease_name) of ($ns) failed: ($swapped.stderr | str trim)"}
 }
 
-# Whether this release still holds the Lease. A failed read is an error.
-export def held [ns: string, holder: string]: nothing -> bool {
-	let l = (lease-get $ns $lease_name)
-	$l != null and ($l | get -o spec.holderIdentity) == $holder
+# Whether this release still holds the Lease: "ours", "taken" (another holds it, or it is gone) or "unknown" (the read failed, after `tries`
+# reads a second apart).
+export def verdict [ns: string, holder: string, --tries: int = 3]: nothing -> string {
+	for attempt in 1..$tries {
+		let l = (try { {ok: true, lease: (lease-get $ns $lease_name)} } catch { {ok: false, lease: null} })
+		if $l.ok { return (if $l.lease != null and ($l.lease | get -o spec.holderIdentity) == $holder { "ours" } else { "taken" }) }
+		if $attempt < $tries { sleep 1sec }
+	}
+	"unknown"
 }
 
-# The Lease renewed (a failed renewal is a warning). An error when it is no longer this release's (taken over, or gone), so the release stops, as another one has the namespace.
+# The Lease renewed, against the resourceVersion just read. An error when it is no longer this release's (taken over, gone, or modified
+# between the read and the patch), so the release stops, as another one has the namespace. A read or a patch that fails is a warning: the
+# Lease's duration is the margin, and the next renewal tries again.
 export def renew [ns: string, holder: string] {
-	if not (held $ns $holder) { error make {msg: $"this release no longer holds the ($lease_name) Lease of ($ns): another release has taken the namespace"} }
-	let r = (^kubectl patch lease $lease_name -n $ns --type merge -p ({spec: {renewTime: (micro-now)}} | to json --raw) | complete)
-	# a blip of the API is a warning: the Lease's half hour is the margin, and the next renewal tries again
+	let l = (try { lease-get $ns $lease_name } catch {|e|
+		print -e $"node: (stamp) warning: the release Lease ($lease_name) of ($ns) was not read to renew it: ($e.msg)"
+		return
+	})
+	let lost = {|| error make {msg: $"this release no longer holds the ($lease_name) Lease of ($ns): another release has taken the namespace"} }
+	if $l == null or ($l | get -o spec.holderIdentity) != $holder { do $lost }
+	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now)}}
+	let r = (^kubectl patch lease $lease_name -n $ns --type merge -p ($patch | to json --raw) | complete)
+	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { do $lost }
 	if $r.exit_code != 0 { print -e $"node: (stamp) warning: the release Lease ($lease_name) of ($ns) was not renewed: ($r.stderr | str trim)" }
 }
 
 # The Lease deleted, only when it is still this release's, and against the uid and resourceVersion just read: one taken over
 # between the read and the delete is another release's, and the delete is refused (409), not done.
-export def drop [ns: string, holder: string] {
+export def free [ns: string, holder: string] {
 	let l = (lease-get $ns $lease_name)
 	if $l == null or ($l | get -o spec.holderIdentity) != $holder { return }
 	let options = {kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $l.metadata.uid, resourceVersion: $l.metadata.resourceVersion}}

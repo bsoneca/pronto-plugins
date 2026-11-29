@@ -837,8 +837,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
 	let leasing = if $tenant { tenant lease-rights $ns } else { true }
 	if not $leasing { print $"node: (stamp) the publisher may not hold the pronto-release Lease of ($ns): releasing without the per-namespace lock" }
-	let first = if $leasing { nslease acquire $ns --fresh-ok=(not $tenant) } else { "" }
-	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace --adopt=$adopt; nslease acquire $ns } else { $first }
+	let seconds = (nslease duration-for $node.waits)
+	let first = if $leasing { nslease acquire $ns --seconds $seconds --fresh-ok=(not $tenant) } else { "" }
+	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace --adopt=$adopt; nslease acquire $ns --seconds $seconds } else { $first }
 	try {
 		# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
 		# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
@@ -885,7 +886,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				}
 				error make {msg: $e.msg}
 			}
-			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys }
+			if $ns_lease != "" { nslease renew $ns $ns_lease }
+			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 			if ($schema_from | is-not-empty) { copy-schema $app $schema_from $ns }
 			# 8c. on `quiesce` (asked before the first write) the writers stop, their replicas recorded; 8d the hooks that move the data
 			let quiesced_at = (date now)
@@ -894,11 +896,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 9. the schema Jobs, in jobOrder
 			for j in $node.jobOrder {
 				let job = ($jobs | where {|o| $o.metadata.name == $"($app)-($j)" })
-				if ($job | is-not-empty) { runtime run-job ($job | first | to json) $"($app)-($j)" $ns --timeout-s $node.waits.job }
+				if ($job | is-not-empty) {
+					runtime run-job ($job | first | to json) $"($app)-($j)" $ns --timeout-s $node.waits.job
+					if $ns_lease != "" { nslease renew $ns $ns_lease }
+				}
 			}
 			# 10. hooks
 			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app
-			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			# 11. roles, the service token
 			wait-roles $app $ns $node.waits.primary
 			let runtime_services = (runtime runtime-services $compose)
@@ -911,14 +915,15 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			let components = ["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] }) | append $own | uniq
 			# the metrics export has no sidecar: its rollout alone
 			for d in ($components | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
 				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
-			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			# the Deployments are out at the render's replicas: their record is spent
 			for n in $quiesced { kubectl-ok annotate deployment $n -n $ns $"($quiesced_annotation)-" }
 			if ($quiesced | is-not-empty) { print $"node: (stamp) quiesced ($quiesced | str join ', ') for (((date now) - $quiesced_at) / 1sec | math round | into int) s" }
@@ -938,13 +943,17 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# the writers come back first, so they return even if the undo throws
 			let unheld = if $quiescing { try { unquiesce-retry $ns $node.quiesce.deployments | ignore; "" } catch {|q| $"; the quiesced Deployments were not put back: ($q.msg)" } } else { "" }
 			# Another release of the namespace may have taken it (this one's Lease expired, or was deleted): what is there is then its, and nothing is undone.
-			let ours = if $ns_lease == "" { true } else { try { nslease held $ns $ns_lease } catch { false } }
-			if not $ours { print -e $"node: (stamp) another release holds the pronto-release Lease of ($ns): nothing is rolled back" }
+			# A Lease that cannot be read (three tries) is not known to be another's: nothing is undone, and it says so.
+			let verdict = if $ns_lease == "" { "ours" } else { nslease verdict $ns $ns_lease }
+			let ours = ($verdict == "ours")
+			if $verdict == "taken" { print -e $"node: (stamp) another release holds the pronto-release Lease of ($ns): nothing is rolled back" }
+			if $verdict == "unknown" { print -e $"node: (stamp) could not read the pronto-release Lease of ($ns): nothing is rolled back" }
 			let back = if not $ours { {undone: [], failed: []} } else { try { rollback undo $before $ns } catch {|r| {undone: [], failed: [{name: "(all)", why: $r.msg}]} } }
 			if ($migrated | is-not-empty) { print -e $"node: (stamp) the database cluster\(s\) ($migrated | str join ', ') stay off the postgres superuser: a Deployment or Job that connects as postgres cannot log in again, publish again to roll out workloads on the app login" }
 			error make {msg: ($e.msg + $unheld + (if ($back.undone | is-not-empty) { $"; rolled back ($back.undone | str join ', ')" } else { "" }) + (if ($back.failed | is-not-empty) { $"; could not roll back ($back.failed | each {|f| $'($f.name): ($f.why)' } | str join '; ')" } else { "" }))}
 		}
-		# 14. retire what an earlier release left
+		# 14. retire what an earlier release left (the Lease renewed first: the record is the release's last write)
+		if $ns_lease != "" { nslease renew $ns $ns_lease }
 		for r in $retire {
 			kubectl-ok delete $r.resource $r.name -n $ns --ignore-not-found
 		}
@@ -952,7 +961,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		record-release $app_info.dir $node $pushed --tenant=$tenant
 	} finally {
 		# the Lease goes whatever happened (after the undo, and after the record): nothing but this release's own is deleted
-		if $ns_lease != "" { try { nslease drop $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in 30 minutes: ($d.msg)" } }
+		if $ns_lease != "" { try { nslease free $ns $ns_lease } catch {|d| print -e $"node: (stamp) warning: the release Lease of ($ns) was not deleted, it expires in 30 minutes: ($d.msg)" } }
 	}
 	print $"\n[SUCCESS] Released ($app) to ($node.context): https://($node.host)/"
 }

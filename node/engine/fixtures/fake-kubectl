@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -110,10 +110,19 @@ def server_stamp(o):
     o["metadata"]["resourceVersion"] = str(n)
     o["metadata"]["uid"] = f"00000000-0000-0000-0000-{n:012d}"
 
+def steal():
+    if os.path.exists(lease_path("pronto-release")):
+        cur = json.load(open(lease_path("pronto-release")))
+        cur["spec"]["holderIdentity"] = "other-host/7/thief"
+        server_stamp(cur)
+        json.dump(cur, open(lease_path("pronto-release"), "w"))
+
 if verb in ("create", "replace") and any(o.get("kind") == "Lease" for o in objs):
     os.makedirs(d + "/lease", exist_ok=True)
     for o in objs:
         name = o["metadata"]["name"]
+        if verb == "create" and name == "pronto-release" and exists("lease_ns_missing") and not exists("namespaces/" + o["metadata"]["namespace"]):
+            fail(f'Error from server (NotFound): namespaces "{o["metadata"]["namespace"]}" not found')
         if verb == "create":
             if os.path.exists(lease_path(name)):
                 fail(f'Error from server (AlreadyExists): leases.coordination.k8s.io "{name}" already exists')
@@ -148,7 +157,11 @@ if verb == "patch" and len(args) > 1 and args[1] == "lease":
     if not os.path.exists(p):
         fail(f'Error from server (NotFound): leases.coordination.k8s.io "{args[2]}" not found')
     o = json.load(open(p))
-    o["spec"].update(json.loads(opt("-p"))["spec"])
+    patch = json.loads(opt("-p"))
+    want = patch.get("metadata", {}).get("resourceVersion")
+    if want is not None and want != o["metadata"]["resourceVersion"]:
+        fail(f'Error from server (Conflict): Operation cannot be fulfilled on leases.coordination.k8s.io "{args[2]}": the object has been modified; please apply your changes to the latest version and try again')
+    o["spec"].update(patch["spec"])
     server_stamp(o)
     json.dump(o, open(p, "w"))
     print(f"lease.coordination.k8s.io/{args[2]} patched")
@@ -346,6 +359,8 @@ if verb == "get":
             sys.exit(0)
         fail(f'Error from server (NotFound): namespaces "{args[2]}" not found')
     if what == "lease" or what == "leases":
+        if exists("lease_get_fail") and what == "lease" and args[2] == "pronto-release":
+            fail("Unable to connect to the server: net/http: TLS handshake timeout")
         if exists("read_fail_cluster"):
             fail("Unable to connect to the server: net/http: TLS handshake timeout")
         os.makedirs(d + "/lease", exist_ok=True)
@@ -431,6 +446,8 @@ if verb == "get":
         out({"items": [{"metadata": {"name": "p1"}, "spec": {"containers": cs}}]})
     if what == "job":
         name = args[2]
+        if exists("lease_steal_job"):
+            steal()
         out({"status": {"failed": 1} if exists("job_fail") else {"succeeded": 1}})
     if what.startswith("clusters.postgresql.cnpg.io"):
         # the Clusters already in the namespace (`live_clusters`, names one a line): what a tenant's preflight lists
@@ -495,11 +512,8 @@ if verb == "rollout":
         open(d + "/registry_restarted", "w").close()
     if args[1] == "status":
         target = args[2]
-        if exists("lease_steal") and os.path.exists(lease_path("pronto-release")):
-            cur = json.load(open(lease_path("pronto-release")))
-            cur["spec"]["holderIdentity"] = "other-host/7/thief"
-            server_stamp(cur)
-            json.dump(cur, open(lease_path("pronto-release"), "w"))
+        if exists("lease_steal"):
+            steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
             fail(f"error: deployment \"{target.split('/')[-1]}\" exceeded its progress deadline")
     sys.exit(0)
