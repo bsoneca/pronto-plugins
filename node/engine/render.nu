@@ -150,14 +150,18 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL)}}
 	} else { {} }
 	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
-	{App: ({
+	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
+	let inputs = ($dir | path join .pronto check-inputs.json)
+	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
+	let node = if ($raw | is-empty) { {} } else { {Node: {replays: $raw}} }
+	({App: ({
 		database: {tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])}
 		runtime: $runtime
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject secretValues)
-	} | merge $migrate | merge $restate)}
+	} | merge $migrate | merge $restate)} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).

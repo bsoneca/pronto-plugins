@@ -936,6 +936,12 @@ import (
 		name:     =~"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
 		resource: #RetireKinds[kind]
 	}]
+	// The app's raw migrations (its `rawMigrations`, which generate writes to .pronto/check-inputs.json and render.nu hands in), by file name in the database
+	// image's /docker-entrypoint-initdb.d, in the order the app lists them. Upstream's initdb Job replays only 005 to 008 and the mecha actors' file on a database it
+	// already built, so a raw migration (flags, the app's own functions) never reached a node's database after its first release; #TuneInitdb replays these too, after
+	// those, on every release. Each is idempotent by the rule (CREATE ... IF NOT EXISTS, DROP FUNCTION IF EXISTS before CREATE): the same rule the gcp target's
+	// `replays` rests on. A name is a file name, never a path, since it is written into the Job's script.
+	replays: *[] | list.UniqueItems() & [...=~"^[A-Za-z0-9][A-Za-z0-9_.-]*\\.sql$"]
 	hooks: {
 		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
 		beforeJobs: *[] | [...[...string]]
@@ -1963,7 +1969,7 @@ import (
 	out: [
 		if in.kind == "Deployment" {(#TuneDeployment & {"in": in, "release": release}).out},
 		if in.kind == "Cluster" if release.database != _|_ {(#TuneCluster & {"in": in, "release": release}).out},
-		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in}).out},
+		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in, "release": release}).out},
 		in,
 	][0]
 }
@@ -1974,7 +1980,12 @@ import (
 // up to a minute, for the database to take a connection; a database that never does fails it as before. The migrate Job
 // connects at once too, from its image's own entrypoint: it is not tuned here.
 #TuneInitdb: {
-	in: _
+	in:      _
+	release: #Release
+	// Where the script of an already built database ends its replays of 005 to 008: the raw migrations go just before this. The text is upstream's (pronto/k8s/schema),
+	// so a release whose script no longer holds it fails here, named, instead of quietly replaying none.
+	let anchor = "  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+	let replayLoop = "  for f in \(strings.Join(release.replays, " ")); do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f\n  done\n"
 	let wait = "for i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
 	out: {
 		for k, v in in if k != "spec" {(k): v}
@@ -1988,7 +1999,11 @@ import (
 						for k, v in c if k != "command" {(k): v}
 						if c.command != _|_ {
 							// ["bash", "-c", script]: the script is the one to wait before; any other shape is left alone
-							if len(c.command) == 3 if c.command[1] == "-c" {command: [c.command[0], "-c", wait + c.command[2]]}
+							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) == 0 {command: [c.command[0], "-c", wait + c.command[2]]}
+							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) > 0 {
+								"the initdb script has the text the raw migrations' replay goes before (node.cue #TuneInitdb anchor)": true & strings.Contains(c.command[2], anchor)
+								command: [c.command[0], "-c", wait + strings.Replace(c.command[2], anchor, replayLoop + anchor, 1)]
+							}
 							if len(c.command) != 3 {command: c.command}
 							if len(c.command) == 3 if c.command[1] != "-c" {command: c.command}
 						}
