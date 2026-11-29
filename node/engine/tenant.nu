@@ -964,8 +964,11 @@ export def tenant-refusals [app_dir: string, node: record] {
 	if ($app_dir | path join $sops | path exists) {
 		error make {msg: $"a tenant's release decrypts no secrets with the cluster's key: ($sops) is the operator's"}
 	}
-	if ($node.hooks.afterJobs | is-not-empty) {
-		error make {msg: "a tenant's release runs no hooks: hooks.afterJobs would run the release.cue's commands with its publisher's and its pusher's credentials"}
+	if ($node.hooks.afterJobs | is-not-empty) or ($node.hooks.beforeJobs | is-not-empty) {
+		error make {msg: "a tenant's release runs no hooks: hooks.afterJobs and hooks.beforeJobs would run the release.cue's commands with its publisher's and its pusher's credentials"}
+	}
+	if ($node.quiesce.deployments | is-not-empty) {
+		error make {msg: "a tenant's release quiesces nothing: Node.quiesce would run the release.cue's command and scale Deployments with its publisher's credentials"}
 	}
 }
 

@@ -927,7 +927,21 @@ import (
 		name:     =~"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
 		resource: #RetireKinds[kind]
 	}]
-	hooks: afterJobs: *[] | [...[...string]]
+	hooks: {
+		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
+		beforeJobs: *[] | [...[...string]]
+		afterJobs:  *[] | [...[...string]]
+	}
+	// Deployments held at 0 from just before `hooks.beforeJobs` until step 12 rolls them out again (PRONTO-740 S4c). The engine
+	// records each one's replicas in the annotation pronto.dev/quiesced-replicas and puts them back on every failure path, in the next
+	// release's first write step and with `release.nu --unquiesce`. `when` is asked first and prints one word: `quiesce` (do it),
+	// `skip` (not now: nothing is scaled, the hooks still run) or `busy` (fail the release, nothing scaled). Empty `deployments`
+	// is no quiesce at all.
+	quiesce: {
+		deployments: *[] | [...=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]
+		when?: [string, ...string]
+		seconds: *90 | int & >0
+	}
 }
 
 // #Manifests: what the engine applies. `upstream` is upstream's own render of the app; `objects`
@@ -1151,6 +1165,18 @@ import (
 		}],
 		[for o in _logins if len([for u in _pre if u.kind == o.kind && u.metadata.name == o.metadata.name {u}]) > 0 {
 			"database.logins would emit \(o.kind)/\(o.metadata.name), which the render already has"
+		}],
+		[if len(release.quiesce.deployments) > 0 if release.quiesce.when == _|_ {
+			"quiesce names deployments but no `when`, the command that says quiesce, skip or busy"
+		}],
+		[for n in release.quiesce.deployments if len([for o in _with if o.kind == "Deployment" if o.metadata.name == n {o}]) == 0 {
+			"quiesce names \(n), which is no Deployment of the render (\(strings.Join([for o in _with if o.kind == "Deployment" {o.metadata.name}], ", ")))"
+		}],
+		[for n in release.quiesce.deployments for o in _all if o.kind == "Deployment" && o.metadata.name == n if o.spec.replicas == _|_ {
+			"quiesce names \(n), which renders no spec.replicas (set scale or replicas), so nothing says how many pods come back"
+		}],
+		[for n in release.quiesce.deployments if n == "\(release.name)-electric" || n == "\(release.name)-metrics-export" {
+			"quiesce names \(n), which the release keeps running: Electric holds the replication slot and the metrics export is not a writer"
 		}],
 		[for n, _ in release.scale if len([for o in _with if o.kind == "Deployment" if o.metadata.name == n {o}]) == 0 {
 			"scale names \(n), which is no Deployment of the render (\(strings.Join([for o in _with if o.kind == "Deployment" {o.metadata.name}], ", ")))"

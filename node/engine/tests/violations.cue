@@ -18,6 +18,16 @@ _refuse: {
 	violations: _m.violations
 }
 
+_quiesce: {
+	q: {...}
+	extra: [...]
+	_m: schema.#Manifests & {
+		release:  schema.#Release & _base & {quiesce: q}
+		upstream: list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects, extra])
+	}
+	violations: _m.violations
+}
+
 cases: {
 	"a clean render is refused for nothing": {
 		_got:  (_refuse & {extra: []}).violations
@@ -61,5 +71,29 @@ cases: {
 			"image docker.io/library/nginx:1 is not pinned by digest",
 			"image 127.0.0.1:5000/app-x:latest is not pinned by digest",
 		]
+	}
+	"quiesce with no deployments is no quiesce, and needs no `when`": {
+		_got:  (_quiesce & {q: {}}).violations
+		_want: []
+	}
+	"quiesce names Deployments of the render and says when: no violation": {
+		_got:  (_quiesce & {q: {deployments: ["app-crud"], when: ["nu", "when.nu"]}}).violations
+		_want: []
+	}
+	"quiesce without a `when` is refused": {
+		_got:  (_quiesce & {q: {deployments: ["app-crud"]}}).violations
+		_want: [=~"^quiesce names deployments but no `when`"]
+	}
+	"quiesce naming no Deployment of the render is refused": {
+		_got:  (_quiesce & {q: {deployments: ["app-nothing"], when: ["x"]}}).violations
+		_want: [=~"^quiesce names app-nothing, which is no Deployment of the render"]
+	}
+	"quiesce naming a Deployment that renders no replicas is refused": {
+		_got:  (_quiesce & {q: {deployments: ["app-w"], when: ["x"]}, extra: [{apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "app-w", namespace: "app"}, spec: {selector: matchLabels: w: "1", template: spec: containers: [{name: "w", image: "127.0.0.1:5000/app-w:1@sha256:\(_d)"}]}}]}).violations
+		_want: [=~"^quiesce names app-w, which renders no spec.replicas"]
+	}
+	"quiesce naming Electric is refused": {
+		_got:  (_quiesce & {q: {deployments: ["app-electric"], when: ["x"]}}).violations
+		_want: [=~"^quiesce names app-electric, which the release keeps running"]
 	}
 }

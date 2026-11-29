@@ -11,6 +11,12 @@
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
 # read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
+#
+# Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
+# pronto.dev/quiesced-replicas), pods_stuck (a scaled-down Deployment's pods never go), patch_fail_deployment (a name whose patch
+# fails), patch_fail_restore (a name whose patch that drops the annotation fails), no_selector (a name whose Deployment has no matchLabels), no_replicas (a name whose apply leaves its
+# replicas as they are, as a render without spec.replicas does). A patch of a Deployment sets its replicas (and moves its generation) and its annotation (null drops it); a Deployment's
+# pods, asked by its selector `fake-quiesce=<name>`, are one while its replicas are above 0.
 import json, os, sys
 
 d = os.environ["FAKE_DIR"]
@@ -69,6 +75,13 @@ def read(path, default=""):
 
 verb = args[0] if args else ""
 ns = opt("-n")
+
+def dep_json(name):
+    ann = {"deployment.kubernetes.io/revision": read("revision/" + name)}
+    if exists("quiesced/" + name):
+        ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
+    return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
+            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})}}}
 
 # `auth can-i`: yes, but for what auth_deny names (a line of it that the question holds), and `create namespaces`, which only an
 # operator may (auth_operator makes the KUBECONFIG one).
@@ -176,6 +189,33 @@ if verb == "create":
         print(f'{o.get("kind", "").lower()}/{o["metadata"]["name"]} created (server dry run)')
     sys.exit(0)
 
+if verb == "patch" and len(args) > 2 and args[1] == "deployment":
+    name = args[2]
+    if read("patch_fail_deployment") == name:
+        fail("Error from server (Forbidden): patch is forbidden")
+    if not exists("revision/" + name):
+        fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
+    body = json.loads(opt("-p"))
+    if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
+    os.makedirs(d + "/replicas", exist_ok=True)
+    os.makedirs(d + "/quiesced", exist_ok=True)
+    os.makedirs(d + "/generation", exist_ok=True)
+    if "replicas" in body.get("spec", {}):
+        open(d + "/replicas/" + name, "w").write(str(body["spec"]["replicas"]))
+        gen = int(read("generation/" + name, "1")) + 1
+        open(d + "/generation/" + name, "w").write(str(gen))
+    ann = body.get("metadata", {}).get("annotations", {})
+    if "pronto.dev/quiesced-replicas" in ann:
+        v = ann["pronto.dev/quiesced-replicas"]
+        if v is None:
+            if exists("quiesced/" + name):
+                os.remove(d + "/quiesced/" + name)
+        else:
+            open(d + "/quiesced/" + name, "w").write(v)
+    print(f"deployment.apps/{name} patched")
+    sys.exit(0)
+
 if verb == "patch":
     if exists("patch_fail") and len(args) > 1 and args[1].startswith("cluster.postgresql"):
         fail("Error from server (Forbidden): patch is forbidden")
@@ -220,6 +260,9 @@ if verb == "apply":
             kind, name = o.get("kind"), o["metadata"]["name"]
             if kind == "Namespace":
                 open(d + "/namespaces/" + name, "w").write(json.dumps(o.get("metadata", {}).get("labels", {})))
+            if kind == "Deployment" and "replicas" in o.get("spec", {}) and read("no_replicas") != name:
+                os.makedirs(d + "/replicas", exist_ok=True)
+                open(d + "/replicas/" + name, "w").write(str(o["spec"]["replicas"]))
             if kind == "Deployment" and name not in read("unchanged").split():
                 p = d + "/revision/" + name
                 rev = int(open(p).read()) if os.path.exists(p) else 0
@@ -331,6 +374,9 @@ if verb == "get":
         fail(f'Error from server (NotFound): configmaps "{args[2]}" not found')
     if what == "gatewayclass":
         out({"status": {"conditions": [{"type": "Accepted", "status": "True"}]}})
+    if what == "deployments":
+        names = sorted(os.listdir(d + "/revision"))
+        out({"items": [dep_json(n) for n in names]})
     if what == "deployment":
         name = args[2]
         ops = {
@@ -349,7 +395,7 @@ if verb == "get":
         if read("read_fail_deployment") == name:
             fail("Unable to connect to the server: net/http: TLS handshake timeout")
         if exists("revision/" + name):
-            out({"metadata": {"generation": int(read("generation/" + name, "1")), "annotations": {"deployment.kubernetes.io/revision": read("revision/" + name)}}})
+            out(dep_json(name))
         if "--ignore-not-found" in args:
             sys.exit(0)
         fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
@@ -372,6 +418,11 @@ if verb == "get":
                 out({"items": []})
             image = read("cluster_image", "none")
             out({"items": [{"metadata": {"name": "db-1"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]})
+        # a quiesced Deployment's pods: one while its replicas are above 0
+        if sel.startswith("fake-quiesce="):
+            name = sel.split("=", 1)[1]
+            up = exists("pods_stuck") or int(read("replicas/" + name, "3")) > 0
+            out({"items": [{"metadata": {"name": name + "-x"}}] if up else []})
         # what a release's cleanup waits to be gone (the airlock's, a bridge's): none
         if "pronto.dev/probe!=wall" in sel:
             out({"items": []})
@@ -413,6 +464,17 @@ if verb == "get":
         out(cluster)
     if what == "externalsecret":
         sys.exit(0)
+    sys.exit(0)
+
+if verb == "annotate" and len(args) > 2 and args[1] == "deployment":
+    for a in args[3:]:
+        if a.startswith("pronto.dev/quiesced-replicas"):
+            if a.endswith("-") and "=" not in a:
+                if exists("quiesced/" + args[2]):
+                    os.remove(d + "/quiesced/" + args[2])
+            else:
+                os.makedirs(d + "/quiesced", exist_ok=True)
+                open(d + "/quiesced/" + args[2], "w").write(a.split("=", 1)[1])
     sys.exit(0)
 
 if verb == "annotate":
