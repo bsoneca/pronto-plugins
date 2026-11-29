@@ -25,7 +25,7 @@ import (
 	// whole in the message catalogues, so no line of the course, whenever it is read, may contain the token of a ply the
 	// player moves (from `shown` on, in any chapter), in any locale, whatever its case. An app whose players read moves in another
 	// notation (SAN) adds its own check for that notation.
-	_playerTokens: [for pt in parts for ch in pt.chapters for p in list.Range(ch.shown, len(ch.moves), 1) if p mod 2 == pt.player if ch.moves[p] != "" {strings.ToLower(ch.moves[p])}]
+	_playerTokens: [for pt in parts for ch in pt.chapters for p in list.Range(ch.shown, len(ch.moves), 1) if mod(p, 2) == pt.player if ch.moves[p] != "" {strings.ToLower(ch.moves[p])}]
 	_lines: {for l in locales {(l): list.Concat([
 		[for pt in parts for c in pt.complaints {strings.ToLower(c[l])}],
 		[for pt in parts for ch in pt.chapters {strings.ToLower(ch.intro[l])}],
@@ -62,7 +62,7 @@ import (
 			moves: [string, ...string]
 			// How many leading plies play by themselves; the player has a ply at or after it.
 			shown: int & >=0 & <len(moves)
-			_hasPlayerPly: true & (len([for p in list.Range(shown, len(moves), 1) if p mod 2 == player {p}]) > 0)
+			_hasPlayerPly: true & (len([for p in list.Range(shown, len(moves), 1) if mod(p, 2) == player {p}]) > 0)
 			// What the end of the script must be, in the app's words (opaque here).
 			claim: string
 			intro: #Line
@@ -74,7 +74,7 @@ import (
 				wrong?: [...#Line]
 			}
 			_stepKeys: {for k, _ in steps {
-				(k): true & (strconv.Atoi(k) >= shown) & (strconv.Atoi(k) < len(moves)) & (strconv.Atoi(k) mod 2 == player)
+				(k): true & (strconv.Atoi(k) >= shown) & (strconv.Atoi(k) < len(moves)) & (mod(strconv.Atoi(k), 2) == player)
 			}}
 		}
 	}
