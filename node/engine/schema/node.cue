@@ -1985,8 +1985,11 @@ import (
 	// Where the script of an already built database ends its replays of 005 to 008: the raw migrations go just before this. The text is upstream's (pronto/k8s/schema),
 	// so a release whose script no longer holds it fails here, named, instead of quietly replaying none.
 	let anchor = "  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
-	let replayLoop = "  for f in \(strings.Join(release.replays, " ")); do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f\n  done\n"
-	let wait = "for i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+	// Every tuned script runs with pgroll's capture off (PGOPTIONS, exported in `wait` below), as the gcp target's whole script does: on a database with pgroll installed every DDL of a
+	// replay, upstream's 005 to 008 included, would otherwise be recorded as an inferred migration, a chain that grows with each release. A raw migration whose replay fails is tried up
+	// to three times, five seconds apart (a migration that sets a short lock_timeout while the old pods still serve loses a lock race once and wins the next try); the Job fails on the third.
+	let replayLoop = "  for f in \(strings.Join(release.replays, " ")); do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n"
+	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
 	out: {
 		for k, v in in if k != "spec" {(k): v}
 		spec: {

@@ -236,12 +236,12 @@ def restore-door-upstreams [o: record, own: list]: nothing -> record {
 # The initdb Job's script as upstream renders it: the engine's wait for the database to take a connection (node.cue's
 # #TuneInitdb), undone only where the script begins with it.
 def restore-initdb-wait [o: record]: nothing -> record {
-	let wait = "for i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
 			if ($c | get -o command | default [] | length) == 3 and ($c.command.1 == "-c") and ($c.command.2 | str starts-with $wait) {
 				# and the replay of the app's raw migrations (PRONTO-2251), placed before upstream's `exit 0` on an already built database
-				let script = ($c.command.2 | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n    \[ -f /docker-entrypoint-initdb.d/\$f \] \|\| [^\n]*\n    psql [^\n]*\n  done\n' "")
+				let script = ($c.command.2 | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n(?:    [^\n]*\n)+  done\n' "")
 				$c | update command [$c.command.0 "-c" $script]
 			} else { $c }
 		}

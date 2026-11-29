@@ -2681,8 +2681,10 @@ def test_the_initdb_job_replays_the_apps_raw_migrations [] {
 	assert (($after | str contains "for f in 680_flags.sql 780_turmas.sql; do")) $after
 	assert ((do $at "008_publication.sql") < (do $at "for f in 680_flags.sql 780_turmas.sql; do")) "the raw migrations replay after 005 to 008"
 	assert ((do $at "for f in 680_flags.sql 780_turmas.sql; do") < (do $at "source /usr/local/bin/docker-entrypoint.sh")) "and before the fresh database's own build"
+	assert ($after | str contains 'export PGOPTIONS="-c pgroll.no_inferred_migrations=TRUE"') "every tuned script exports pgroll's capture off"
+	assert ($after | str contains "failed three times") "a raw migration whose replay fails is tried three times"
 	# the script differs from the other only by that loop and what it needs
-	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n    \[ -f [^\n]*\n    psql [^\n]*\n  done\n' "") $before "nothing else of upstream's script moves"
+	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "") $before "nothing else of upstream's script moves"
 	rm -rf $w.dir
 }
 
