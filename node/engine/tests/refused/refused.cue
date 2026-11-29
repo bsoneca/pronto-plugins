@@ -108,6 +108,8 @@ clockPathQuery:         schema.#Release & _base & {services: pulse: {port: 8688,
 plainOrigin:            schema.#Release & _base & {origin: "http://localhost:18080"} // a passkey is bound to an https origin
 authHttpIssuer:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_ISSUER: "http://id.example.com"} // an issuer is an https origin
 authIssuerPath:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_INTERNAL: "https://id.example.com/auth"} // and names no path
+authClientSecret:       schema.#Release & _base & {auth: oidc: OIDC_G_CLIENT_SECRET: "x"} // a secret is never a setting
+authBareHttpIssuer:     schema.#Release & _base & {auth: oidc: OIDC_ISSUER: "http://id.example.com"} // the bare name is an issuer too
 authForeignKey:         schema.#Release & _base & {auth: oidc: PATH: "/tmp"} // only OIDC_* settings
 metricsExportUnknown:   schema.#Release & _base & {metricsExport: {project: "my-project", provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", serviceAccount: "m@p.iam.gserviceaccount.com", key: "x"}}
 

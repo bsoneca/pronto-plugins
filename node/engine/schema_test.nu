@@ -64,7 +64,7 @@ def test_an_origin_must_be_https [] {
 
 def test_auth_oidc_is_oidc_settings_at_https_issuers [] {
 	print "test Node.auth.oidc refuses an http issuer, an issuer with a path and a key that is not OIDC_*..."
-	for e in [authHttpIssuer authIssuerPath authForeignKey] {
+	for e in [authHttpIssuer authIssuerPath authForeignKey authClientSecret authBareHttpIssuer] {
 		let r = (refused $e)
 		assert ($r | str contains "auth.oidc") $"($e): ($r)"
 	}

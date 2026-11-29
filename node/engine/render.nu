@@ -146,6 +146,8 @@ export def release-providers [dir: string]: nothing -> any {
 export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}]: nothing -> record {
 	let runtime = (runtime-services $compose)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
+	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
+	if ($bad | is-not-empty) { error make {msg: $"Node.auth.oidc names ($bad | str join ', '): only OIDC_* settings, never a client secret"} }
 	let provided = ($derived | update oidc ($derived.oidc | merge $auth_oidc))
 	let oidc = if ($origin | is-empty) { $provided } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
 	let migrate = if "migrate" in ($compose.services | columns) {

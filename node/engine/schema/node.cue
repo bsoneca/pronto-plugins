@@ -889,10 +889,10 @@ import (
 	origin:      *"https://\(host)" | =~"^https://[^/]+$"
 	// The auth settings that win over the ones the engine derives from the app's compose and program (render.nu's release-data), before
 	// the issuers' clients are registered: for an app whose sign-in broker is not the one its compose names (Bonk's id.bonkchess.com).
-	// Only OIDC_* keys; an *_ISSUER or *_INTERNAL is an https origin with no path (a tenant's are held to #TenantIssuers besides, in tenant.nu).
+	// Only OIDC_* keys, and no *_CLIENT_SECRET (a secret goes to its own Secret, never into a manifest); an *_ISSUER or *_INTERNAL is an https origin with no path (a tenant's are held to #TenantIssuers besides, in tenant.nu).
 	auth?: oidc: {
-		[=~"^OIDC_[A-Z0-9_]+$"]: string
-		[=~"^OIDC_[A-Z0-9_]*(_ISSUER|_INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
+		[=~"^OIDC_[A-Z0-9_]+$" & !~"_CLIENT_SECRET$"]: string
+		[=~"^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
 	}
 	// A tenant's images are under its namespace's own path of the registry (`<registry>/<namespace>/<app>-<service>`), which the
 	// image check below then holds every one of its images to.
