@@ -129,6 +129,7 @@ export def want-configz [k: record]: nothing -> record {
 		containerLogMaxSize: $k.containerLogMaxSize
 		containerLogMaxFiles: $k.containerLogMaxFiles
 		seccompDefault: ($k.seccompDefault? | default false)
+		denyServiceExternalIPs: ($k.denyServiceExternalIPs? | default false)
 	}
 }
 
@@ -146,17 +147,25 @@ def read-configz [node: string, want: record]: nothing -> record {
 	if ($cfg | describe --detailed).type != "record" { return {state: "unreadable", said: ($r.stdout | str trim | default "no answer")} }
 	# A kubeletconfig without the fields that are compared (an empty one, a partial one) says nothing about the args: unreadable,
 	# never "differs" (which allows a restart) and never an answer that passes the rollback's check.
-	# seccompDefault is not read from configz: --seccomp-default is a KubeletFlags field (the kubelet ORs it with the config's), so a
-	# kubelet running with the flag still prints seccompDefault false there (PRONTO-1935: the first apply was rolled back for it). It is
-	# read from the args k3s says it started with, the node's k3s.io/node-args annotation, which k3s writes from the config files before
-	# it starts the kubelet.
-	let missing = ($want | columns | where {|c| $c != "seccompDefault" and ($cfg | get -o $c) == null })
+	# seccompDefault and denyServiceExternalIPs are not read from configz: --seccomp-default is a KubeletFlags field (the kubelet ORs it with
+	# the config's), so a kubelet running with the flag still prints seccompDefault false there (PRONTO-1935: the first apply was rolled
+	# back for it), and the API server's args are not in the kubelet's configz at all. Both are read from the args k3s says it started with,
+	# the node's k3s.io/node-args annotation (a JSON list of "--kubelet-arg", "k=v", ... pairs), which k3s writes from its config files
+	# before it starts the kubelet. An arg counts as set only as the pair: its flag followed by the whole value, never a substring.
+	let missing = ($want | columns | where {|c| $c not-in ["seccompDefault" "denyServiceExternalIPs"] and ($cfg | get -o $c) == null })
 	if not ($missing | is-empty) { return {state: "unreadable", said: $"the answer lacks ($missing | str join ', ')"} }
 	let na = (sh $node $"($kubectl) get node/$\(hostname\) --request-timeout=10s -o jsonpath='{.metadata.annotations.k3s\\.io/node-args}'" --plain)
 	if $na.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($na.stderr | str trim)"} }
 	if $na.exit_code != 0 { return {state: "unreadable", said: $"the node's k3s.io/node-args could not be read: ($na.stderr | str trim)"} }
-	let seccomp = ($na.stdout | str contains '"seccomp-default=true"')
-	let got = ($want | columns | each {|c| {($c): (if $c == "seccompDefault" { $seccomp } else { $cfg | get -o $c })}} | into record)
+	let args = (try { $na.stdout | from json } catch { null })
+	if ($args | describe --detailed).type != "list" { return {state: "unreadable", said: $"the node's k3s.io/node-args is not a list: ($na.stdout | str trim | default 'empty')"} }
+	let flags = ($args | each {|a| $a | into string })
+	let paired = {|flag, value| $flags | window 2 | any {|w| $w.0 == $flag and $w.1 == $value } }
+	let ann = {
+		seccompDefault: (do $paired "--kubelet-arg" "seccomp-default=true")
+		denyServiceExternalIPs: (do $paired "--kube-apiserver-arg" "enable-admission-plugins=NodeRestriction,DenyServiceExternalIPs")
+	}
+	let got = ($want | columns | each {|c| {($c): (if $c in ($ann | columns) { $ann | get $c } else { $cfg | get -o $c })}} | into record)
 	{state: (if $got == $want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
