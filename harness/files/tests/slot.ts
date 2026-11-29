@@ -9,11 +9,12 @@
 // memory (a cue's own resident size is read while it runs, to correct its claim; the machine's free
 // memory is read as a veto on starting another evaluation or a heavy claim).
 //
-//   Ports. Slot n's ports are 33000 + 100·(n-1) onward: the door (CADDY_DOOR_PORT, and
+//   Ports. Slot n's ports are STACK_PORT_BASE (33000) + 100·(n-1) onward, for STACK_SLOTS (160) slots: the door (CADDY_DOOR_PORT, and
 //   CADDY_TLS_HOST_PORT, which ORIGIN names) first, then each ${<VAR>_PORT:-<n>} variable of
 //   .bayt/process-compose.yaml by name, then each port it writes as a literal by number. Above the
 //   10000-32767 bayt and pronto-identity hash an app's ports into, below macOS's ephemeral 49152: 160
-//   slots, none another's, whichever app holds it. The stack runs from the slot's own copy of the app
+//   slots, none another's, whichever app holds it. Accounts on one machine split that window with
+//   STACK_PORT_BASE and STACK_SLOTS: 33000 x 80 and 41000 x 80. The stack runs from the slot's own copy of the app
 //   (<pool>/slot-<n>/app): every entry a link to the checkout's, but .bayt/process-compose.yaml,
 //   written with the slot's ports. A slot is held as <pool>/slot-<n>/pid (STACK_POOL, else
 //   /tmp/pronto-stacks); STACK_SLOT=<n> asks for one by number (a command run under tests/slot.ts is
@@ -242,12 +243,30 @@ const stackHeadWaitMs = positive(Deno.env.get("STACK_HEAD_WAIT"), 600) * 1000;
 const cueGomax = () => positive(Deno.env.get("GOMAXPROCS"), Math.max(1, Math.min(positive(Deno.env.get("CUE_MAX_CORES"), 7), budget)));
 const say = (s: string) => console.error(`slot: ${s}`);
 
+// Slot ports start at STACK_PORT_BASE (default 33000) and there are STACK_SLOTS slots (default 160), so accounts
+// on one machine split the window: 33000 x 80 and 41000 x 80 (PRONTO-2270). The base is an integer from 32768
+// (above the 10000-32767 hash range) whose last port, base + 100 * slots - 1, is 65535 or below; a range that
+// crosses 49152 (macOS's ephemeral ports) warns. Read on first use, so a bad value breaks only what needs ports.
+export const portConfig = (baseV: string | undefined, slotsV: string | undefined, warn: (s: string) => void = () => {}) => {
+  const sl = slotsV?.trim(), b = baseV?.trim();
+  const slots = sl ? Number(sl) : 160, base = b ? Number(b) : 33000;
+  if (sl && (!/^[0-9]+$/.test(sl) || slots < 1 || slots > 160)) throw new Error(`STACK_SLOTS must be an integer from 1 to 160, got ${JSON.stringify(slotsV)}`);
+  const top = 65535 - (100 * slots - 1);
+  if (b && (!/^[0-9]+$/.test(b) || base < 32768 || base > top)) throw new Error(`STACK_PORT_BASE must be an integer from 32768 to ${top} (its ${slots} slots must end at or below 65535), got ${JSON.stringify(baseV)}`);
+  if (base <= 49152 && base + 100 * slots - 1 >= 49152) warn(`STACK_PORT_BASE ${base} with ${slots} slots reaches port ${base + 100 * slots - 1}, into macOS's ephemeral ports from 49152`);
+  return { base, slots };
+};
+let config: { base: number; slots: number } | undefined;
+const stackPorts = () => config ??= portConfig(Deno.env.get("STACK_PORT_BASE"), Deno.env.get("STACK_SLOTS"), (m) => console.error(`slot: ${m}`));
+// The door of slot n: the first port of its range of 100.
+export const doorOf = (n: number, base = stackPorts().base) => base + 100 * (n - 1);
+
 // queued and admitted: when the claim asked for its slot and when it got it (ms since the epoch).
 export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
 export const layout = (compose: string, n: number) => {
-  const base = 33000 + 100 * (n - 1);
+  const base = doorOf(n);
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
   const literals = [...new Set([
@@ -906,6 +925,8 @@ const foreignHold = async (): Promise<{ what: string; pid: number } | undefined>
 // its range answers: not only its door. A database left by a stack whose door was down kept :33005 from
 // 2026-11-06 on while slot 1 was freed and handed out again, and every stack given it failed to start
 // its database (Studio #913, #914; PRONTO-41).
+// The door a slot was claimed with (<slot>/door), else the one STACK_PORT_BASE gives its number.
+export const recordedDoor = (text: string, n: number) => /^[0-9]+$/.test(text.trim()) ? Number(text.trim()) : doorOf(n);
 export const staleSlot = (holderAlive: boolean, rangeAnswers: boolean) => !holderAlive && !rangeAnswers;
 // The processes listening in [from, to], one per port, lowest first, from `lsof -nP -iTCP
 // -sTCP:LISTEN -Fpcn` (a `p<pid>` line, its `c<command>`, then an `n<address>:<port>` line per socket).
@@ -1233,7 +1254,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           holders.push({ ...w, job: m[1] === "job", release: isRelease, pid });
         }
         else if (m[1] === "job") await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
-        else if (staleSlot(false, (await answering(33000 + 100 * (Number(m[2]) - 1))).length > 0)) await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
+        else if (staleSlot(false, (await answering(recordedDoor(await Deno.readTextFile(`${pool}/${e.name}/door`).catch(() => ""), Number(m[2])))).length > 0)) await Deno.remove(`${pool}/${e.name}`, { recursive: true }).catch(() => {});
       }
       const { used } = held(holders);
       // Another account's live release, read-only (STACK_HOLD_POOL), holds as one of this pool's does.
@@ -1345,7 +1366,8 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         return { n: 0, dir, door: 0, ports: {}, text: "" };
       }
       const busy: string[] = [];
-      for (const n of asked ? [asked] : Array.from({ length: 160 }, (_, i) => i + 1)) {
+      for (const n of asked ? [asked] : Array.from({ length: stackPorts().slots }, (_, i) => i + 1)) {
+        if (n > stackPorts().slots) { busy.push(`${n} is beyond STACK_SLOTS (${stackPorts().slots})`); continue; }
         let held: number;
         try { held = await holder(`slot-${n}`); } catch (err) { busy.push(`${n}: ${(err as Error).message}`); continue; }
         if (await alive(held)) { busy.push(`${n} held by ${held}`); continue; }
@@ -1362,6 +1384,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         if (Deno.build.os !== "windows" && !dirTrust(Deno.lstatSync(dir), Deno.uid())) { busy.push(`${n}'s record is not a directory only this account can write: left alone`); continue; }
         await Deno.writeTextFile(`${dir}/weight`, `${pid} ${weight}${tag}`);
         await Deno.writeTextFile(`${dir}/pid`, String(pid));
+        await Deno.writeTextFile(`${dir}/door`, String(door));
         await Deno.writeTextFile(`${dir}/owner`, `${pid} ${new Date().toISOString()} ${app} ${what} (weight ${weight})\n`);
         return { n, dir, door, ports, text };
       }
