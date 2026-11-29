@@ -9,15 +9,17 @@ import (
 // What a release's services, blob plane and metrics export are as objects, and what is refused of them (the fixture's
 // upstream objects are upstream's shapes; the app's own are the engine's).
 
-_pushedImages: {for s in ["crud", "billing", "flagd", "builder", "pulse", "writer", "collector", "analyst", "exporter", "notifier", "rclone-s3", "imgproxy"] {(s): {tag: "release", digest: "sha256:\(_d)"}}}
+_pushedImages: {for s in ["crud", "billing", "flagd", "builder", "pulse", "writer", "collector", "analyst", "exporter", "notifier", "ticker", "rclone-s3", "imgproxy"] {(s): {tag: "release", digest: "sha256:\(_d)"}}}
 
 _withServices: {
 	release:  {...}
 	appExtra: {...}
+	// objects of upstream's render beyond the fixture's (PRONTO-2365: the workloads an app replaces)
+	upstreamExtra: *[] | [...]
 	_m: schema.#Manifests & {
 		app:       {name: "app", namespace: "app", image: pushed: _pushedImages} & appExtra
 		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & release
-		upstream:  (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects
+		upstream:  list.Concat([(_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects, upstreamExtra])
 	}
 	objects:    _m.objects
 	violations: _m.violations
@@ -47,6 +49,26 @@ _named: {
 	}
 	violations: _m.violations
 }
+
+// What upstream's render holds for the three runtime workloads Bonk Chess replaces: a Deployment and a Service each, the clock-less ticker's
+// PodDisruptionBudget, and rclone-s3's PersistentVolumeClaim.
+_upstreamRuntime: [
+	for n in ["ticker", "rclone-s3", "imgproxy"] {
+		apiVersion: "apps/v1"
+		kind:       "Deployment"
+		metadata:   {name: "app-\(n)", namespace: "app"}
+		spec: {
+			replicas: 1
+			template: spec: containers: [{name: n, image: "127.0.0.1:5000/app-\(n):latest@sha256:\(_d)", resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
+		}
+	},
+	for n in ["ticker", "rclone-s3", "imgproxy"] {apiVersion: "v1", kind: "Service", metadata: {name: n, namespace: "app"}},
+	{apiVersion: "v1", kind: "PersistentVolumeClaim", metadata: {name: "app-rclone-s3", namespace: "app"}},
+	{apiVersion: "policy/v1", kind: "PodDisruptionBudget", metadata: {name: "app-ticker", namespace: "app"}},
+	for n in ["ticker", "rclone-s3", "imgproxy"] {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "app-\(n)", namespace: "app"}},
+]
+_upstreamNoVolume: [for o in _upstreamRuntime if o.kind == "Deployment" || o.kind == "Service" {o}]
+_replacingServices: {ticker: {port: 9998, clock: {schedule: "* * * * *", path: "/poke"}}}
 
 _flagd: {port: 8693, env: FLAGD_SOURCES: "x", files: "/etc/flags-live": "app-flags", seed: "app-flags": "flags/flags.json"}
 
@@ -120,6 +142,46 @@ cases: {
 			rest:      {for k, v in _off if k != "automountServiceAccountToken" {(k): v}} == {for k, v in _base {(k): v}}
 		}
 		_want: {automount: false, rest: true}
+	}
+	"a release that replaces upstream's ticker, rclone-s3 and imgproxy renders its own and none of upstream's Deployment, Service, PersistentVolumeClaim or PodDisruptionBudget of those names (PRONTO-2365)": {
+		_r: _withServices & {
+			upstreamExtra: _upstreamRuntime
+			release: {replaces: ["ticker", "rclone-s3", "imgproxy"], services: _replacingServices, blobs: _blobs}
+		}
+		_got: {
+			violations: _r.violations
+			// upstream's has no image; the engine's is the one pushed
+			ticker:  _r.named["Deployment/app-ticker"].spec.template.spec.containers[0].image
+			rclone:  _r.named["Deployment/app-rclone-s3"].spec.template.spec.containers[0].image
+			imgprox: _r.named["Deployment/app-imgproxy"].spec.template.spec.containers[0].image
+			gone:    [for k in ["PersistentVolumeClaim/app-rclone-s3", "PodDisruptionBudget/app-ticker", "NetworkPolicy/app-ticker", "NetworkPolicy/app-rclone-s3", "NetworkPolicy/app-imgproxy"] if _r.named[k] != _|_ {k}]
+			crud:    _r.named["Deployment/app-crud"].metadata.name
+		}
+		_want: {
+			violations: []
+			ticker:     "127.0.0.1:5000/app-ticker:release@sha256:\(_d)"
+			rclone:     "127.0.0.1:5000/app-rclone-s3:release@sha256:\(_d)"
+			imgprox:    "127.0.0.1:5000/app-imgproxy:release@sha256:\(_d)"
+			gone: []
+			crud: "app-crud"
+		}
+	}
+	"without `replaces` the same render is still refused for each object it would emit twice, and replacing one name leaves the other names' upstream objects (PRONTO-2365)": {
+		_none: (_withServices & {upstreamExtra: _upstreamNoVolume, release: {services: _replacingServices}}).violations
+		_one:  (_withServices & {upstreamExtra: _upstreamNoVolume, release: {replaces: ["ticker"], services: _replacingServices}}).violations
+		_got: {none: _none, one: _one}
+		_want: {
+			none: [
+				"services, blobs or metricsExport would emit Deployment/app-ticker, which the render already has",
+				"services, blobs or metricsExport would emit Service/ticker, which the render already has",
+			]
+			// rclone-s3's and imgproxy's upstream objects stay, and the app's own services do not collide with them
+			one: []
+		}
+	}
+	"replaces naming a workload the app's services and blobs do not emit is refused (PRONTO-2365)": {
+		_got:  (_withServices & {upstreamExtra: _upstreamNoVolume, release: replaces: ["ticker"]}).violations
+		_want: ["replaces names ticker, but services and blobs emit no Deployment/app-ticker to take its place"]
 	}
 	"a service's readiness probe is a TCP connect on its port unless it names a health path, then an HTTP GET of that path on the same port; the startup probe stays a TCP connect (PRONTO-2361)": {
 		_default: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec.containers[0]

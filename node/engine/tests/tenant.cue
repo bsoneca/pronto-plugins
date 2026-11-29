@@ -93,6 +93,14 @@ cases: {
 		_got:  {ns: _t.release.namespace, quota: [for o in _t.objects if o.kind == "ResourceQuota" {o.metadata.name}]}
 		_want: {ns: "app", quota: ["app-quota"]}
 	}
+	"a tenant's release may not replace upstream's workloads (PRONTO-2365)": {
+		_got: [for v in (schema.#Manifests & {
+			release:  schema.#Release & _tenantBase & {replaces: ["ticker"], services: ticker: port: 9998}
+			upstream: list.Concat([(_fixture & {ns: _tenantNs, host: _tenantHost, reg: "127.0.0.1:5000"}).objects, _tenantExtra])
+			app:      {name: "app", namespace: _tenantNs, image: pushed: {"database-base": {tag: "18", digest: "sha256:\(_d)"}, ticker: {tag: "release", digest: "sha256:\(_d)"}}}
+		}).violations if strings.HasPrefix(v, "a tenant's release replaces none") {v}]
+		_want: ["a tenant's release replaces none of upstream's workloads: replaces is for the app's own release"]
+	}
 	"a tenant keeps its own services' Deployment and Service and writes no NetworkPolicy for them": {
 		_t: schema.#Manifests & {
 			release: schema.#Release & _tenantBase & {services: flagd: {port: 8693}}
