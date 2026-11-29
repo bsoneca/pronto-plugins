@@ -25,6 +25,7 @@ def main [] {
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
+	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_raw_migrations_need_the_initdb_anchor
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
@@ -59,6 +60,14 @@ def test_a_replay_name_must_be_nnn_snake_sql [] {
 def test_an_origin_must_be_https [] {
 	print "test a release's origin that is not https is refused..."
 	assert ((refused plainOrigin) | str contains "origin")
+}
+
+def test_auth_oidc_is_oidc_settings_at_https_issuers [] {
+	print "test Node.auth.oidc refuses an http issuer, an issuer with a path and a key that is not OIDC_*..."
+	for e in [authHttpIssuer authIssuerPath authForeignKey] {
+		let r = (refused $e)
+		assert ($r | str contains "auth.oidc") $"($e): ($r)"
+	}
 }
 
 def test_jail_google_and_egress_are_studios_builders_alone [] {

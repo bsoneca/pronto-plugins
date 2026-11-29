@@ -142,9 +142,11 @@ export def release-providers [dir: string]: nothing -> any {
 # (services/database/migrations/901_seed_restate.sql) says so, as upstream's with U-D does.
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
-export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string]: nothing -> record {
+# `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
+export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}]: nothing -> record {
 	let runtime = (runtime-services $compose)
-	let provided = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
+	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
+	let provided = ($derived | update oidc ($derived.oidc | merge $auth_oidc))
 	let oidc = if ($origin | is-empty) { $provided } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
 	let migrate = if "migrate" in ($compose.services | columns) {
 		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL)}}

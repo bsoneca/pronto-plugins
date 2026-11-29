@@ -784,7 +784,7 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
 	let placeholders = (render placeholder-pushed $services "release")
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
-	let data = (render release-data $app_info.dir $compose $facts $pushed "")
+	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}))
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
@@ -826,10 +826,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let tenant_host = (if $tenant { $node.host } else { "" })
 	# 3. data and render
 	# A tenant's issuers are the engine's list alone, said before release-data registers a client at any of them.
-	if $tenant { check-tenant-issuers $app_info.dir $compose }
+	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin)
+	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}))
 	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
@@ -1047,11 +1047,11 @@ export def check-tracked-seeds [app_dir: string, seeds: list] {
 	}
 }
 
-# Every issuer the tenant's auth names (the auth provider environment's OIDC settings and the compose auth service's own) is on the engine's list.
-def check-tenant-issuers [dir: string, compose: record] {
+# Every issuer the tenant's auth names (the auth provider environment's OIDC settings, Node.auth.oidc's over them, and the compose auth service's own) is on the engine's list.
+def check-tenant-issuers [dir: string, compose: record, auth_oidc: record = {}] {
 	let environment = ($compose.services.auth?.environment? | default {})
 	let provided = (runtime auth-provider-environment $environment (render release-providers $dir))
-	tenant check-issuers $provided.oidc $environment (tenant tenant-issuers)
+	tenant check-issuers ($provided.oidc | merge $auth_oidc) $environment (tenant tenant-issuers)
 }
 
 # A tenant's release: the app released into the namespace its provisioner made, at the one host it was given, with the KUBECONFIG it is
@@ -1072,7 +1072,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	# Before anything resolves the tenant's compose files: `docker compose config` reads what they name with this process's rights.
 	tenant check-compose-sources $app_info.dir
 	let compose = (render compose-config $app_info.dir --tenant)
-	check-tenant-issuers $app_info.dir $compose
+	check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {})
 	refuse $app_info $node $meta $compose $meta.render.enabled
 	tenant tenant-refusals $app_info.dir $node
 	let facts = (render facts $app_info.dir)

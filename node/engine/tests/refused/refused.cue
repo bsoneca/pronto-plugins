@@ -106,6 +106,9 @@ clockPathBacktick:      schema.#Release & _base & {services: pulse: {port: 8688,
 clockPathSpace:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x y"}}
 clockPathQuery:         schema.#Release & _base & {services: pulse: {port: 8688, clock: path: "/x?a=b"}}
 plainOrigin:            schema.#Release & _base & {origin: "http://localhost:18080"} // a passkey is bound to an https origin
+authHttpIssuer:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_ISSUER: "http://id.example.com"} // an issuer is an https origin
+authIssuerPath:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_INTERNAL: "https://id.example.com/auth"} // and names no path
+authForeignKey:         schema.#Release & _base & {auth: oidc: PATH: "/tmp"} // only OIDC_* settings
 metricsExportUnknown:   schema.#Release & _base & {metricsExport: {project: "my-project", provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", serviceAccount: "m@p.iam.gserviceaccount.com", key: "x"}}
 
 // A tenant's release (PRONTO-740 S2): the one a namespace's publisher makes, in the namespace its provisioner made. What it may not

@@ -887,6 +887,13 @@ import (
 	// offers one only on https): what the services' ORIGIN says and what release-cron's preview is asked at. The node's
 	// cloudflared terminates TLS and dials the Gateway over plain HTTP, so the Gateway has no TLS listener of its own.
 	origin:      *"https://\(host)" | =~"^https://[^/]+$"
+	// The auth settings that win over the ones the engine derives from the app's compose and program (render.nu's release-data), before
+	// the issuers' clients are registered: for an app whose sign-in broker is not the one its compose names (Bonk's id.bonkchess.com).
+	// Only OIDC_* keys; an *_ISSUER or *_INTERNAL is an https origin with no path (a tenant's are held to #TenantIssuers besides, in tenant.nu).
+	auth?: oidc: {
+		[=~"^OIDC_[A-Z0-9_]+$"]: string
+		[=~"^OIDC_[A-Z0-9_]*(_ISSUER|_INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
+	}
 	// A tenant's images are under its namespace's own path of the registry (`<registry>/<namespace>/<app>-<service>`), which the
 	// image check below then holds every one of its images to.
 	environment: #Environment & {registry: [if _publisher {"\(build.registry.host)/\(tenant.namespace)"}, build.registry.host][0]}
