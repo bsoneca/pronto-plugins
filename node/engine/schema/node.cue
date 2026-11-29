@@ -823,8 +823,8 @@ import (
 	name: =~"^[a-z]([-a-z0-9]{0,28}[a-z0-9])?$"
 	// A pull request's or the rc's own copy of the app, in a namespace of its own beside the
 	// release's (`--preview=rc`, the engine passes `-t preview=<name>`).
-	// Never `production`, and its host (below) never production's: a preview must not take the live host.
-	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production")
+	// Never `production`, nor `metal` (it would name production's SOPS file), and its host (below) never production's: a preview must not take the live host.
+	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production" & !="metal")
 	// The kubectl context of the node, and how its API is reached: an ssh tunnel from the
 	// Mac, a free local port of the release's own to the node's 127.0.0.1:<remotePort>.
 	context: string & !=""
@@ -916,6 +916,7 @@ import (
 	blobs?:         #Blobs
 	metricsExport?: #MetricsExport
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
+	// A preview ignores this and refuses it set: it reads only `secrets.<preview>.enc.yaml` (PRONTO-2271).
 	secrets?: string
 	// The order the schema Jobs run in. A rendered Job not named here refuses the release: a new
 	// upstream Job is noticed, never skipped.
