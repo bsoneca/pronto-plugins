@@ -25,6 +25,7 @@ def main [] {
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
+	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_raw_migrations_need_the_initdb_anchor
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
@@ -59,6 +60,14 @@ def test_a_replay_name_must_be_nnn_snake_sql [] {
 def test_an_origin_must_be_https [] {
 	print "test a release's origin that is not https is refused..."
 	assert ((refused plainOrigin) | str contains "origin")
+}
+
+def test_auth_oidc_is_oidc_settings_at_https_issuers [] {
+	print "test Node.auth.oidc refuses an http issuer, an issuer with a path and a key that is not OIDC_*..."
+	for e in [authHttpIssuer authIssuerPath authForeignKey authClientSecret authBareHttpIssuer] {
+		let r = (refused $e)
+		assert ($r | str contains "auth.oidc") $"($e): ($r)"
+	}
 }
 
 def test_jail_google_and_egress_are_studios_builders_alone [] {
@@ -190,7 +199,7 @@ def test_a_preview_cannot_take_the_production_host [] {
 
 def test_a_service_is_only_what_it_says [] {
 	print "test a service or the blob plane with a field the schema does not know, a reserved variable, a seed out of the app, a privileged port, a port of the sidecar's or a reserved name is refused..."
-	for e in [serviceUnknownField serviceScratchClimbs serviceScratchSize serviceEgressNoPort serviceEgressBadCIDR serviceEgressBoth serviceEgressNeither serviceEgressNamespace serviceEgressNoLabels serviceEgressExceptNs serviceGoogleProvider serviceJailNotBool serviceReservedEnv serviceSeedClimbs servicePrivilegedPort blobsUnknownField serviceDaprPort serviceMetricsDaprPort serviceSecretReserved serviceFilesDotDot serviceSeedAbsolute serviceNamedClock replacesDatabase replacesCrud metricsExportUnknown] {
+	for e in [serviceUnknownField serviceScratchClimbs serviceScratchSize serviceEgressNoPort serviceEgressBadCIDR serviceEgressBoth serviceEgressNeither serviceEgressNamespace serviceEgressNoLabels serviceEgressExceptNs serviceGoogleProvider serviceJailNotBool serviceReservedEnv serviceSeedClimbs servicePrivilegedPort blobsUnknownField serviceDaprPort serviceMetricsDaprPort serviceSecretReserved serviceFilesDotDot serviceSeedAbsolute serviceNamedClock replacesDatabase replacesCrud serviceHealthRelative serviceHealthQuery serviceHealthQuote metricsExportUnknown] {
 		let r = (cue-in export ./node/engine/tests/refused -e $e --out json)
 		assert ($r.exit_code != 0) $"($e) was not refused"
 	}

@@ -183,6 +183,22 @@ cases: {
 		_got:  (_withServices & {upstreamExtra: _upstreamNoVolume, release: replaces: ["ticker"]}).violations
 		_want: ["replaces names ticker, but services and blobs emit no Deployment/app-ticker to take its place"]
 	}
+	"a service's readiness probe is a TCP connect on its port unless it names a health path, then an HTTP GET of that path on the same port; the startup probe stays a TCP connect (PRONTO-2361)": {
+		_default: (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec.containers[0]
+		_health:  (_withServices & {release: services: billing: {port: 8688, health: "/auth/keyguard"}}).named["Deployment/app-billing"].spec.template.spec.containers[0]
+		_got: {
+			defaultReady: _default.readinessProbe
+			healthReady:  _health.readinessProbe
+			startup:      _health.startupProbe == _default.startupProbe
+			rest:         {for k, v in _health if k != "readinessProbe" {(k): v}} == {for k, v in _default if k != "readinessProbe" {(k): v}}
+		}
+		_want: {
+			defaultReady: {tcpSocket: port: 8688, periodSeconds: 5}
+			healthReady: {httpGet: {path: "/auth/keyguard", port: 8688}, periodSeconds: 5}
+			startup: true
+			rest:    true
+		}
+	}
 	"the origin is the release's host, a preview's own, unless the service names it": {
 		_prod:  [for e in (_withServices & {release: services: billing: port: 8688}).named["Deployment/app-billing"].spec.template.spec.containers[0].env if e.name == "ORIGIN" {e.value}]
 		_named: [for e in (_withServices & {release: services: billing: {port: 8688, env: ORIGIN: "https://o.example"}}).named["Deployment/app-billing"].spec.template.spec.containers[0].env if e.name == "ORIGIN" {e.value}]

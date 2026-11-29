@@ -736,6 +736,9 @@ import (
 	// Whether the pod gets its service account's token mounted (Kubernetes' default). False sets automountServiceAccountToken: false,
 	// for a service that never calls the API server; a `google` token is a projected volume of its own and still mounts.
 	kubeToken: *true | bool
+	// A path the readiness probe asks over HTTP on the service's port (a 2xx or 3xx is Ready), where the default is a TCP connect: for a service
+	// whose port opens before it serves (pronto-keys' /auth/keyguard answers 204 without a token). The startup probe stays a TCP connect.
+	health?: =~"^/[A-Za-z0-9._~/-]*$"
 	// What a ConfigMap of `files` is made from when it is not there yet, by name: a file of the app, its key the file's name.
 	// Once, on the release that finds it missing; a release never writes over one that exists (a push owns it after).
 	seed: {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: =~"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$" & !~"(^|/)\\.\\.(/|$)"}
@@ -887,6 +890,13 @@ import (
 	// offers one only on https): what the services' ORIGIN says and what release-cron's preview is asked at. The node's
 	// cloudflared terminates TLS and dials the Gateway over plain HTTP, so the Gateway has no TLS listener of its own.
 	origin:      *"https://\(host)" | =~"^https://[^/]+$"
+	// The auth settings that win over the ones the engine derives from the app's compose and program (render.nu's release-data), before
+	// the issuers' clients are registered: for an app whose sign-in broker is not the one its compose names (Bonk's id.bonkchess.com).
+	// Only OIDC_* keys, and no *_CLIENT_SECRET (a secret goes to its own Secret, never into a manifest); an *_ISSUER or *_INTERNAL is an https origin with no path (a tenant's are held to #TenantIssuers besides, in tenant.nu).
+	auth?: oidc: {
+		[=~"^OIDC_[A-Z0-9_]+$" & !~"_CLIENT_SECRET$"]: string
+		[=~"^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
+	}
 	// A tenant's images are under its namespace's own path of the registry (`<registry>/<namespace>/<app>-<service>`), which the
 	// image check below then holds every one of its images to.
 	environment: #Environment & {registry: [if _publisher {"\(build.registry.host)/\(tenant.namespace)"}, build.registry.host][0]}
@@ -1604,7 +1614,11 @@ import (
 								],
 							])
 							startupProbe:   {tcpSocket: port: s.port, periodSeconds: 2, failureThreshold: 60}
-							readinessProbe: {tcpSocket: port: s.port, periodSeconds: 5}
+							readinessProbe: {
+								periodSeconds: 5
+								if s.health != _|_ {httpGet: {path: s.health, port: s.port}}
+								if s.health == _|_ {tcpSocket: port: s.port}
+							}
 							"resources":    podResources
 							if len(s.files) > 0 || len(s.scratch) > 0 || s.google != _|_ || s.clusterCa != _|_ {
 								volumeMounts: list.Concat([

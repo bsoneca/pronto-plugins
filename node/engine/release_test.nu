@@ -351,6 +351,7 @@ def main [] {
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
+	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
 	test_a_secret_nobody_provides_is_refused_before_anything_is_built
@@ -377,6 +378,7 @@ def main [] {
 	test_a_tenants_build_include_stays_under_the_app
 	test_a_tenants_namespace_is_a_studio_one
 	test_a_tenants_issuers_are_the_engines_list
+	test_a_tenants_node_auth_oidc_is_held_to_the_engines_list_too
 	test_the_tenant_door_check_in_the_pod_dials_the_service_and_forwards_to_nothing
 	test_a_tenants_compose_files_name_nothing_outside_the_app
 	test_a_tenants_release_with_a_syntax_directive_is_refused_before_it_builds
@@ -3807,6 +3809,24 @@ def test_a_tenants_issuers_are_the_engines_list [] {
 	rm -rf $w.dir
 }
 
+def test_a_tenants_node_auth_oidc_is_held_to_the_engines_list_too [] {
+	print "test a tenant's Node.auth.oidc naming an issuer off the engine's list is refused before anything is written or registered, and the broker passes..."
+	let w = (tenant-world)
+	let cue = ($w.app | path join release.cue)
+	let plain = (open --raw $cue)
+	$"($plain)\nNode: auth: oidc: OIDC_GOOGLE_ISSUER: \"https://id.evil.example\"\n" | save -f $cue
+	let r = (tenant-release $w)
+	assert ($r.exit_code != 0) "an override off the list was not refused"
+	assert (has $r.stderr "OIDC_GOOGLE_ISSUER is refused: it is not an issuer a tenant may use") $r.stderr
+	assert (not (has $r.stderr "evil")) $"the error repeats the value: ($r.stderr)"
+	assert equal (writes $w) []
+	assert (not ($w.dir | path join deno.log | path exists)) "nothing was registered or fetched"
+	$"($plain)\nNode: auth: oidc: OIDC_GOOGLE_ISSUER: \"https://id.bonkchess.com\"\n" | save -f $cue
+	let ok = (tenant-release $w --check)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	rm -rf $w.dir
+}
+
 def test_the_tenant_door_check_in_the_pod_dials_the_service_and_forwards_to_nothing [] {
 	print "test a tenant's release run in the builder pod (no --push-kubeconfig) checks the door at the Service's ClusterIP, with no port-forward into the gateway's namespace..."
 	let w = (tenant-world)
@@ -4351,6 +4371,27 @@ def test_a_steal_after_quiesce_leaves_the_other_releases_quiesced_writers_alone 
 	assert equal (replicas-of $w crud) "0" "the writers are left as they are"
 	assert (held-by $w crud) "the quiesce record is left"
 	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout undo" })) "nothing was undone"
+	rm -rf $w.dir
+}
+
+def test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered [] {
+	print "test Node.auth.oidc wins over the settings derived from compose and reaches register-clients, and without it the data is as it was..."
+	let w = (sandbox)
+	let log = ($w.dir | path join deno.log)
+	let data = {|override: string|
+		let r = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir)} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file -c (script $w $"(inputs $w) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' ($override)| to json --raw") } | complete
+		})
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let base = (do $data "")
+	let over = {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_LEGACY_COOKIE: "off"}
+	let won = (do $data $"--auth-oidc ($over | to nuon) ")
+	# the fake register-clients answers the settings it was given: what it was given is the merge
+	assert equal ($won.App.auth.oidc | select OIDC_GOOGLE_ISSUER OIDC_LEGACY_COOKIE) $over "the override wins"
+	assert equal ($won.App.auth.oidc | reject OIDC_GOOGLE_ISSUER OIDC_LEGACY_COOKIE) ($base.App.auth.oidc | reject -o OIDC_GOOGLE_ISSUER OIDC_LEGACY_COOKIE) "the other settings are the derived ones"
+	assert equal ($won | reject App.auth) ($base | reject App.auth) "nothing else of the data moves"
 	rm -rf $w.dir
 }
 
