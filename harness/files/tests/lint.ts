@@ -419,19 +419,18 @@ const namesAt = async (commit: string): Promise<string[] | null> => {
   return old === null ? null : names(old);
 };
 
-// The commit the release record says last went live, or null where this Mac never released the app.
-const liveCommit = async (): Promise<string | null> => {
+// The commits the release record says went live, oldest first, or [] where this Mac never released the app.
+const liveCommits = async (): Promise<string[]> => {
   const release = (await run(Deno.env.get("CUE") ?? "cue", ["export", "--expression", "GCP.name", "--out", "text", "./release.cue"]))?.trim();
-  if (!release) return null;
+  if (!release) return [];
   let record: string;
   try {
     record = await Deno.readTextFile(`${Deno.env.get("HOME")}/.cache/pronto/releases/${release}.jsonl`);
   } catch {
-    return null;
+    return [];
   }
-  const lives = record.split("\n").filter((l) => l.trim()).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } })
-    .filter((r) => r.outcome === "live" && !r.preview && !r.dirty && /^[0-9a-f]{40}$/.test(r.commit ?? ""));
-  return lives.length ? lives[lives.length - 1].commit : null;
+  return record.split("\n").filter((l) => l.trim()).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } })
+    .filter((r) => r.outcome === "live" && !r.preview && !r.dirty && /^[0-9a-f]{40}$/.test(r.commit ?? "")).map((r) => r.commit as string);
 };
 
 // The body of each pgroll migration a Dockerfile.migrate names, inline or read from the tree (commit null) or from `commit`.
@@ -457,7 +456,8 @@ export async function schemaProblems(): Promise<string[]> {
   const migrate = await text(".bayt/Dockerfile.migrate");
   const current = migrate === null ? [] : names(migrate);
   if (current.length) {
-    const live = await liveCommit();
+    const lives = await liveCommits();
+    const live = lives.length ? lives[lives.length - 1] : null;
     const against: [string, string][] = [];
     if (live) against.push([live, `the live release (${live.slice(0, 12)})`]);
     if (await run("git", ["rev-parse", "--verify", "--quiet", "origin/main"]) !== null) against.push(["origin/main", "origin/main"]);
@@ -466,12 +466,17 @@ export async function schemaProblems(): Promise<string[]> {
       if (released === null) continue;
       for (const n of outOfOrder(released, current)) bad.push(`.bayt/Dockerfile.migrate: ${n} sorts before ${released[released.length - 1]}, the last of ${what} (LC_ALL=C): migrate.sh refuses it`);
     }
-    if (live) {
-      const old = await run("git", ["show", `${live}:${(await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? ""}.bayt/Dockerfile.migrate`]);
-      const was = old === null ? null : await migrationBytes(old, live);
-      const now = await migrationBytes(migrate!, null);
-      if (was && now) for (const n of edited(was, now)) bad.push(`pgroll/${n}.json: applied by the live release (${live.slice(0, 12)}) and edited since: pgroll skips an applied name, so production never gets it (put the change in a new migration)`);
+    // What each migration was when it was first applied: its body in the oldest live release that carried it (a later
+    // release's copy of it was never applied, pgroll skips the name). The tree must hold that.
+    const prefix = (await run("git", ["rev-parse", "--show-prefix"]))?.trim() ?? "";
+    const applied = new Map<string, string>(), first = new Map<string, string>();
+    for (const commit of lives) {
+      const old = await run("git", ["show", `${commit}:${prefix}.bayt/Dockerfile.migrate`]);
+      if (old === null) continue;
+      for (const [n, body] of await migrationBytes(old, commit)) if (!applied.has(n)) { applied.set(n, body); first.set(n, commit); }
     }
+    const now = await migrationBytes(migrate!, null);
+    for (const n of edited(applied, now)) bad.push(`pgroll/${n}.json: applied by the live release ${first.get(n)!.slice(0, 12)} and held with other bytes since: pgroll skips an applied name, so production never gets the change (put it in a new migration, and the file as it was)`);
   }
   return bad;
 }
