@@ -805,6 +805,7 @@ export class Run {
         has: async (sel) => (await p.locator(sel).count()) > 0,
         press: async (sel) => at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: within(5000) }).then(() => true, () => false),
         expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
+        finished: async () => p.evaluate(() => (document.body.dataset.auth ?? "guest") !== "guest" || !document.querySelector("body > nav .shell-signin")).catch(() => false),
         sleep: async (n) => { await sleep(n / 1000); },
         now: () => Date.now(),
       }, (await p.locator("body > nav .shell-register").count()) > 0, end);

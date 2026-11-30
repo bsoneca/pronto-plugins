@@ -39,6 +39,8 @@ export type SignUpDriver = {
   press(selector: string): Promise<boolean>;
   // The chip's panel is open (aria-expanded="true").
   expanded(): Promise<boolean>;
+  // The strip says the sign-up is made: body[data-auth] is no longer "guest", or the chip is gone. Asked only once something was pressed.
+  finished(): Promise<boolean>;
   sleep(ms: number): Promise<void>;
   now(): number;
 };
@@ -48,7 +50,7 @@ export type SignUpDriver = {
 // gesture commits the guest, and an open panel or step goes with it (Bonk writes a presence lease on load, so under load the commit lands after the presses).
 // So the go button is looked for, and when it is absent `stepMs` after the press that should have brought it, the chip (the panel closed) or the passkey way
 // (the panel open, the step gone) is pressed again, until `end`. Each re-press is named in the error.
-export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000): Promise<void> => {
+export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000, pollMs = 250): Promise<void> => {
   const [first, way, go] = signUpPresses(hasRegister);
   const t0 = d.now(), at = () => `+${((d.now() - t0) / 1000).toFixed(1)}s`;
   const log: string[] = [];
@@ -58,30 +60,33 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
         if (await d.press(first.selector)) return;
         throw new Error(`sign-up: ${first.name} (${first.selector}): the press did not run`);
       }
-      await d.sleep(100);
+      await d.sleep(pollMs);
     }
     throw new Error(`sign-up: ${first.name} (${first.selector}): not attached before the deadline`);
   }
-  let chipAt = -Infinity, wayAt = -Infinity;
+  let chipAt = -Infinity, wayAt = -Infinity, goSeen = false;
   while (d.now() < end) {
+    // Made already (by a press whose answer came late): nothing is pressed again, for a chip pressed once would close the panel of the account.
+    if (chipAt !== -Infinity && await d.finished()) return;
     if (await d.has(go.selector)) {
       if (await d.press(go.selector)) return;
+      goSeen = true;
       log.push(`${go.name} was there at ${at()} but its press did not run`);
-      await d.sleep(100);
+      await d.sleep(pollMs);
       continue;
     }
     if (await d.has(first.selector)) {
       const open = await d.expanded();
       if (!open && d.now() - chipAt >= stepMs) {
-        log.push(`${log.length ? "re-pressed" : "pressed"} ${first.name} ${at()}${log.length ? " (the panel was closed)" : ""}`);
+        log.push(`${chipAt === -Infinity ? "pressed" : "re-pressed"} ${first.name} ${at()}${chipAt === -Infinity ? "" : " (the panel was closed)"}`);
         await d.press(first.selector); chipAt = d.now(); wayAt = -Infinity;
       } else if (open && d.now() - wayAt >= stepMs && await d.has(way.selector)) {
         log.push(`${wayAt === -Infinity ? "pressed" : "re-pressed"} ${way.name} ${at()}${wayAt === -Infinity ? "" : " (the step was gone)"}`);
         await d.press(way.selector); wayAt = d.now();
       }
     }
-    await d.sleep(100);
+    await d.sleep(pollMs);
   }
-  const named = chipAt === -Infinity ? first : wayAt === -Infinity ? way : go;
+  const named = goSeen ? go : chipAt === -Infinity ? first : wayAt === -Infinity ? way : go;
   throw new Error(`sign-up: ${named.name} (${named.selector}): not present before the deadline; ${log.join("; ") || "nothing pressed"}`);
 };
