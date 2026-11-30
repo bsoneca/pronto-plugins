@@ -65,7 +65,7 @@ cases: {
 			image:   _job.spec.template.spec.containers[0].image
 		}
 		_want: {
-			command: ["bash", "-c", "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nset -euo pipefail\necho built"]
+			command: ["bash", "-c", "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nset -euo pipefail\necho built\ndocker_process_init_files /docker-entrypoint-initdb.d/*"]
 			image:   =~"app-database:17@sha256:"
 		}
 	}

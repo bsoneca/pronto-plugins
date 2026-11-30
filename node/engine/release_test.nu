@@ -392,7 +392,7 @@ def main [] {
 	test_a_tenants_build_keys_that_reach_past_its_context_are_refused
 	test_a_tenants_database_base_must_be_one_the_engine_approves
 	test_a_tenants_cluster_keeps_the_engines_own_tuning_and_the_bases_uid
-	test_a_tenants_release_of_upstreams_render_is_refused_for_the_postgres_superuser
+	test_a_tenants_release_of_upstreams_render_runs_as_the_databases_owner
 	test_a_tenants_database_image_is_put_back_only_where_the_engine_approves_it
 	test_a_tenants_workload_never_runs_as_the_account_of_a_cluster_already_in_its_namespace
 	test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_release_writes
@@ -3345,6 +3345,19 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 		assert equal ($reads | length) 1 $"($row.why): the namespace's Clusters were read ($reads | length) times"
 		rm -rf $w.dir
 	}
+	# PRONTO-2066: a live Cluster owned by the postgres superuser (Studio's legacy tenant Clusters) is refused before the superuser's password is taken away: no patch, nothing written
+	for live in ["game-db=game-db-postgres;su;owner=postgres" "game-db;owner=postgres" "game-db;owner=other"] {
+		let w = (tenant-world)
+		$"($live)\n" | save -f ($w.state | path join live_clusters)
+		let r = (tenant-release $w)
+		assert ($r.exit_code != 0) $"($live): a live Cluster of another owner was not refused"
+		assert (has $r.stderr "PRONTO-2066") $r.stderr
+		assert (has $r.stderr "Migrate the owner first") $r.stderr
+		assert (has $r.stderr "game-db is owned by") $r.stderr
+		assert equal (calls-by $w publisher.kubeconfig | where {|c| $c =~ "^patch " }) [] $"($live): a patch was made"
+		assert equal (writes $w) [] $"($live): the release wrote"
+		rm -rf $w.dir
+	}
 	# a Cluster the release does not render is the tenant's older database: kept as it is, its Secret still guarded
 	let w = (tenant-world)
 	"older-store=game-db-app\n" | save -f ($w.state | path join live_clusters)
@@ -3724,22 +3737,21 @@ def test_a_tenants_cluster_keeps_the_engines_own_tuning_and_the_bases_uid [] {
 	rm -rf $w.dir
 }
 
-def test_a_tenants_release_of_upstreams_render_is_refused_for_the_postgres_superuser [] {
-	print "test upstream's own render (the Cluster owned by postgres with its password secret, and the Jobs and services that read it) is refused before anything is written, whatever the Cluster's superuser flag says (PRONTO-2066)..."
+def test_a_tenants_release_of_upstreams_render_runs_as_the_databases_owner [] {
+	print "test upstream's own render (the Cluster owned by postgres with its password secret, and the Jobs and services that read it) is released as the database's owner: the Cluster owned by the app, every Job and service on <app>-db-app, none on the postgres superuser's Secret (PRONTO-2066)..."
 	let w = (tenant-world --upstream)
 	let r = (tenant-release $w)
-	assert ($r.exit_code != 0) "upstream's render was not refused"
-	assert (has $r.stderr "makes the database's owner postgres") $r.stderr
-	assert (has $r.stderr "reads the secret") $r.stderr
-	assert (has $r.stderr "game-db-postgres, the postgres superuser's password") $r.stderr
-	assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) or (($x | str starts-with "patch") and not ($x | str contains "lease ")) }) [] "something was written"
-	assert equal (writes $w) [] "the release wrote"
+	assert equal $r.exit_code 0 $"upstream's render was refused: ($r.stdout)\n($r.stderr)"
+	let objs = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten)
+	let cluster = ($objs | where kind == "Cluster" | last)
+	assert equal $cluster.spec.bootstrap.initdb.owner "game" "the database is owned by the app"
+	assert equal ($cluster.spec.bootstrap.initdb | get -o secret) null "no bootstrap secret"
+	assert equal $cluster.spec.enableSuperuserAccess false
+	let workloads = ($objs | where {|o| $o.kind in [Job Deployment] })
+	assert (($workloads | length) > 0) "no Job or Deployment was applied"
+	assert (not ($workloads | to json | str contains "-db-postgres")) "a Job or service still reads the postgres superuser's Secret"
+	assert ($workloads | to json | str contains "game-db-app") "no workload reads the owner's Secret"
 	rm -rf $w.dir
-	# the same render with the owner and the secret named otherwise (what PRONTO-2066 leaves) passes
-	let ok = (tenant-world)
-	let rr = (tenant-release $ok)
-	assert equal $rr.exit_code 0 $"($rr.stdout)\n($rr.stderr)"
-	rm -rf $ok.dir
 }
 
 def test_a_tenants_database_image_is_put_back_only_where_the_engine_approves_it [] {
