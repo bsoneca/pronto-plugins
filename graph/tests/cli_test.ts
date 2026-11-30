@@ -360,4 +360,29 @@ Deno.test("graph: inputs lists the files a part reads, one per line, with the un
   assert.ok(!(await lines("app:b", "generate")).includes("plugins/p3/lib.nu"));
   await assert.rejects(graph(r.dir, cache, "inputs", "app:a", "whole"), /reads the whole tree/);
   await assert.rejects(graph(r.dir, cache, "inputs", "app:a", "nope"), /no part nope/);
+  // -z: the same list, NUL-separated.
+  assert.deepStrictEqual((await graph(r.dir, cache, "inputs", "app:b", "unit", "-z")).split("\0").filter(Boolean), all);
+});
+
+Deno.test("graph: inputs keeps a sibling app's files out, lists a plus file, and refuses a path git would not name or that holds nothing", async () => {
+  const r = await repoWith();
+  const cache = await Deno.makeTempDir();
+  await r.put("apps/bb/saytw", "#!/bin/sh\n", 0o755);
+  await r.put("apps/bb/x.sh", "echo\n");
+  await r.put("tools/one.sh", "echo\n");
+  await r.put("tools/two.sh", "echo\n");
+  await r.put(".github/graph.json", JSON.stringify({ parts: { unit: { plus: ["tools/one.sh"] } }, inert: ["docs/**", ".github/ci.yml", "tools/**", "apps/bb/**"] }));
+  await commit(r, "sibling");
+  const out = (await graph(r.dir, cache, "inputs", "app:b", "unit", "--outside")).split("\n");
+  assert.ok(!out.some((p) => p.startsWith("apps/b")), "apps/bb is not under apps/b, and --outside drops apps/b");
+  assert.ok(out.includes("tools/one.sh") && !out.includes("tools/two.sh"), "a plus file is listed alone");
+  for (const bad of ["tools/", "./tools", "tools//one.sh", "../x"]) {
+    await r.put(".github/graph.json", JSON.stringify({ parts: { unit: { plus: [bad] } } }));
+    await commit(r, `bad ${bad}`);
+    await assert.rejects(graph(r.dir, cache, "inputs", "app:b", "unit"), /as git names it/);
+    await assert.rejects(graph(r.dir, cache, "key", "app:b", "unit"), /as git names it/);
+  }
+  await r.put(".github/graph.json", JSON.stringify({ parts: { unit: { plus: ["nothing/here"] } } }));
+  await commit(r, "missing");
+  await assert.rejects(graph(r.dir, cache, "inputs", "app:b", "unit"), /holds no tracked file/);
 });
