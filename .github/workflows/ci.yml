@@ -78,6 +78,8 @@ jobs:
           sayt --script tools.nu cue vet -c=false ./devflow
           sayt --script tools.nu cue vet -c ./harness
           sayt --script tools.nu cue vet -c -t scenarios=true ./harness/export
+          sayt --script tools.nu cue vet -c ./graph
+          sayt --script tools.nu cue vet -c ./graph/export
           sayt --script tools.nu cue export ./harness/files/tests/scenarios/schema.cue --out json > /dev/null
           sayt --script tools.nu cue vet -c ./release-cron
           sayt --script tools.nu cue vet -c -t package=check ./release-cron/export
@@ -164,6 +166,13 @@ jobs:
           for f in tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/stack.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
+      - name: Write the dependency graph into a repository, and hold this repository's own copies to it
+        run: |
+          repo=$(mktemp -d)/repo && mkdir -p "$repo" && git -C "$repo" init -q
+          ./bin/pronto-graph "$repo"
+          for f in graph.js cli.ts select.js; do cmp "$repo/.github/graph/$f" "graph/$f"; done
+          cmp "$repo/.github/graph/select.js" harness/files/tests/unit/select.js
+          ! ./bin/pronto-graph "$(mktemp -d)"
       - name: Opt an app into release-cron, then refresh it keeping its own opt-in
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -331,10 +340,12 @@ jobs:
           deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts
       - name: Test the Android host
         run: deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
+      - name: Test the dependency graph's command on a temporary git repository
+        run: deno test --no-config -A graph/tests/cli_test.ts
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch probe alerts runners migrations tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -344,7 +355,7 @@ jobs:
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
       - name: Test the intents (tests/unit/*.cue)
-        run: for s in stripe billing deploy release runner identity targets cron notes runners fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+        run: for s in stripe billing deploy release runner identity targets cron notes runners fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)

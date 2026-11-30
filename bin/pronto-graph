@@ -1,0 +1,16 @@
+#!/bin/sh
+# Writes the dependency graph's files into a repository of pronto apps (graph/README.md):
+# .github/graph/graph.js, cli.ts and select.js. Each is regenerated, so a repository's copy and this
+# one compare with cmp.
+#   bin/pronto-graph <repo-dir>...
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+[ $# -ge 1 ] || { echo "usage: pronto-graph <repo-dir>..." >&2; exit 2; }
+files=$(mktemp)
+trap 'rm -f "$files"' EXIT
+for dir in "$@"; do
+	repo=$(cd "$dir" && pwd -P)
+	[ -e "$repo/.git" ] || { echo "pronto-graph: $repo is not a git repository" >&2; exit 2; }
+	(cd "$here" && ./saytw --script tools.nu cue export ./graph/export -e files --out json) > "$files"
+	(cd "$here" && ./saytw --script tools.nu nu bin/write.nu "$files" "$repo")
+done
