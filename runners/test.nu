@@ -51,6 +51,11 @@ def main [] {
 	check "a trusted runner's hook refuses a listed workflow on an event it was not listed for" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main" "workflow_dispatch")
 	check "a trusted runner's hook refuses a workflow of another repository, the same name and ref" (refused-at-admission "evil/shop/.github/workflows/regenerate.yml@refs/heads/main" "push")
 	check "a trusted runner's hook refuses a job that names no workflow" (refused-at-admission "" "push")
+	check "a trusted runner's hook, for an admitted job, goes on to its next check (the tools: this machine has no root-owned gh)" ((hook-says $"($main)/automerge.yml@refs/heads/main" "workflow_run").err | str contains "refuses: gh not found")
+	check "a trusted runner's hook refuses a ref that only starts like main (main-x)" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main-x" "push")
+	check "a trusted runner's hook refuses a ref under main (main/x)" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main/x" "push")
+	check "a trusted runner's hook refuses a workflow file that only starts like a listed one (regenerate.yml.x)" (refused-at-admission $"($main)/regenerate.yml.x@refs/heads/main" "push")
+	check "a trusted runner's hook refuses a workflow file that ends like a listed one (xregenerate.yml)" (refused-at-admission $"($main)/xregenerate.yml@refs/heads/main" "push")
 	check "a trusted runner's hook refuses a tag ref of a listed workflow" (refused-at-admission $"($main)/regenerate.yml@refs/tags/v1" "push")
 
 	check "a cluster's BuildKit emulates amd64 to say emulate" (refused "cluster: context: \"k\"\namd64: \"emulate\"\nscaleSets: s: repo: \"r\"")
