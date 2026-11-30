@@ -223,6 +223,7 @@ _journeysHours: {
 		{
 			kind:   "availability"
 			budget: (100 - j.slo.availability) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=\"bad\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
 		},
 		if j.slo.latency != _|_ {
@@ -232,6 +233,7 @@ _journeysHours: {
 			// exporter as "3": the matcher takes either.
 			let leMatch = strings.Replace(le, ".", "[.]", -1) + "([.]0)?"
 			budget: (100 - j.slo.latency.percent) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "1 - sum(increase(journey_moment_seconds_bucket{journey=\"\(n)\",le=~\"\(leMatch)\"}[\(W.w)])) / sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[\(W.w)]))"}
 		},
 	] {

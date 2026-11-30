@@ -173,18 +173,21 @@ _perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Con
 			let le = strings.Replace((_perfSeconds & {in: P_slo.frames.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "frames"
 			budget: (100 - P_slo.frames.percent) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_frame_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_frame_seconds_count[\(W.w)]))"}
 		}],
 		[if P_slo.interaction != null {
 			let le = strings.Replace((_perfSeconds & {in: P_slo.interaction.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "interaction"
 			budget: (100 - P_slo.interaction.percent) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_interaction_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_interaction_seconds_count[\(W.w)]))"}
 		}],
 		[if P_slo.context != null {
 			kind:   "context"
 			budget: (100 - P_slo.context.percent) / 100
 			// Losses per session: a session that loses twice spends twice.
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "(sum(increase(perf_webgl_context_lost_total[\(W.w)])) or vector(0)) / sum(increase(perf_sessions_total[\(W.w)]))"}
 		}],
 	])

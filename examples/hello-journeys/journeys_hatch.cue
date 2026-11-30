@@ -26,6 +26,9 @@ code: capabilities: hatches: "journeys-collector": {
 	note: "pronto-journeys' collector: Vector assembling the terminal's telemetry into journey runs"
 }
 
+// The app the alerts and the dashboard are named for (journeys/host.cue writes it; the rest of the regenerated hatch needs a newer pronto than this example pins).
+journeys: app: "hello_journeys"
+
 cluster: surface: targets: "journeys-collector": {
 	srcs: globs: ["observability/journeys.collector.yaml"]
 	dockerfile: {
