@@ -4159,14 +4159,13 @@ def test_a_tenants_seed_is_a_file_git_tracks [] {
 	assert ($changed.exit_code != 0) "a modified tracked seed was not refused"
 	assert (has $changed.stderr "which differs from the commit") $changed.stderr
 	do { cd $app; ^git checkout -q -- data/tracked.json } | complete | ignore
-	# a seed reached through a link: seed-files resolves it, so one inside the folder is judged as the file it names (here untracked, refused)
-	# and one that leads out of the folder is refused
+	# a seed reached through a link: seed-files refuses any link in the path, one inside the folder as well as one that leads out of it
 	^ln -s untracked.json ($app | path join data link-in.json)
 	^ln -s /etc/hosts ($app | path join data link-out.json)
 	let through = {|rel: string| in-world $w -c (script $w $"let seeds = \(seed-files '($app)' {services: {a: {seed: {x: '($rel)'}}}}\); check-tracked-seeds '($app)' $seeds") }
 	let inside = (do $through "data/link-in.json")
-	assert ($inside.exit_code != 0) "a link to an untracked file was not refused"
-	assert (has $inside.stderr "which is not a file git tracks") $inside.stderr
+	assert ($inside.exit_code != 0) "a link inside the folder was not refused"
+	assert (has $inside.stderr "is a link") $inside.stderr
 	let outside = (do $through "data/link-out.json")
 	assert ($outside.exit_code != 0) "a link out of the folder was not refused"
 	assert (has $outside.stderr "resolves outside") $outside.stderr
