@@ -22,7 +22,7 @@ import { early } from "./scenarios/early.ts";
 import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
 import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
-import { gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
+import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { signUpPresses, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 
@@ -794,17 +794,18 @@ export class Run {
       // Before omnishell 0.37 the strip holds a hidden register button, pressed as it is; from 0.37 the chip opens a panel, its passkey way opens a name
       // field (it may stay empty), and the go button after it makes the account and answers the device's dialog, the virtual authenticator here. Whichever
       // the strip draws first says which. Each press waits for its own element, in the step's time (a minute where it names none), and a failure names it.
-      const wait = st.timeout !== undefined ? ms : 60000;
-      await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: wait });
+      // One deadline for the whole sign-up, each wait taking what is left of it.
+      const end = Date.now() + (st.timeout !== undefined ? ms : 60000), left = () => Math.max(1000, end - Date.now());
+      await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: left() });
       for (const press of signUpPresses((await p.locator("body > nav .shell-register").count()) > 0)) {
         const el = p.locator(press.selector).first();
         try {
-          await el.waitFor({ state: "attached", timeout: wait });
+          await el.waitFor({ state: "attached", timeout: left() });
           await el.evaluate((e: HTMLElement) => e.click());
         } catch (e) { throw new Error(`sign-up: ${press.name} (${press.selector}): ${(e as Error).message.split("\n")[0]}`); }
       }
       try {
-        await this.until("an account's session", wait / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
+        await this.until("an account's session", left() / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
       } catch (e) {
         // What the strip was left showing, so a failed sign-up is read from the log and not guessed at: the token's presence and length, never its value.
         const dom = await p.evaluate(() => { const t = localStorage.getItem("pronto-token"); return { auth: document.body.dataset.auth ?? null, nav: document.querySelector("body > nav")?.outerHTML.slice(0, 6000) ?? null, token: t === null ? "none" : `${t.length} chars` }; }).catch((x) => ({ auth: null, nav: null, token: `unread (${(x as Error).message.split("\n")[0]})` }));
@@ -857,7 +858,7 @@ export class Run {
     if ("google" in st) {
       // The strip is hidden on some screens and its panel closed elsewhere: the provider's link is pressed in the page, as the page's own Google button does.
       const who = await this.fill(st.google);
-      const link = p.locator('.login-provider[data-provider="google"], .shell-provider[data-provider="google"][href]').first();
+      const link = p.locator('.login-provider[data-provider="google"][href], .shell-provider[data-provider="google"][href]').first();
       await link.waitFor({ state: "attached", timeout: ms });
       await link.evaluate((e: HTMLElement) => e.click());
       const person = p.locator(`a.go[href*="/fake/google/approve"][href$="who=${who}"]`);
@@ -1105,8 +1106,11 @@ const queue = [...sel.run].sort((x, y) => y.steps.length - x.steps.length);
 if (wanted.length && !queue.length && !sel.cached.length) { console.log("scenarios: every one skipped, so nothing was shown"); Deno.exit(1); }
 // A local stack's test rows are the app's to give (hooks.stackReady), once, before the first scenario that runs: only against this machine's own stack
 // (scenarios/stack.ts), given its address, and a throw closes the browser first. Production and a deployed app are never given any.
-const target = queue.length && hooks.stackReady ? stackTarget(URL_, Deno.env, onProduction) : null;
-if (target) try { await hooks.stackReady!(target); } catch (e) { await closing(browser.close(), 30_000); throw e; }
+if (queue.length && hooks.stackReady) {
+  const asked = stackTarget(URL_, Deno.env, onProduction);
+  if ("why" in asked) console.log(`stackReady not called: ${asked.why}`);
+  else try { await hooks.stackReady(asked.target); } catch (e) { await closing(browser.close(), 30_000); throw e; }
+}
 // SCENARIOS_QUEUE (the rehearsal's, tests/rehearse.ts): a folder this run shares with other runs of the same pass,
 // each against its own stack. A scenario is run by the run that takes it first (an atomic mkdir of its id there);
 // the others pass over it. So a lane whose own check ended helps a pass still going, and every scenario still runs
@@ -1117,6 +1121,8 @@ const ran: string[] = [];
 const failed: string[] = [];
 // The scenarios that name a `knownGap` and failed: said, kept failed in the record, never blocking (schema.cue knownGap).
 const gapped = new Set<string>();
+// Those that named a gap and passed: failed (strict), but nothing failed that a second run could clear, so never run again for the flake report.
+const closedGaps = new Set<string>();
 // The scenarios that failed on a page that stopped answering in the app's own code, or whose renderer crashed: not run
 // again alone for the flake report.
 const silentFails = new Set<string>();
@@ -1136,7 +1142,7 @@ await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parall
   // other failure blocks, and a scenario that passes while naming one fails, so the line goes when the gap closes.
   const gap = gapOutcome(s.knownGap, f, gapHonoured(onProduction, isDeployed));
   if (s.knownGap && gap.kind === "none") console.log(`- ${s.id}: its known gap is not honoured here (${s.knownGap.why})`);
-  if (gap.kind === "closed") { console.log(`✗ ${s.id}: ${gap.reason}`); failed.push(s.id); }
+  if (gap.kind === "closed") { console.log(`✗ ${s.id}: ${gap.reason}`); failed.push(s.id); closedGaps.add(s.id); }
   else if (f) {
     console.log(gap.kind === "known" ? `${f}\n  known gap: ${gap.why}` : gap.kind === "blocks" ? `${f}\n  not the known gap: ${gap.reason}` : f);
     failed.push(s.id);
@@ -1148,7 +1154,7 @@ await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parall
 const flaked: string[] = [];
 const unmarked: unknown[] = [];
 if (!shared && !isDeployed && !pageErrors.length && ran.length > 1) {
-  for (const id of failed.filter((x) => !gapped.has(x))) {
+  for (const id of flakeCandidates(failed, gapped, closedGaps)) {
     if (silentFails.has(id)) { console.log(`✗ ${id}: a page stopped answering in the app's own code: not a flake, not run again`); continue; }
     const r = new Run(spec.scenarios[id]);
     if (await r.run()) { console.log(`✗ ${id} fails alone too: not a flake`); continue; }

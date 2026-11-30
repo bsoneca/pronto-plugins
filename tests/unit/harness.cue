@@ -535,39 +535,52 @@ cases: "a migration a release carries inline is read as data: the guard sees an 
 	]
 }
 
-// PRONTO-740: a known gap excuses only the failure it names; it is honoured at hand only; a pass of it fails; a page error still blocks.
-_f58: "✗ guest (12s) at step 58: {\"by\":\"guest\"}\n  POST /x answered 204"
-cases: "a known gap excuses a failure of its step with its text, and no other failure, and a pass of it fails": {
+// PRONTO-740: a known gap excuses only the failure it names (its step, the text of its error); it is honoured at hand only; a pass of it fails and is
+// never run again for the flake report; a page error still blocks; a gap that names no step or says nothing fails the load.
+_f58: "✗ guest (12s) at step 58: {\"by\":\"guest\",\"http\":{\"path\":\"/blob-claim/x\"}}\n  POST /x answered 204"
+cases: "a known gap excuses a failure of its step with its error text, and no other failure, and a pass of it fails": {
 	suite: "harness"
 	steps: [
 		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 204"}, _f58], expect: {kind: "known", why: "PRONTO-1 ask"}},
-		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, _f58], expect: {kind: "known", why: "PRONTO-1 ask"}, why: "no step or text named: any failure of the scenario"},
-		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 3}, _f58], expect: {kind: "blocks", reason: "it failed at step 58, the known gap (PRONTO-1 ask) is step 3"}, why: "another step of the scenario failed: that blocks"},
-		{call: "harness.gap", args: [{why: "PRONTO-1 ask", matches: "answered 500"}, _f58], expect: {kind: "blocks", reason: "its failure does not match the known gap's text /answered 500/ (PRONTO-1 ask)"}, why: "the step failed another way"},
-		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, null], expect: {kind: "closed", reason: "its known gap is closed (PRONTO-1 ask): remove knownGap"}, why: "a strict xfail: it passes, so the line goes"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 3, matches: "answered 204"}, _f58], expect: {kind: "blocks", reason: "it failed at step 58, the known gap (PRONTO-1 ask) is step 3"}, why: "another step of the scenario failed: that blocks"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 500"}, _f58], expect: {kind: "blocks", reason: "its error does not match the known gap's text /answered 500/ (PRONTO-1 ask)"}, why: "the step failed another way"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "blob-claim"}, _f58], expect: {kind: "blocks", reason: "its error does not match the known gap's text /blob-claim/ (PRONTO-1 ask)"}, why: "the text is read from the error lines, not the first line, where the step's own JSON names its path"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 204"}, "the page threw\n  answered 204"], expect: {kind: "blocks", reason: "its failure names no step, so it is no known gap (PRONTO-1 ask)"}, why: "a failure with no step is never a gap"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 204"}, null], expect: {kind: "closed", reason: "its known gap is closed (PRONTO-1 ask): remove knownGap"}, why: "a strict xfail: it passes, so the line goes"},
 		{call: "harness.gap", args: [null, _f58], expect: {kind: "none"}},
-		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, _f58, false], expect: {kind: "none"}, why: "not honoured: a failure is a failure"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 204"}, _f58, false], expect: {kind: "none"}, why: "not honoured: a failure is a failure"},
 		{call: "harness.honoured", args: [false, false], expect: true, why: "at hand"},
 		{call: "harness.honoured", args: [true, false], expect: false, why: "never on production"},
 		{call: "harness.honoured", args: [false, true], expect: false, why: "nor on a deployed app"},
 		{call: "harness.split", args: [["a", "b", "c"], ["a", "b"], ["b"]], expect: {blocking: ["b", "c"], knownGaps: ["a"]}, why: "a page error keeps its scenario blocking"},
+		{call: "harness.flakeable", args: [["a", "b", "c", "d"], ["a"], ["b"]], expect: ["c", "d"], why: "neither a known gap nor a closed one is run again for the flake report"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", step: 2, matches: "answered 200"}], expect: "ok"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", matches: "answered 200"}], expect: "scenario s: knownGap needs why, step and matches"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", step: 2}], expect: "scenario s: knownGap needs why, step and matches"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", step: 2, matches: "("}], expect: "scenario s: knownGap.matches is not a regular expression: Invalid regular expression: /(/: Unterminated group", why: "an invalid regex fails the load, naming the scenario"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", step: 2, matches: ".*"}], expect: "scenario s: knownGap.matches /.*/ matches the empty text or \"x\": it must name the failure's own text"},
+		{call: "harness.gapChecked", args: ["s", {why: "PRONTO-1 ask", step: 2, matches: "x|y"}], expect: "scenario s: knownGap.matches /x|y/ matches the empty text or \"x\": it must name the failure's own text"},
 		{call: "harness.verdictOf", args: [{passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: ["a"]}], expect: {passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: ["a"]}},
 		{call: "harness.verdictOf", args: [{passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: []}], expect: {passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: []}, why: "a verdict from before known gaps has none"},
 	]
 }
-// PRONTO-740: a stack's test rows are written only to this machine's own stack, run under a slot or a local sayt, and never to production.
-cases: "stackReady is given only this machine's own stack: a loopback door, a slot or a local run, never production": {
+// PRONTO-740: a stack's test rows are written only to this machine's own stack, run under a slot (at its own port) or a local sayt, and never to production.
+cases: "stackReady is given only this machine's own stack: a loopback door at its slot's port, or a local run, never production, and a refusal says why": {
 	suite: "harness"
 	steps: [
-		{call: "harness.target", args: ["https://localhost:33066/", {STACK_SLOT: "2"}], expect: {url: "https://localhost:33066", host: "localhost:33066"}},
-		{call: "harness.target", args: ["https://127.0.0.1:8443", {SAYT_PLATFORM: "local"}], expect: {url: "https://127.0.0.1:8443", host: "127.0.0.1:8443"}},
-		{call: "harness.target", args: ["https://[::1]:8443", {STACK_SLOT: "1"}], expect: {url: "https://[::1]:8443", host: "[::1]:8443"}},
-		{call: "harness.target", args: ["https://localhost:33066", {}], expect: null, why: "no slot and no local run: not a stack of ours"},
-		{call: "harness.target", args: ["https://localhost:33066", {SAYT_PLATFORM: "ci"}], expect: null},
-		{call: "harness.target", args: ["https://rc.example.com", {STACK_SLOT: "2"}], expect: null, why: "a named host is no loopback, whatever the env"},
-		{call: "harness.target", args: ["https://localhost.evil.com", {STACK_SLOT: "2"}], expect: null},
-		{call: "harness.target", args: ["https://localhost:33066", {STACK_SLOT: "2"}, true], expect: null, why: "never on production"},
-		{call: "harness.target", args: ["not a url", {STACK_SLOT: "2"}], expect: null},
+		{call: "harness.target", args: ["https://localhost:33166/", {STACK_SLOT: "2"}], expect: {target: {url: "https://localhost:33166", host: "localhost:33166"}}},
+		{call: "harness.target", args: ["https://localhost:16866/", {STACK_SLOT: "2", STACK_PORT_BASE: "16766"}], expect: {target: {url: "https://localhost:16866", host: "localhost:16866"}}, why: "the slot's range from the configured base"},
+		{call: "harness.target", args: ["https://localhost:33066", {STACK_SLOT: "2"}], expect: {why: "port 33066 is not slot 2's (33100-33199)"}, why: "another slot's stack is not this one's"},
+		{call: "harness.target", args: ["https://localhost:9", {STACK_SLOT: "2", CADDY_DOOR_PORT: "9"}], expect: {target: {url: "https://localhost:9", host: "localhost:9"}}, why: "the door the slot named"},
+		{call: "harness.target", args: ["https://127.0.0.1:8443", {SAYT_PLATFORM: "local"}], expect: {target: {url: "https://127.0.0.1:8443", host: "127.0.0.1:8443"}}},
+		{call: "harness.target", args: ["https://127.0.0.1:8443", {SAYT_PLATFORM: "host"}], expect: {target: {url: "https://127.0.0.1:8443", host: "127.0.0.1:8443"}}},
+		{call: "harness.target", args: ["https://[::1]:8443", {SAYT_PLATFORM: "local"}], expect: {target: {url: "https://[::1]:8443", host: "[::1]:8443"}}},
+		{call: "harness.target", args: ["https://localhost:33066", {}], expect: {why: "no STACK_SLOT (tests/slot.ts) and SAYT_PLATFORM is not local or host: not a stack of ours"}},
+		{call: "harness.target", args: ["https://localhost:33066", {SAYT_PLATFORM: "ci"}], expect: {why: "no STACK_SLOT (tests/slot.ts) and SAYT_PLATFORM is not local or host: not a stack of ours"}},
+		{call: "harness.target", args: ["https://rc.example.com", {STACK_SLOT: "2"}], expect: {why: "rc.example.com is not this machine's loopback"}, why: "a named host is no loopback, whatever the env"},
+		{call: "harness.target", args: ["https://localhost.evil.com", {STACK_SLOT: "2"}], expect: {why: "localhost.evil.com is not this machine's loopback"}},
+		{call: "harness.target", args: ["https://localhost:33166", {STACK_SLOT: "2"}, true], expect: {why: "this is production"}, why: "never on production"},
+		{call: "harness.target", args: ["not a url", {STACK_SLOT: "2"}], expect: {why: "not a url is no address"}},
 	]
 }
 // PRONTO-740: a guest's sign-up is the register button where the strip draws one, else the chip, the passkey way and the go button, each named.

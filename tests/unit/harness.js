@@ -309,11 +309,14 @@ export const inlineBodies = (dockerfile) => [...inline(dockerfile)];
 export const editedBodies = (released, current) => edited(new Map(Object.entries(released)), new Map(Object.entries(current)));
 
 // A known gap (scenarios/gap.ts): which failures it excuses, what a pass of it does, where it is honoured, and what blocks a run beside it.
-import { gapHonoured, gapOutcome, splitFailures } from "../../harness/files/tests/scenarios/gap.ts";
+import { checkGap, flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "../../harness/files/tests/scenarios/gap.ts";
 import { parseVerdict } from "../../harness/files/tests/scenarios/verdict.ts";
 export const gap = (g, failure, honoured = true) => gapOutcome(g, failure, honoured);
 export const honoured = (onProduction, isDeployed) => gapHonoured(onProduction, isDeployed);
 export const split = (failedAll, gapped, pageErrorIds) => splitFailures(failedAll, new Set(gapped), new Set(pageErrorIds));
+export const flakeable = (failed, gapped, closed) => flakeCandidates(failed, new Set(gapped), new Set(closed));
+// The gap as written, checked at load: what it throws (its message), or "ok".
+export const gapChecked = (id, g) => { try { checkGap(id, g); return "ok"; } catch (e) { return e.message; } };
 export const verdictOf = (v) => parseVerdict(JSON.stringify(v));
 
 // What the runner does before a local stack's first scenario (scenarios/stack.ts): the address it may write to, from the door's URL and the env.

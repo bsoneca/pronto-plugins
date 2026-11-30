@@ -132,13 +132,13 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 	// the local broker's stand-in signs in.
 	standin?: true
 	// A failure the owner has accepted for now (scenarios/gap.ts): `why` names the ticket of the ask that closes it. The scenario still runs. Only a failure of
-	// step `step` whose whole text matches `matches` (a regular expression) is a known one: said in full, kept failed in the record, and blocking
+	// step `step` whose error lines match `matches` (a regular expression that says something: not one that matches "" or "x") is a known one: said in full, kept failed in the record, and blocking
 	// nothing; any other failure blocks. A scenario that passes while it names a gap fails, so the line goes when the gap closes. Honoured at hand
-	// only: on production or a deployed app a failure is a failure,. The assertion is never weakened.
+	// only: on production or a deployed app a failure is a failure. The assertion is never weakened.
 	knownGap?: {
-		why:      =~"^[A-Z]+-[0-9]+ .+"
-		step?:    int & >=1
-		matches?: string & !=""
+		why:     =~"^[A-Z]+-[0-9]+ .+"
+		step:    int & >=1
+		matches: string & !=""
 	}
 
 	// The pronto-flags flags (flags_spec.cue) it exercises: a flip of one runs its scenarios
