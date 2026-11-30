@@ -292,6 +292,39 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+      # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
+      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.21.0 (module v1.21.1), which the contract test holds
+      # the engine's release data, objects and order against.
+      - name: Test the node engine
+        env:
+          PRONTO_RUNTIME_VERSION: 1.21.0
+          MECHA_VERSION: 0.37.0
+        run: |
+          sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
+          PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
+          test -f "$PRONTO_RUNTIME/k8s/release.nu"
+          # upstream's own release_test.nu (run by the contract test) imports mecha from a sibling of the runtime's install directory: `../../libraries/mecha`.
+          sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION"
+          mkdir -p "$PRONTO_RUNTIME/../../libraries"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          export PRONTO_RUNTIME
+          # release_test.nu renders an app on module v1.19.9 under runtime 1.19.8 (the closed older schema), so that runtime is installed too.
+          sayt --script tools.nu mise install github:bonisoft3/pronto@1.19.8
+          PRONTO_RUNTIME_1_19=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.19.8 | tail -n 1)
+          export PRONTO_RUNTIME_1_19
+          # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
+          # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
+          sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
+          cue18=$(sayt --script tools.nu mise where github:cue-lang/cue@0.18.0 | tail -n 1)
+          export PATH="$cue18:$PATH"
+          # upstream's own k8s/release_test.nu (run by the contract test) shells out to `nu` (it runs gcp/release.nu), so nu is on the PATH too, at the version upstream's bootstrap/mise.lock pins at v1.21.1.
+          sayt --script tools.nu mise install github:nushell/nushell@0.116.1
+          nu116=$(sayt --script tools.nu mise where github:nushell/nushell@0.116.1 | tail -n 1)
+          export PATH="$nu116:$PATH"
+          nu --version
+          cue version
+          sayt --script tools.nu cue vet -c ./node/engine/tests
+          for t in schema release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine

@@ -130,6 +130,14 @@ export def refuse [app_info: record, node: record, meta: record, compose: record
 	}
 }
 
+# What the program refuses to every release (the app's facts, `releaseRefusals`: upstream's `release-refusals`). An older generate writes no such field: nothing is refused.
+export def check-release-refusals [facts: record] {
+	let refused = ($facts.releaseRefusals? | default [])
+	if ($refused | is-not-empty) { error make {msg: ($refused | str join "\n")} }
+	# Realm subdomains need a listener and certificate per realm, which the node engine does not render or release yet.
+	if ($facts.realms? | default [] | is-not-empty) { error make {msg: "the node engine does not release realm subdomains yet: the program declares realms"} }
+}
+
 # --- 5. secrets ---
 
 # The age key SOPS decrypts with: the environment's, else the Mac's Keychain.
@@ -168,7 +176,7 @@ def secrets-file [app_dir: string, node: record]: nothing -> any {
 	}
 	let f = ($app_dir | path join $own)
 	if not ($f | path exists) { return null }
-	if (($f | path type) == "symlink") or (($f | path expand) != ($app_dir | path expand | path join $own)) {
+	if (is-link $f) or (($f | path expand) != ($app_dir | path expand | path join $own)) {
 		error make {msg: $"the preview ($preview)'s secrets file ($own) is a link (or resolves outside ($app_dir)): it is refused"}
 	}
 	$f
@@ -808,6 +816,11 @@ export def early-secret-check [app_info: record, node: record, compose: record, 
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
 }
 
+# Whether the path itself is a link. `path type` follows links on some nushell builds (Linux ci's accepted a seed link), so ask test(1).
+def is-link [path: string]: nothing -> bool {
+	(do { ^test -L $path } | complete | get exit_code) == 0
+}
+
 # The files the services' `seed` names, by ConfigMap: each in the app's folder (a link out of it is refused) and present, and
 # one ConfigMap seeded from one file only.
 export def seed-files [app_dir: string, node: record]: nothing -> list {
@@ -815,12 +828,24 @@ export def seed-files [app_dir: string, node: record]: nothing -> list {
 	let seeds = ($node.services? | default {} | items {|n, s| $s.seed? | default {} | transpose name path | insert service $n } | flatten)
 	let clash = ($seeds | group-by name | items {|name, g| {name: $name, paths: ($g | get path | uniq)} } | where {|g| ($g.paths | length) > 1 })
 	if ($clash | is-not-empty) { error make {msg: $"Node.services seed the ConfigMap ($clash.0.name) from more than one file: ($clash.0.paths | str join ', ')"} }
-	$seeds | uniq-by name | each {|s|
+	# A loop, not `each`: an error inside a lazy `each` stream is a value that `length` or `ignore` counts or drops instead of raising it.
+	mut found = []
+	for s in ($seeds | uniq-by name) {
+		# No part of the path may be a link or climb out of the folder: that is decided by looking at each part, not by where `path expand` ends up.
+		let parts = ($s.path | path split)
+		if ($s.path | str starts-with "/") or (".." in $parts) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
+		mut walked = $root
+		for part in $parts {
+			$walked = ($walked | path join $part)
+			if (is-link $walked) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir): ($part) is a link"} }
+		}
 		let file = ($root | path join $s.path | path expand)
 		if not ($file | path exists) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not in ($app_dir): generate the app first"} }
 		if not ($file | str starts-with $"($root)/") { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
-		{name: $s.name, path: $s.path, file: $file}
+		if ($file | path type) != "file" { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not a regular file"} }
+		$found = ($found | append {name: $s.name, path: $s.path, file: $file})
 	}
+	$found
 }
 
 # The ConfigMaps a service's `seed` names, made from the app's file (its key the file's name) where the namespace has none:
@@ -1094,6 +1119,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	refuse $app_info $node $meta $compose $meta.render.enabled
 	tenant tenant-refusals $app_info.dir $node
 	let facts = (render facts $app_info.dir)
+	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
 	early-secret-check $app_info $node $compose $facts $services [] --tenant
@@ -1263,6 +1289,7 @@ def main [
 	let meta = (render app-meta $app_info.cue_path $preview)
 	if not $delete { refuse $app_info $node $meta $compose $meta.render.enabled }
 	let facts = if $delete { {} } else { render facts $app_info.dir }
+	check-release-refusals $facts
 	let maintenance_failure = (tunnel with-tunnel $node.api $node.build {|fwd|
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {

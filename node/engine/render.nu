@@ -4,7 +4,7 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
-use runtime.nu [runtime-services auth-provider-environment program-providers-expr register-clients]
+use runtime.nu [has-release-1-20-fields runtime-services auth-provider-environment program-providers-expr register-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
 	let dirs = ($dirs | each {|d| $d | path expand })
@@ -81,6 +81,7 @@ export def facts [dir: string]: nothing -> record {
 export def refusals [compose: record]: nothing -> list<string> {
 	[
 		(if "airlock" in ($compose.services | columns) { "the app's compose project runs the airlock, which the node engine does not release yet" })
+		(if "vector" in ($compose.services | columns) { "the app's compose project runs events (vector and the lake writer), whose rollouts the node engine does not wait on yet: release it with pronto's own k8s release" })
 		(if ($env.TRUSTED_JWKS? | default "" | is-not-empty) { "TRUSTED_JWKS is set, which the node engine does not apply yet" })
 	] | compact
 }
@@ -151,7 +152,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let provided = ($derived | update oidc ($derived.oidc | merge $auth_oidc))
 	let oidc = if ($origin | is-empty) { $provided } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
 	let migrate = if "migrate" in ($compose.services | columns) {
-		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL)}}
+		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)}}
 	} else { {} }
 	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
@@ -159,13 +160,13 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
 	let node = if ($raw | is-empty) { {} } else { {Node: {replays: $raw}} }
 	({App: ({
-		database: {tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])}
+		database: ({tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])} | merge (if (has-release-1-20-fields) { {applied: $raw} } else { {} }))
 		runtime: $runtime
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject secretValues)
-	} | merge $migrate | merge $restate)} | merge $node)
+	} | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).
