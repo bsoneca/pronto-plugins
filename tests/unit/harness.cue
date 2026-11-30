@@ -534,3 +534,51 @@ cases: "a migration a release carries inline is read as data: the guard sees an 
 		{call: "harness.editedBodies", args: [{"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1;\"}}]}", "35_trophies": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 2;\"}}]}"}, {"34_army_table": "{\"operations\":[{\"sql\":{\"up\":\"SELECT 1; SELECT 9;\"}}]}", "35_trophies": "{\"operations\": [ {\"sql\": {\"up\": \"SELECT 2;\"}} ]}"}], expect: ["34_army_table"], why: "an edited body is found, the same JSON spaced differently is not"},
 	]
 }
+
+// PRONTO-740: a known gap excuses only the failure it names; it is honoured at hand only; a pass of it fails; a page error still blocks.
+_f58: "✗ guest (12s) at step 58: {\"by\":\"guest\"}\n  POST /x answered 204"
+cases: "a known gap excuses a failure of its step with its text, and no other failure, and a pass of it fails": {
+	suite: "harness"
+	steps: [
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 58, matches: "answered 204"}, _f58], expect: {kind: "known", why: "PRONTO-1 ask"}},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, _f58], expect: {kind: "known", why: "PRONTO-1 ask"}, why: "no step or text named: any failure of the scenario"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", step: 3}, _f58], expect: {kind: "blocks", reason: "it failed at step 58, the known gap (PRONTO-1 ask) is step 3"}, why: "another step of the scenario failed: that blocks"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask", matches: "answered 500"}, _f58], expect: {kind: "blocks", reason: "its failure does not match the known gap's text /answered 500/ (PRONTO-1 ask)"}, why: "the step failed another way"},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, null], expect: {kind: "closed", reason: "its known gap is closed (PRONTO-1 ask): remove knownGap"}, why: "a strict xfail: it passes, so the line goes"},
+		{call: "harness.gap", args: [null, _f58], expect: {kind: "none"}},
+		{call: "harness.gap", args: [{why: "PRONTO-1 ask"}, _f58, false], expect: {kind: "none"}, why: "not honoured: a failure is a failure"},
+		{call: "harness.honoured", args: [false, false], expect: true, why: "at hand"},
+		{call: "harness.honoured", args: [true, false], expect: false, why: "never on production"},
+		{call: "harness.honoured", args: [false, true], expect: false, why: "nor on a deployed app"},
+		{call: "harness.split", args: [["a", "b", "c"], ["a", "b"], ["b"]], expect: {blocking: ["b", "c"], knownGaps: ["a"]}, why: "a page error keeps its scenario blocking"},
+		{call: "harness.verdictOf", args: [{passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: ["a"]}], expect: {passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: ["a"]}},
+		{call: "harness.verdictOf", args: [{passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: []}], expect: {passed: 1, cached: 0, byOtherLane: 0, skipped: 0, failed: 0, failedIds: [], knownGaps: []}, why: "a verdict from before known gaps has none"},
+	]
+}
+// PRONTO-740: a stack's test rows are written only to this machine's own stack, run under a slot or a local sayt, and never to production.
+cases: "stackReady is given only this machine's own stack: a loopback door, a slot or a local run, never production": {
+	suite: "harness"
+	steps: [
+		{call: "harness.target", args: ["https://localhost:33066/", {STACK_SLOT: "2"}], expect: {url: "https://localhost:33066", host: "localhost:33066"}},
+		{call: "harness.target", args: ["https://127.0.0.1:8443", {SAYT_PLATFORM: "local"}], expect: {url: "https://127.0.0.1:8443", host: "127.0.0.1:8443"}},
+		{call: "harness.target", args: ["https://[::1]:8443", {STACK_SLOT: "1"}], expect: {url: "https://[::1]:8443", host: "[::1]:8443"}},
+		{call: "harness.target", args: ["https://localhost:33066", {}], expect: null, why: "no slot and no local run: not a stack of ours"},
+		{call: "harness.target", args: ["https://localhost:33066", {SAYT_PLATFORM: "ci"}], expect: null},
+		{call: "harness.target", args: ["https://rc.example.com", {STACK_SLOT: "2"}], expect: null, why: "a named host is no loopback, whatever the env"},
+		{call: "harness.target", args: ["https://localhost.evil.com", {STACK_SLOT: "2"}], expect: null},
+		{call: "harness.target", args: ["https://localhost:33066", {STACK_SLOT: "2"}, true], expect: null, why: "never on production"},
+		{call: "harness.target", args: ["not a url", {STACK_SLOT: "2"}], expect: null},
+	]
+}
+// PRONTO-740: a guest's sign-up is the register button where the strip draws one, else the chip, the passkey way and the go button, each named.
+cases: "the sign-up's presses follow what the strip draws, and each is named": {
+	suite: "harness"
+	steps: [
+		{call: "harness.presses", args: [true], expect: [{name: "the register button", selector: "body > nav .shell-register"}]},
+		{call: "harness.presses", args: [false], expect: [
+			{name: "the sign-in chip", selector: "body > nav .shell-signin"},
+			{name: "the passkey way", selector: "body > nav .shell-passkey:not([hidden])"},
+			{name: "the passkey step's go button", selector: "body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])"},
+		], why: "the go button is waited for until it is enabled"},
+	]
+}

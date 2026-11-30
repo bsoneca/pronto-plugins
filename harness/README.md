@@ -20,9 +20,11 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/flakes.ts` | files a flake on the board; a board that refuses is warned, never the run's failure |
 | `tests/scenarios/verdict.ts` | a run's verdict as data (`SCENARIOS_VERDICT=<file>`): the counts a caller reads instead of the summary line; and `runShared`, the runner's scheduler: scenarios that share a name (`shares`, schema.cue) never run at once (PRONTO-1290) |
 | `tests/scenarios/load.ts` | the scenarios as CUE exports them (`loadScenarios(dir, {signal, timeoutMs})`): the one place that finds, exports and parses them, for the runner and for a caller that plans from the same set |
+| `tests/scenarios/gap.ts` | a scenario's `knownGap`: which failure it excuses (its step, its text), that a pass of it fails, where it is honoured (at hand only), and what blocks a run beside it |
+| `tests/scenarios/stack.ts` | what the runner does before a local stack's first scenario (`stackReady`: loopback door under a slot or a local run, never production) and the presses a guest's sign-up is made of |
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
-The last eight go only to an app that runs scenarios (it has `tests/scenarios.ts`).
+The last ten go only to an app that runs scenarios (it has `tests/scenarios.ts`).
 
 An app keeps only its own: `tests/unit/suites.cue`, `tests/unit/registry.js`, `tests/unit/probes.js`,
 its cases and its scenarios, and, where its scenarios need them:

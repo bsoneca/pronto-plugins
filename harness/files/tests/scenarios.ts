@@ -22,6 +22,8 @@ import { early } from "./scenarios/early.ts";
 import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
 import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
+import { gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
+import { signUpPresses, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
@@ -51,9 +53,11 @@ export type Hooks = {
   loaded?: (run: Run, p: Page) => Promise<void>;
   // After the terminal's passkey sign-up made an account (`signUp`): instead of a load's wait.
   signedUp?: (run: Run, a: Actor) => Promise<unknown>;
-  // A local stack is up and about to run its first scenario (never a deployed app, never production): the rows an app's tests need that no initdb step
-  // gives it (test fixtures), applied once.
-  stackReady?: () => Promise<void>;
+  // A local stack is up and about to run its first scenario: the rows an app's tests need that no initdb step gives it (test fixtures). Called once, only
+  // when scenarios are about to run against this machine's own stack (localhost, 127.0.0.1 or [::1], under tests/slot.ts or SAYT_PLATFORM=local) and
+  // never on production or a deployed app; given that stack's address, which is the only database it may write to. It must be idempotent, since a
+  // stack that is run again is given its rows again. A throw fails the run (the browser is closed first).
+  stackReady?: (target: { url: string; host: string }) => Promise<void>;
   // Back from a checkout (`pay`), once loaded.
   paid?: (run: Run, a: Actor) => Promise<unknown>;
   // The app's own step kinds (schema.cue's `#Gestures`), by kind.
@@ -787,26 +791,23 @@ export class Run {
     if ("signUp" in st) {
       // The terminal's passkey register, which the app shows nobody (decision-signup): a test's own
       // way to a new account, as Google's would need a person at Google.
-      // Before omnishell 0.37 the strip holds a hidden register button, pressed as it is. From 0.37 there is none: the guest's chip opens the panel, its
-      // passkey way opens a name field (it may stay empty), and the button after it makes the account and answers the device's dialog, the virtual
-      // authenticator here. Whichever the strip draws first says which.
-      const press = async (sel: string) => {
-        const el = p.locator(sel).first();
-        await el.waitFor({ state: "attached", timeout: 60000 });
-        await el.evaluate((e: HTMLElement) => e.click());
-      };
-      await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: 60000 });
-      if (await p.locator("body > nav .shell-register").count()) await press("body > nav .shell-register");
-      else {
-        await press("body > nav .shell-signin");
-        await press("body > nav .shell-passkey:not([hidden])");
-        await press("body > nav .shell-passkey-form .shell-passkey-go");
+      // Before omnishell 0.37 the strip holds a hidden register button, pressed as it is; from 0.37 the chip opens a panel, its passkey way opens a name
+      // field (it may stay empty), and the go button after it makes the account and answers the device's dialog, the virtual authenticator here. Whichever
+      // the strip draws first says which. Each press waits for its own element, in the step's time (a minute where it names none), and a failure names it.
+      const wait = st.timeout !== undefined ? ms : 60000;
+      await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: wait });
+      for (const press of signUpPresses((await p.locator("body > nav .shell-register").count()) > 0)) {
+        const el = p.locator(press.selector).first();
+        try {
+          await el.waitFor({ state: "attached", timeout: wait });
+          await el.evaluate((e: HTMLElement) => e.click());
+        } catch (e) { throw new Error(`sign-up: ${press.name} (${press.selector}): ${(e as Error).message.split("\n")[0]}`); }
       }
       try {
-        await this.until("an account's session", 60, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
+        await this.until("an account's session", wait / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
       } catch (e) {
-        // What the strip was left showing, so a failed sign-up is read from the log and not guessed at.
-        const dom = await p.evaluate(() => ({ auth: document.body.dataset.auth ?? null, nav: document.querySelector("body > nav")?.outerHTML.slice(0, 6000) ?? null, token: localStorage.getItem("pronto-token")?.slice(0, 80) ?? null }));
+        // What the strip was left showing, so a failed sign-up is read from the log and not guessed at: the token's presence and length, never its value.
+        const dom = await p.evaluate(() => { const t = localStorage.getItem("pronto-token"); return { auth: document.body.dataset.auth ?? null, nav: document.querySelector("body > nav")?.outerHTML.slice(0, 6000) ?? null, token: t === null ? "none" : `${t.length} chars` }; }).catch((x) => ({ auth: null, nav: null, token: `unread (${(x as Error).message.split("\n")[0]})` }));
         throw new Error(`${(e as Error).message}; body[data-auth]=${dom.auth}; token ${dom.token}; nav ${dom.nav}`);
       }
       return hooks.signedUp ? hooks.signedUp(this, a) : this.loaded(p);
@@ -856,12 +857,12 @@ export class Run {
     if ("google" in st) {
       // The strip is hidden on some screens and its panel closed elsewhere: the provider's link is pressed in the page, as the page's own Google button does.
       const who = await this.fill(st.google);
-      const link = p.locator('.login-provider[data-provider="google"], .shell-provider[data-provider="google"]').first();
+      const link = p.locator('.login-provider[data-provider="google"], .shell-provider[data-provider="google"][href]').first();
       await link.waitFor({ state: "attached", timeout: ms });
       await link.evaluate((e: HTMLElement) => e.click());
       const person = p.locator(`a.go[href*="/fake/google/approve"][href$="who=${who}"]`);
       const broker = p.locator('a.go[href*="/login/continue"]');
-      return this.until(`a session as Google's ${st.google}`, 60, async () => {
+      return this.until(`a session as Google's ${who}`, 60, async () => {
         if (await person.isVisible()) await person.click();
         else if (await broker.isVisible()) await broker.click();
         const s = await this.session(a).catch(() => null);
@@ -1093,8 +1094,6 @@ for (const s of skipped) console.log(`- ${s.id}: skipped (needs a stack's stand-
 const runnable = wanted.filter((s) => !skipped.includes(s));
 const unsafe = runnable.filter((s) => !s.production).map((s) => s.id);
 if (onProduction && unsafe.length) throw new Error(`${URL_} is production: only scenarios marked production run there, not ${unsafe.join(", ")} (set ONLY)`);
-// A local stack's test rows are the app's to give (hooks.stackReady), before its first scenario; a deployed app is never given any.
-if (!isDeployed && !onProduction) await hooks.stackReady?.();
 // In the local gate, the ones green on these very inputs are cached and not run (scenarios/select.ts), the
 // diff judging the app's client sources by the bytes of the assets they build (`select`).
 const sel = select(import.meta.url, URL_, runnable, spec.select.client, { derived: spec.select.derived, inert: spec.select.inert, live: spec.select.live, outside: spec.select.outside });
@@ -1104,6 +1103,10 @@ await sel.verify(async (path) => {
 });
 const queue = [...sel.run].sort((x, y) => y.steps.length - x.steps.length);
 if (wanted.length && !queue.length && !sel.cached.length) { console.log("scenarios: every one skipped, so nothing was shown"); Deno.exit(1); }
+// A local stack's test rows are the app's to give (hooks.stackReady), once, before the first scenario that runs: only against this machine's own stack
+// (scenarios/stack.ts), given its address, and a throw closes the browser first. Production and a deployed app are never given any.
+const target = queue.length && hooks.stackReady ? stackTarget(URL_, Deno.env, onProduction) : null;
+if (target) try { await hooks.stackReady!(target); } catch (e) { await closing(browser.close(), 30_000); throw e; }
 // SCENARIOS_QUEUE (the rehearsal's, tests/rehearse.ts): a folder this run shares with other runs of the same pass,
 // each against its own stack. A scenario is run by the run that takes it first (an atomic mkdir of its id there);
 // the others pass over it. So a lane whose own check ended helps a pass still going, and every scenario still runs
@@ -1129,11 +1132,16 @@ await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parall
   // flake is fixed at its cause; only a wedged browser is run again).
   for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s); f = await r.run(); }
   if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
-  if (f) {
-    console.log(s.knownGap ? `${f.split("\n")[0]}\n  known gap: ${s.knownGap}` : f);
+  // A known gap (scenarios/gap.ts) is honoured at hand only: a failure of the step it names, with the text it names, is said in full and does not block; any
+  // other failure blocks, and a scenario that passes while naming one fails, so the line goes when the gap closes.
+  const gap = gapOutcome(s.knownGap, f, gapHonoured(onProduction, isDeployed));
+  if (s.knownGap && gap.kind === "none") console.log(`- ${s.id}: its known gap is not honoured here (${s.knownGap.why})`);
+  if (gap.kind === "closed") { console.log(`✗ ${s.id}: ${gap.reason}`); failed.push(s.id); }
+  else if (f) {
+    console.log(gap.kind === "known" ? `${f}\n  known gap: ${gap.why}` : gap.kind === "blocks" ? `${f}\n  not the known gap: ${gap.reason}` : f);
     failed.push(s.id);
-    if (s.knownGap) gapped.add(s.id);
-  } else if (s.knownGap) console.log(`✓ ${s.id} passes: its known gap is closed (${s.knownGap}): remove knownGap`);
+    if (gap.kind === "known") gapped.add(s.id);
+  }
 });
 // The flake report (schema.cue's `flakes`): each scenario that failed beside others, run again alone
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
@@ -1162,15 +1170,15 @@ const browserHung = browserClosing.state !== "closed";
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: [...pageErrorIds], pageErrors, browser: browserClosing });
 sel.commit(green, [...failedAll]);
 // What blocks: every failure but the known gaps', which are said apart.
-const blocking = [...failedAll].filter((id) => !gapped.has(id));
+const { blocking, knownGaps } = splitFailures(failedAll, gapped, pageErrorIds);
 // The verdict as data (scenarios/verdict.ts), for a caller that must not parse the line below.
 // Passed counts the scenarios this run ran and passed; those cached are counted apart, never as passed again.
 // A verdict that cannot be written (a full disk) is said; a run that otherwise passed then exits 3, "no verdict",
 // never 1, so a bisect (rehearse.ts) cannot blame a healthy commit for it (PRONTO-683).
 let verdictUnwritten = false;
-if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length : 0, skipped: skipped.length, failed: blocking.length, failedIds: blocking.sort() }); }
+if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length : 0, skipped: skipped.length, failed: blocking.length, failedIds: blocking.sort(), knownGaps }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
-console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}), ${blocking.length} failed${gapped.size ? `, ${gapped.size} known gap${gapped.size > 1 ? "s" : ""} (${[...gapped].join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
+console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}), ${blocking.length} failed${knownGaps.length ? `, ${knownGaps.length} known gap${knownGaps.length > 1 ? "s" : ""} (${knownGaps.join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
 if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
