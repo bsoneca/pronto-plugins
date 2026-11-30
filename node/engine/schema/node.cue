@@ -2111,7 +2111,7 @@ import (
 		rm -f "$initdir"/899_role_passwords.sh
 		for f in "$initdir"/*_roles.sql; do
 		  [ -f "$f" ] || continue
-		  sed -E -i.orig '/^ALTER ROLE [a-z_]+ (LOGIN|BYPASSRLS|REPLICATION|SET |PASSWORD)/d;/^GRANT [a-z_, ]+ TO authenticator;/d' "$f"
+		  sed -E -i.orig '/^ALTER ROLE [a-z_]+ (LOGIN|BYPASSRLS|REPLICATION|PASSWORD)/d;/^ALTER ROLE [a-z_]+ SET (statement_timeout|lock_timeout|idle_in_transaction_session_timeout) /d;/^GRANT [a-z_, ]+ TO authenticator;/d' "$f"
 		  if grep -nE '^(ALTER|DROP) ROLE ' "$f"; then echo "initdb: $f has a role statement only a superuser may run, which the managed roles do not state" >&2; exit 1; fi
 		done
 		docker_process_init_files "$initdir"/*
@@ -2122,7 +2122,7 @@ import (
 		want=\(len(roleNames))
 		for i in $(seq 30); do have=$(psql -XtAc "SELECT count(*) FROM pg_roles WHERE rolname IN (\(rolesList))" 2>/dev/null || true); [ "$have" = "$want" ] && break; sleep 2; done
 		[ "$have" = "$want" ] || { echo "initdb: the database's managed roles are not all there ($have of $want): the operator has not made them" >&2; exit 1; }
-		psql -Xq -v ON_ERROR_STOP=1 -v db="$PGDATABASE" <<'SQL'
+		psql -Xq -v ON_ERROR_STOP=1 -v db="$PGDATABASE" <<'SQL' || { echo "initdb: the database's timeouts were not set" >&2; exit 1; }
 		ALTER DATABASE :"db" SET statement_timeout = '30s';
 		ALTER DATABASE :"db" SET lock_timeout = '5s';
 		ALTER DATABASE :"db" SET idle_in_transaction_session_timeout = '60s';
