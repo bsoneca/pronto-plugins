@@ -81,8 +81,8 @@ _appFields: {
 }
 
 App: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: false}
-// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.21.1), so its half has TLS on. The release data unifies with App alone, so GKEApp takes its migrate from it (upstream renders the migrate Job from that).
-GKEApp: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: true, if App.migrate != _|_ {migrate: App.migrate}}
+// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.21.1), so its half has TLS on. The release data unifies with App alone, so GKEApp takes all of App but the gateway from it (upstream renders the migrate Job and the rest from that).
+GKEApp: k8s.#ReleaseSpec & {for k, v in App if k != "gateway" {(k): v}} & {gateway: {host: Node.host, tls: enabled: true}}
 
 nodeManifests: (node.#Manifests & {
 	app:      App

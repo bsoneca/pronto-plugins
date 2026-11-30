@@ -134,6 +134,8 @@ export def refuse [app_info: record, node: record, meta: record, compose: record
 export def check-release-refusals [facts: record] {
 	let refused = ($facts.releaseRefusals? | default [])
 	if ($refused | is-not-empty) { error make {msg: ($refused | str join "\n")} }
+	# Realm subdomains need a listener and certificate per realm, which the node engine does not render or release yet.
+	if ($facts.realms? | default [] | is-not-empty) { error make {msg: "the node engine does not release realm subdomains yet: the program declares realms"} }
 }
 
 # --- 5. secrets ---

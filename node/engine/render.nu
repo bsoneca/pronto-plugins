@@ -4,7 +4,7 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
-use runtime.nu [runtime-services auth-provider-environment program-providers-expr register-clients]
+use runtime.nu [has-realms runtime-services auth-provider-environment program-providers-expr register-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
 	let dirs = ($dirs | each {|d| $d | path expand })
@@ -160,14 +160,13 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
 	let node = if ($raw | is-empty) { {} } else { {Node: {replays: $raw}} }
 	({App: ({
-		database: {tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default []), applied: $raw}
+		database: ({tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])} | merge (if (has-realms) { {applied: $raw} } else { {} }))
 		runtime: $runtime
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
-		realms: ($facts.realms? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject secretValues)
-	} | merge $migrate | merge $restate)} | merge $node)
+	} | merge $migrate | merge $restate | merge (if (has-realms) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).

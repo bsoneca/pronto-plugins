@@ -207,9 +207,9 @@ printf 200
 }
 
 # The environment a run has: the fakes first on the PATH, the fakes' state, upstream's runtime.
-def --wrapped in-world [w: record, ...rest]: nothing -> record {
+def --wrapped in-world [w: record, --runtime: string = "", ...rest]: nothing -> record {
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
-	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
+	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (if ($runtime | is-empty) { runtime-dir } else { $runtime }), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
 		do { cd $w.app; ^$nu.current-exe --no-config-file ...$rest } | complete
 	}
 }
@@ -353,6 +353,8 @@ def main [] {
 	test_the_initdb_job_replays_the_apps_raw_migrations
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
 	test_the_programs_release_refusals_stop_a_release
+	test_a_program_with_realms_is_refused
+	test_release_data_renders_on_the_older_runtimes_schema
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
@@ -1042,6 +1044,33 @@ def test_the_programs_release_refusals_stop_a_release [] {
 	rm -rf $w.dir
 }
 
+# The facts' realms: the engine renders no realm subdomain, so a program that declares one is refused (the field still goes to the release data, from 1.20 on).
+def test_a_program_with_realms_is_refused [] {
+	print "test a program that declares realms is refused, and one with none is not..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert realms ['acme']\)"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "does not release realm subdomains yet") $r.stderr
+	let ok = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert realms []\); check-release-refusals \($facts | reject -o realms\)"))
+	assert equal $ok.exit_code 0 $ok.stderr
+	rm -rf $w.dir
+}
+
+# Upstream's #ReleaseSpec is closed, and 1.19's has neither `database.applied` nor `realms`: release data for a runtime below 1.20 must not carry them.
+# The older runtime: PRONTO_RUNTIME_1_19 (ci installs it), else mise's.
+def test_release_data_renders_on_the_older_runtimes_schema [] {
+	print "test an app on module v1.19.9 and runtime 1.19.8 renders (the release data carries no field its closed schema lacks)..."
+	let old = if ($env.PRONTO_RUNTIME_1_19? | is-not-empty) { $env.PRONTO_RUNTIME_1_19 } else { ^mise where "github:bonisoft3/pronto@1.19.8" | str trim }
+	assert ($old | path join k8s release.nu | path exists) $"no pronto runtime 1.19.8 at ($old): set PRONTO_RUNTIME_1_19 or install github:bonisoft3/pronto@1.19.8"
+	let w = (sandbox)
+	let mod = ($w.app | path join cue.mod module.cue)
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' 'pronto@v1": v: "v1.19.9"' | save -f $mod
+	let pushed = (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ("a" | fill -c "a" -w 64))}] } | into record)
+	let r = (in-world $w --runtime $old -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) ''\); if \(\($data.App | get -o realms\) != null or \($data.App.database | get -o applied\) != null\) { error make {msg: 'the 1.19 data carries applied or realms'} }; render objects $app_info.cue_path $data '' | length"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	rm -rf $w.dir
+}
+
 def test_the_lake_passwords_never_reach_the_migrate_job [] {
 	print "test compose's development lake passwords are not in the migrate Job's environment..."
 	let w = (sandbox)
@@ -1227,7 +1256,9 @@ def test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file [] {
 	mkdir ($w.app | path join flags)
 	'{}' | save -f ($w.app | path join flags a.json)
 	'{}' | save -f ($w.app | path join flags b.json)
-	^ln -sf /etc/hosts ($w.app | path join flags link.json)
+	# a file of our own outside the app (/etc/hosts is not in every CI container)
+	'{}' | save -f ($w.dir | path join outside.json)
+	^ln -sf ($w.dir | path join outside.json) ($w.app | path join flags link.json)
 	let ask = {|seeds| in-world $w -c (script $w $"seed-files '($w.app)' {services: ($seeds)} | length") }
 	let ok = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/a.json"}}}')
 	assert equal ($ok.stdout | str trim) "1" $"($ok.stdout)($ok.stderr)"
