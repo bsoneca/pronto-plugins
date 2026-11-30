@@ -30,7 +30,7 @@ const repoWith = async () => {
   await put(".github/ci.yml", "v1\n");
   await put("docs/x.md", "x\n");
   await put("scripts/foo", "echo\n");
-  await put(".github/graph.json", JSON.stringify({ parts: { generate: { except: ["plugins/p3"] }, whole: { plus: ["."] } }, inert: ["docs/**", ".github/ci.yml"] }));
+  await put(".github/graph.json", JSON.stringify({ parts: { generate: { except: ["plugins/p3"] }, unit: {}, whole: { plus: ["."] } }, inert: ["docs/**", ".github/ci.yml"] }));
   await git("add", "-A");
   await git("commit", "-qm", "one");
   return { dir, git, put };
@@ -153,7 +153,7 @@ Deno.test("graph: a changed .github/graph.json moves every key, and widening ine
   const r = await repoWith();
   const cache = await Deno.makeTempDir();
   const [a, b] = await keys(r.dir, cache);
-  await r.put(".github/graph.json", JSON.stringify({ parts: { generate: { except: ["plugins/p3"] }, whole: { plus: ["."] } }, inert: ["docs/**", ".github/ci.yml", "scripts/**"] }));
+  await r.put(".github/graph.json", JSON.stringify({ parts: { generate: { except: ["plugins/p3"] }, unit: {}, whole: { plus: ["."] } }, inert: ["docs/**", ".github/ci.yml", "scripts/**"] }));
   await commit(r, "widen inert");
   const [a2, b2] = await keys(r.dir, cache);
   assert.notEqual(a2, a);
@@ -320,4 +320,11 @@ Deno.test("graph: a ref is a commit, never an option or another kind of object",
     await assert.rejects(graph(r.dir, cache, "affected", bad, "HEAD"), /not a commit/, bad);
   }
   await assert.rejects(Deno.stat("/tmp/graph-test-out"));
+});
+
+Deno.test("graph: a part the repository's graph.json does not name is refused, not keyed by the bare closure", async () => {
+  const r = await repoWith();
+  const cache = await Deno.makeTempDir();
+  await assert.rejects(graph(r.dir, cache, "key", "app:a", "wholee"), /no part wholee/);
+  assert.match(await graph(r.dir, cache, "key", "app:a", "whole"), /^[0-9a-f]{40}$/);
 });

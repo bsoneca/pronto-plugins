@@ -175,6 +175,9 @@ if (cmd === "graph") {
   const { graph, files } = await load(repo, head);
   const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
   const parts = await spec(repo, head);
+  // A repository that names its parts names every one: an unknown part (a typo in the caller) would read the
+  // bare closure and drop the part's own reading (a `plus: ["."]`), so it fails rather than key quietly.
+  if (part && parts.parts && !Object.hasOwn(parts.parts, part)) fail(`no part ${part} in .github/graph.json`);
   const inputs = [...keyInputs(graph, node, part, parts), ...ci];
   const trees = (await gitText(repo, ["rev-parse", ...inputs.map((p) => (p === "." ? `${head}^{tree}` : `${head}:${p}`))])).split("\n");
   const lines = inputs.map((p, i) => `${p} ${trees[i]}\n`);
