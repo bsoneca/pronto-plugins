@@ -146,7 +146,8 @@ import (
 	// The views and the role they are read by, replayed on every release like the app's other raw
 	// migrations. The role is the exporter's: it reads `analytics` and nothing else, read-only. On
 	// Cloud SQL a user made through the API starts in cloudsqlsuperuser, which is taken from it
-	// here; on a developer's machine, with no such role, the login is made too.
+	// here; with no such role (a fresh CNPG database) it is made NOLOGIN, never with a password: the database's
+	// operator gives it the login and the Secret's password, and the host launch's exporter a random one.
 	views: strings.Join(list.Concat([[
 		"-- Written by pronto-analytics from analytics_spec.cue: change that, never this.",
 		"SET lock_timeout = '30s';",
@@ -156,7 +157,7 @@ import (
 		"DO $r$ BEGIN",
 		"  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'analytics_viewer') THEN CREATE ROLE analytics_viewer NOLOGIN; END IF;",
 		"  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cloudsqlsuperuser') AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'analytics_reader') THEN",
-		"    CREATE ROLE analytics_reader LOGIN PASSWORD 'dev-analytics-password';",
+		"    CREATE ROLE analytics_reader NOLOGIN;",
 		"  END IF;",
 		"END $r$;",
 		"GRANT USAGE ON SCHEMA analytics TO analytics_viewer;",

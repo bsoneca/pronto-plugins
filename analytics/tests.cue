@@ -34,6 +34,8 @@ viewsReadOnly:          strings.Contains(_a.views, "ALTER ROLE analytics_reader 
 viewsNoPublic:          strings.Contains(_a.views, "REVOKE ALL ON SCHEMA analytics FROM PUBLIC;") & true
 viewsNarrowed:          strings.Contains(_a.views, "      ALTER ROLE analytics_reader NOCREATEROLE NOCREATEDB;") & true
 viewsTakeBackSuperuser: strings.Contains(_a.views, "REVOKE cloudsqlsuperuser FROM analytics_reader;") & true
+viewsNoLogin:           strings.Contains(_a.views, "CREATE ROLE analytics_reader NOLOGIN;") & true
+viewsNoLiteralPassword: !strings.Contains(_a.views, "PASSWORD") & true
 viewsLoginOnlyOffCloud: strings.Contains(_a.views, "IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cloudsqlsuperuser') AND NOT EXISTS") & true
 
 // The exporter asks the views and labels each sample with the app, in one file.

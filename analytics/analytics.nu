@@ -90,7 +90,12 @@ export def write [] {
 export def exporter [package: string] {
 	let port = $env.DATABASE_PG_PORT? | default (open --raw .bayt/process-compose.yaml | parse --regex 'DATABASE_PG_PORT:-(?<p>[0-9]+)' | get p.0)
 	let db = $env.POSTGRES_DB? | default $package
-	$env.SQLEXPORTER_TARGET_DSN = $"postgres://analytics_reader:dev-analytics-password@127.0.0.1:($port)/($db)?sslmode=disable"
+	# The views' migration makes the role NOLOGIN; this stack's own login is opened here, as its superuser, with a password
+	# made at each start (psql takes it as a variable on stdin: -c does not substitute them).
+	let pw = (random chars --length 32)
+	let admin = $"postgres://($env.POSTGRES_USER? | default 'postgres'):($env.POSTGRES_PASSWORD? | default 'postgres')@127.0.0.1:($port)/($db)"
+	"ALTER ROLE analytics_reader LOGIN PASSWORD :'pw';" | ^psql -X -v ON_ERROR_STOP=1 -v $"pw=($pw)" $admin
+	$env.SQLEXPORTER_TARGET_DSN = $"postgres://analytics_reader:($pw)@127.0.0.1:($port)/($db)?sslmode=disable"
 	exec sql_exporter -config.file observability/analytics.sql_exporter.yml -web.listen-address $"127.0.0.1:($env.ANALYTICS_METRICS_PORT? | default '9399')"
 }
 
