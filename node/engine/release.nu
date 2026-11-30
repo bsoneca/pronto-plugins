@@ -842,6 +842,7 @@ export def seed-files [app_dir: string, node: record]: nothing -> list {
 		let file = ($root | path join $s.path | path expand)
 		if not ($file | path exists) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not in ($app_dir): generate the app first"} }
 		if not ($file | str starts-with $"($root)/") { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
+		if ($file | path type) != "file" { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not a regular file"} }
 		$found = ($found | append {name: $s.name, path: $s.path, file: $file})
 	}
 	$found

@@ -1271,6 +1271,9 @@ def test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file [] {
 	assert (has $parent.stderr "resolves outside") $"exit ($parent.exit_code) stdout ($parent.stdout) stderr ($parent.stderr)"
 	let climb = (do $ask '{x: {seed: {cm: "flags/../../outside.json"}}}')
 	assert (has $climb.stderr "resolves outside") $"exit ($climb.exit_code) stdout ($climb.stdout) stderr ($climb.stderr)"
+	# a seed that is not a regular file (a directory) is refused
+	let dir = (do $ask '{x: {seed: {cm: "flags"}}}')
+	assert (has $dir.stderr "which is not a regular file") $"exit ($dir.exit_code) stdout ($dir.stdout) stderr ($dir.stderr)"
 	let clash = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/b.json"}}}')
 	assert (has $clash.stderr "seed the ConfigMap cm from more than one file") $clash.stderr
 	rm -rf $w.dir
