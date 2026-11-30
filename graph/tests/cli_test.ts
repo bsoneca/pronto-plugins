@@ -337,6 +337,9 @@ Deno.test("graph: a graph.json that does not parse fails key and affected; a com
   await commit(r, "broken");
   await assert.rejects(graph(r.dir, cache, "key", "app:a", "unit"), /graph\.json at [0-9a-f]{12} is not JSON/);
   await assert.rejects(graph(r.dir, cache, "affected", before, "HEAD"), /is not JSON/);
+  await r.put(".github/graph.json", "null");
+  await commit(r, "null");
+  await assert.rejects(graph(r.dir, cache, "key", "app:a", "unit"), /is not an object/);
   await r.git("rm", "-q", ".github/graph.json");
   await commit(r, "none");
   assert.match(await graph(r.dir, cache, "key", "app:a", "anything"), /^[0-9a-f]{40}$/, "no graph.json: every part reads the defaults");
