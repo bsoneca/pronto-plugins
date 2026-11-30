@@ -320,6 +320,25 @@ export const gapChecked = (id, g) => { try { checkGap(id, g); return "ok"; } cat
 export const verdictOf = (v) => parseVerdict(JSON.stringify(v));
 
 // What the runner does before a local stack's first scenario (scenarios/stack.ts): the address it may write to, from the door's URL and the env.
-import { signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
+import { signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
 export const target = (url, env, onProduction = false) => stackTarget(url, { get: (k) => env[k] }, onProduction);
 export const presses = (hasRegister) => signUpPresses(hasRegister);
+
+// The sign-up run against a strip that loses its open step `lost` times (omnishell 0.40's commitGuest replacing `.shell-me`), or never shows one: on a clock the
+// fake advances itself. Gives the presses made, or the error's message.
+export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false }) => {
+  let t = 0, open = false, step = false, left = lost;
+  const presses = [];
+  const d = {
+    has: async (sel) => sel.includes("passkey-go") ? step : true,
+    press: async (sel) => {
+      presses.push(sel.includes("passkey-go") ? "go" : sel.includes("shell-passkey") ? "way" : sel.includes("shell-signin") ? "chip" : "register");
+      if (sel.includes("shell-signin")) open = !open;
+      else if (sel.includes("shell-passkey:") ) { if (never) return; if (left > 0) { left--; open = false; step = false; } else step = true; }
+    },
+    expanded: async () => open,
+    sleep: async (ms) => { t += ms; },
+    now: () => t,
+  };
+  try { await signUp(d, hasRegister, deadline); return { presses }; } catch (e) { return { error: e.message, presses }; }
+};

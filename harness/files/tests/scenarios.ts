@@ -23,7 +23,7 @@ import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
 import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
-import { signUpPresses, stackTarget } from "./scenarios/stack.ts";
+import { signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
@@ -797,13 +797,15 @@ export class Run {
       // One deadline for the whole sign-up, each wait taking what is left of it.
       const end = Date.now() + (st.timeout !== undefined ? ms : 60000), left = () => Math.max(1000, end - Date.now());
       await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: left() });
-      for (const press of signUpPresses((await p.locator("body > nav .shell-register").count()) > 0)) {
-        const el = p.locator(press.selector).first();
-        try {
-          await el.waitFor({ state: "attached", timeout: left() });
-          await el.evaluate((e: HTMLElement) => e.click());
-        } catch (e) { throw new Error(`sign-up: ${press.name} (${press.selector}): ${(e as Error).message.split("\n")[0]}`); }
-      }
+      // The presses are repeated when a step is lost between them (stack.ts signUp: omnishell 0.40's commitGuest replaces the open panel).
+      const at = (sel: string) => p.locator(sel).first();
+      await signUp({
+        has: async (sel) => (await p.locator(sel).count()) > 0,
+        press: async (sel) => { await at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: 5000 }).catch(() => {}); },
+        expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: 2000 }).catch(() => null)) === "true",
+        sleep: (n) => sleep(n / 1000),
+        now: () => Date.now(),
+      }, (await p.locator("body > nav .shell-register").count()) > 0, end);
       try {
         await this.until("an account's session", left() / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
       } catch (e) {

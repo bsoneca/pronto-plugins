@@ -595,3 +595,15 @@ cases: "the sign-up's presses follow what the strip draws, and each is named": {
 		], why: "the go button is waited for until it is enabled"},
 	]
 }
+
+// PRONTO-740: omnishell 0.40's commitGuest replaces the strip's `.shell-me` with the open step (shell.js:602); the presses are made again.
+cases: "a sign-up whose open step is removed presses again, and a step that never comes is named": {
+	suite: "harness"
+	steps: [
+		{call: "harness.signedUp", args: [{}], expect: {presses: ["chip", "way", "go"]}, why: "the step stays: pressed once each"},
+		{call: "harness.signedUp", args: [{lost: 1}], expect: {presses: ["chip", "way", "chip", "way", "go"]}, why: "the panel closed after the way: the chip and the way are pressed again"},
+		{call: "harness.signedUp", args: [{lost: 2}], expect: {presses: ["chip", "way", "chip", "way", "chip", "way", "go"]}, why: "and again, until the step stays"},
+		{call: "harness.signedUp", args: [{hasRegister: true}], expect: {presses: ["register"]}, why: "before 0.37, the register button once"},
+		{call: "harness.signedUp", args: [{never: true, deadline: 12000}], expect: {error: "sign-up: the passkey step's go button (body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])): not present before the deadline; pressed the sign-in chip +0.0s; pressed the passkey way +0.1s; re-pressed the passkey way +3.1s (the step was gone); re-pressed the passkey way +6.1s (the step was gone); re-pressed the passkey way +9.1s (the step was gone)", presses: ["chip", "way", "way", "way", "way"]}, why: "a step that never comes fails at the deadline and says which presses were made"},
+	]
+}
