@@ -176,3 +176,19 @@ cases: "a change to the graph's own files affects every app, inert or not": {
 		{call: "graph.reaches", args: [{_graphFiles, ".github/graph/cli.ts": "x"}, _graphApps, [".github/graph/cli.ts"], [".github/**"]], expect: {apps: ["a", "b"], unclaimed: [".github/graph/cli.ts"]}},
 	]
 }
+
+_pageFiles: {
+	"apps/a/saytw":      "#!/bin/sh\n"
+	"apps/a/ir.html":    "<p>The router's rules come later, from plugins/p1, and <code>../../plugins/p2/x.sh</code> runs them.</p>\n<script>const lib = \"plugins/p3/lib.js\"</script>\n<style>@import \"../../plugins/p4/a.css\";</style>\n"
+	"plugins/p1/x.sh":   "x\n"
+	"plugins/p2/x.sh":   "x\n"
+	"plugins/p3/lib.js": "x\n"
+	"plugins/p4/a.css":  "x\n"
+}
+cases: "a page's prose names no edge; its scripts and styles do": {
+	suite: "graph"
+	steps: [
+		{call: "graph.edges", args: [_pageFiles, ["a"]]},
+		{get: "app:a", expect: ["plugin:p3", "plugin:p4"], why: "plugins/p1 and ../../plugins/p2 are in the page's text, a design note; p3 and p4 are in its <script> and <style>"},
+	]
+}
