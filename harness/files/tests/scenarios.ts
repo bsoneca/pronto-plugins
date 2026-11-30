@@ -804,6 +804,7 @@ export class Run {
       await signUp({
         has: async (sel) => (await p.locator(sel).count()) > 0,
         press: async (sel) => at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: within(5000) }).then(() => true, () => false),
+        fill: async (sel, value) => at(sel).fill(value, { timeout: within(5000) }).then(() => true, () => false),
         expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
         finished: async () => {
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -816,7 +817,7 @@ export class Run {
         },
         sleep: async (n) => { await sleep(n / 1000); },
         now: () => Date.now(),
-      }, (await p.locator("body > nav .shell-register").count()) > 0, end);
+      }, (await p.locator("body > nav .shell-register").count()) > 0, end, 3000, 250, st.by);
       try {
         await this.until("an account's session", left() / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
       } catch (e) {

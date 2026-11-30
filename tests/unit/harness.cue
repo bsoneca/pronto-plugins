@@ -628,3 +628,12 @@ cases: "only a person's strip is a made sign-up": {
 		{call: "harness.personOf", args: ["guest", true], expect: true},
 	]
 }
+
+cases: "a sign-up fills a name of its own before the go press, a different one each time": {
+	suite: "harness"
+	steps: [
+		{call: "harness.signedUp", args: [{probe: true}], expect: {presses: ["chip", "way", "go"], filledBeforeGo: true, fillCount: 1, same: true}, why: "the field is filled, and before the go press"},
+		{call: "harness.names", args: [], expect: {shape: true, differ: true}, why: "the actor and four base-36 characters, and another for the next sign-up"},
+		{call: "harness.signedUp", args: [{probe: true, goFails: 1, goFirst: true}], expect: {presses: ["go", "go"], filledBeforeGo: true, fillCount: 2, same: true}, why: "the same name goes into the retry"},
+	]
+}

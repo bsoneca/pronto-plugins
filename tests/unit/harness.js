@@ -320,18 +320,20 @@ export const gapChecked = (id, g) => { try { checkGap(id, g); return "ok"; } cat
 export const verdictOf = (v) => parseVerdict(JSON.stringify(v));
 
 // What the runner does before a local stack's first scenario (scenarios/stack.ts): the address it may write to, from the door's URL and the env.
-import { personStrip, signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
+import { NAME_FIELD, personStrip, signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
 export const target = (url, env, onProduction = false) => stackTarget(url, { get: (k) => env[k] }, onProduction);
 export const presses = (hasRegister) => signUpPresses(hasRegister);
 
 // The sign-up run against a strip that loses its open step `lost` times (omnishell 0.40's commitGuest replacing `.shell-me`), or never shows one: on a clock the
 // fake advances itself. Gives the presses made, or the error's message.
-export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false, goFails = 0, registerFails = false, doneAfter = null, goFirst = false, auth = "anonymous", personAt = null }) => {
+export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false, goFails = 0, registerFails = false, doneAfter = null, goFirst = false, auth = "anonymous", personAt = null, actor = "ula", probe = false, keep = false }) => {
   let t = 0, open = false, step = goFirst, left = lost, failing = goFails;
-  const presses = [];
+  const presses = [], events = [], fills = [];
   const d = {
     has: (sel) => Promise.resolve(sel.includes("passkey-go") ? step : sel.includes("shell-passkey:") ? open : true),
+    fill: (sel, value) => { fills.push(value); events.push("fill"); return Promise.resolve(sel === NAME_FIELD); },
     press: (sel) => {
+      events.push(sel.includes("passkey-go") ? "go" : "other");
       presses.push(sel.includes("passkey-go") ? "go" : sel.includes("shell-passkey") ? "way" : sel.includes("shell-signin") ? "chip" : "register");
       if (sel.includes("passkey-go") && failing > 0) { failing--; return Promise.resolve(false); }
       if (sel.includes("shell-register") && registerFails) return Promise.resolve(false);
@@ -344,8 +346,14 @@ export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasR
     sleep: (ms) => { t += ms; return Promise.resolve(); },
     now: () => t,
   };
-  try { await signUp(d, hasRegister, deadline); return { presses }; } catch (e) { return { error: e.message, presses }; }
+  try { await signUp(d, hasRegister, deadline, 3000, 250, actor); return { presses, ...(probe ? { filledBeforeGo: events.indexOf("fill") !== -1 && events.indexOf("fill") < events.indexOf("go"), ...(keep ? { name: fills[0] } : {}), fillCount: fills.length, same: new Set(fills).size === 1 } : {}) }; } catch (e) { return { error: e.message, presses, ...(probe ? { fillCount: fills.length } : {}) }; }
 };
 
 // The strip's data-auth and person, as the sign-up reads them.
 export const personOf = (auth, hasPerson = false) => personStrip({ auth, hasPerson });
+
+// Two sign-ups' names: each the actor's and four base-36 characters, and unlike each other.
+export const names = async () => {
+  const one = (await signedUp({ probe: true, keep: true })).name, two = (await signedUp({ probe: true, keep: true })).name;
+  return { shape: [one, two].every((n) => /^ula-[0-9a-z]{4}$/.test(n)), differ: one !== two };
+};

@@ -37,11 +37,17 @@ export const signUpPresses = (hasRegister: boolean): { name: string; selector: s
 // a page with no nav has none.
 export const personStrip = (strip: { auth?: string | null; hasPerson?: boolean }): boolean => strip.auth === "user" || strip.hasPerson === true;
 
+// The passkey step's name field, and four base-36 characters for a name that is unlike another's.
+export const NAME_FIELD = "body > nav .shell-passkey-form input";
+const fourBase36 = () => Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+
 // What the sign-up's presses need of a page, so the flow below runs against a fake one in the unit cases.
 export type SignUpDriver = {
   has(selector: string): Promise<boolean>;
   // Whether the press ran: false where the element went before it could be pressed.
   press(selector: string): Promise<boolean>;
+  // Types a value into a field; false where the field went before it could be.
+  fill(selector: string, value: string): Promise<boolean>;
   // The chip's panel is open (aria-expanded="true").
   expanded(): Promise<boolean>;
   // The strip says the sign-up is made (a person, see personStrip). Asked only once the chip was pressed.
@@ -55,7 +61,7 @@ export type SignUpDriver = {
 // gesture commits the guest, and an open panel or step goes with it (Bonk writes a presence lease on load, so under load the commit lands after the presses).
 // So the go button is looked for, and when it is absent `stepMs` after the press that should have brought it, the chip (the panel closed) or the passkey way
 // (the panel open, the step gone) is pressed again, until `end`. Each re-press is named in the error.
-export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000, pollMs = 250): Promise<void> => {
+export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000, pollMs = 250, actor = "actor", random = fourBase36): Promise<void> => {
   const [first, way, go] = signUpPresses(hasRegister);
   const t0 = d.now(), at = () => `+${((d.now() - t0) / 1000).toFixed(1)}s`;
   const log: string[] = [];
@@ -69,11 +75,15 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
     }
     throw new Error(`sign-up: ${first.name} (${first.selector}): not attached before the deadline`);
   }
-  let chipAt = -Infinity, wayAt = -Infinity, goSeen = false;
+  let chipAt = -Infinity, wayAt = -Infinity, goSeen = false, name: string | undefined;
   while (d.now() < end) {
     // Made already (by a press whose answer came late): nothing is pressed again, for a chip pressed once the account is made would close its panel.
     if (chipAt !== -Infinity && await d.finished()) return;
     if (await d.has(go.selector)) {
+      // A name of its own for every sign-up: left empty, omnishell names the account for the device ("Mac"), a handle is that name and the last 4 hex of the guest's id,
+      // and the guest's id is kept, so one name in many accounts meets itself (a 409 "name taken" that no press again mends). Made once; a retry reuses it.
+      name ??= `${actor}-${random()}`;
+      await d.fill(NAME_FIELD, name);
       if (await d.press(go.selector)) return;
       goSeen = true;
       log.push(`${go.name} was present at ${at()}, but its press did not run`);
