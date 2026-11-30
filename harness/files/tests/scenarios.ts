@@ -991,7 +991,11 @@ export class Run {
       // use it (an empty production listing before a Publish lists the game, PRONTO-613).
       if (ok) for (const [name, at] of Object.entries((h.keep ?? {}) as Record<string, string>)) this.vars.set(name, String(at.split(".").reduce((o: any, k) => o?.[k], json)));
       if (ok) for (const [name, got] of texts) this.vars.set(name, got as string);
-      return [ok, res.away ? `${s} (another origin's answer, not quoted)` : `${s} ${text.slice(0, e.has || e.lacks ? 1500 : 300)}`];
+      // What a `has` wanted and the answer lacks, and what a `lacks` refused and it holds, said before the text (a failure's first line is what most reports quote): a failure names its own cause (a known gap's `matches` reads it).
+      const wanted = e.has === undefined ? [] : (await this.fillAll(e.has) as string[]).filter((x) => !text.includes(x));
+      const unwanted = e.lacks === undefined ? [] : (await this.fillAll(e.lacks) as string[]).filter((x) => text.includes(x));
+      const cause = `${wanted.length ? ` [missing: ${wanted.join(", ")}]` : ""}${unwanted.length ? ` [present, refused: ${unwanted.join(", ")}]` : ""}`;
+      return [ok, res.away ? `${s} (another origin's answer, not quoted)` : `${s}${cause} ${text.slice(0, e.has || e.lacks ? 1500 : 300)}`];
     };
     if (st.poll) return this.until(`${h.method} ${path}`, t, ask);
     const [ok, seen] = await ask();
