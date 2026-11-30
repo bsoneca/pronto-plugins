@@ -51,6 +51,9 @@ export type Hooks = {
   loaded?: (run: Run, p: Page) => Promise<void>;
   // After the terminal's passkey sign-up made an account (`signUp`): instead of a load's wait.
   signedUp?: (run: Run, a: Actor) => Promise<unknown>;
+  // A local stack is up and about to run its first scenario (never a deployed app, never production): the rows an app's tests need that no initdb step
+  // gives it (test fixtures), applied once.
+  stackReady?: () => Promise<void>;
   // Back from a checkout (`pay`), once loaded.
   paid?: (run: Run, a: Actor) => Promise<unknown>;
   // The app's own step kinds (schema.cue's `#Gestures`), by kind.
@@ -784,10 +787,28 @@ export class Run {
     if ("signUp" in st) {
       // The terminal's passkey register, which the app shows nobody (decision-signup): a test's own
       // way to a new account, as Google's would need a person at Google.
-      const register = p.locator("body > nav .shell-register");
-      await register.waitFor({ state: "attached", timeout: 60000 });
-      await register.evaluate((e: HTMLElement) => e.click());
-      await this.until("an account's session", 60, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
+      // Before omnishell 0.37 the strip holds a hidden register button, pressed as it is. From 0.37 there is none: the guest's chip opens the panel, its
+      // passkey way opens a name field (it may stay empty), and the button after it makes the account and answers the device's dialog, the virtual
+      // authenticator here. Whichever the strip draws first says which.
+      const press = async (sel: string) => {
+        const el = p.locator(sel).first();
+        await el.waitFor({ state: "attached", timeout: 60000 });
+        await el.evaluate((e: HTMLElement) => e.click());
+      };
+      await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: 60000 });
+      if (await p.locator("body > nav .shell-register").count()) await press("body > nav .shell-register");
+      else {
+        await press("body > nav .shell-signin");
+        await press("body > nav .shell-passkey:not([hidden])");
+        await press("body > nav .shell-passkey-form .shell-passkey-go");
+      }
+      try {
+        await this.until("an account's session", 60, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
+      } catch (e) {
+        // What the strip was left showing, so a failed sign-up is read from the log and not guessed at.
+        const dom = await p.evaluate(() => ({ auth: document.body.dataset.auth ?? null, nav: document.querySelector("body > nav")?.outerHTML.slice(0, 6000) ?? null, token: localStorage.getItem("pronto-token")?.slice(0, 80) ?? null }));
+        throw new Error(`${(e as Error).message}; body[data-auth]=${dom.auth}; token ${dom.token}; nav ${dom.nav}`);
+      }
       return hooks.signedUp ? hooks.signedUp(this, a) : this.loaded(p);
     }
     if ("signIn" in st) {
@@ -833,8 +854,12 @@ export class Run {
     // broker's page, the stand-in's "Continue as <person>", and back with a session. A scenario that has one
     // needs the stand-in, and is skipped against a deployed app (below).
     if ("google" in st) {
-      await p.click('.login-provider[data-provider="google"], .shell-provider[data-provider="google"]', { timeout: ms });
-      const person = p.locator(`a.go[href*="/fake/google/approve"][href$="who=${st.google}"]`);
+      // The strip is hidden on some screens and its panel closed elsewhere: the provider's link is pressed in the page, as the page's own Google button does.
+      const who = await this.fill(st.google);
+      const link = p.locator('.login-provider[data-provider="google"], .shell-provider[data-provider="google"]').first();
+      await link.waitFor({ state: "attached", timeout: ms });
+      await link.evaluate((e: HTMLElement) => e.click());
+      const person = p.locator(`a.go[href*="/fake/google/approve"][href$="who=${who}"]`);
       const broker = p.locator('a.go[href*="/login/continue"]');
       return this.until(`a session as Google's ${st.google}`, 60, async () => {
         if (await person.isVisible()) await person.click();
@@ -1068,6 +1093,8 @@ for (const s of skipped) console.log(`- ${s.id}: skipped (needs a stack's stand-
 const runnable = wanted.filter((s) => !skipped.includes(s));
 const unsafe = runnable.filter((s) => !s.production).map((s) => s.id);
 if (onProduction && unsafe.length) throw new Error(`${URL_} is production: only scenarios marked production run there, not ${unsafe.join(", ")} (set ONLY)`);
+// A local stack's test rows are the app's to give (hooks.stackReady), before its first scenario; a deployed app is never given any.
+if (!isDeployed && !onProduction) await hooks.stackReady?.();
 // In the local gate, the ones green on these very inputs are cached and not run (scenarios/select.ts), the
 // diff judging the app's client sources by the bytes of the assets they build (`select`).
 const sel = select(import.meta.url, URL_, runnable, spec.select.client, { derived: spec.select.derived, inert: spec.select.inert, live: spec.select.live, outside: spec.select.outside });
@@ -1085,6 +1112,8 @@ const shared = Deno.env.get("SCENARIOS_QUEUE");
 const take = (id: string) => { if (!shared) return true; try { Deno.mkdirSync(`${shared}/${id}`, { recursive: false }); return true; } catch (e) { if (e instanceof Deno.errors.AlreadyExists) return false; throw e; } };
 const ran: string[] = [];
 const failed: string[] = [];
+// The scenarios that name a `knownGap` and failed: said, kept failed in the record, never blocking (schema.cue knownGap).
+const gapped = new Set<string>();
 // The scenarios that failed on a page that stopped answering in the app's own code, or whose renderer crashed: not run
 // again alone for the flake report.
 const silentFails = new Set<string>();
@@ -1100,14 +1129,18 @@ await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parall
   // flake is fixed at its cause; only a wedged browser is run again).
   for (let again = 0; r.stuck && r.slowed && !r.looped && !r.crash && again < 2; again++) { console.log(`↻ ${s.id}: ${r.stuck} (a throttled renderer's wedge), run again`); r = new Run(s); f = await r.run(); }
   if (r.crash || (r.silent.size > 0 && (!r.slowed || r.looped))) silentFails.add(s.id);
-  if (f) { console.log(f); failed.push(s.id); }
+  if (f) {
+    console.log(s.knownGap ? `${f.split("\n")[0]}\n  known gap: ${s.knownGap}` : f);
+    failed.push(s.id);
+    if (s.knownGap) gapped.add(s.id);
+  } else if (s.knownGap) console.log(`✓ ${s.id} passes: its known gap is closed (${s.knownGap}): remove knownGap`);
 });
 // The flake report (schema.cue's `flakes`): each scenario that failed beside others, run again alone
 // once the pass is over. One that passes alone flaked under load: it stays failed, and is said and filed.
 const flaked: string[] = [];
 const unmarked: unknown[] = [];
 if (!shared && !isDeployed && !pageErrors.length && ran.length > 1) {
-  for (const id of failed) {
+  for (const id of failed.filter((x) => !gapped.has(x))) {
     if (silentFails.has(id)) { console.log(`✗ ${id}: a page stopped answering in the app's own code: not a flake, not run again`); continue; }
     const r = new Run(spec.scenarios[id]);
     if (await r.run()) { console.log(`✗ ${id} fails alone too: not a flake`); continue; }
@@ -1128,18 +1161,20 @@ const browserHung = browserClosing.state !== "closed";
 // a scenario whose page threw, and every scenario of a browser that did not close, counts as failed in all three, and its old green record goes.
 const { failedAll, green } = settleRun({ ran, failed, pageErrorIds: [...pageErrorIds], pageErrors, browser: browserClosing });
 sel.commit(green, [...failedAll]);
+// What blocks: every failure but the known gaps', which are said apart.
+const blocking = [...failedAll].filter((id) => !gapped.has(id));
 // The verdict as data (scenarios/verdict.ts), for a caller that must not parse the line below.
 // Passed counts the scenarios this run ran and passed; those cached are counted apart, never as passed again.
 // A verdict that cannot be written (a full disk) is said; a run that otherwise passed then exits 3, "no verdict",
 // never 1, so a bisect (rehearse.ts) cannot blame a healthy commit for it (PRONTO-683).
 let verdictUnwritten = false;
-if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length : 0, skipped: skipped.length, failed: failedAll.size, failedIds: [...failedAll].sort() }); }
+if (verdictFile) try { writeVerdict(verdictFile, { passed: ran.length - failedAll.size, cached: sel.cached.length, byOtherLane: shared ? sel.run.length - ran.length : 0, skipped: skipped.length, failed: blocking.length, failedIds: blocking.sort() }); }
 catch (e) { verdictUnwritten = true; console.error(`scenarios: the verdict could not be written to ${verdictFile}: ${e}`); }
-console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}), ${failedAll.size} failed, in ${Math.round((Date.now() - t0) / 1000)}s`);
+console.log(`scenarios: ${ran.length - failedAll.size} passed (${sel.cached.length} cached${shared ? `, ${sel.run.length - ran.length} run by another lane` : ""}${skipped.length ? `, ${skipped.length} skipped` : ""}), ${blocking.length} failed${gapped.size ? `, ${gapped.size} known gap${gapped.size > 1 ? "s" : ""} (${[...gapped].join(", ")})` : ""}, in ${Math.round((Date.now() - t0) / 1000)}s`);
 if (pageErrors.length) console.log(`page errors:\n${pageErrors.join("\n")}`);
 if (flaked.length) console.log(`flakes under load: ${flaked.join(", ")}`);
 if (unmarked.length) throw new AggregateError(unmarked, `flake filing threw (the board refused, a marker not written, or git): ${unmarked.map(String).join("; ")}`);
-if (failedAll.size || pageErrors.length || browserHung) Deno.exit(1);
+if (blocking.length || pageErrors.length || browserHung) Deno.exit(1);
 if (verdictUnwritten) Deno.exit(3);
 
 // Files a flake once a week per scenario (a marker under ~/.cache/pronto/flakes/<app>); FLAKES_FILE=0 files none.

@@ -33,7 +33,7 @@ its cases and its scenarios, and, where its scenarios need them:
   name (`#Actor`), its own step kinds (`#Gestures`) and those a production scenario may not take
   (`#barred`). It is CUE of the scenarios' package: one place, held by the schema.
 - `tests/scenarios/app.ts`: what its own step kinds do, and the moments it adds to (a browser's first
-  script, a page's load, a sign-up, a payment, a failure's report), as `tests/unit/registry.js` is to
+  script, a page's load, a sign-up, a payment, a failure's report, a local stack's first scenario: `stackReady`, for the rows its tests need that no initdb step gives it), as `tests/unit/registry.js` is to
   unit cases. Its default export is the runner's `Hooks`; it imports only the runner's types, since
   the runner imports it.
 

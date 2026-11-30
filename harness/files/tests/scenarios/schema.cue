@@ -131,6 +131,9 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 	// the runner skips these there, as it does a scenario that signs in with Google (`google`), which only
 	// the local broker's stand-in signs in.
 	standin?: true
+	// A failure the owner has accepted for now, and why (a reference to the ask that closes it): the scenario still runs, its failure is said with the
+	// reason and kept in the record, and it blocks nothing; one that passes says so and asks for this line to go. The assertion is never weakened.
+	knownGap?: string & !=""
 	// The pronto-flags flags (flags_spec.cue) it exercises: a flip of one runs its scenarios
 	// (`pronto-flags push`). A step's own `flag` counts too.
 	// Each must gate a step of its own (`flag`, `with`, or `unless` for the app as it is with the flag off):
