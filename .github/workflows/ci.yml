@@ -308,13 +308,14 @@ jobs:
           mkdir -p "$PRONTO_RUNTIME/../../libraries"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           export PRONTO_RUNTIME
-          sayt --script tools.nu cue vet -c ./node/engine/tests
-          # schema_test.nu exports one case of tests/refused at a time, a package whose other cases fail by design: only cue 0.18 evaluates the one
-          # asked for (0.16.1, which the apps pin, reports every case's error and fails the clean ones), so it runs under 0.18.
+          # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
+          # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
           cue18=$(sayt --script tools.nu mise where github:cue-lang/cue@0.18.0 | tail -n 1)
-          PATH="$cue18:$PATH" sayt --script tools.nu nu node/engine/schema_test.nu
-          for t in release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
+          export PATH="$cue18:$PATH"
+          cue version
+          sayt --script tools.nu cue vet -c ./node/engine/tests
+          for t in schema release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
