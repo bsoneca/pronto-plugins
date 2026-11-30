@@ -13,7 +13,10 @@ package graph
 #Part: {
 	// Paths left out of the closure, with what is under them: plugins/ume, for a part that only reads
 	// the plugin's file below.
-	except?: [...string]
+	except?: [...#Path]
 	// Paths added: a file, a folder, or `.` for the whole tree.
-	plus?: [...string]
+	plus?: [...#Path]
 }
+
+// A path as git names it, from the repository's root (`scripts`, never `scripts/` or `./scripts`), or `.`.
+#Path: "." | (=~"^[^/]+(/[^/]+)*$" & !~"(^|/)\\.\\.?(/|$)")

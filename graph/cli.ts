@@ -7,7 +7,7 @@
 //                                                             what its node reads, and of the CI's own files
 // It reads the commit (HEAD, or the refs named), never the working tree. The repository's
 // `.github/graph.json` (schema.cue) says how each part reads the graph and which files are inert.
-import { affected, extract, extractLink, keyInputs, link, read, unowned, VERSION } from "./graph.js";
+import { affected, extract, extractLink, keyInputs, link, pathOf, read, unowned, VERSION } from "./graph.js";
 import { createHash } from "node:crypto";
 
 type Spec = { parts?: Record<string, { except?: string[]; plus?: string[] }>; inert?: string[] };
@@ -135,8 +135,15 @@ async function spec(repo: string, ref: string): Promise<Spec> {
   let value: unknown;
   try { value = JSON.parse(text); } catch (e) { return fail(`${path} at ${ref.slice(0, 12)} is not JSON: ${(e as Error).message}`); }
   if (value === null || typeof value !== "object" || Array.isArray(value)) return fail(`${path} at ${ref.slice(0, 12)} is not an object`);
+  // A part's paths are written as git names them (`scripts`, not `scripts/` or `./scripts`): `key` would resolve
+  // either, but a file list matched against them would silently miss what is under one.
+  for (const [name, p] of Object.entries((value as Spec).parts ?? {}))
+    for (const e of [...(p?.except ?? []), ...(p?.plus ?? [])])
+      if (!clean(e)) return fail(`${path}: part ${name} names ${JSON.stringify(e)}; write a path as git names it, from the root, or "."`);
   return value as Spec;
 }
+
+const clean = (p: unknown) => p === "." || (typeof p === "string" && /^[^/]+(\/[^/]+)*$/.test(p) && !/(^|\/)\.\.?(\/|$)/.test(p));
 
 // The values of a flag that takes a list (up to the next flag), and the arguments left.
 function split(args: string[], flag: string): [string[], string[]] {
@@ -148,7 +155,19 @@ function split(args: string[], flag: string): [string[], string[]] {
 }
 
 const fail = (msg: string): never => { console.error(`graph: ${msg}`); Deno.exit(2); };
-const usage = () => fail("usage: graph | affected <base> <head> | affected --files <file>... | key <node> [part] [--ci-files <path>...]  [--repo <dir>]");
+const usage = () => fail("usage: graph | affected <base> <head> | affected --files <file>... | key <node> [part] [--ci-files <path>...] | inputs <node> [part] [--outside] [-z]  [--repo <dir>]");
+
+// The node a part names and the repository's parts at HEAD. A repository that names its parts names every one:
+// an unknown part (a typo in the caller) would read the bare closure and drop the part's own reading (a
+// `plus: ["."]`), so it fails rather than key quietly.
+async function partOf(name: string, part: string) {
+  const head = await commitOf(repo, "HEAD");
+  const { graph, files } = await load(repo, head);
+  const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
+  const parts = await spec(repo, head);
+  if (part && parts.parts && !Object.hasOwn(parts.parts, part)) fail(`no part ${part} in .github/graph.json`);
+  return { head, graph, files, node, parts };
+}
 
 let args = [...Deno.args];
 let repoFlag: string[];
@@ -179,13 +198,7 @@ if (cmd === "graph") {
   const [ci, more] = split(rest, "--ci-files");
   const [name, part = ""] = more;
   if (!name) usage();
-  const head = await commitOf(repo, "HEAD");
-  const { graph, files } = await load(repo, head);
-  const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
-  const parts = await spec(repo, head);
-  // A repository that names its parts names every one: an unknown part (a typo in the caller) would read the
-  // bare closure and drop the part's own reading (a `plus: ["."]`), so it fails rather than key quietly.
-  if (part && parts.parts && !Object.hasOwn(parts.parts, part)) fail(`no part ${part} in .github/graph.json`);
+  const { head, graph, files, node, parts } = await partOf(name, part);
   const inputs = [...keyInputs(graph, node, part, parts), ...ci];
   const trees = (await gitText(repo, ["rev-parse", ...inputs.map((p) => (p === "." ? `${head}^{tree}` : `${head}:${p}`))])).split("\n");
   const lines = inputs.map((p, i) => `${p} ${trees[i]}\n`);
@@ -196,4 +209,26 @@ if (cmd === "graph") {
   // (a path built at run time, a folder, a symlink's far end): its blob moves every key, as it makes every app due.
   for (const p of unowned(graph, [...files.keys()], parts.inert ?? [])) lines.push(`unowned ${p} ${files.get(p)!.sha}\n`);
   console.log((await gitText(repo, ["hash-object", "--stdin"], lines.sort().join(""))).trim());
+} else if (cmd === "inputs") {
+  // The tracked files a part of <node> reads, one per line from the repository's root (NUL-separated with -z), for a
+  // tool that keys a result by naming files (bayt run-stamp's pipeline paths, which hashes files and does not walk
+  // folders): every file under the part's key inputs, and every unowned file, as `key` folds them. --outside leaves
+  // out the node's own folder, for a caller whose tool hashes all of it.
+  const flags = ["--outside", "-z"];
+  const [name, part = ""] = rest.filter((a) => !flags.includes(a));
+  if (!name) usage();
+  const { graph, files, node, parts } = await partOf(name, part);
+  const roots = keyInputs(graph, node, part, parts);
+  if (roots.includes(".")) fail(`part ${part} reads the whole tree: key it by the commit's tree, not by its files`);
+  const own = rest.includes("--outside") ? pathOf(graph, node) : undefined;
+  const under = (p: string, r: string) => p === r || p.startsWith(`${r}/`);
+  // A root that holds no tracked file is a `plus` naming nothing (key fails on it too) or a submodule, whose
+  // pointer a file list cannot carry.
+  for (const r of roots) if (![...files.keys()].some((p) => under(p, r))) fail(`${r} holds no tracked file: inputs cannot list it`);
+  const out = new Set<string>();
+  for (const p of files.keys()) if (roots.some((r) => under(p, r)) && !(own && under(p, own))) out.add(p);
+  for (const p of unowned(graph, [...files.keys()], parts.inert ?? [])) out.add(p);
+  const list = [...out].sort();
+  if (rest.includes("-z")) await Deno.stdout.write(new TextEncoder().encode(list.map((p) => `${p}\0`).join("")));
+  else console.log(list.join("\n"));
 } else usage();
