@@ -262,7 +262,7 @@ const stackPorts = () => config ??= portConfig(Deno.env.get("STACK_PORT_BASE"), 
 export const doorOf = (n: number, base = stackPorts().base) => base + 100 * (n - 1);
 
 // queued and admitted: when the claim asked for its slot and when it got it (ms since the epoch).
-export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number };
+export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number; free?: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
 export const layout = (compose: string, n: number) => {
@@ -1419,7 +1419,9 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);
       };
-      return { n, dir: copy, door, env, release, queued, admitted: Date.now() };
+      // The first port of the slot's 100 that its process-compose does not use: the door, then each variable, then each moved literal.
+      const free = door + 1 + Object.keys(ports).filter((v) => !(v === "CADDY_DOOR_PORT" || v === "CADDY_TLS_HOST_PORT")).length + moved.size;
+      return { n, dir: copy, door, env, release, queued, admitted: Date.now(), free };
     }
     if (!wait) { say(`not taken: ${got.why}`); return undefined; }
     // Said again when the reason changes.
@@ -1504,6 +1506,31 @@ export const slowVisual = (script: string): string => {
   const at = "merge { BAYT_LOCAL_WORK_DIR: $sdir })";
   if (!script.includes(at)) throw new Error(".bayt/Taskfile.integrate.yaml has no `load-env` of BAYT_LOCAL_WORK_DIR: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape");
   return script.replace(at, "merge { BAYT_LOCAL_WORK_DIR: $sdir } | merge (if $suite == 'visual' and (($env.SLOW? | default '') == '') { { SLOW: '1' } } else { {} }))");
+};
+// The ports the host integrate's suites bring their stack up on are the slot's own (PRONTO-697). The generated script picks a start by hash and chance
+// (15000 + a random block of 200, from `mut next_p`) and walks up to free ports for every `_PORT` variable of the process-compose, one allocation a suite
+// that carries `next_p` on: two gates' blocks overlapped, and caddy's bind failed on a port another run held (:26671, 2026-11-17). Here the start is
+// the slot's first unused port (`first`, after the door, the variables and the moved literals), every suite starts from it again (a suite's stack is down
+// before the next one's), and an allocation that ends past the slot's range (`last`: its 100 ports) fails the suite, naming the range. Three lines of the script
+// are the anchors, each found exactly once: a script that is not that shape fails the gate here, never runs on ports of its own choosing.
+export const slotPorts = (script: string, n: number, first: number, last: number): string => {
+  const missing = (what: string) => new Error(`.bayt/Taskfile.integrate.yaml has no ${what} (found other than once): regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape`);
+  if (!Number.isInteger(first) || !Number.isInteger(last) || first > last) throw new Error(`slot ${n} has no port left for the integrate's stack (first free ${first}, last ${last})`);
+  const once = (re: RegExp, what: string) => {
+    const found = [...script.matchAll(re)];
+    if (found.length !== 1) throw missing(what);
+    return found[0];
+  };
+  const start = once(/^( *)mut next_p = \(15000 \+ .*\)$/gm, "`mut next_p = (15000 + ...)` start");
+  const alloc = once(/^( *)let alloc = \(/gm, "`let alloc = (` allocation");
+  const carry = once(/^( *)\$next_p = \(\$alloc\._next \| into int\)$/gm, "`$next_p = ($alloc._next | into int)` carry");
+  const msg = `the integrate stack needs more ports than slot ${n} has (${first}-${last})`;
+  // Back to front, so the offsets of the earlier ones stay as they were found.
+  return [
+    { at: carry.index!, add: `${carry[1]}if ($alloc._next | into int) > ($last_p + 1) { error make {msg: '${msg}'} }\n` },
+    { at: alloc.index!, add: `${alloc[1]}$next_p = $first_p\n` },
+  ].reduce((t, e) => t.slice(0, e.at) + e.add + t.slice(e.at), script)
+    .replace(start[0], `${start[1]}let first_p = ${first}\n${start[1]}let last_p = ${last}\n${start[1]}mut next_p = $first_p`);
 };
 // The gate's own steps around the host integrate, from pronto's runtime (integrate-local.ts's, which the
 // rehearsal still runs): the secrets the release reads, the tree's key before and its stamp after
@@ -2950,7 +2977,8 @@ if (import.meta.main) {
     const { ORIGIN: _o, APP_URL: _u, ...ports } = slot.env;
     const tmp = hostGate || gateSteps ? await runDir("gate.") : "";
     if (gateSteps) await gateSteps.upgrade(slot.dir, tmp);
-    const script = hostGate ? integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)) : "";
+    // On the slot's own ports (slotPorts): from its first unused port, each suite again, never past its 100.
+    const script = hostGate ? slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free ?? slot.door + 1, slot.door + 99) : "";
     // INTEGRATE_LOCAL_RUN marks every host-tier integrate run (integrate@host and its alias), as integrate-local.ts's
     // tag did: Studio's builder reads it to run on the model's recordings and a clone of the repo, not the live model.
     // The command runs as the root of a run this process owns: a signal ends it, and what it started, in ownRun.
