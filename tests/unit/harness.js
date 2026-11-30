@@ -320,14 +320,14 @@ export const gapChecked = (id, g) => { try { checkGap(id, g); return "ok"; } cat
 export const verdictOf = (v) => parseVerdict(JSON.stringify(v));
 
 // What the runner does before a local stack's first scenario (scenarios/stack.ts): the address it may write to, from the door's URL and the env.
-import { signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
+import { personStrip, signUp, signUpPresses, stackTarget } from "../../harness/files/tests/scenarios/stack.ts";
 export const target = (url, env, onProduction = false) => stackTarget(url, { get: (k) => env[k] }, onProduction);
 export const presses = (hasRegister) => signUpPresses(hasRegister);
 
 // The sign-up run against a strip that loses its open step `lost` times (omnishell 0.40's commitGuest replacing `.shell-me`), or never shows one: on a clock the
 // fake advances itself. Gives the presses made, or the error's message.
-export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false, goFails = 0, registerFails = false }) => {
-  let t = 0, open = false, step = false, left = lost, failing = goFails;
+export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false, goFails = 0, registerFails = false, doneAfter = null, goFirst = false, auth = "anonymous", personAt = null }) => {
+  let t = 0, open = false, step = goFirst, left = lost, failing = goFails;
   const presses = [];
   const d = {
     has: (sel) => Promise.resolve(sel.includes("passkey-go") ? step : sel.includes("shell-passkey:") ? open : true),
@@ -340,8 +340,12 @@ export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasR
       return Promise.resolve(true);
     },
     expanded: () => Promise.resolve(open),
+    finished: () => Promise.resolve(personStrip({ auth: (doneAfter !== null && presses.length >= doneAfter) || (personAt !== null && t >= personAt) ? "user" : auth })),
     sleep: (ms) => { t += ms; return Promise.resolve(); },
     now: () => t,
   };
   try { await signUp(d, hasRegister, deadline); return { presses }; } catch (e) { return { error: e.message, presses }; }
 };
+
+// The strip's data-auth and person, as the sign-up reads them.
+export const personOf = (auth, hasPerson = false) => personStrip({ auth, hasPerson });

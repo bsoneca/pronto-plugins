@@ -32,6 +32,11 @@ export const signUpPresses = (hasRegister: boolean): { name: string; selector: s
       { name: "the passkey step's go button", selector: "body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])" },
     ];
 
+// The strip shows a person, so a sign-up is made: omnishell 0.40's authPosture says "user" for one, "guest" for a guest that wrote, and "anonymous" for one that has
+// not (renderSignin sets it before the guest is shown), and the page has no data-auth before it boots. A chip gone is not a sign-up: boot removes the served box, and
+// a page with no nav has none.
+export const personStrip = (strip: { auth?: string | null; hasPerson?: boolean }): boolean => strip.auth === "user" || strip.hasPerson === true;
+
 // What the sign-up's presses need of a page, so the flow below runs against a fake one in the unit cases.
 export type SignUpDriver = {
   has(selector: string): Promise<boolean>;
@@ -39,6 +44,8 @@ export type SignUpDriver = {
   press(selector: string): Promise<boolean>;
   // The chip's panel is open (aria-expanded="true").
   expanded(): Promise<boolean>;
+  // The strip says the sign-up is made (a person, see personStrip). Asked only once the chip was pressed.
+  finished(): Promise<boolean>;
   sleep(ms: number): Promise<void>;
   now(): number;
 };
@@ -48,7 +55,7 @@ export type SignUpDriver = {
 // gesture commits the guest, and an open panel or step goes with it (Bonk writes a presence lease on load, so under load the commit lands after the presses).
 // So the go button is looked for, and when it is absent `stepMs` after the press that should have brought it, the chip (the panel closed) or the passkey way
 // (the panel open, the step gone) is pressed again, until `end`. Each re-press is named in the error.
-export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000): Promise<void> => {
+export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number, stepMs = 3000, pollMs = 250): Promise<void> => {
   const [first, way, go] = signUpPresses(hasRegister);
   const t0 = d.now(), at = () => `+${((d.now() - t0) / 1000).toFixed(1)}s`;
   const log: string[] = [];
@@ -58,30 +65,33 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
         if (await d.press(first.selector)) return;
         throw new Error(`sign-up: ${first.name} (${first.selector}): the press did not run`);
       }
-      await d.sleep(100);
+      await d.sleep(pollMs);
     }
     throw new Error(`sign-up: ${first.name} (${first.selector}): not attached before the deadline`);
   }
-  let chipAt = -Infinity, wayAt = -Infinity;
+  let chipAt = -Infinity, wayAt = -Infinity, goSeen = false;
   while (d.now() < end) {
+    // Made already (by a press whose answer came late): nothing is pressed again, for a chip pressed once the account is made would close its panel.
+    if (chipAt !== -Infinity && await d.finished()) return;
     if (await d.has(go.selector)) {
       if (await d.press(go.selector)) return;
-      log.push(`${go.name} was there at ${at()} but its press did not run`);
-      await d.sleep(100);
+      goSeen = true;
+      log.push(`${go.name} was present at ${at()}, but its press did not run`);
+      await d.sleep(pollMs);
       continue;
     }
     if (await d.has(first.selector)) {
       const open = await d.expanded();
       if (!open && d.now() - chipAt >= stepMs) {
-        log.push(`${log.length ? "re-pressed" : "pressed"} ${first.name} ${at()}${log.length ? " (the panel was closed)" : ""}`);
+        log.push(`${chipAt === -Infinity ? "pressed" : "re-pressed"} ${first.name} ${at()}${chipAt === -Infinity ? "" : " (the panel was closed)"}`);
         await d.press(first.selector); chipAt = d.now(); wayAt = -Infinity;
       } else if (open && d.now() - wayAt >= stepMs && await d.has(way.selector)) {
         log.push(`${wayAt === -Infinity ? "pressed" : "re-pressed"} ${way.name} ${at()}${wayAt === -Infinity ? "" : " (the step was gone)"}`);
         await d.press(way.selector); wayAt = d.now();
       }
     }
-    await d.sleep(100);
+    await d.sleep(pollMs);
   }
-  const named = chipAt === -Infinity ? first : wayAt === -Infinity ? way : go;
+  const named = goSeen ? go : chipAt === -Infinity ? first : wayAt === -Infinity ? way : go;
   throw new Error(`sign-up: ${named.name} (${named.selector}): not present before the deadline; ${log.join("; ") || "nothing pressed"}`);
 };
