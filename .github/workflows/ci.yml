@@ -292,6 +292,24 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+      # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
+      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.20.1, which the contract test holds
+      # the engine's release data, objects and order against.
+      - name: Test the node engine
+        env:
+          PRONTO_RUNTIME_VERSION: 1.20.1
+          MECHA_VERSION: 0.37.0
+        run: |
+          sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
+          PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
+          test -f "$PRONTO_RUNTIME/k8s/release.nu"
+          # upstream's own release_test.nu (run by the contract test) imports mecha from a sibling of the runtime's install directory: `../../libraries/mecha`.
+          sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION"
+          mkdir -p "$PRONTO_RUNTIME/../../libraries"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          export PRONTO_RUNTIME
+          sayt --script tools.nu cue vet -c ./node/engine/tests
+          for t in schema release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine

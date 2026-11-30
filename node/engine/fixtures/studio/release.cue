@@ -73,12 +73,16 @@ Node: node.#Release & {
 	}
 }
 
-App: k8s.#ReleaseSpec & {
+_appFields: {
 	name:      "studio"
 	namespace: Node.namespace
 	render: enabled: true
-	gateway: {host: Node.host, tls: enabled: false}
+	gateway: host: Node.host
 }
+
+App: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: false}
+// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.20.1), so its half has TLS on.
+GKEApp: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: true}
 
 nodeManifests: (node.#Manifests & {
 	app:      App
@@ -95,7 +99,7 @@ GKE: k8s.#GKE & {
 		storageClass: "local-path"
 	}
 }
-gkeManifests: (k8s.#BuildManifests & {release: App, env: GKE.environment}).manifests
+gkeManifests: (k8s.#BuildManifests & {release: GKEApp, env: GKE.environment}).manifests
 
 // What the contract test compares: upstream's objects, as the engine's start from.
 upstreamObjects: (k8s.#BuildManifests & {release: App, env: Node.environment}).objects

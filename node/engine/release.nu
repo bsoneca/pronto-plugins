@@ -130,6 +130,12 @@ export def refuse [app_info: record, node: record, meta: record, compose: record
 	}
 }
 
+# What the program refuses to every release (the app's facts, `releaseRefusals`: upstream's `release-refusals`). An older generate writes no such field: nothing is refused.
+export def check-release-refusals [facts: record] {
+	let refused = ($facts.releaseRefusals? | default [])
+	if ($refused | is-not-empty) { error make {msg: ($refused | str join "\n")} }
+}
+
 # --- 5. secrets ---
 
 # The age key SOPS decrypts with: the environment's, else the Mac's Keychain.
@@ -1094,6 +1100,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	refuse $app_info $node $meta $compose $meta.render.enabled
 	tenant tenant-refusals $app_info.dir $node
 	let facts = (render facts $app_info.dir)
+	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
 	early-secret-check $app_info $node $compose $facts $services [] --tenant
@@ -1263,6 +1270,7 @@ def main [
 	let meta = (render app-meta $app_info.cue_path $preview)
 	if not $delete { refuse $app_info $node $meta $compose $meta.render.enabled }
 	let facts = if $delete { {} } else { render facts $app_info.dir }
+	check-release-refusals $facts
 	let maintenance_failure = (tunnel with-tunnel $node.api $node.build {|fwd|
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {

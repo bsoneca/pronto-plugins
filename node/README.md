@@ -331,7 +331,7 @@ for t in schema release restore contract; do ./saytw --script tools.nu nu node/e
 The CUE cases and `schema_test.nu` need `cue` alone. The release, restore and tunnel tests run against fakes of
 kubectl, sops, ssh, nc, curl, docker (compose and buildx) and crane (`fixtures/fake-kubectl`); they and the contract test render the fixture
 app (`fixtures/aprende`, a copy of what an app's release.cue holds; `fixtures/studio` and `fixtures/brawl-chess` are the shapes of those apps) with upstream's real schema, so they need
-the CUE registry, and a pronto runtime (`PRONTO_RUNTIME`, or mise's tool the newest validated module names, 1.20.0 for v1.20.1; its upstream release_test.nu also needs `cue` and `nu` on the PATH) whose seven
+the CUE registry, and a pronto runtime (`PRONTO_RUNTIME`, or mise's tool the newest validated module names, 1.20.0 for v1.20.1, which ci overrides with PRONTO_RUNTIME at 1.20.1; its upstream release_test.nu also needs `cue` and `nu` on the PATH) whose seven
 helpers run for real (register-clients, which runs deno and writes to an issuer, is faked there and never called by a `--check`). The contract test, per upstream pin (`pronto_pin`), holds that the engine's release
 data, its objects and its kubectl order equal upstream `main -e gke`'s, except the engine's declared patches
 and extra steps; a new pin is validated by moving `pronto_pin` and fixing the engine before an app moves its own.

@@ -352,6 +352,8 @@ def main [] {
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
+	test_the_programs_release_refusals_stop_a_release
+	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
@@ -1024,6 +1026,32 @@ def test_refusals [] {
 	assert (has $r3.stderr "render.enabled is true but the app's compose project lacks a render service") $r3.stderr
 	let r4 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'x'\) $meta $compose false"))
 	assert (has $r4.stderr "the preview x would release into the production namespace aprende") $r4.stderr
+	let r5 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info $node $meta {services: {vector: {}}} false"))
+	assert (has $r5.stderr "runs events (vector and the lake writer)") $r5.stderr
+	rm -rf $w.dir
+}
+
+def test_the_programs_release_refusals_stop_a_release [] {
+	print "test the facts' releaseRefusals stop the release with their reasons, and facts without the field refuse nothing..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert releaseRefusals ['an effect reaches a sink the node does not run' 'a second reason']\)"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "an effect reaches a sink the node does not run\na second reason") $r.stderr
+	let ok = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | reject -o releaseRefusals\); check-release-refusals \($facts | upsert releaseRefusals []\)"))
+	assert equal $ok.exit_code 0 $ok.stderr
+	rm -rf $w.dir
+}
+
+def test_the_lake_passwords_never_reach_the_migrate_job [] {
+	print "test compose's development lake passwords are not in the migrate Job's environment..."
+	let w = (sandbox)
+	let menv = {DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b", LAKE_PASSWORD: "dev-lake", LAKE_READER_PASSWORD: "dev-reader"}
+	let r = (in-world $w -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment ($menv | to nuon)\); render release-data $app_info.dir $compose $facts (pushed-json) '' | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let data = ($r.stdout | from json)
+	assert equal $data.App.migrate.env {REQUIRED_TABLES: "a,b"}
+	assert (not ($r.stdout | str contains "dev-lake")) "the lake password is in the data"
+	assert (not ($r.stdout | str contains "dev-reader")) "the reader password is in the data"
 	rm -rf $w.dir
 }
 
