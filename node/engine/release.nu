@@ -824,6 +824,14 @@ export def seed-files [app_dir: string, node: record]: nothing -> list {
 	let clash = ($seeds | group-by name | items {|name, g| {name: $name, paths: ($g | get path | uniq)} } | where {|g| ($g.paths | length) > 1 })
 	if ($clash | is-not-empty) { error make {msg: $"Node.services seed the ConfigMap ($clash.0.name) from more than one file: ($clash.0.paths | str join ', ')"} }
 	$seeds | uniq-by name | each {|s|
+		# No part of the path may be a link or climb out of the folder: that is decided by looking at each part, not by where `path expand` ends up.
+		let parts = ($s.path | path split)
+		if ($s.path | str starts-with "/") or (".." in $parts) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
+		mut walked = $root
+		for part in $parts {
+			$walked = ($walked | path join $part)
+			if (($walked | path type) == "symlink") { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir): ($part) is a link"} }
+		}
 		let file = ($root | path join $s.path | path expand)
 		if not ($file | path exists) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not in ($app_dir): generate the app first"} }
 		if not ($file | str starts-with $"($root)/") { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }

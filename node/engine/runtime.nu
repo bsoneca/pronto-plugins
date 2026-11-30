@@ -120,7 +120,7 @@ export def roles-reconciled [roles: record]: nothing -> bool {
 }
 
 # Whether the runtime is 1.20 or later: from there #ReleaseSpec has `database.applied` and `realms`, and below it the closed schema refuses them.
-export def has-realms []: nothing -> bool {
+export def has-release-1-20-fields []: nothing -> bool {
 	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
 	if ($v | is-empty) { return true }
 	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1020

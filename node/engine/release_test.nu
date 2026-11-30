@@ -1263,7 +1263,14 @@ def test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file [] {
 	let ok = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/a.json"}}}')
 	assert equal ($ok.stdout | str trim) "1" $"($ok.stdout)($ok.stderr)"
 	let link = (do $ask '{x: {seed: {cm: "flags/link.json"}}}')
-	assert (has $link.stderr "resolves outside") $"exit ($link.exit_code) stdout ($link.stdout) stderr ($link.stderr) link (^ls -l ($w.app | path join flags) | complete | get stdout) expand (($w.app | path join flags link.json | path expand))"
+	assert (has $link.stderr "resolves outside") $"exit ($link.exit_code) stdout ($link.stdout) stderr ($link.stderr)"
+	# a link in a parent directory, and a relative climb out of the app
+	'{}' | save -f ($w.dir | path join outside.json)
+	^ln -sfn $w.dir ($w.app | path join outdir)
+	let parent = (do $ask '{x: {seed: {cm: "outdir/outside.json"}}}')
+	assert (has $parent.stderr "resolves outside") $"exit ($parent.exit_code) stdout ($parent.stdout) stderr ($parent.stderr)"
+	let climb = (do $ask '{x: {seed: {cm: "flags/../../outside.json"}}}')
+	assert (has $climb.stderr "resolves outside") $"exit ($climb.exit_code) stdout ($climb.stdout) stderr ($climb.stderr)"
 	let clash = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/b.json"}}}')
 	assert (has $clash.stderr "seed the ConfigMap cm from more than one file") $clash.stderr
 	rm -rf $w.dir
