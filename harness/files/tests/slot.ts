@@ -1363,7 +1363,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         await Deno.writeTextFile(`${dir}/weight`, `${pid} ${weight}${tag}`);
         await Deno.writeTextFile(`${dir}/pid`, String(pid));
         await Deno.writeTextFile(`${dir}/owner`, `${pid} ${new Date().toISOString()} ${what} (weight ${weight}${mem > 0 ? `, cue memory ${mem} GB` : ""})\n`);
-        return { n: 0, dir, door: 0, ports: {}, text: "" };
+        return { n: 0, dir, door: 0, ports: {}, text: "", free: 0 };
       }
       const busy: string[] = [];
       for (const n of asked ? [asked] : Array.from({ length: stackPorts().slots }, (_, i) => i + 1)) {
@@ -1386,12 +1386,14 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         await Deno.writeTextFile(`${dir}/pid`, String(pid));
         await Deno.writeTextFile(`${dir}/door`, String(door));
         await Deno.writeTextFile(`${dir}/owner`, `${pid} ${new Date().toISOString()} ${app} ${what} (weight ${weight})\n`);
-        return { n, dir, door, ports, text };
+        // The first port of the slot's 100 that its process-compose does not use: the door, then each variable, then each moved literal.
+        const free = door + 1 + Object.keys(ports).filter((v) => v !== "CADDY_DOOR_PORT" && v !== "CADDY_TLS_HOST_PORT").length + moved.size;
+        return { n, dir, door, ports, text, free };
       }
       return why(`slot ${busy.join("; ")}`);
     });
     if (!("why" in got)) {
-      const { n, dir, door, ports, text } = got;
+      const { n, dir, door, ports, text, free } = got;
       const tail = `${parent ? ` (inside ${parent}: admitted at once, within its weight)` : ""}${mem > 0 ? ` (cue memory ${round(mem)} GB, ${round(cores)} cores)` : ""}`;
       if (job) {
         say(`${what}: weight ${weight} of ${budget}${tail}`);
@@ -1419,8 +1421,6 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);
       };
-      // The first port of the slot's 100 that its process-compose does not use: the door, then each variable, then each moved literal.
-      const free = door + 1 + Object.keys(ports).filter((v) => !(v === "CADDY_DOOR_PORT" || v === "CADDY_TLS_HOST_PORT")).length + moved.size;
       return { n, dir: copy, door, env, release, queued, admitted: Date.now(), free };
     }
     if (!wait) { say(`not taken: ${got.why}`); return undefined; }
