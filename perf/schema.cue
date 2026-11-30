@@ -8,6 +8,8 @@
 //
 // This file is written into the app's own package (perf_plugin.cue), so every
 // name here is prefixed: it sits beside the program's.
+@experiment(aliasv2)
+
 package perf
 
 import (
@@ -80,14 +82,23 @@ _perfWindows: {
 // A first load (the reporter's perf.load): the page's stages, in seconds, and the bytes it fetched by
 // then, in megabytes, each a histogram over these boundaries, by whether the browser had been here
 // before, its device class, browser and connection. The budget's own boundary joins the seconds'.
-_perfLoadSeconds: [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 40.0]
+_perfLoadSeconds:   [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 40.0]
 _perfLoadMegabytes: [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
-_perfLoadStages: ["fcp", "menu", "ready", "lcp"]
-_perfLoadVisits: ["first", "returning", "unknown"]
-_perfLoadNets: ["4g", "3g", "2g", "slow-2g", "unknown"]
-_perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", first_load: "FirstLoad"}
+_perfLoadStages:    ["fcp", "menu", "ready", "lcp"]
+_perfLoadVisits:    ["first", "returning", "unknown"]
+_perfLoadNets:      ["4g", "3g", "2g", "slow-2g", "unknown"]
+_perfTitle:         {frames: "Frames", interaction: "Interaction", context: "Context", first_load: "FirstLoad"}
 
-#Perf: P={
+#Perf: {
+	let P_days = _days
+	let P_buckets = buckets
+	let P_firstLoad = firstLoad
+	let P_limit = limit
+	let P_owner = owner
+	let P_sample = sample
+	let P_slo = slo
+	let P_window = window
+
 	// The fraction of sessions that report, decided once per tab.
 	sample: *1 | number & >0 & <=1
 	owner:  *"app" | =~"^[a-z][a-z0-9-]*$"
@@ -129,15 +140,15 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 		min: *20 | int & >0
 	}
 
-	_days: strconv.Atoi(strings.TrimSuffix(P.window, "d"))
-	_ratioWindows: list.Concat([_perfWindows, [if !list.Contains(_perfWindows, P.window) {P.window}]])
+	_days:         strconv.Atoi(strings.TrimSuffix(P_window, "d"))
+	_ratioWindows: list.Concat([_perfWindows, [if !list.Contains(_perfWindows, P_window) {P_window}]])
 
 	// Each histogram's boundaries, the SLO's own among them, ascending.
 	buckets: {
 		for k, spread in _perfSpread {
 			let target = [
-				if k == "frame" && P.slo.frames != null {[(_perfSeconds & {in: P.slo.frames.under}).value]},
-				if k == "interaction" && P.slo.interaction != null {[(_perfSeconds & {in: P.slo.interaction.under}).value]},
+				if k == "frame" && P_slo.frames != null {[(_perfSeconds & {in: P_slo.frames.under}).value]},
+				if k == "interaction" && P_slo.interaction != null {[(_perfSeconds & {in: P_slo.interaction.under}).value]},
 				[],
 			][0]
 			(k): list.Sort(list.Concat([[for b in spread if !list.Contains(target, b) {b}], target]), list.Ascending)
@@ -145,12 +156,12 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 	}
 	// A first load's seconds, the budget's boundary among them, ascending.
 	loadSeconds: list.Sort(list.Concat([
-		[if P.firstLoad == null for b in _perfLoadSeconds {b}],
-		[if P.firstLoad != null for b in _perfLoadSeconds if b != (_perfSeconds & {in: P.firstLoad.under}).value {b}],
-		[if P.firstLoad != null {(_perfSeconds & {in: P.firstLoad.under}).value}],
+		[if P_firstLoad == null for b in _perfLoadSeconds {b}],
+		[if P_firstLoad != null for b in _perfLoadSeconds if b != (_perfSeconds & {in: P_firstLoad.under}).value {b}],
+		[if P_firstLoad != null {(_perfSeconds & {in: P_firstLoad.under}).value}],
 	]), list.Ascending)
 	_loadLes: {
-		seconds: list.Concat([[for b in loadSeconds {strconv.FormatFloat(b, 103, -1, 64)}], ["+Inf"]])
+		seconds:   list.Concat([[for b in loadSeconds {strconv.FormatFloat(b, 103, -1, 64)}], ["+Inf"]])
 		megabytes: list.Concat([[for b in _perfLoadMegabytes {strconv.FormatFloat(b, 103, -1, 64)}], ["+Inf"]])
 	}
 	// The same, as the `le` labels the collector writes.
@@ -158,23 +169,26 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 
 	// The SLIs: a PromQL ratio of bad to all over the range `w`.
 	_slis: list.Concat([
-		[if P.slo.frames != null {
-			let le = strings.Replace((_perfSeconds & {in: P.slo.frames.under}).out, ".", "[.]", -1) + "([.]0)?"
+		[if P_slo.frames != null {
+			let le = strings.Replace((_perfSeconds & {in: P_slo.frames.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "frames"
-			budget: (100 - P.slo.frames.percent) / 100
-			errors: W={w: string, expr: "1 - sum(increase(perf_frame_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_frame_seconds_count[\(W.w)]))"}
+			budget: (100 - P_slo.frames.percent) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
+			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_frame_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_frame_seconds_count[\(W.w)]))"}
 		}],
-		[if P.slo.interaction != null {
-			let le = strings.Replace((_perfSeconds & {in: P.slo.interaction.under}).out, ".", "[.]", -1) + "([.]0)?"
+		[if P_slo.interaction != null {
+			let le = strings.Replace((_perfSeconds & {in: P_slo.interaction.under}).out, ".", "[.]", -1) + "([.]0)?"
 			kind:   "interaction"
-			budget: (100 - P.slo.interaction.percent) / 100
-			errors: W={w: string, expr: "1 - sum(increase(perf_interaction_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_interaction_seconds_count[\(W.w)]))"}
+			budget: (100 - P_slo.interaction.percent) / 100
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
+			errors: {let W = self, w: string, expr: "1 - sum(increase(perf_interaction_seconds_bucket{le=~\"\(le)\"}[\(W.w)])) / sum(increase(perf_interaction_seconds_count[\(W.w)]))"}
 		}],
-		[if P.slo.context != null {
+		[if P_slo.context != null {
 			kind:   "context"
-			budget: (100 - P.slo.context.percent) / 100
+			budget: (100 - P_slo.context.percent) / 100
 			// Losses per session: a session that loses twice spends twice.
-			errors: W={w: string, expr: "(sum(increase(perf_webgl_context_lost_total[\(W.w)])) or vector(0)) / sum(increase(perf_sessions_total[\(W.w)]))"}
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
+			errors: {let W = self, w: string, expr: "(sum(increase(perf_webgl_context_lost_total[\(W.w)])) or vector(0)) / sum(increase(perf_sessions_total[\(W.w)]))"}
 		}],
 	])
 
@@ -193,32 +207,32 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				labels: slo: s.kind
 			}],
 			[for s in _slis for b in _perfBurns
-				let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64) {
-				alert: "Perf\(_perfTitle[s.kind])Burn\(b.name)"
-				expr:  "perf:\(s.kind)_errors:ratio_rate\(b.long) > \(factor) * \(s.budget) and perf:\(s.kind)_errors:ratio_rate\(b.short) > \(factor) * \(s.budget)"
-				for:   "2m"
-				labels: {slo: s.kind, owner: P.owner, severity: b.severity}
-				annotations: summary: "\(s.kind) is spending its budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(P.window) in \(b.long))"
+			let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64) {
+				alert:  "Perf\(_perfTitle[s.kind])Burn\(b.name)"
+				expr:   "perf:\(s.kind)_errors:ratio_rate\(b.long) > \(factor) * \(s.budget) and perf:\(s.kind)_errors:ratio_rate\(b.short) > \(factor) * \(s.budget)"
+				for:    "2m"
+				labels: {slo: s.kind, owner: P_owner, severity: b.severity}
+				annotations: summary: "\(s.kind) is spending its budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(P_window) in \(b.long))"
 			}],
 			// The first load's budget, if the app set one: the share of first visits on the
 			// device and connection that reach the stage within it, over six hours, with
 			// enough visits to say.
-			[if P.firstLoad != null {
-				let sel = "stage=\"\(P.firstLoad.stage)\",visit=\"first\",form=\"\(P.firstLoad.form)\",net=\"\(P.firstLoad.net)\""
-				let le = strings.Replace((_perfSeconds & {in: P.firstLoad.under}).out, ".", "[.]", -1) + "([.]0)?"
-				alert: "PerfFirstLoadOverBudget"
-				expr:  "(sum(increase(perf_first_load_seconds_bucket{\(sel),le=~\"\(le)\"}[6h])) / sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) < \(P.firstLoad.percent / 100)) and sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) >= \(P.firstLoad.min)"
-				for:   "30m"
-				labels: {owner: P.owner, severity: "ticket"}
-				annotations: summary: "fewer than \(P.firstLoad.percent)% of first visits on \(P.firstLoad.form) over \(P.firstLoad.net) reach \(P.firstLoad.stage) within \(P.firstLoad.under)"
+			[if P_firstLoad != null {
+				let sel = "stage=\"\(P_firstLoad.stage)\",visit=\"first\",form=\"\(P_firstLoad.form)\",net=\"\(P_firstLoad.net)\""
+				let le = strings.Replace((_perfSeconds & {in: P_firstLoad.under}).out, ".", "[.]", -1) + "([.]0)?"
+				alert:  "PerfFirstLoadOverBudget"
+				expr:   "(sum(increase(perf_first_load_seconds_bucket{\(sel),le=~\"\(le)\"}[6h])) / sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) < \(P_firstLoad.percent/100)) and sum(increase(perf_first_load_seconds_count{\(sel)}[6h])) >= \(P_firstLoad.min)"
+				for:    "30m"
+				labels: {owner: P_owner, severity: "ticket"}
+				annotations: summary: "fewer than \(P_firstLoad.percent)% of first visits on \(P_firstLoad.form) over \(P_firstLoad.net) reach \(P_firstLoad.stage) within \(P_firstLoad.under)"
 			}],
 			// No session reported reads as no data, never as healthy: a
 			// collector down, or a release with nowhere to post, say so here.
 			[{
-				alert: "PerfNoData"
-				expr:  "(sum(increase(perf_sessions_total[6h])) or vector(0)) == 0"
-				for:   "15m"
-				labels: {owner: P.owner, severity: "ticket"}
+				alert:  "PerfNoData"
+				expr:   "(sum(increase(perf_sessions_total[6h])) or vector(0)) == 0"
+				for:    "15m"
+				labels: {owner: P_owner, severity: "ticket"}
 				annotations: summary: "no session has reported for six hours: the perf SLOs are measuring nothing"
 			}],
 		])
@@ -309,8 +323,8 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				type:        "throttle"
 				inputs:      ["events"]
 				key_field:   "{{ session }}"
-				threshold:   P.limit.events
-				window_secs: P.limit.seconds
+				threshold:   P_limit.events
+				window_secs: P_limit.seconds
 			}
 			// A beacon can be delivered twice; each report carries an id of its own.
 			once: {
@@ -323,7 +337,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				type:          "remap"
 				inputs:        ["once"]
 				drop_on_abort: true
-				source:        """
+				source: """
 					d = {}
 					\(_dimsVrl)
 					d.screen = if is_string(.screen) && match(string!(.screen), r'^[a-z][a-z0-9_-]{0,31}$') { string!(.screen) } else { "other" }
@@ -364,7 +378,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				type:        "log_to_metric"
 				inputs:      ["reports"]
 				all_metrics: true
-				metrics: []
+				metrics:     []
 			}
 			// The throttle's own count of what it dropped.
 			throttled: {
@@ -390,8 +404,8 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				type:    "lua"
 				version: "2"
 				inputs:  ["uptime"]
-				hooks: {init: "init", process: "process"}
-				source: "function init() started = os.time() end\nfunction process(event, emit)\n  event.metric.name = \"process_start_time_seconds\"\n  event.metric.namespace = nil\n  event.metric.tags = nil\n  event.metric.gauge.value = started\n  emit(event)\nend"
+				hooks:   {init: "init", process: "process"}
+				source:  "function init() started = os.time() end\nfunction process(event, emit)\n  event.metric.name = \"process_start_time_seconds\"\n  event.metric.namespace = nil\n  event.metric.tags = nil\n  event.metric.gauge.value = started\n  emit(event)\nend"
 			}
 		}
 		sources: collector: {
@@ -404,7 +418,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 			address: "0.0.0.0:9599"
 			// A quiet series stays exported across the budget window, so a
 			// burn reads it rather than a gap.
-			flush_period_secs: P._days * 86400
+			flush_period_secs: P_days * 86400
 		}
 	}
 
@@ -421,7 +435,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 	}
 	_frameCounts: [for i, _ in _les.frame {[if i == 0 {3}, 1][0]}]
 	collectorTests: tests: [{
-		name: "a frame histogram is cumulative, ending at its count"
+		name:   "a frame histogram is cumulative, ending at its count"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.hist", metric: "frame", tier: "high", counts: _frameCounts, sum: 0.5}}]
 		outputs: [{
 			extract_from: "reports"
@@ -430,46 +444,46 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "a histogram with the wrong number of buckets is dropped"
-		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.hist", metric: "frame", counts: [1, 2], sum: 0.1}}]
+		name:            "a histogram with the wrong number of buckets is dropped"
+		inputs:          [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.hist", metric: "frame", counts: [1, 2], sum: 0.1}}]
 		no_outputs_from: ["reports"]
 	}, {
-		name: "a frame histogram's first bucket holds its own count alone"
+		name:   "a frame histogram's first bucket holds its own count alone"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.hist", metric: "frame", counts: _frameCounts, sum: 0.5}}]
 		outputs: [{
 			extract_from: "reports"
-			conditions: [{type: "vrl", source: ".name == \"perf_frame_seconds_bucket\" && .tags.le == \"0.008\" && .counter.value == 3.0 && .tags.tier == \"none\""}]
+			conditions:   [{type: "vrl", source: ".name == \"perf_frame_seconds_bucket\" && .tags.le == \"0.008\" && .counter.value == 3.0 && .tags.tier == \"none\""}]
 		}]
 	}, {
-		name: "a device is a session, its labels only the families allowed"
+		name:   "a device is a session, its labels only the families allowed"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.device", gpu: "PowerVR D-Series DXT-48-1536"}}]
 		outputs: [{
 			extract_from: "reports"
-			conditions: [{type: "vrl", source: ".name == \"perf_sessions_total\" && .tags.gpu == \"other\" && .tags.os == \"android\""}]
+			conditions:   [{type: "vrl", source: ".name == \"perf_sessions_total\" && .tags.gpu == \"other\" && .tags.os == \"android\""}]
 		}]
 	}, {
-		name: "a lost context is counted by its GPU family"
+		name:   "a lost context is counted by its GPU family"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.context", event: "lost", gpu: "powervr"}}]
 		outputs: [{
 			extract_from: "reports"
-			conditions: [{type: "vrl", source: ".name == \"perf_webgl_context_lost_total\" && .tags.gpu == \"powervr\" && .counter.value == 1.0"}]
+			conditions:   [{type: "vrl", source: ".name == \"perf_webgl_context_lost_total\" && .tags.gpu == \"powervr\" && .counter.value == 1.0"}]
 		}]
 	}, {
-		name: "long animation frames are counted and their blocking time summed by source"
+		name:   "long animation frames are counted and their blocking time summed by source"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.loaf", source: "hatch-battle", count: 4, ms: 250}}]
 		outputs: [{
 			extract_from: "reports"
-			conditions: [{type: "vrl", source: ".name == \"perf_loaf_blocking_seconds_total\" && .tags.source == \"hatch-battle\" && .counter.value == 0.25"}]
+			conditions:   [{type: "vrl", source: ".name == \"perf_loaf_blocking_seconds_total\" && .tags.source == \"hatch-battle\" && .counter.value == 0.25"}]
 		}]
 	}, {
-		name: "a source that is no hatch's or the shell's is other"
+		name:   "a source that is no hatch's or the shell's is other"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.loaf", source: "https://elsewhere.example/x.js", count: 1, ms: 60}}]
 		outputs: [{
 			extract_from: "reports"
-			conditions: [{type: "vrl", source: ".tags.source == \"other\""}]
+			conditions:   [{type: "vrl", source: ".tags.source == \"other\""}]
 		}]
 	}, {
-		name: "the process's start is exported as process_start_time_seconds, untagged"
+		name:   "the process's start is exported as process_start_time_seconds, untagged"
 		inputs: [{insert_at: "uptime", type: "metric", metric: {name: "uptime_seconds", namespace: "vector", kind: "absolute", gauge: value: 7.0}}]
 		outputs: [{
 			extract_from: "process_start"
@@ -478,7 +492,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "a first load is counted by visit, device and connection, each stage a cumulative histogram of seconds"
+		name:   "a first load is counted by visit, device and connection, each stage a cumulative histogram of seconds"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.load", visit: "first", net: "4g", fcp: 0.9, menu: 3.2, ready: 7.5, lcp: 2.1, mb: 1.3}}]
 		outputs: [{
 			extract_from: "reports"
@@ -487,7 +501,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "a first load with no stage still counts the load"
+		name:   "a first load with no stage still counts the load"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.load", visit: "returning", net: "3g"}}]
 		outputs: [{
 			extract_from: "reports"
@@ -496,7 +510,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "a visit or connection that is not one of the few is unknown, a stage out of range is dropped"
+		name:   "a visit or connection that is not one of the few is unknown, a stage out of range is dropped"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.load", visit: "Mozilla/5.0", net: "wifi", menu: 99999}}]
 		outputs: [{
 			extract_from: "reports"
@@ -505,7 +519,7 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "the bytes a first load fetched are a histogram of megabytes"
+		name:   "the bytes a first load fetched are a histogram of megabytes"
 		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "perf.load", visit: "first", net: "4g", mb: 1.3}}]
 		outputs: [{
 			extract_from: "reports"
@@ -514,8 +528,8 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 				"""}]
 		}]
 	}, {
-		name: "an unknown report is dropped"
-		inputs: [{insert_at: "reports", type: "log", log_fields: _report & {type: "gesture"}}]
+		name:            "an unknown report is dropped"
+		inputs:          [{insert_at: "reports", type: "log", log_fields: _report & {type: "gesture"}}]
 		no_outputs_from: ["reports"]
 	}]
 
@@ -524,8 +538,8 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 		uid:           "pronto-perf"
 		title:         "Performance"
 		schemaVersion: 39
-		time: {from: "now-24h", to: "now"}
-		refresh: "30s"
+		time:          {from: "now-24h", to: "now"}
+		refresh:       "30s"
 		let ds = {type: "prometheus", uid: "${datasource}"}
 		templating: list: [{
 			name:  "datasource"
@@ -538,135 +552,207 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 			query:      "label_values(perf_frame_seconds_count, screen)"
 			multi:      true
 			includeAll: true
-			current: {text: "All", value: "$__all"}
+			current:    {text: "All", value: "$__all"}
 		}]
 		let budgetSteps = {mode: "absolute", steps: [{color: "text", value: null}, {color: "red", value: -1e9}, {color: "orange", value: 0.2}, {color: "green", value: 0.5}]}
 		let sel = "screen=~\"$screen\""
 		let q = {
-			p: string
-			by: string
+			p:      string
+			by:     string
 			metric: string
-			expr: "histogram_quantile(\(p), sum by (\(by), le) (rate(\(metric)_bucket{\(sel)}[$__rate_interval])))"
+			expr:   "histogram_quantile(\(p), sum by (\(by), le) (rate(\(metric)_bucket{\(sel)}[$__rate_interval])))"
 		}
 		let fl = {stage: string, visit: string, p: string, by: string, expr: "histogram_quantile(\(p), sum by (\(by), le) (increase(perf_first_load_seconds_bucket{stage=\"\(stage)\",visit=\"\(visit)\"}[$__rate_interval])))"}
 		panels: list.Concat([
 			[for i, s in _slis {
-				id: 1 + i, type: "stat", title: "\(_perfTitle[s.kind]) budget left (\(P.window))", datasource: ds
-				gridPos: {x: i * 6, y: 0, w: 6, h: 4}
+				id:         1 + i
+				type:       "stat"
+				title:      "\(_perfTitle[s.kind]) budget left (\(P_window))"
+				datasource: ds
+				gridPos:    {x: i * 6, y: 0, w: 6, h: 4}
 				fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, thresholds: budgetSteps}
-				targets: [{refId: "A", expr: "1 - perf:\(s.kind)_errors:ratio_rate\(P.window) / on(slo) perf:\(s.kind)_budget"}]
+				targets: [{refId: "A", expr: "1 - perf:\(s.kind)_errors:ratio_rate\(P_window) / on(slo) perf:\(s.kind)_budget"}]
 			}],
 			[{
-				id: 10, type: "stat", title: "Sessions", datasource: ds
-				gridPos: {x: 18, y: 0, w: 6, h: 4}
-				targets: [{refId: "A", expr: "sum(increase(perf_sessions_total[$__range]))"}]
+				id:         10
+				type:       "stat"
+				title:      "Sessions"
+				datasource: ds
+				gridPos:    {x: 18, y: 0, w: 6, h: 4}
+				targets:    [{refId: "A", expr: "sum(increase(perf_sessions_total[$__range]))"}]
 			}, {
-				id: 11, type: "timeseries", title: "Frame time p95 by GPU", datasource: ds
-				gridPos: {x: 0, y: 4, w: 12, h: 8}
+				id:         11
+				type:       "timeseries"
+				title:      "Frame time p95 by GPU"
+				datasource: ds
+				gridPos:    {x: 0, y: 4, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (q & {p: "0.95", by: "gpu", metric: "perf_frame_seconds"}).expr, legendFormat: "{{gpu}}"}]
 			}, {
-				id: 12, type: "timeseries", title: "Frame time p95 by browser", datasource: ds
-				gridPos: {x: 12, y: 4, w: 12, h: 8}
+				id:         12
+				type:       "timeseries"
+				title:      "Frame time p95 by browser"
+				datasource: ds
+				gridPos:    {x: 12, y: 4, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (q & {p: "0.95", by: "browser", metric: "perf_frame_seconds"}).expr, legendFormat: "{{browser}}"}]
 			}, {
-				id: 13, type: "bargauge", title: "Long frames per minute by GPU", datasource: ds
-				gridPos: {x: 0, y: 12, w: 8, h: 8}
-				targets: [{refId: "A", expr: "sum by (gpu) (rate(perf_long_frames_total{\(sel)}[$__range])) * 60", legendFormat: "{{gpu}}"}]
+				id:         13
+				type:       "bargauge"
+				title:      "Long frames per minute by GPU"
+				datasource: ds
+				gridPos:    {x: 0, y: 12, w: 8, h: 8}
+				targets:    [{refId: "A", expr: "sum by (gpu) (rate(perf_long_frames_total{\(sel)}[$__range])) * 60", legendFormat: "{{gpu}}"}]
 			}, {
-				id: 14, type: "bargauge", title: "WebGL contexts lost per session", datasource: ds
-				gridPos: {x: 8, y: 12, w: 8, h: 8}
+				id:         14
+				type:       "bargauge"
+				title:      "WebGL contexts lost per session"
+				datasource: ds
+				gridPos:    {x: 8, y: 12, w: 8, h: 8}
 				fieldConfig: defaults: unit: "percentunit"
 				targets: [{refId: "A", expr: "sum by (gpu, browser) (increase(perf_webgl_context_lost_total[$__range])) / ignoring(gpu, browser) group_left sum(increase(perf_sessions_total[$__range]))", legendFormat: "{{gpu}} · {{browser}}"}]
 			}, {
-				id: 15, type: "bargauge", title: "Main-thread blocking by source (long animation frames)", datasource: ds
-				gridPos: {x: 16, y: 12, w: 8, h: 8}
+				id:         15
+				type:       "bargauge"
+				title:      "Main-thread blocking by source (long animation frames)"
+				datasource: ds
+				gridPos:    {x: 16, y: 12, w: 8, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "sum by (source) (increase(perf_loaf_blocking_seconds_total{\(sel)}[$__range]))", legendFormat: "{{source}}"}]
 			}, {
-				id: 16, type: "timeseries", title: "Draw calls p95 by tier", datasource: ds
-				gridPos: {x: 0, y: 20, w: 12, h: 8}
-				targets: [{refId: "A", expr: (q & {p: "0.95", by: "tier", metric: "perf_draw_calls"}).expr, legendFormat: "{{tier}}"}]
+				id:         16
+				type:       "timeseries"
+				title:      "Draw calls p95 by tier"
+				datasource: ds
+				gridPos:    {x: 0, y: 20, w: 12, h: 8}
+				targets:    [{refId: "A", expr: (q & {p: "0.95", by: "tier", metric: "perf_draw_calls"}).expr, legendFormat: "{{tier}}"}]
 			}, {
-				id: 17, type: "timeseries", title: "GPU time p95 by GPU (games that measure it)", datasource: ds
-				gridPos: {x: 12, y: 20, w: 12, h: 8}
+				id:         17
+				type:       "timeseries"
+				title:      "GPU time p95 by GPU (games that measure it)"
+				datasource: ds
+				gridPos:    {x: 12, y: 20, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (q & {p: "0.95", by: "gpu", metric: "perf_gpu_seconds"}).expr, legendFormat: "{{gpu}}"}]
 			}, {
-				id: 18, type: "stat", title: "Interaction p75 (INP)", datasource: ds
-				gridPos: {x: 0, y: 28, w: 8, h: 4}
+				id:         18
+				type:       "stat"
+				title:      "Interaction p75 (INP)"
+				datasource: ds
+				gridPos:    {x: 0, y: 28, w: 8, h: 4}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_interaction_seconds_bucket{\(sel)}[$__range])))"}]
 			}, {
-				id: 19, type: "stat", title: "Largest paint p75 (LCP)", datasource: ds
-				gridPos: {x: 8, y: 28, w: 8, h: 4}
+				id:         19
+				type:       "stat"
+				title:      "Largest paint p75 (LCP)"
+				datasource: ds
+				gridPos:    {x: 8, y: 28, w: 8, h: 4}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_lcp_seconds_bucket{\(sel)}[$__range])))"}]
 			}, {
-				id: 20, type: "stat", title: "Layout shift p75 (CLS)", datasource: ds
-				gridPos: {x: 16, y: 28, w: 8, h: 4}
-				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_cls_bucket{\(sel)}[$__range])))"}]
+				id:         20
+				type:       "stat"
+				title:      "Layout shift p75 (CLS)"
+				datasource: ds
+				gridPos:    {x: 16, y: 28, w: 8, h: 4}
+				targets:    [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_cls_bucket{\(sel)}[$__range])))"}]
 			}, {
-				id: 21, type: "piechart", title: "Sessions by GPU", datasource: ds
-				gridPos: {x: 0, y: 32, w: 12, h: 8}
-				targets: [{refId: "A", expr: "sum by (gpu) (increase(perf_sessions_total[$__range]))", legendFormat: "{{gpu}}"}]
+				id:         21
+				type:       "piechart"
+				title:      "Sessions by GPU"
+				datasource: ds
+				gridPos:    {x: 0, y: 32, w: 12, h: 8}
+				targets:    [{refId: "A", expr: "sum by (gpu) (increase(perf_sessions_total[$__range]))", legendFormat: "{{gpu}}"}]
 			}, {
-				id: 22, type: "piechart", title: "Sessions by browser", datasource: ds
-				gridPos: {x: 12, y: 32, w: 12, h: 8}
-				targets: [{refId: "A", expr: "sum by (browser) (increase(perf_sessions_total[$__range]))", legendFormat: "{{browser}}"}]
+				id:         22
+				type:       "piechart"
+				title:      "Sessions by browser"
+				datasource: ds
+				gridPos:    {x: 12, y: 32, w: 12, h: 8}
+				targets:    [{refId: "A", expr: "sum by (browser) (increase(perf_sessions_total[$__range]))", legendFormat: "{{browser}}"}]
 			}],
 			// The first load: how long a browser waits the first time it comes (empty cache), against a
 			// returning one, by stage, device and connection. The page's own marks say the menu and
 			// the readiness; the browser's, the first and the largest paint.
 			[{
-				id: 30, type: "stat", title: "First visits", datasource: ds
-				gridPos: {x: 0, y: 40, w: 6, h: 4}
-				targets: [{refId: "A", expr: "sum(increase(perf_loads_total{visit=\"first\"}[$__range]))"}]
+				id:         30
+				type:       "stat"
+				title:      "First visits"
+				datasource: ds
+				gridPos:    {x: 0, y: 40, w: 6, h: 4}
+				targets:    [{refId: "A", expr: "sum(increase(perf_loads_total{visit=\"first\"}[$__range]))"}]
 			}, {
-				id: 31, type: "stat", title: "First paint p75, first visit", datasource: ds
-				gridPos: {x: 6, y: 40, w: 6, h: 4}
+				id:         31
+				type:       "stat"
+				title:      "First paint p75, first visit"
+				datasource: ds
+				gridPos:    {x: 6, y: 40, w: 6, h: 4}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_first_load_seconds_bucket{stage=\"fcp\",visit=\"first\"}[$__range])))"}]
 			}, {
-				id: 32, type: "stat", title: "Title menu p75, first visit", datasource: ds
-				gridPos: {x: 12, y: 40, w: 6, h: 4}
+				id:         32
+				type:       "stat"
+				title:      "Title menu p75, first visit"
+				datasource: ds
+				gridPos:    {x: 12, y: 40, w: 6, h: 4}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_first_load_seconds_bucket{stage=\"menu\",visit=\"first\"}[$__range])))"}]
 			}, {
-				id: 33, type: "stat", title: "Ready to play p75, first visit", datasource: ds
-				gridPos: {x: 18, y: 40, w: 6, h: 4}
+				id:         33
+				type:       "stat"
+				title:      "Ready to play p75, first visit"
+				datasource: ds
+				gridPos:    {x: 18, y: 40, w: 6, h: 4}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (le) (increase(perf_first_load_seconds_bucket{stage=\"ready\",visit=\"first\"}[$__range])))"}]
 			}, {
-				id: 34, type: "timeseries", title: "Title menu, first visit: p50 / p75 / p95", datasource: ds
-				gridPos: {x: 0, y: 44, w: 12, h: 8}
+				id:         34
+				type:       "timeseries"
+				title:      "Title menu, first visit: p50 / p75 / p95"
+				datasource: ds
+				gridPos:    {x: 0, y: 44, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (fl & {stage: "menu", visit: "first", p: "0.5", by: "visit"}).expr, legendFormat: "p50"}, {refId: "B", expr: (fl & {stage: "menu", visit: "first", p: "0.75", by: "visit"}).expr, legendFormat: "p75"}, {refId: "C", expr: (fl & {stage: "menu", visit: "first", p: "0.95", by: "visit"}).expr, legendFormat: "p95"}]
 			}, {
-				id: 35, type: "timeseries", title: "Title menu, returning visit: p50 / p75 / p95", datasource: ds
-				gridPos: {x: 12, y: 44, w: 12, h: 8}
+				id:         35
+				type:       "timeseries"
+				title:      "Title menu, returning visit: p50 / p75 / p95"
+				datasource: ds
+				gridPos:    {x: 12, y: 44, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (fl & {stage: "menu", visit: "returning", p: "0.5", by: "visit"}).expr, legendFormat: "p50"}, {refId: "B", expr: (fl & {stage: "menu", visit: "returning", p: "0.75", by: "visit"}).expr, legendFormat: "p75"}, {refId: "C", expr: (fl & {stage: "menu", visit: "returning", p: "0.95", by: "visit"}).expr, legendFormat: "p95"}]
 			}, {
-				id: 36, type: "timeseries", title: "Ready to play, first visit, p75 by device", datasource: ds
-				gridPos: {x: 0, y: 52, w: 12, h: 8}
+				id:         36
+				type:       "timeseries"
+				title:      "Ready to play, first visit, p75 by device"
+				datasource: ds
+				gridPos:    {x: 0, y: 52, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (fl & {stage: "ready", visit: "first", p: "0.75", by: "form"}).expr, legendFormat: "{{form}}"}]
 			}, {
-				id: 37, type: "timeseries", title: "Ready to play, first visit, p75 by connection", datasource: ds
-				gridPos: {x: 12, y: 52, w: 12, h: 8}
+				id:         37
+				type:       "timeseries"
+				title:      "Ready to play, first visit, p75 by connection"
+				datasource: ds
+				gridPos:    {x: 12, y: 52, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: (fl & {stage: "ready", visit: "first", p: "0.75", by: "net"}).expr, legendFormat: "{{net}}"}]
 			}, {
-				id: 38, type: "timeseries", title: "Largest paint, first visit vs returning, p75", datasource: ds
-				gridPos: {x: 0, y: 60, w: 12, h: 8}
+				id:         38
+				type:       "timeseries"
+				title:      "Largest paint, first visit vs returning, p75"
+				datasource: ds
+				gridPos:    {x: 0, y: 60, w: 12, h: 8}
 				fieldConfig: defaults: unit: "s"
 				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (visit, le) (increase(perf_first_load_seconds_bucket{stage=\"lcp\",visit=~\"first|returning\"}[$__rate_interval])))", legendFormat: "{{visit}}"}]
 			}, {
-				id: 39, type: "timeseries", title: "Bytes fetched by the first load, p75 (MB)", datasource: ds
-				gridPos: {x: 12, y: 60, w: 12, h: 8}
-				targets: [{refId: "A", expr: "histogram_quantile(0.75, sum by (visit, le) (increase(perf_first_load_megabytes_bucket{visit=~\"first|returning\"}[$__rate_interval])))", legendFormat: "{{visit}}"}]
+				id:         39
+				type:       "timeseries"
+				title:      "Bytes fetched by the first load, p75 (MB)"
+				datasource: ds
+				gridPos:    {x: 12, y: 60, w: 12, h: 8}
+				targets:    [{refId: "A", expr: "histogram_quantile(0.75, sum by (visit, le) (increase(perf_first_load_megabytes_bucket{visit=~\"first|returning\"}[$__rate_interval])))", legendFormat: "{{visit}}"}]
 			}],
 		])
 	}
@@ -690,8 +776,8 @@ _perfTitle: {frames: "Frames", interaction: "Interaction", context: "Context", f
 
 	// What the reporter is given: the sample and each histogram's boundaries.
 	reporter: {
-		sample: P.sample
-		buckets: P.buckets
+		sample:  P_sample
+		buckets: P_buckets
 	}
 
 	out: {

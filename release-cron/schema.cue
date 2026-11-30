@@ -2,6 +2,8 @@
 // schedule, each step's limit and what production must answer. Written once here and in the app's
 // releaseCron, never in the script. bin/pronto-release-cron writes it into the app's own package
 // (release_cron_plugin.cue), where the app's release_cron.cue gives releaseCron its values.
+@experiment(aliasv2)
+
 package releasecron
 
 import "strings"
@@ -85,7 +87,7 @@ releaseCron: #Cron
 		stopped:  "stopped"
 	}
 	// The top-level `holder`, kept for the apps that set it: the default of rehearsal.holder.
-	holder: *"verify@local" | string
+	holder:  *"verify@local" | string
 	_holder: holder
 	// Cloud Run services, besides GCP.service, that must be Ready in confirm (Bonk Chess: its renderer).
 	ready: [...string]
@@ -122,6 +124,7 @@ releaseCron: #Cron
 	if bisect.notes != _|_ {
 		notify: {kind: "claude-session", notes: bisect.notes}
 	}
+
 	// Commands run when something happens, each in the run's worktree with `<worktree> <app> <commit>` appended: `released`,
 	// after the release is confirmed. A hook that fails is logged and never changes the run's outcome.
 	// (The dev flow's board: ["deno", "run", "-A", "--reload=https://raw.githubusercontent.com/bsoneca/pronto-plugins/main/devflow/",
@@ -133,7 +136,7 @@ releaseCron: #Cron
 	// is logged and never changes the run's outcome. Null (the default): none.
 	flagsReleased: *null | [string, ...string]
 	// What production must answer once the release is serving, each fetched from the release's domain.
-	probes: [Name=string]: #Probe
+	probes: [string]~(Name,_): #Probe
 }
 
 #Launchd: {kind: "launchd"}
@@ -148,13 +151,13 @@ releaseCron: #Cron
 // run was recorded only once the lead killed the ssh by hand. With it ssh ends with 255 after interval x count seconds and
 // the run records the failure itself.
 #SshAlive: {
-	cmd: [string, ...string]
+	cmd:   [string, ...string]
 	_text: strings.Join(cmd, " ")
 	ok:    !strings.Contains(_text, "ssh ") || strings.Contains(_text, "ServerAliveInterval=")
 	ok:    true
 }
 #Command: {
-	kind: *"command" | "command"
+	kind:     *"command" | "command"
 	release!: [string, ...string]
 	serving!: [string, ...string]
 	// True only when `serving` reads a ref the release command writes after the release finished (Studio's
@@ -162,7 +165,7 @@ releaseCron: #Cron
 	// (PRONTO-758) by what `serving` prints. A `serving` that reads a worktree's HEAD does not qualify: the release
 	// moves that HEAD first, so a drop after the checkout would count as released while the old pods still serve.
 	servingAfterRelease: *false | true
-	origin!:  string & =~"^https://"
+	origin!:             string & =~"^https://"
 	// A release preview (rc) proven before the release: `up` releases it (the node's release@k8s --preview=rc), `reach`
 	// makes it answer at `origin` for as long as it runs (a port-forward, killed when the check is done), `down`
 	// removes it, always. The probes below that do not say `preview: false` are asked of it, and it must answer them
@@ -177,8 +180,8 @@ releaseCron: #Cron
 		origin: *"http://localhost:18080" | (string & =~"^http://localhost:[0-9]+$") | (string & =~_httpsOrigin & !~_loopbackHttps)
 		// A localhost origin answers only through a forward: refused without one, whatever the check is run with.
 		_reachOfLocalhost: [if origin =~ "^http://localhost:[0-9]+$" && reach == _|_ {_|_}, true][0]
-		_httpsOrigin:   "^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$"
-		_loopbackHttps: "(?i)^https://(([^:/]*\\.)?localhost|127(\\.[0-9]+){3})(:|$)"
+		_httpsOrigin:      "^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$"
+		_loopbackHttps:    "(?i)^https://(([^:/]*\\.)?localhost|127(\\.[0-9]+){3})(:|$)"
 		// When the preview runs in a run. "after" (the default): once the rehearsal and the android step passed, as before.
 		// "first": before the rehearsal takes its slot, so a preview that fails costs no rehearsal. "beside": at the same
 		// time as the rehearsal, the first to fail stopping the other (README, "When the preview runs").
@@ -193,7 +196,7 @@ releaseCron: #Cron
 	]
 }
 
-#NoNotify: {kind: "none"}
+#NoNotify:      {kind: "none"}
 #GithubComment: {kind: "github-comment"}
 #ClaudeSession: {
 	kind:  "claude-session"
@@ -217,5 +220,5 @@ releaseCron: #Cron
 	location?: string & =~"^https://"
 	// `false`: the release preview is not asked this probe (it holds no production rows, say).
 	preview?: false
-	why?: string
+	why?:     string
 }

@@ -2,12 +2,16 @@
 // subscriber's file (observability/alerts.subscriber.json) and the policy that watches the subscriber
 // are exported from it, so the names Pub/Sub, the infra state and the driver use are written once, here.
 // bin/pronto-alerts writes this file into the app's own package (alerts_plugin.cue).
+@experiment(aliasv2)
+
 package alerts
 
 // An app opts in with `alerts: {...}` in its own package (alerts_spec.cue).
 alerts?: #Alerts
 
-#Alerts: A={
+#Alerts: {
+	let A = self
+
 	// The app's name: its inbox is <app>.jsonl, and a policy's `app` label, when it has none, is this.
 	app!: =~"^[a-z][a-z0-9-]*$"
 	// The Google Cloud project whose Cloud Monitoring incidents are read.
@@ -53,7 +57,7 @@ alerts?: #Alerts
 		duration:      "60s"
 		severity:      "warning"
 		documentation: "The oldest unacknowledged alert of \(A.app) is more than \(A.lagSeconds) seconds old: the subscriber (launchd dev.pronto.alerts-inbox on the Mac) is not reading. Check `launchctl print gui/$(id -u)/dev.pronto.alerts-inbox` and its log in ~/Library/Logs/pronto/."
-		labels: {app: A.app, owner: "alerts"}
+		labels:        {app: A.app, owner: "alerts"}
 	}]
 }
 

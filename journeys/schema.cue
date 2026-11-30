@@ -5,6 +5,8 @@
 //
 // This file is written into the app's own package (journeys_plugin.cue), so
 // every name here is prefixed: it sits beside the program's.
+@experiment(aliasv2)
+
 package journeys
 
 import (
@@ -28,7 +30,7 @@ import (
 #JourneyDuration: =~"^[0-9]+(\\.[0-9]+)?(ms|s)$"
 
 #Journey: {
-	owner!: =~"^[a-z][a-z0-9-]*$"
+	owner!:   =~"^[a-z][a-z0-9-]*$"
 	moments!: [#JourneyMoment, ...#JourneyMoment]
 	slo!: {
 		// Percent of valid runs that reach the last moment. A run the reader
@@ -104,7 +106,7 @@ _journeysWindows: {
 _journeysDrop: {
 	window: "3h"
 	ratio:  0.5
-	weeks: [1, 2]
+	weeks:  [1, 2]
 }
 
 // How often Cloud Monitoring evaluates a PromQL alerting policy, by how far
@@ -141,7 +143,18 @@ _journeysHours: {
 	][0]
 }
 
-#Journeys: J={
+#Journeys: {
+	let J_days = _days
+	let J_idleMs = _idleMs
+	let J_known = _known
+	let J_app = app
+	let J_buckets = buckets
+	let J_errors = errors
+	let J_limit = limit
+	let J_spec = spec
+	let J_title = title
+	let J_window = window
+
 	// The app, as its alerts and dashboard are named where several apps'
 	// share one Grafana and one Cloud Monitoring: the program's package,
 	// which the host fills in (journeys_hatch.cue), and a title for people.
@@ -160,7 +173,7 @@ _journeysHours: {
 			(s): list.Concat([[if gestures[s] != _|_ for g in gestures[s] {g}], [if reported[s] != _|_ for g in reported[s] {g}]])
 		}
 	}
-	spec: [Name=string & =~"^[a-z][a-z0-9-]*$"]: #Journey
+	spec: [string & =~"^[a-z][a-z0-9-]*$"]~(Name,_): #Journey
 	// One budget window for the app's journeys, so the dashboard reads one
 	// series per journey.
 	window: *"28d" | =~"^[1-9][0-9]*d$"
@@ -180,24 +193,24 @@ _journeysHours: {
 		perError:   *20 | int & >0
 		seconds:    *60 | int & >0
 	}
-	_days: strconv.Atoi(strings.TrimSuffix(J.window, "d"))
+	_days: strconv.Atoi(strings.TrimSuffix(J_window, "d"))
 	// The ratio windows: every burn window, and the budget window once even
 	// where it is one of them.
-	_ratioWindows: list.Concat([_journeysWindows, [if !list.Contains(_journeysWindows, J.window) {J.window}]])
+	_ratioWindows: list.Concat([_journeysWindows, [if !list.Contains(_journeysWindows, J_window) {J_window}]])
 
 	_violations: list.Concat([
-		[for n, j in J.spec for m in j.moments
-			let p = strings.Split(m, ".")
-			if J._known[p[0]] == _|_ {
-				"journey \(n) moment \(m) names no screen \(p[0])"
-			}],
-		[for n, j in J.spec for m in j.moments
-			let p = strings.Split(m, ".")
-			if J._known[p[0]] != _|_
-			if !list.Contains(J._known[p[0]], p[1]) {
-				"journey \(n) moment \(m) names no gesture \(p[1]) on screen \(p[0]); it has \(strings.Join(J._known[p[0]], ", "))"
-			}],
-		[for n, j in J.spec if len({for m in j.moments {(m): true}}) != len(j.moments) {
+		[for n, j in J_spec for m in j.moments
+		let p = strings.Split(m, ".")
+		if J_known[p[0]] == _|_ {
+			"journey \(n) moment \(m) names no screen \(p[0])"
+		}],
+		[for n, j in J_spec for m in j.moments
+		let p = strings.Split(m, ".")
+		if J_known[p[0]] != _|_
+		if !list.Contains(J_known[p[0]], p[1]) {
+			"journey \(n) moment \(m) names no gesture \(p[1]) on screen \(p[0]); it has \(strings.Join(J_known[p[0]], ", "))"
+		}],
+		[for n, j in J_spec if len({for m in j.moments {(m): true}}) != len(j.moments) {
 			"journey \(n) repeats a moment"
 		}],
 	])
@@ -206,20 +219,22 @@ _journeysHours: {
 	// The SLIs, one per journey and kind. `errors` is a PromQL ratio of bad to
 	// valid over the range `w`, which each record unifies in; a journey that has
 	// never failed has no bad series, and reads 0 rather than no data.
-	_slis: [for n, j in J.spec for s in [
+	_slis: [for n, j in J_spec for s in [
 		{
 			kind:   "availability"
 			budget: (100 - j.slo.availability) / 100
-			errors: W={w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=\"bad\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
+			errors: {let W = self, w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=\"bad\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
 		},
 		if j.slo.latency != _|_ {
-			kind:   "latency"
-			le:     (_journeysLe & {in: j.slo.latency.under}).out
+			kind: "latency"
+			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
 			// exporter as "3": the matcher takes either.
 			let leMatch = strings.Replace(le, ".", "[.]", -1) + "([.]0)?"
 			budget: (100 - j.slo.latency.percent) / 100
-			errors: W={w: string, expr: "1 - sum(increase(journey_moment_seconds_bucket{journey=\"\(n)\",le=~\"\(leMatch)\"}[\(W.w)])) / sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[\(W.w)]))"}
+			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
+			errors: {let W = self, w: string, expr: "1 - sum(increase(journey_moment_seconds_bucket{journey=\"\(n)\",le=~\"\(leMatch)\"}[\(W.w)])) / sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[\(W.w)]))"}
 		},
 	] {
 		journey: n
@@ -244,8 +259,8 @@ _journeysHours: {
 	// policies in production (pronto-plugins' infra, `alerts`).
 	alerts: list.Concat([
 		[for s in _slis for b in _journeysBurns
-			let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64)
-			let limit = "\(factor) * \(s.budget)" {
+		let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64)
+		let limit = "\(factor) * \(s.budget)" {
 			alert:    "Journey\(_journeysTitle[s.kind])Burn\(b.name)"
 			hours:    b.hours
 			journey:  s.journey
@@ -253,7 +268,7 @@ _journeysHours: {
 			severity: b.severity
 			for:      "2m"
 			expr:     "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)"
-			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J.window) in \(b.long))"
+			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J_window) in \(b.long))"
 		}],
 		// A journey no run reaches reads as no data, never as healthy: a
 		// collector down, a release without telemetry, an app with nowhere to
@@ -263,7 +278,7 @@ _journeysHours: {
 		// A journey readers take rarely says how long a quiet spell may be
 		// (`quiet`), so its silence is no false alarm, and one too rare to say
 		// has none (`quiet: false`).
-		[for n, j in J.spec if j.quiet != false {
+		[for n, j in J_spec if j.quiet != false {
 			alert:    "JourneyNoData"
 			hours:    (_journeysHours & {in: j.quiet}).out
 			journey:  n
@@ -284,7 +299,7 @@ _journeysHours: {
 		// no week of zero runs, and one with a week missing is not judged at
 		// all, see `_journeysDrop`). No run today reads 0, not no data, so a
 		// total drop pages too.
-		[for n, j in J.spec {
+		[for n, j in J_spec {
 			// Good and bad runs only: they close when the run ends, while an
 			// abandoned one closes after `idle`, so during an outage the runs
 			// begun before it would keep the count up for that long.
@@ -307,13 +322,13 @@ _journeysHours: {
 	])
 
 	// vmalert's rule file, one group per journey.
-	rules: groups: [for n, j in J.spec {
+	rules: groups: [for n, j in J_spec {
 		name:     "journey-\(n)"
 		interval: "30s"
 		rules: [for a in alerts if a.journey == n {
-			alert: a.alert
-			expr:  a.expr
-			for:   a.for
+			alert:  a.alert
+			expr:   a.expr
+			for:    a.for
 			labels: {journey: n, owner: a.owner, severity: a.severity}
 			annotations: summary: a.summary
 		}]
@@ -327,14 +342,14 @@ _journeysHours: {
 	// evaluates them as often as the look back's tier allows (`_journeysTiers`).
 	_seconds: {"2m": "120s", "15m": "900s"}
 	alertPolicies: [for a in alerts {
-		name:          "\(J.app)-\(a.journey)-\(strings.ToLower(strings.TrimPrefix(a.alert, "Journey")))"
-		displayName:   "\(J.title): \(a.journey) \(a.alert)"
+		name:          "\(J_app)-\(a.journey)-\(strings.ToLower(strings.TrimPrefix(a.alert, "Journey")))"
+		displayName:   "\(J_title): \(a.journey) \(a.alert)"
 		expr:          a.expr
 		duration:      [if a.hours > 25 {"0s"}, _seconds[a.for]][0]
 		interval:      [for t in _journeysTiers if a.hours <= t.upto {t.seconds}][0]
 		severity:      a.severity
 		documentation: "\(a.summary) (owner: \(a.owner))"
-		labels: {journey: a.journey, owner: a.owner, severity: a.severity, app: J.app}
+		labels:        {journey: a.journey, owner: a.owner, severity: a.severity, app: J_app}
 	}]
 
 	// The collector: Vector, reading the terminal's telemetry batches and
@@ -344,14 +359,14 @@ _journeysHours: {
 	// refusal that opens a run belongs to one already closed, so it is counted
 	// on its moment and not as a run of its own. `invalid` — the reader's own input refused by a form — neither moves nor
 	// closes a run.
-	_mark: [for n, j in J.spec for i, m in j.moments {
+	_mark: [for n, j in J_spec for i, m in j.moments {
 		journey: n
 		moment:  m
 		step:    i
 		last:    i == len(j.moments)-1
 	}]
 	_idleMs: {
-		for n, j in J.spec {
+		for n, j in J_spec {
 			let v = strconv.Atoi(strings.TrimRight(j.idle, "mh"))
 			(n): v * [if strings.HasSuffix(j.idle, "h") {3600000}, 60000][0]
 		}
@@ -379,8 +394,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["events"]
 				key_field:   "{{ session }}"
-				threshold:   J.limit.events
-				window_secs: J.limit.seconds
+				threshold:   J_limit.events
+				window_secs: J_limit.seconds
 			}
 			// A beacon can be delivered twice; a trace is minted once per gesture,
 			// so a repeat of (session, trace, type, outcome) is the same event.
@@ -405,8 +420,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["errors_in"]
 				key_field:   "{{ session }}"
-				threshold:   J.errors.perSession
-				window_secs: J.errors.seconds
+				threshold:   J_errors.perSession
+				window_secs: J_errors.seconds
 			}
 			// A beacon can be delivered twice: the same session, instant and error.
 			errors_once: {
@@ -473,8 +488,8 @@ _journeysHours: {
 				type:        "throttle"
 				inputs:      ["errors_clean"]
 				key_field:   "{{ fingerprint }}"
-				threshold:   J.errors.perError
-				window_secs: J.errors.seconds
+				threshold:   J_errors.perError
+				window_secs: J_errors.seconds
 			}
 			errors_log: {
 				type:   "remap"
@@ -483,8 +498,8 @@ _journeysHours: {
 			}
 			// Each gesture or late refusal, once per journey it is a moment of.
 			moments: {
-				type:   "remap"
-				inputs: ["once"]
+				type:          "remap"
+				inputs:        ["once"]
 				drop_on_abort: true
 				source: strings.Join(list.Concat([
 					["if .type != \"gesture\" && .type != \"refusal\" { abort }",
@@ -494,29 +509,29 @@ _journeysHours: {
 						"if is_integer(.ms) || is_float(.ms) { base.seconds = to_float!(.ms) / 1000.0 }",
 						"out = []"],
 					[for k in _mark {
-						"if m == \"\(k.moment)\" { out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J.spec[k.journey].unstarted), \"closed\": bad || (\(k.last) && .outcome == \"ok\") })) }"
+						"if m == \"\(k.moment)\" { out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J_spec[k.journey].unstarted), \"closed\": bad || (\(k.last) && .outcome == \"ok\") })) }"
 					}],
 					["if length(out) == 0 { abort }", ". = out"],
 				]), "\n")
 			}
-			for n, _ in J.spec {
+			for n, _ in J_spec {
 				"runs-\(n)": {
-					type:   "filter"
-					inputs: ["moments"]
+					type:      "filter"
+					inputs:    ["moments"]
 					condition: ".journey == \"\(n)\" && .outcome != \"invalid\""
 				}
 				"reduce-\(n)": {
-					type:   "reduce"
-					inputs: ["runs-\(n)"]
-					group_by: ["session"]
-					ends_when: ".closed == true"
-					expire_after_ms: J._idleMs[n]
+					type:             "reduce"
+					inputs:           ["runs-\(n)"]
+					group_by:         ["session"]
+					ends_when:        ".closed == true"
+					expire_after_ms:  J_idleMs[n]
 					merge_strategies: {journey: "retain", closed: "retain", bad: "retain", outcome: "retain", step: "max", late: "discard", started: "discard", unstarted: "discard"}
 				}
 			}
 			ended: {
-				type:   "remap"
-				inputs: [for n, _ in J.spec {"reduce-\(n)"}]
+				type:          "remap"
+				inputs:        [for n, _ in J_spec {"reduce-\(n)"}]
 				drop_on_abort: true
 				// A run is the journey from its first moment. One a late refusal
 				// opened is none: that refusal is counted on its moment. One that
@@ -533,37 +548,37 @@ _journeysHours: {
 					"""
 			}
 			run_metrics: {
-				type:   "log_to_metric"
-				inputs: ["ended"]
+				type:    "log_to_metric"
+				inputs:  ["ended"]
 				metrics: [{type: "counter", field: "run", name: "journey_runs_total", tags: {journey: "{{ journey }}", outcome: "{{ run }}"}}]
 			}
 			// One transform per field: log_to_metric drops an event whole when any
 			// of its metrics lacks its field, and a refusal has no duration.
 			moment_metrics: {
-				type:   "log_to_metric"
-				inputs: ["moments"]
+				type:    "log_to_metric"
+				inputs:  ["moments"]
 				metrics: [{type: "counter", field: "outcome", name: "journey_moments_total", tags: {journey: "{{ journey }}", moment: "{{ moment }}", outcome: "{{ outcome }}"}}]
 			}
 			timed: {
-				type:   "filter"
-				inputs: ["moments"]
+				type:      "filter"
+				inputs:    ["moments"]
 				condition: "exists(.seconds)"
 			}
 			latency_metrics: {
-				type:   "log_to_metric"
-				inputs: ["timed"]
+				type:    "log_to_metric"
+				inputs:  ["timed"]
 				metrics: [{type: "histogram", field: "seconds", name: "journey_moment_seconds", tags: {journey: "{{ journey }}", moment: "{{ moment }}"}}]
 			}
 		}
 		// The throttle's own count of what it dropped, exported beside the
 		// journeys' series as journey_telemetry_throttled_total.
 		sources: collector: {
-			type:            "internal_metrics"
+			type:                 "internal_metrics"
 			scrape_interval_secs: 15
 		}
 		transforms: throttled: {
-			type:   "filter"
-			inputs: ["collector"]
+			type:      "filter"
+			inputs:    ["collector"]
 			condition: ".name == \"component_discarded_events_total\" && .tags.component_id == \"per_session\""
 		}
 		transforms: throttled_named: {
@@ -584,15 +599,15 @@ _journeysHours: {
 			type:    "lua"
 			version: "2"
 			inputs:  ["uptime"]
-			hooks: {init: "init", process: "process"}
-			source: "function init() started = os.time() end\nfunction process(event, emit)\n  event.metric.name = \"process_start_time_seconds\"\n  event.metric.namespace = nil\n  event.metric.tags = nil\n  event.metric.gauge.value = started\n  emit(event)\nend"
+			hooks:   {init: "init", process: "process"}
+			source:  "function init() started = os.time() end\nfunction process(event, emit)\n  event.metric.name = \"process_start_time_seconds\"\n  event.metric.namespace = nil\n  event.metric.tags = nil\n  event.metric.gauge.value = started\n  emit(event)\nend"
 		}
 		// The errors, one JSON line each on stdout: Cloud Run reads `severity` and
 		// `message` from it, and prod-watch reads the line like a server's.
 		sinks: errors: {
-			type:    "console"
-			inputs:  ["errors_log"]
-			target:  "stdout"
+			type:   "console"
+			inputs: ["errors_log"]
+			target: "stdout"
 			encoding: codec: "json"
 		}
 		sinks: metrics: {
@@ -602,12 +617,12 @@ _journeysHours: {
 			// A series not updated within this is dropped from the export, which
 			// would read a quiet journey's counters as gaps across its budget
 			// window: keep them as long as the window itself.
-			flush_period_secs: J._days * 86400
+			flush_period_secs: J_days * 86400
 			// The latency SLIs' boundaries among a general spread, so each `le`
 			// a rule reads is a bucket that exists.
 			// Floats throughout: list.Contains holds an int 1 apart from a parsed
 			// 1.0, and a "1s" target would export its boundary twice.
-			let slo = [for x in J.buckets {strconv.ParseFloat(x, 64)}]
+			let slo = [for x in J_buckets {strconv.ParseFloat(x, 64)}]
 			buckets: list.Sort(list.Concat([
 				[for b in [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0] if !list.Contains(slo, b) {b}],
 				slo,
@@ -630,11 +645,11 @@ _journeysHours: {
 	collectorTests: tests: list.Concat([
 		[for k in _mark if k.step == 0 || k.last {
 			let p = strings.SplitN(k.moment, ".", 2)
-			name: "\(k.moment) is step \(k.step) of \(k.journey)"
+			name:   "\(k.moment) is step \(k.step) of \(k.journey)"
 			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {screen: p[0], gesture: p[1]}}]
 			outputs: [{
 				extract_from: "moments"
-				conditions: [{type: "vrl", source: ".journey == \"\(k.journey)\" && .step == \(k.step) && .started == \(k.step == 0) && .unstarted == \(J.spec[k.journey].unstarted) && .closed == \(k.last) && .seconds == 0.04"}]
+				conditions:   [{type: "vrl", source: ".journey == \"\(k.journey)\" && .step == \(k.step) && .started == \(k.step == 0) && .unstarted == \(J_spec[k.journey].unstarted) && .closed == \(k.last) && .seconds == 0.04"}]
 			}]
 		}],
 		[for c in [
@@ -643,146 +658,146 @@ _journeysHours: {
 			{name: "a run idle past its window is abandoned", fields: {started: true, closed: false, bad: false}, run: "abandoned"},
 			{name: "a run begun past its first moment is unstarted", fields: {started: false, closed: true, bad: false}, run: "unstarted"},
 		] {
-			name: c.name
-			inputs: [{insert_at: "ended", type: "log", log_fields: c.fields & {journey: "j", late: false}}]
+			name:    c.name
+			inputs:  [{insert_at: "ended", type: "log", log_fields: c.fields & {journey: "j", late: false}}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".run == \"\(c.run)\""}]}]
 		}],
 		[for c in [
 			{
 				name: "a browser error becomes an ERROR line with its name, message, top frame and screen"
-				in: {name: "TypeError", message: "x is not a function", frame: "render (/assets/app.js:10:5)", screen: "board", kind: "error"}
+				in:   {name: "TypeError", message: "x is not a function", frame: "render (/assets/app.js:10:5)", screen: "board", kind: "error"}
 				check: #"""
 					.severity == "ERROR" && .message == "frontend TypeError: x is not a function" && .source == "frontend" && .screen == "board" && .kind == "error" && .stack_trace == "    at render (/assets/app.js:10:5)" && .fingerprint == "TypeError render (/assets/app.js)"
 					"""#
 			},
 			{
 				name: "a browser error's origin, query and build hash are taken off its frame"
-				in: {name: "Error", message: "", frame: "f (https://x.example/a.1a2b3c4d.js?v=1:3:4)"}
+				in:   {name: "Error", message: "", frame: "f (https://x.example/a.1a2b3c4d.js?v=1:3:4)"}
 				check: #"""
 					.stack_trace == "    at f (/a.js:3:4)" && .message == "frontend Error"
 					"""#
 			},
 			{
 				name: "a browser error's message loses emails, urls, tokens and long numbers"
-				in: {name: "Error", message: "bad ana@example.com at https://x.example/p?q=1 token abcdefghijklmnopqrstuvwxyz0123 doc 123.456.789-09"}
+				in:   {name: "Error", message: "bad ana@example.com at https://x.example/p?q=1 token abcdefghijklmnopqrstuvwxyz0123 doc 123.456.789-09"}
 				check: #"""
 					.message == "frontend Error: bad <email> at <url> token <token> doc <number>"
 					"""#
 			},
 			{
 				name: "a browser error's name and message are trimmed"
-				in: {name: "not a name!", message: strings.Repeat("ab ", 200)}
+				in:   {name: "not a name!", message: strings.Repeat("ab ", 200)}
 				check: #"""
 					strlen(string!(.message)) == 216 && starts_with(string!(.message), "frontend Error: ab ab")
 					"""#
 			},
 			{
 				name: "a browser error's stack keeps its top frames without origins, queries or build hashes"
-				in: {name: "Error", message: "m", frame: "f (https://x.example/a.js:1:1)", stack: "f (https://x.example/a.1a2b3c4d.js?v=1:3:4)\ng (https://x.example/b.js:5:6)"}
+				in:   {name: "Error", message: "m", frame: "f (https://x.example/a.js:1:1)", stack: "f (https://x.example/a.1a2b3c4d.js?v=1:3:4)\ng (https://x.example/b.js:5:6)"}
 				check: #"""
 					.stack_trace == "    at f (/a.js:3:4)\n    at g (/b.js:5:6)"
 					"""#
 			},
 			{
 				name: "a browser error's stack loses the emails and tokens its first line repeats from the message"
-				in: {name: "Error", message: "m", stack: "Error: auth failed\nat bob@x.com eyJhbGciOiJIUzI1NiJ9.e30.abc\nf (/a.js:3:4)"}
+				in:   {name: "Error", message: "m", stack: "Error: auth failed\nat bob@x.com eyJhbGciOiJIUzI1NiJ9.e30.abc\nf (/a.js:3:4)"}
 				check: #"""
 					!contains(string!(.stack_trace), "bob") && !contains(string!(.stack_trace), "eyJ") && contains(string!(.stack_trace), "<email>") && contains(string!(.stack_trace), "f (/a.js:3:4)")
 					"""#
 			},
 			{
 				name: "a url fragment is taken off a frame and a stack, where a token may sit"
-				in: {name: "Error", message: "m", frame: "f (https://x.example/play#t=eyJhbGciOiJIUzI1NiJ9.e30.abc:3:4)", stack: "f (https://x.example/play#t=eyJhbGciOiJIUzI1NiJ9.e30.abc:3:4)"}
+				in:   {name: "Error", message: "m", frame: "f (https://x.example/play#t=eyJhbGciOiJIUzI1NiJ9.e30.abc:3:4)", stack: "f (https://x.example/play#t=eyJhbGciOiJIUzI1NiJ9.e30.abc:3:4)"}
 				check: #"""
 					.stack_trace == "    at f (/play:3:4)" && !contains(string!(.fingerprint), "eyJ") && !contains(string!(.fingerprint), "#")
 					"""#
 			},
 			{
 				name: "a Firefox or Safari frame keeps its function and file"
-				in: {name: "Error", message: "m", frame: "fn@https://x.example/a.js:3:4", stack: "fn@https://x.example/a.js:3:4"}
+				in:   {name: "Error", message: "m", frame: "fn@https://x.example/a.js:3:4", stack: "fn@https://x.example/a.js:3:4"}
 				check: #"""
 					.stack_trace == "    at fn@/a.js:3:4"
 					"""#
 			},
 			{
 				name: "a frame's query is taken off whole, whatever colons it holds"
-				in: {name: "Error", message: "m", frame: "f (https://x.example/a.js?state=prefix:private-value:3:4)", stack: "f (https://x.example/a.js?state=prefix:private-value:3:4)\ng (https://x.example/b.js#p:q:5:6)"}
+				in:   {name: "Error", message: "m", frame: "f (https://x.example/a.js?state=prefix:private-value:3:4)", stack: "f (https://x.example/a.js?state=prefix:private-value:3:4)\ng (https://x.example/b.js#p:q:5:6)"}
 				check: #"""
 					.stack_trace == "    at f (/a.js:3:4)\n    at g (/b.js:5:6)" && !contains(string!(.fingerprint), "private")
 					"""#
 			},
 			{
 				name: "a frame's query holding a closing parenthesis is taken off whole"
-				in: {name: "Error", message: "m", frame: "f (https://x.example/app.js?state=x)private:3:4)", stack: "f (https://x.example/app.js?state=x)private:3:4)"}
+				in:   {name: "Error", message: "m", frame: "f (https://x.example/app.js?state=x)private:3:4)", stack: "f (https://x.example/app.js?state=x)private:3:4)"}
 				check: #"""
 					.stack_trace == "    at f (/app.js:3:4)" && !contains(string!(.fingerprint), "private")
 					"""#
 			},
 			{
 				name: "a long legitimate path and a file named keyJson.js are kept in a frame"
-				in: {name: "Error", message: "m", frame: "f (/shell/hatches/journeys/telemetry.js:3:4)", stack: "f (/shell/hatches/journeys/telemetry.js:3:4)\ng (/assets/keyJson.js:5:6)"}
+				in:   {name: "Error", message: "m", frame: "f (/shell/hatches/journeys/telemetry.js:3:4)", stack: "f (/shell/hatches/journeys/telemetry.js:3:4)\ng (/assets/keyJson.js:5:6)"}
 				check: #"""
 					.stack_trace == "    at f (/shell/hatches/journeys/telemetry.js:3:4)\n    at g (/assets/keyJson.js:5:6)"
 					"""#
 			},
 			{
 				name: "a mixed-case scheme and any relative query or fragment lose their value in a message"
-				in: {name: "Error", message: "see HTTPS://example.org/?invite=blue-fox and Http://x.example/a?k=v and /path?token=secret#frag and page.html?token=s1 and ?token=s2 and #access_token=s3 and /a+b?k=s4 and /caf\u00e9?k=s5"}
+				in:   {name: "Error", message: "see HTTPS://example.org/?invite=blue-fox and Http://x.example/a?k=v and /path?token=secret#frag and page.html?token=s1 and ?token=s2 and #access_token=s3 and /a+b?k=s4 and /caf\u00e9?k=s5"}
 				check: #"""
 					!contains(string!(.message), "blue-fox") && !contains(string!(.message), "token=") && !contains(string!(.message), "secret") && !contains(string!(.message), "s1") && !contains(string!(.message), "s2") && !contains(string!(.message), "s3") && !contains(string!(.message), "s4") && !contains(string!(.message), "s5") && contains(string!(.message), "<url>")
 					"""#
 			},
 			{
 				name: "a formatted phone number is gone from a message, a level or a time is not"
-				in: {name: "Error", message: "call (212) 555-0123 or +1 (212) 555-0123 or 212.555.0123 or 212-555-0123 at level 12 time 14:32:05 move 7"}
+				in:   {name: "Error", message: "call (212) 555-0123 or +1 (212) 555-0123 or 212.555.0123 or 212-555-0123 at level 12 time 14:32:05 move 7"}
 				check: #"""
 					!contains(string!(.message), "212") && !contains(string!(.message), "555") && !contains(string!(.message), "0123") && contains(string!(.message), "level 12") && contains(string!(.message), "14:32:05") && contains(string!(.message), "move 7")
 					"""#
 			},
 			{
 				name: "a browser error names an in-app browser by a fixed tag, never a user agent"
-				in: {name: "Error", message: "m", browser: "instagram"}
+				in:   {name: "Error", message: "m", browser: "instagram"}
 				check: #"""
 					.browser == "instagram"
 					"""#
 			},
 			{
 				name: "a browser tag outside the fixed list is dropped"
-				in: {name: "Error", message: "m", browser: "Mozilla/5.0 (secret)"}
+				in:   {name: "Error", message: "m", browser: "Mozilla/5.0 (secret)"}
 				check: #"""
 					.browser == ""
 					"""#
 			},
 			{
 				name: "a screen that is no screen's name is dropped"
-				in: {name: "Error", message: "m", screen: "<script>"}
+				in:   {name: "Error", message: "m", screen: "<script>"}
 				check: #"""
 					.screen == ""
 					"""#
 			},
 		] {
-			name: c.name
-			inputs: [{insert_at: "errors_clean", type: "log", log_fields: {session: "s", t: 1, type: "error"} & c.in}]
+			name:    c.name
+			inputs:  [{insert_at: "errors_clean", type: "log", log_fields: {session: "s", t: 1, type: "error"} & c.in}]
 			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: c.check}]}]
 		}],
 		[{
-			name: "a run a late refusal opened is no run"
-			inputs: [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: true, started: false, closed: true, bad: true}}]
+			name:            "a run a late refusal opened is no run"
+			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: true, started: false, closed: true, bad: true}}]
 			no_outputs_from: ["ended"]
 		}, {
-			name: "a run begun past its first moment is no run of a journey that counts no unstarted"
-			inputs: [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: false, unstarted: false, closed: true, bad: false}}]
+			name:            "a run begun past its first moment is no run of a journey that counts no unstarted"
+			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: false, unstarted: false, closed: true, bad: false}}]
 			no_outputs_from: ["ended"]
 		}, {
-			name: "a run from its first moment is a run of a journey that counts no unstarted"
-			inputs: [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: true, unstarted: false, closed: true, bad: false}}]
+			name:    "a run from its first moment is a run of a journey that counts no unstarted"
+			inputs:  [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: true, unstarted: false, closed: true, bad: false}}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".run == \"good\""}]}]
 		}, {
-			name: "a gesture that is no moment of any journey is dropped"
-			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {screen: "nowhere", gesture: "nothing"}}]
+			name:            "a gesture that is no moment of any journey is dropped"
+			inputs:          [{insert_at: "moments", type: "log", log_fields: _event & {screen: "nowhere", gesture: "nothing"}}]
 			no_outputs_from: ["moments"]
 		}, {
-			name: "the process's start is exported as process_start_time_seconds, untagged"
+			name:   "the process's start is exported as process_start_time_seconds, untagged"
 			inputs: [{insert_at: "uptime", type: "metric", metric: {name: "uptime_seconds", namespace: "vector", kind: "absolute", gauge: value: 7.0}}]
 			outputs: [{
 				extract_from: "process_start"
@@ -798,65 +813,81 @@ _journeysHours: {
 	// dashboard reads the same in a local VictoriaMetrics and in Managed
 	// Service for Prometheus. Named for the app, as several apps' dashboards
 	// share one Grafana.
-	_names: list.SortStrings([for n, _ in J.spec {n}])
+	_names:     list.SortStrings([for n, _ in J_spec {n}])
 	_rowHeight: 14
 	dashboard: {
-		uid:           "journeys-\(J.app)"
-		title:         "\(J.title) journeys"
-		tags: ["journeys", J.app]
+		uid:           "journeys-\(J_app)"
+		title:         "\(J_title) journeys"
+		tags:          ["journeys", J_app]
 		schemaVersion: 39
-		time: {from: "now-24h", to: "now"}
-		refresh: "1m"
+		time:          {from: "now-24h", to: "now"}
+		refresh:       "1m"
 		templating: list: [{
 			name:  "datasource"
 			type:  "datasource"
 			query: "prometheus"
 		}]
 		let ds = {type: "prometheus", uid: "${datasource}"}
+
 		// Grafana colours a panel's noValue with the base step, so the base is
 		// neutral and red starts below any budget a journey can overspend.
 		let budgetSteps = {mode: "absolute", steps: [{color: "text", value: null}, {color: "red", value: -1e9}, {color: "orange", value: 0.2}, {color: "green", value: 0.5}]}
 		panels: list.Concat([for i, n in _names
-			let j = J.spec[n]
-			let top = i * _rowHeight
-			let base = i * 10
-			let avail = [for s in _slis if s.journey == n if s.kind == "availability" {s}][0]
-			let lat = [for s in _slis if s.journey == n if s.kind == "latency" {s}]
-			let sel = "journey=\"\(n)\"" {
+		let j = J_spec[n]
+		let top = i * _rowHeight
+		let base = i * 10
+		let avail = [for s in _slis if s.journey == n if s.kind == "availability" {s}][0]
+		let lat = [for s in _slis if s.journey == n if s.kind == "latency" {s}]
+		let sel = "journey=\"\(n)\"" {
 			[
 				{id: base + 1, type: "row", title: "\(n) — \(j.moments[0]) → \(j.moments[len(j.moments)-1]) (SLO \(j.slo.availability)%)", gridPos: {x: 0, y: top, w: 24, h: 1}, collapsed: false, panels: []},
 				{
-					id: base + 2, type: "stat", title: "Success rate (\(J.window))", datasource: ds
-					gridPos: {x: 0, y: top + 1, w: 5, h: 5}
+					id:          base + 2
+					type:        "stat"
+					title:       "Success rate (\(J_window))"
+					datasource:  ds
+					gridPos:     {x: 0, y: top + 1, w: 5, h: 5}
 					description: "Runs that reached \(j.moments[len(j.moments)-1]) of the runs the reader finished or the app failed; the target is \(j.slo.availability)%."
 					fieldConfig: defaults: {unit: "percentunit", decimals: 3, noValue: "no runs", thresholds: {mode: "absolute", steps: [{color: "red", value: null}, {color: "green", value: j.slo.availability / 100}]}}
-					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J.window)"]))"}]
+					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J_window)"]))"}]
 				},
 				{
-					id: base + 3, type: "stat", title: "Error budget left", datasource: ds
-					gridPos: {x: 5, y: top + 1, w: 5, h: 5}
+					id:         base + 3
+					type:       "stat"
+					title:      "Error budget left"
+					datasource: ds
+					gridPos:    {x: 5, y: top + 1, w: 5, h: 5}
 					fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, noValue: "no runs", thresholds: budgetSteps}
-					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J.window)"])) / \(avail.budget)"}]
+					targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/availability/\(J_window)"])) / \(avail.budget)"}]
 				},
 				{
-					id: base + 4, type: "stat", title: "Burn rate 1h", datasource: ds
-					gridPos: {x: 10, y: top + 1, w: 4, h: 5}
+					id:         base + 4
+					type:       "stat"
+					title:      "Burn rate 1h"
+					datasource: ds
+					gridPos:    {x: 10, y: top + 1, w: 4, h: 5}
 					fieldConfig: defaults: {unit: "x", noValue: "no runs", thresholds: {mode: "absolute", steps: [{color: "green", value: null}, {color: "orange", value: 1}, {color: "red", value: 6}]}}
 					targets: [{refId: "A", expr: "(\(_ratio["\(n)/availability/1h"])) / \(avail.budget)"}]
 				},
 				{
-					id: base + 5, type: "stat", title: "Moment latency p95 (\(J.window))", datasource: ds
-					gridPos: {x: 14, y: top + 1, w: 5, h: 5}
+					id:         base + 5
+					type:       "stat"
+					title:      "Moment latency p95 (\(J_window))"
+					datasource: ds
+					gridPos:    {x: 14, y: top + 1, w: 5, h: 5}
 					fieldConfig: defaults: {unit: "s", decimals: 2, noValue: "no timings"}
-					targets: [{refId: "A", expr: "histogram_quantile(0.95, sum by (le) (increase(journey_moment_seconds_bucket{\(sel)}[\(J.window)])))"}]
+					targets: [{refId: "A", expr: "histogram_quantile(0.95, sum by (le) (increase(journey_moment_seconds_bucket{\(sel)}[\(J_window)])))"}]
 				},
 				{
-					id: base + 6, type: "stat", title: "Latency budget left", datasource: ds
-					gridPos: {x: 19, y: top + 1, w: 5, h: 5}
+					id:         base + 6
+					type:       "stat"
+					title:      "Latency budget left"
+					datasource: ds
+					gridPos:    {x: 19, y: top + 1, w: 5, h: 5}
 					if len(lat) > 0 {
 						description: "Moments under \(j.slo.latency.under): the target is \(j.slo.latency.percent)%."
 						fieldConfig: defaults: {unit: "percentunit", min: 0, max: 1, noValue: "no timings", thresholds: budgetSteps}
-						targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/latency/\(J.window)"])) / \(lat[0].budget)"}]
+						targets: [{refId: "A", expr: "1 - (\(_ratio["\(n)/latency/\(J_window)"])) / \(lat[0].budget)"}]
 					}
 					if len(lat) == 0 {
 						fieldConfig: defaults: {noValue: "no latency SLO", color: {mode: "fixed", fixedColor: "text"}}
@@ -864,14 +895,20 @@ _journeysHours: {
 					}
 				},
 				{
-					id: base + 7, type: "timeseries", title: "Runs by outcome", datasource: ds
-					gridPos: {x: 0, y: top + 6, w: 8, h: 8}
+					id:         base + 7
+					type:       "timeseries"
+					title:      "Runs by outcome"
+					datasource: ds
+					gridPos:    {x: 0, y: top + 6, w: 8, h: 8}
 					fieldConfig: defaults: {unit: "short", custom: {drawStyle: "bars", stacking: mode: "normal"}}
 					targets: [{refId: "A", expr: "sum by (outcome) (increase(journey_runs_total{\(sel)}[1h]))", legendFormat: "{{outcome}}", interval: "1h"}]
 				},
 				{
-					id: base + 8, type: "timeseries", title: "Moment latency p50 / p95", datasource: ds
-					gridPos: {x: 8, y: top + 6, w: 8, h: 8}
+					id:         base + 8
+					type:       "timeseries"
+					title:      "Moment latency p50 / p95"
+					datasource: ds
+					gridPos:    {x: 8, y: top + 6, w: 8, h: 8}
 					fieldConfig: defaults: unit: "s"
 					targets: [
 						{refId: "A", expr: "histogram_quantile(0.5, sum by (le) (increase(journey_moment_seconds_bucket{\(sel)}[1h])))", legendFormat: "p50", interval: "1h"},
@@ -879,8 +916,11 @@ _journeysHours: {
 					]
 				},
 				{
-					id: base + 9, type: "timeseries", title: "Failed moments", datasource: ds
-					gridPos: {x: 16, y: top + 6, w: 8, h: 8}
+					id:         base + 9
+					type:       "timeseries"
+					title:      "Failed moments"
+					datasource: ds
+					gridPos:    {x: 16, y: top + 6, w: 8, h: 8}
 					fieldConfig: defaults: unit: "short"
 					targets: [{refId: "A", expr: "sum by (moment, outcome) (increase(journey_moments_total{\(sel),outcome=~\"refused|failed\"}[1h]))", legendFormat: "{{moment}} {{outcome}}", interval: "1h"}]
 				},
@@ -905,10 +945,10 @@ _journeysHours: {
 	}
 
 	out: {
-		"journeys.rules.yaml":     rules
-		"journeys.collector.yaml": collector
+		"journeys.rules.yaml":          rules
+		"journeys.collector.yaml":      collector
 		"journeys.collector.test.yaml": collectorTests
-		"journeys.dashboard.json": dashboard
-		"journeys.alerts.json":    alertPolicies
+		"journeys.dashboard.json":      dashboard
+		"journeys.alerts.json":         alertPolicies
 	}
 }
