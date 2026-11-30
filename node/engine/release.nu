@@ -880,6 +880,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# the Clusters the namespace holds, read once: what the check and the migration below both go by
 	let live_clusters = if $tenant { tenant live-cluster-items $node.namespace } else { [] }
 	if $tenant { tenant check-objects $objects $node (tenant publisher-kinds) (tenant cluster-names $live_clusters) (tenant live-superuser-secrets $live_clusters) (tenant migrating-secrets $live_clusters $objects) }
+	if $tenant { tenant check-live-owners $objects $live_clusters }
 	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant

@@ -464,6 +464,9 @@ if verb == "get":
                 spec["enableSuperuserAccess"] = True
             if "uid26" in flags:
                 spec["postgresUID"] = 26
+            # a stored Cluster always carries its bootstrap: the tenant's own role as owner, unless `owner=<role>` says another (`owner=postgres`: a legacy Cluster)
+            owner = next((x.split("=", 1)[1] for x in flags if x.startswith("owner=")), "game")
+            spec["bootstrap"] = {"initdb": {"database": "game", "owner": owner}}
             return dict({"metadata": {"name": name}}, **({"spec": spec} if spec else {}))
         out({"items": [live_cluster(n) for n in read("live_clusters").split()]})
     if what.startswith("cluster.postgresql.cnpg.io"):
