@@ -17,7 +17,42 @@ def refused [setup: string] {
 	$out.exit_code != 0
 }
 
+# The job-started hook of the fixture's trusted runner (tests.cue, "check-accounts"), rendered and run under a stubbed `id` and a mode-700 HOME, with
+# the job's GITHUB_WORKFLOW_REF, GITHUB_EVENT_NAME as given: what it said and whether it exited 0. Only the admission case is under test here: an admitted job goes on
+# to the home and tools checks (and fails there on this machine, which has no root-owned gh), a refused one stops at the case with the ref and event it saw.
+def hook-says [workflow_ref: string, event: string] {
+	let dir = mktemp --directory
+	let text = (^cue export ./runners -e 'plans["check-accounts"].host["shop-trusted"].hook.text' --out text | complete)
+	if $text.exit_code != 0 { error make {msg: $"runners/test.nu: cannot render the hook: ($text.stderr)"} }
+	$text.stdout | save $"($dir)/job-started.sh"
+	mkdir $"($dir)/bin" $"($dir)/home"
+	^chmod 700 $"($dir)/home"
+	"#!/bin/sh\necho ci-trusted\n" | save $"($dir)/bin/id"
+	^chmod +x $"($dir)/bin/id"
+	let r = (with-env {PATH: $"($dir)/bin:/usr/bin:/bin", HOME: $"($dir)/home", GITHUB_WORKFLOW_REF: $workflow_ref, GITHUB_EVENT_NAME: $event} { ^bash $"($dir)/job-started.sh" | complete })
+	rm --recursive --force $dir
+	{err: $r.stderr, ok: ($r.exit_code == 0)}
+}
+# Whether the hook stopped a job at the admission case: for a pull request's event its message names the event, for any other the ref and event it saw.
+def refused-at-admission [workflow_ref: string, event: string] {
+	let r = (hook-says $workflow_ref $event)
+	let said = if ($event | str starts-with "pull_request") { $"refuses: event ($event)" } else { $"refuses: ($workflow_ref) \(($event)\)" }
+	(not $r.ok) and ($r.err | str contains $said)
+}
+
 def main [] {
+	let main = "acme/shop/.github/workflows"
+	check "a trusted runner's hook admits a listed workflow on main and its event (it goes on to the home and tools checks)" (not (refused-at-admission $"($main)/automerge.yml@refs/heads/main" "workflow_run"))
+	check "a trusted runner's hook refuses a pull_request event, even from an admitted workflow on main" (refused-at-admission $"($main)/automerge.yml@refs/heads/main" "pull_request")
+	check "a trusted runner's hook refuses pull_request_target, which runs main's workflow with a pull request's content" (refused-at-admission $"($main)/automerge.yml@refs/heads/main" "pull_request_target")
+	check "a trusted runner's hook refuses an admitted workflow on a branch" (refused-at-admission $"($main)/regenerate.yml@refs/heads/some-branch" "push")
+	check "a trusted runner's hook refuses an admitted workflow on a pull request's merge ref" (refused-at-admission $"($main)/regenerate.yml@refs/pull/7/merge" "push")
+	check "a trusted runner's hook refuses a workflow nobody listed, on main" (refused-at-admission $"($main)/other.yml@refs/heads/main" "push")
+	check "a trusted runner's hook refuses a listed workflow on an event it was not listed for" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main" "workflow_dispatch")
+	check "a trusted runner's hook refuses a workflow of another repository, the same name and ref" (refused-at-admission "evil/shop/.github/workflows/regenerate.yml@refs/heads/main" "push")
+	check "a trusted runner's hook refuses a job that names no workflow" (refused-at-admission "" "push")
+	check "a trusted runner's hook refuses a tag ref of a listed workflow" (refused-at-admission $"($main)/regenerate.yml@refs/tags/v1" "push")
+
 	check "a cluster's BuildKit emulates amd64 to say emulate" (refused "cluster: context: \"k\"\namd64: \"emulate\"\nscaleSets: s: repo: \"r\"")
 	check "a Colima VM never emulates" (refused "cluster: colima: {}\namd64: \"emulate\"\nscaleSets: s: repo: \"r\"")
 	check "a host has no BuildKit to emulate with" (refused "cluster: host: {}\namd64: \"emulate\"\nhostRunners: h: repo: \"r\"")
