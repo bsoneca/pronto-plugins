@@ -317,6 +317,11 @@ jobs:
           sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
           cue18=$(sayt --script tools.nu mise where github:cue-lang/cue@0.18.0 | tail -n 1)
           export PATH="$cue18:$PATH"
+          # upstream's own k8s/release_test.nu (run by the contract test) shells out to `nu` (it runs gcp/release.nu), so nu is on the PATH too, at the version upstream's bootstrap/mise.lock pins at v1.21.1.
+          sayt --script tools.nu mise install github:nushell/nushell@0.116.1
+          nu116=$(sayt --script tools.nu mise where github:nushell/nushell@0.116.1 | tail -n 1)
+          export PATH="$nu116:$PATH"
+          nu --version
           cue version
           sayt --script tools.nu cue vet -c ./node/engine/tests
           for t in schema release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
