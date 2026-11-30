@@ -2018,7 +2018,10 @@ import (
 		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in, "release": release, "roles": roles}).out},
 		in,
 	][0]
-	out: (#TuneDatabaseLogin & {in: tuned, "release": release}).out
+	out: [
+		if tuned.kind == "Deployment" || tuned.kind == "Job" {(#TuneDatabaseLogin & {in: tuned, "release": release}).out},
+		tuned,
+	][0]
 }
 
 // PRONTO-2066: a tenant's pods connect to its database as the database's owner, never as the postgres superuser (a superuser's SQL reaches the instance pod: COPY ... TO PROGRAM).
