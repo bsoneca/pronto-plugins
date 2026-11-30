@@ -8,7 +8,8 @@
 //
 // What is seen, and what is not (the graph errs toward fewer edges only where it cannot see a name):
 // - Every file of a node but *.md and binaries is read, comments stripped (stripComments); of a *.html only
-//   its <script> and <style> blocks are, its text being prose; a *.html also
+//   its <script> and <style> blocks are (to the end of the file when one is not closed), unstripped, its text
+//   being prose; a *.html also
 //   by its src, href and import paths. A tracked symlink in a node refers to what it points at (extractLink),
 //   a file or a whole folder, which is then a `path:` node.
 // - A token is a run of path characters holding a `/`: `../` (one or more) resolved against the file's
@@ -151,7 +152,7 @@ export function extract(path, text) {
   if (read(path) && !text.includes("\0")) {
     // A page's prose names paths it does not read (a design note, an IR): only its scripts and styles are code.
     const stripped = stripComments(path, text);
-    const code = HTML.test(path) ? [...stripped.matchAll(/<(script|style)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi)].map((b) => b[2]).join("\n") : stripped;
+    const code = HTML.test(path) ? [...stripped.matchAll(/<(script|style)(?=[\s>])[^>]*>([\s\S]*?)(?:<\/\1\s*>|$(?![\s\S]))/gi)].map((b) => b[2]).join("\n") : stripped;
     for (const m of code.matchAll(/[\w.@\-/]+/g)) {
       let run = m[0];
       if (run[0] === "/" && code[m.index - 1] === "}") run = run.slice(1);
