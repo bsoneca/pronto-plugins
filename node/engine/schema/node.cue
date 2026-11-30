@@ -2043,7 +2043,8 @@ import (
 							// ["bash", "-c", script]: the script is the one to wait before; any other shape is left alone
 							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) == 0 {command: [c.command[0], "-c", wait + c.command[2]]}
 							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) > 0 {
-								"the initdb script has the text the raw migrations' replay goes before (node.cue #TuneInitdb anchor)": true & strings.Contains(c.command[2], anchor)
+								// hidden: it constrains (the initdb script has the text the raw migrations' replay goes before, node.cue #TuneInitdb anchor) without being emitted into the container
+								_initdbScriptHasAnchor: true & strings.Contains(c.command[2], anchor)
 								command: [c.command[0], "-c", wait + strings.Replace(c.command[2], anchor, replayLoop + anchor, 1)]
 							}
 							if len(c.command) != 3 {command: c.command}

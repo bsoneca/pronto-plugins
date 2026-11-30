@@ -44,7 +44,7 @@ def test_a_clock_path_cannot_carry_shell [] {
 
 def test_raw_migrations_need_the_initdb_anchor [] {
 	print "test raw migrations to replay and an initdb script without the text they go before are refused (PRONTO-2251)..."
-	assert ((refused noAnchor) | str contains "initdb script has the text the raw migrations")
+	assert ((refused noAnchor) | str contains "_initdbScriptHasAnchor")  # the hidden field of #TuneInitdb: the script has the text the replay goes before
 }
 
 def test_a_replay_name_must_be_nnn_snake_sql [] {
