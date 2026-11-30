@@ -32,6 +32,11 @@ export const signUpPresses = (hasRegister: boolean): { name: string; selector: s
       { name: "the passkey step's go button", selector: "body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])" },
     ];
 
+// The strip shows a person, so a sign-up is made: omnishell 0.40's authPosture says "user" for one, "guest" for a guest that wrote, and "anonymous" for one that has
+// not (renderSignin sets it before the guest is shown), and the page has no data-auth before it boots. A chip gone is not a sign-up: boot removes the served box, and
+// a page with no nav has none.
+export const personStrip = (strip: { auth?: string | null; hasPerson?: boolean }): boolean => strip.auth === "user" || strip.hasPerson === true;
+
 // What the sign-up's presses need of a page, so the flow below runs against a fake one in the unit cases.
 export type SignUpDriver = {
   has(selector: string): Promise<boolean>;
@@ -39,7 +44,7 @@ export type SignUpDriver = {
   press(selector: string): Promise<boolean>;
   // The chip's panel is open (aria-expanded="true").
   expanded(): Promise<boolean>;
-  // The strip says the sign-up is made: body[data-auth] is no longer "guest", or the chip is gone. Asked only once something was pressed.
+  // The strip says the sign-up is made (a person, see personStrip). Asked only once the chip was pressed.
   finished(): Promise<boolean>;
   sleep(ms: number): Promise<void>;
   now(): number;
@@ -66,12 +71,12 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
   }
   let chipAt = -Infinity, wayAt = -Infinity, goSeen = false;
   while (d.now() < end) {
-    // Made already (by a press whose answer came late): nothing is pressed again, for a chip pressed once would close the panel of the account.
+    // Made already (by a press whose answer came late): nothing is pressed again, for a chip pressed once the account is made would close its panel.
     if (chipAt !== -Infinity && await d.finished()) return;
     if (await d.has(go.selector)) {
       if (await d.press(go.selector)) return;
       goSeen = true;
-      log.push(`${go.name} was there at ${at()} but its press did not run`);
+      log.push(`${go.name} was present at ${at()}, but its press did not run`);
       await d.sleep(pollMs);
       continue;
     }

@@ -607,8 +607,24 @@ cases: "a sign-up whose open step is removed presses again, and a step that neve
 		{call: "harness.signedUp", args: [{hasRegister: true, registerFails: true}], expect: {error: "sign-up: the register button (body > nav .shell-register): the press did not run", presses: ["register"]}, why: "and the register button's failure is named"},
 		{call: "harness.signedUp", args: [{doneAfter: 2}], expect: {presses: ["chip", "way"]}, why: "a sign-up the strip says is made is not pressed again"},
 		{call: "harness.signedUp", args: [{goFirst: true, goFails: 1}], expect: {presses: ["go", "go"]}, why: "a go press that fails before any chip press is retried, and no chip press is called a re-press"},
-		{call: "harness.signedUp", args: [{goFirst: true, goFails: 99, deadline: 200}], expect: {error: "sign-up: the passkey step's go button (body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])): not present before the deadline; the passkey step's go button was there at +0.0s but its press did not run", presses: ["go"]}, why: "the failed press is in the error"},
+		{call: "harness.signedUp", args: [{goFirst: true, goFails: 99, deadline: 200}], expect: {error: "sign-up: the passkey step's go button (body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])): not present before the deadline; the passkey step's go button was present at +0.0s, but its press did not run", presses: ["go"]}, why: "the failed press is in the error"},
+		{call: "harness.signedUp", args: [{doneAfter: 0}], expect: {presses: ["chip"]}, why: "an account already there: the chip is pressed once, and nothing after it"},
+		{call: "harness.signedUp", args: [{auth: "anonymous"}], expect: {presses: ["chip", "way", "go"]}, why: "an anonymous strip is not a made sign-up: the presses go on to the go button"},
+		{call: "harness.signedUp", args: [{auth: "guest"}], expect: {presses: ["chip", "way", "go"]}, why: "nor is a guest's"},
+		{call: "harness.signedUp", args: [{lost: 1, personAt: 1000}], expect: {presses: ["chip", "way"]}, why: "the panel lost and the account there later: no chip press again"},
 		{call: "harness.signedUp", args: [{hasRegister: true}], expect: {presses: ["register"]}, why: "before 0.37, the register button once"},
 		{call: "harness.signedUp", args: [{never: true, deadline: 12000}], expect: {error: "sign-up: the passkey step's go button (body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])): not present before the deadline; pressed the sign-in chip +0.0s; pressed the passkey way +0.3s; re-pressed the passkey way +3.3s (the step was gone); re-pressed the passkey way +6.3s (the step was gone); re-pressed the passkey way +9.3s (the step was gone)", presses: ["chip", "way", "way", "way", "way"]}, why: "a step that never comes fails at the deadline and says which presses were made"},
+	]
+}
+
+cases: "only a person's strip is a made sign-up": {
+	suite: "harness"
+	steps: [
+		{call: "harness.personOf", args: [null], expect: false, why: "before the page boots there is no data-auth"},
+		{call: "harness.personOf", args: ["anonymous"], expect: false},
+		{call: "harness.personOf", args: ["guest"], expect: false},
+		{call: "harness.personOf", args: ["user"], expect: true},
+		{call: "harness.personOf", args: [null, true], expect: true, why: "or the person's chip is in the strip"},
+		{call: "harness.personOf", args: ["guest", true], expect: true},
 	]
 }

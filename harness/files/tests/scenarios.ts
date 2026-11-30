@@ -23,7 +23,7 @@ import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
 import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
-import { signUp, stackTarget } from "./scenarios/stack.ts";
+import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
@@ -805,7 +805,15 @@ export class Run {
         has: async (sel) => (await p.locator(sel).count()) > 0,
         press: async (sel) => at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: within(5000) }).then(() => true, () => false),
         expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
-        finished: async () => p.evaluate(() => (document.body.dataset.auth ?? "guest") !== "guest" || !document.querySelector("body > nav .shell-signin")).catch(() => false),
+        finished: async () => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const strip = await Promise.race([
+            p.evaluate(() => ({ auth: document.body.dataset.auth ?? null, hasPerson: !!document.querySelector("body > nav .shell-person") })).catch(() => null),
+            new Promise<null>((r) => { timer = setTimeout(() => r(null), within(2000)); }),
+          ]);
+          clearTimeout(timer);
+          return strip !== null && personStrip(strip);
+        },
         sleep: async (n) => { await sleep(n / 1000); },
         now: () => Date.now(),
       }, (await p.locator("body > nav .shell-register").count()) > 0, end);
