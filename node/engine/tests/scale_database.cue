@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"list"
 	"strings"
 
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
@@ -72,6 +73,11 @@ cases: {
 		_script: "marker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
 		_got:    (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql", "780_turmas.sql"]}).out.command[2]
 		_want:   "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nmarker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  for f in 680_flags.sql 780_turmas.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
+	}
+	"an initdb container of an app with raw migrations carries the keys upstream renders and no others (the anchor check is not emitted, or a server dry run rejects the Job)": {
+		_script: "marker=x\nif built; then\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+		_got:    list.SortStrings([for k, _ in (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql"]}).out {k}])
+		_want:   ["command", "image", "name"]
 	}
 	"PRONTO-2351: raw migrations listed out of order replay sorted by name, as a fresh database runs them": {
 		_script: "marker=x\nif built; then\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
