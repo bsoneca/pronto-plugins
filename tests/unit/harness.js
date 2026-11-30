@@ -330,14 +330,15 @@ export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasR
   let t = 0, open = false, step = false, left = lost;
   const presses = [];
   const d = {
-    has: async (sel) => sel.includes("passkey-go") ? step : true,
-    press: async (sel) => {
+    has: (sel) => Promise.resolve(sel.includes("passkey-go") ? step : true),
+    press: (sel) => {
       presses.push(sel.includes("passkey-go") ? "go" : sel.includes("shell-passkey") ? "way" : sel.includes("shell-signin") ? "chip" : "register");
       if (sel.includes("shell-signin")) open = !open;
-      else if (sel.includes("shell-passkey:") ) { if (never) return; if (left > 0) { left--; open = false; step = false; } else step = true; }
+      else if (sel.includes("shell-passkey:") ) { if (never) return Promise.resolve(); if (left > 0) { left--; open = false; step = false; } else step = true; }
+      return Promise.resolve();
     },
-    expanded: async () => open,
-    sleep: async (ms) => { t += ms; },
+    expanded: () => Promise.resolve(open),
+    sleep: (ms) => { t += ms; return Promise.resolve(); },
     now: () => t,
   };
   try { await signUp(d, hasRegister, deadline); return { presses }; } catch (e) { return { error: e.message, presses }; }
