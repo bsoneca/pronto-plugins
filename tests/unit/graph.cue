@@ -176,3 +176,20 @@ cases: "a change to the graph's own files affects every app, inert or not": {
 		{call: "graph.reaches", args: [{_graphFiles, ".github/graph/cli.ts": "x"}, _graphApps, [".github/graph/cli.ts"], [".github/**"]], expect: {apps: ["a", "b"], unclaimed: [".github/graph/cli.ts"]}},
 	]
 }
+
+_pageFiles: {
+	"apps/a/saytw":      "#!/bin/sh\n"
+	"apps/a/ir.html":    "<p>The router's rules come later, from plugins/p1, and <code>../../plugins/p2/x.sh</code> runs them.</p>\n<script>const lib = \"plugins/p3/lib.js\"</script>\n<style>.a { background: url(../../plugins/p4/a.png) }</style>\n<script-x>plugins/p1 is prose here</script-x>\n<p>An unclosed script reads to the end:</p><script>const b = \"plugins/p5/b.js\"\n"
+	"plugins/p1/x.sh":   "x\n"
+	"plugins/p2/x.sh":   "x\n"
+	"plugins/p3/lib.js": "x\n"
+	"plugins/p4/a.png":  "x\n"
+	"plugins/p5/b.js":   "x\n"
+}
+cases: "a page's prose names no edge; its scripts and styles do": {
+	suite: "graph"
+	steps: [
+		{call: "graph.edges", args: [_pageFiles, ["a"]]},
+		{get: "app:a", expect: ["plugin:p3", "plugin:p4", "plugin:p5"], why: "plugins/p1 and ../../plugins/p2 are in the page's text (a <script-x> is no script); p3, p4 and p5 are in its <script>, <style> and a <script> left open"},
+	]
+}
