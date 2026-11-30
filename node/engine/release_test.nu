@@ -247,6 +247,7 @@ def pushed-json [...extra: string]: nothing -> string {
 def main [] {
 	print "Running node release tests...\n"
 	test_check_makes_no_write
+	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_failed_rollout_undoes_only_the_changed_deployments
@@ -421,6 +422,44 @@ def test_check_makes_no_write [] {
 	assert ($all | any {|c| $c | str contains "apply --dry-run=server" }) "the objects were asked of the server"
 	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "no image was built"
 	assert (has $r.stdout "check passed")
+	rm -rf $w.dir
+}
+
+# The database tag a --check (no --build) renders its Cluster with, after `state` files are put in the world.
+def check-database-tag [w: record, state: record, flags: list<string> = []]: nothing -> string {
+	for f in ($state | transpose name value) {
+		mkdir ($w.state | path join $f.name | path dirname)
+		$f.value | save -f ($w.state | path join $f.name)
+	}
+	let r = (in-world $w $release_nu --app $w.app --check ...$flags)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let cluster = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
+	($cluster.spec.imageName | parse -r '-database:(?<tag>[0-9]+)@' | get tag.0)
+}
+
+def test_check_tags_the_database_with_the_live_clusters_postgres_major [] {
+	print "test --check without --build tags the placeholder database image with the live Cluster's Postgres major, else the pinned base's..."
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17"}) "17"
+	rm -rf $w.dir
+	# a preview has no Cluster of its own: the live namespace's is read
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17", "no_cluster/aprende-rc": ""} [--preview rc]) "17"
+	rm -rf $w.dir
+	# no major anywhere: the pinned base's
+	let w = (sandbox)
+	assert equal (check-database-tag $w {}) "18"
+	rm -rf $w.dir
+	# a Cluster whose status is still empty: the tag of its image
+	let w = (sandbox)
+	assert equal (check-database-tag $w {previous_image: "reg/aprende-database:16@sha256:old"}) "16"
+	rm -rf $w.dir
+	# a failed read is never taken for absent
+	let w = (sandbox)
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w $release_nu --app $w.app --check)
+	assert ($r.exit_code != 0) "a failed read of the Cluster stops the check"
+	assert (has $r.stderr "cannot tell its Postgres major") $r.stderr
 	rm -rf $w.dir
 }
 
