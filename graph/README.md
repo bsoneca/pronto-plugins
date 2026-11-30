@@ -44,6 +44,7 @@ deno run -A .github/graph/cli.ts graph                       # nodes and edges, 
 deno run -A .github/graph/cli.ts affected <base> <head>      # {apps, unclaimed}
 deno run -A .github/graph/cli.ts affected --files f...       # the same for named files
 deno run -A .github/graph/cli.ts key app:<n> [part] [--ci-files path...]
+deno run -A .github/graph/cli.ts inputs app:<n> [part] [--outside]   # the files key reads, one per line
 ```
 
 It reads the commit (`HEAD`, or the refs named), never the working tree.
@@ -62,6 +63,12 @@ tree) for what the part reads, the CI files given, the part's spec, the graph co
 hash, and the blob of every unowned tracked file: one that no node holds, that is no `path:` node and that no
 `inert` glob matches, and the graph's own files. So a path the graph cannot see (a script, a folder, a path
 built at run time) moves every key, as it makes every app due in `affected`. The part reads its node's closure, less the part's `except` and plus its `plus`.
+
+`inputs` names the same reading as files: every tracked file under the part's key inputs and every unowned
+file, one per line from the repository's root, for a tool that keys a result by files it is handed and walks
+no folder (bayt's `run-stamp`, whose pipeline paths it hashes as given). `--outside` leaves out the node's own
+folder, for a tool that already hashes it (bayt hashes an app's declared sources). A part that reads the whole
+tree (`plus: ["."]`) is refused: key it by the commit's tree.
 
 `.github/graph.json` (held to `schema.cue`) is
 `{"parts": {"<part>": {"except": [path...], "plus": [path...]}}, "inert": [glob...]}`. Without it

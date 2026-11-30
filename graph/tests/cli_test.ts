@@ -344,3 +344,20 @@ Deno.test("graph: a graph.json that does not parse fails key and affected; a com
   await commit(r, "none");
   assert.match(await graph(r.dir, cache, "key", "app:a", "anything"), /^[0-9a-f]{40}$/, "no graph.json: every part reads the defaults");
 });
+
+Deno.test("graph: inputs lists the files a part reads, one per line, with the unowned ones; --outside leaves the node's own folder out", async () => {
+  const r = await repoWith();
+  const cache = await Deno.makeTempDir();
+  const lines = async (...args: string[]) => (await graph(r.dir, cache, "inputs", ...args)).split("\n").filter(Boolean);
+  const all = await lines("app:b", "unit");
+  assert.deepStrictEqual(all.filter((p) => !p.startsWith(".github/")), ["apps/b/run.sh", "apps/b/saytw", "plugins/p2/env.sh", "plugins/p3/lib.nu", "scripts/foo"]);
+  assert.ok(all.includes(".github/graph.json"), "the graph's own files are unowned, as in key");
+  assert.ok(!all.includes("docs/x.md") && !all.includes(".github/ci.yml"), "inert files are not inputs");
+  const outside = await lines("app:b", "unit", "--outside");
+  assert.ok(!outside.some((p) => p.startsWith("apps/b/")));
+  assert.ok(outside.includes("plugins/p3/lib.nu") && outside.includes("scripts/foo"));
+  // except drops what is under it, as in key.
+  assert.ok(!(await lines("app:b", "generate")).includes("plugins/p3/lib.nu"));
+  await assert.rejects(graph(r.dir, cache, "inputs", "app:a", "whole"), /reads the whole tree/);
+  await assert.rejects(graph(r.dir, cache, "inputs", "app:a", "nope"), /no part nope/);
+});

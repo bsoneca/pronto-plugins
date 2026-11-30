@@ -7,7 +7,7 @@
 //                                                             what its node reads, and of the CI's own files
 // It reads the commit (HEAD, or the refs named), never the working tree. The repository's
 // `.github/graph.json` (schema.cue) says how each part reads the graph and which files are inert.
-import { affected, extract, extractLink, keyInputs, link, read, unowned, VERSION } from "./graph.js";
+import { affected, extract, extractLink, keyInputs, link, pathOf, read, unowned, VERSION } from "./graph.js";
 import { createHash } from "node:crypto";
 
 type Spec = { parts?: Record<string, { except?: string[]; plus?: string[] }>; inert?: string[] };
@@ -148,7 +148,19 @@ function split(args: string[], flag: string): [string[], string[]] {
 }
 
 const fail = (msg: string): never => { console.error(`graph: ${msg}`); Deno.exit(2); };
-const usage = () => fail("usage: graph | affected <base> <head> | affected --files <file>... | key <node> [part] [--ci-files <path>...]  [--repo <dir>]");
+const usage = () => fail("usage: graph | affected <base> <head> | affected --files <file>... | key <node> [part] [--ci-files <path>...] | inputs <node> [part] [--outside]  [--repo <dir>]");
+
+// The node a part names and the repository's parts at HEAD. A repository that names its parts names every one:
+// an unknown part (a typo in the caller) would read the bare closure and drop the part's own reading (a
+// `plus: ["."]`), so it fails rather than key quietly.
+async function partOf(name: string, part: string) {
+  const head = await commitOf(repo, "HEAD");
+  const { graph, files } = await load(repo, head);
+  const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
+  const parts = await spec(repo, head);
+  if (part && parts.parts && !Object.hasOwn(parts.parts, part)) fail(`no part ${part} in .github/graph.json`);
+  return { head, graph, files, node, parts };
+}
 
 let args = [...Deno.args];
 let repoFlag: string[];
@@ -179,13 +191,7 @@ if (cmd === "graph") {
   const [ci, more] = split(rest, "--ci-files");
   const [name, part = ""] = more;
   if (!name) usage();
-  const head = await commitOf(repo, "HEAD");
-  const { graph, files } = await load(repo, head);
-  const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
-  const parts = await spec(repo, head);
-  // A repository that names its parts names every one: an unknown part (a typo in the caller) would read the
-  // bare closure and drop the part's own reading (a `plus: ["."]`), so it fails rather than key quietly.
-  if (part && parts.parts && !Object.hasOwn(parts.parts, part)) fail(`no part ${part} in .github/graph.json`);
+  const { head, graph, files, node, parts } = await partOf(name, part);
   const inputs = [...keyInputs(graph, node, part, parts), ...ci];
   const trees = (await gitText(repo, ["rev-parse", ...inputs.map((p) => (p === "." ? `${head}^{tree}` : `${head}:${p}`))])).split("\n");
   const lines = inputs.map((p, i) => `${p} ${trees[i]}\n`);
@@ -196,4 +202,21 @@ if (cmd === "graph") {
   // (a path built at run time, a folder, a symlink's far end): its blob moves every key, as it makes every app due.
   for (const p of unowned(graph, [...files.keys()], parts.inert ?? [])) lines.push(`unowned ${p} ${files.get(p)!.sha}\n`);
   console.log((await gitText(repo, ["hash-object", "--stdin"], lines.sort().join(""))).trim());
+} else if (cmd === "inputs") {
+  // The tracked files a part of <node> reads, one per line from the repository's root, for a tool that keys a
+  // result by naming files (bayt run-stamp's pipeline paths, which hashes files and does not walk folders):
+  // every file under the part's key inputs, and every unowned file, as `key` folds them. --outside leaves out the
+  // node's own folder, for a caller whose tool already hashes it.
+  const outside = rest.includes("--outside");
+  const [name, part = ""] = rest.filter((a) => a !== "--outside");
+  if (!name) usage();
+  const { graph, files, node, parts } = await partOf(name, part);
+  const roots = keyInputs(graph, node, part, parts);
+  if (roots.includes(".")) fail(`part ${part} reads the whole tree: key it by the commit's tree, not by its files`);
+  const own = outside ? pathOf(graph, node) : undefined;
+  const under = (p: string, r: string) => p === r || p.startsWith(`${r}/`);
+  const out = new Set<string>();
+  for (const p of files.keys()) if (roots.some((r) => under(p, r)) && !(own && under(p, own))) out.add(p);
+  for (const p of unowned(graph, [...files.keys()], parts.inert ?? [])) out.add(p);
+  console.log([...out].sort().join("\n"));
 } else usage();
