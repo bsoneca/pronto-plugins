@@ -7,7 +7,7 @@
 //                                                             what its node reads, and of the CI's own files
 // It reads the commit (HEAD, or the refs named), never the working tree. The repository's
 // `.github/graph.json` (schema.cue) says how each part reads the graph and which files are inert.
-import { affected, extract, keyInputs, link, read, VERSION } from "./graph.js";
+import { affected, extract, extractLink, keyInputs, link, read, unowned, VERSION } from "./graph.js";
 import { createHash } from "node:crypto";
 
 type Spec = { parts?: Record<string, { except?: string[]; plus?: string[] }>; inert?: string[] };
@@ -62,11 +62,16 @@ async function blobs(repo: string, shas: string[]): Promise<Map<string, string>>
 }
 
 // The scan of a node by its git tree is kept in ~/.cache/pronto/graph (PRONTO_GRAPH_CACHE), one file
-// for each (tree, graph core): what extract made of each file of the node. Unwritable: no cache.
+// for each (node, tree, graph core): what extract made of each file of the node. What a file refers to
+// depends on where it is (`../x` resolves from its folder), so two nodes with one tree keep one file each.
+// Unwritable, or an entry that does not hold every file of the node: no cache, the node is scanned again.
 const cacheDir = Deno.env.get("PRONTO_GRAPH_CACHE") ?? `${Deno.env.get("HOME") ?? "/tmp"}/.cache/pronto/graph`;
-async function cached(tree: string, make: () => Promise<Record<string, Extracted>>): Promise<Record<string, Extracted>> {
-  const file = `${cacheDir}/${tree}-${core}.json`;
-  try { return JSON.parse(await Deno.readTextFile(file)); } catch { /* none, or unreadable: made again */ }
+async function cached(node: string, tree: string, own: string[], make: () => Promise<Record<string, Extracted>>): Promise<Record<string, Extracted>> {
+  const file = `${cacheDir}/${node.replaceAll("/", "_")}-${tree}-${core}.json`;
+  try {
+    const got = JSON.parse(await Deno.readTextFile(file));
+    if (own.every((p) => Array.isArray(got[p]?.refs))) return got;
+  } catch { /* none, or unreadable: made again */ }
   const made = await make();
   try {
     await Deno.mkdir(cacheDir, { recursive: true });
@@ -77,36 +82,48 @@ async function cached(tree: string, make: () => Promise<Record<string, Extracted
   return made;
 }
 
-// The graph of a commit.
+// A symlink's blob is its target; a submodule's entry is no blob at all.
+const LINK = "120000";
+const SUBMODULE = "160000";
+const extractEntry = (p: string, e: Entry, text: string): Extracted => (e.mode === LINK ? extractLink(p, text) : extract(p, text));
+
+// The graph of a commit, with its tracked files.
 async function load(repo: string, ref: string) {
   const files = await tree(repo, ref);
   const paths = [...files.keys()];
   const apps = paths.filter((p) => /^apps\/[^/]+\/saytw$/.test(p) && files.get(p)!.mode === "100755").map((p) => p.split("/")[1]);
+  const links = new Set(paths.filter((p) => files.get(p)!.mode === LINK));
   const have = new Map<string, Extracted>();
   const folders = new Set<string>();
   for (const p of paths) {
     const [top, name, ...rest] = p.split("/");
     if (rest.length && ((top === "apps" && apps.includes(name)) || top === "plugins")) folders.add(`${top}/${name}`);
   }
+  const none: Extracted = { refs: [], generated: [] };
   for (const dir of folders) {
     const treeSha = (await gitText(repo, ["rev-parse", `${ref}:${dir}`])).trim();
-    const own = paths.filter((p) => p.startsWith(`${dir}/`) && read(p));
-    const found = await cached(treeSha, async () => {
+    const own = paths.filter((p) => p.startsWith(`${dir}/`) && files.get(p)!.mode !== SUBMODULE && (links.has(p) || read(p)));
+    const found = await cached(dir, treeSha, own, async () => {
       const text = await blobs(repo, own.map((p) => files.get(p)!.sha));
-      return Object.fromEntries(own.map((p) => [p, extract(p, text.get(files.get(p)!.sha)!)]));
+      return Object.fromEntries(own.map((p) => [p, extractEntry(p, files.get(p)!, text.get(files.get(p)!.sha)!)]));
     });
     for (const p of own) have.set(p, found[p]);
   }
   // A file named from outside a node is read when something names it: link is run until no file it asks for is missing.
-  const none: Extracted = { refs: [], generated: [] };
   for (;;) {
     const need = new Set<string>();
-    const graph = link(paths, (p: string) => have.get(p) ?? (need.add(p), none), { apps });
-    if (!need.size) return graph;
-    const list = [...need];
+    const graph = link(paths, (p: string) => have.get(p) ?? (need.add(p), none), { apps, links });
+    if (!need.size) return { graph, files };
+    const list = [...need].filter((p) => files.get(p)!.mode !== SUBMODULE);
     const text = await blobs(repo, list.map((p) => files.get(p)!.sha));
-    for (const p of list) have.set(p, extract(p, text.get(files.get(p)!.sha)!));
+    for (const p of list) have.set(p, extractEntry(p, files.get(p)!, text.get(files.get(p)!.sha)!));
+    for (const p of need) if (!have.has(p)) have.set(p, none);
   }
+}
+
+// The commit a ref names, or the end of the command: a ref is never passed to git as it is typed.
+async function commitOf(repo: string, ref: string): Promise<string> {
+  try { return (await gitText(repo, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim(); } catch { return fail(`${ref} is not a commit`); }
 }
 
 async function spec(repo: string, ref: string): Promise<Spec> {
@@ -132,16 +149,18 @@ const repo = repoFlag[0] ?? ".";
 const [cmd, ...rest] = args;
 
 if (cmd === "graph") {
-  console.log(JSON.stringify(await load(repo, "HEAD"), null, 2));
+  console.log(JSON.stringify((await load(repo, await commitOf(repo, "HEAD"))).graph, null, 2));
 } else if (cmd === "affected") {
   const [files, more] = split(rest, "--files");
   if (more.length !== 2 && !(more.length === 0 && files.length)) usage();
-  const refs = more.length === 2 ? more : ["HEAD"];
-  const changed = more.length === 2 ? (await gitText(repo, ["diff", "--name-only", "--no-renames", "-z", more[0], more[1]])).split("\0").filter(Boolean) : files;
+  const refs = await Promise.all((more.length === 2 ? more : ["HEAD"]).map((r) => commitOf(repo, r)));
+  const changed = more.length === 2 ? (await gitText(repo, ["diff", "--name-only", "--no-renames", "-z", refs[0], refs[1], "--"])).split("\0").filter(Boolean) : files;
   // A path is held by the graph of the commit that has it: a deleted file by the base's, an added one by the head's.
   // It is unclaimed only when no graph holds it, and then every app of either is affected.
-  const graphs = await Promise.all(refs.map((r) => load(repo, r)));
-  const inert = (await spec(repo, refs[refs.length - 1])).inert ?? [];
+  const graphs = (await Promise.all(refs.map((r) => load(repo, r)))).map((l) => l.graph);
+  // A change may not widen `inert` to hide itself: only a glob both commits say counts.
+  const lists = await Promise.all(refs.map(async (r) => (await spec(repo, r)).inert ?? []));
+  const inert = lists.reduce((a, b) => a.filter((g) => b.includes(g)));
   const held = (g: typeof graphs[0], p: string) => !affected(g, [p], inert).unclaimed.length;
   const unclaimed = changed.filter((p) => graphs.every((g) => !held(g, p)));
   const results = graphs.map((g) => affected(g, changed.filter((p) => held(g, p)), inert));
@@ -152,14 +171,18 @@ if (cmd === "graph") {
   const [ci, more] = split(rest, "--ci-files");
   const [name, part = ""] = more;
   if (!name) usage();
-  const graph = await load(repo, "HEAD");
+  const head = await commitOf(repo, "HEAD");
+  const { graph, files } = await load(repo, head);
   const node = [name, `app:${name}`, `plugin:${name}`].find((n) => graph.nodes[n]) ?? fail(`no node ${name}`);
-  const parts = await spec(repo, "HEAD");
+  const parts = await spec(repo, head);
   const inputs = [...keyInputs(graph, node, part, parts), ...ci];
-  const trees = (await gitText(repo, ["rev-parse", ...inputs.map((p) => (p === "." ? "HEAD^{tree}" : `HEAD:${p}`))])).split("\n");
+  const trees = (await gitText(repo, ["rev-parse", ...inputs.map((p) => (p === "." ? `${head}^{tree}` : `${head}:${p}`))])).split("\n");
   const lines = inputs.map((p, i) => `${p} ${trees[i]}\n`);
   // The part's own reading (its except and plus) and the graph core's are folded in as lines too.
   const mine = parts.parts?.[part] ?? {};
   lines.push(`part ${part} ${JSON.stringify({ except: [...(mine.except ?? [])].sort(), plus: [...(mine.plus ?? [])].sort() })}\n`, `graph ${core}\n`);
+  // A tracked file that no node holds and no inert glob matches may be read by anything the graph cannot see
+  // (a path built at run time, a folder, a symlink's far end): its blob moves every key, as it makes every app due.
+  for (const p of unowned(graph, [...files.keys()], parts.inert ?? [])) lines.push(`unowned ${p} ${files.get(p)!.sha}\n`);
   console.log((await gitText(repo, ["hash-object", "--stdin"], lines.sort().join(""))).trim());
 } else usage();
