@@ -2753,7 +2753,8 @@ def test_the_initdb_job_replays_the_apps_raw_migrations [] {
 	assert ($after | str contains 'export PGOPTIONS="-c pgroll.no_inferred_migrations=TRUE"') "every tuned script exports pgroll's capture off"
 	assert ($after | str contains "failed three times") "a raw migration whose replay fails is tried three times"
 	# the script differs from the other only by that loop and what it needs
-	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "") $before "nothing else of upstream's script moves"
+	# (upstream's own re-run loop now skips the raw migrations by name: release data's database.applied, mirrored from check-inputs.json, fills its `case` line)
+	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "" | str replace ' 680_flags.sql 780_turmas.sql ' '  ') $before "nothing else of upstream's script moves"
 	rm -rf $w.dir
 }
 
