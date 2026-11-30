@@ -633,6 +633,8 @@ cases: "a sign-up fills a name of its own before the go press, a different one e
 	suite: "harness"
 	steps: [
 		{call: "harness.signedUp", args: [{probe: true}], expect: {presses: ["chip", "way", "go"], filledBeforeGo: true, fillCount: 1, same: true}, why: "the field is filled, and before the go press"},
+		{call: "harness.signedUp", args: [{probe: true, lostAfterFill: 1}], expect: {presses: ["chip", "way", "go", "chip", "way", "go"], filledBeforeGo: true, fillCount: 2, same: true}, why: "the step lost after the fill: chip and way pressed again, and the same name filled again"},
+		{call: "harness.signedUp", args: [{probe: true, fillFails: 2}], expect: {presses: ["chip", "way", "go"], filledBeforeGo: true, fillCount: 3, same: true}, why: "a fill that fails is tried again, and go is not pressed on an empty field"},
 		{call: "harness.names", args: [], expect: {shape: true, differ: true}, why: "the actor and four base-36 characters, and another for the next sign-up"},
 		{call: "harness.signedUp", args: [{probe: true, goFails: 1, goFirst: true}], expect: {presses: ["go", "go"], filledBeforeGo: true, fillCount: 2, same: true}, why: "the same name goes into the retry"},
 	]

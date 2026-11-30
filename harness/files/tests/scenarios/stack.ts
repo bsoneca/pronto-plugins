@@ -83,9 +83,14 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
       // A name of its own for every sign-up: left empty, omnishell names the account for the device ("Mac"), a handle is that name and the last 4 hex of the guest's id,
       // and the guest's id is kept, so one name in many accounts meets itself (a 409 "name taken" that no press again mends). Made once; a retry reuses it.
       name ??= `${actor}-${random()}`;
-      await d.fill(NAME_FIELD, name);
-      if (await d.press(go.selector)) return;
       goSeen = true;
+      // Never the go button on an empty field: it would be named for the device again.
+      if (!await d.fill(NAME_FIELD, name)) {
+        log.push(`the name field was not filled at ${at()}`);
+        await d.sleep(pollMs);
+        continue;
+      }
+      if (await d.press(go.selector)) return;
       log.push(`${go.name} was present at ${at()}, but its press did not run`);
       await d.sleep(pollMs);
       continue;
