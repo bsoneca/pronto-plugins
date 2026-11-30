@@ -19,7 +19,7 @@ def refused [setup: string] {
 
 # The job-started hook of the fixture's trusted runner (tests.cue, "check-accounts"), rendered and run under a stubbed `id` and a mode-700 HOME, with
 # the job's GITHUB_WORKFLOW_REF, GITHUB_EVENT_NAME as given: what it said and whether it exited 0. Only the admission case is under test here: an admitted job goes on
-# to the home and tools checks (and fails there on this machine, which has no root-owned gh), a refused one stops at the case with the ref and event it saw.
+# to the home and tools checks (and passes or fails there by whether this machine has root-owned tools), a refused one stops at the case with the ref and event it saw.
 def hook-says [workflow_ref: string, event: string] {
 	let dir = mktemp --directory
 	let text = (^cue export ./runners -e 'plans["check-accounts"].host["shop-trusted"].hook.text' --out text | complete)
@@ -51,6 +51,12 @@ def main [] {
 	check "a trusted runner's hook refuses a listed workflow on an event it was not listed for" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main" "workflow_dispatch")
 	check "a trusted runner's hook refuses a workflow of another repository, the same name and ref" (refused-at-admission "evil/shop/.github/workflows/regenerate.yml@refs/heads/main" "push")
 	check "a trusted runner's hook refuses a job that names no workflow" (refused-at-admission "" "push")
+	let tools = (hook-says $"($main)/automerge.yml@refs/heads/main" "workflow_run")
+	check "a trusted runner's hook, for an admitted job, goes on to its next check (the tools: it passes where gh, git and jq are root's, else stops at the first missing or not root's)" ($tools.ok or ($tools.err =~ 'refuses: [a-z]+ (not found|is not root)'))
+	check "a trusted runner's hook refuses a ref that only starts like main (main-x)" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main-x" "push")
+	check "a trusted runner's hook refuses a ref under main (main/x)" (refused-at-admission $"($main)/regenerate.yml@refs/heads/main/x" "push")
+	check "a trusted runner's hook refuses a workflow file that only starts like a listed one (regenerate.yml.x)" (refused-at-admission $"($main)/regenerate.yml.x@refs/heads/main" "push")
+	check "a trusted runner's hook refuses a workflow file that ends like a listed one (xregenerate.yml)" (refused-at-admission $"($main)/xregenerate.yml@refs/heads/main" "push")
 	check "a trusted runner's hook refuses a tag ref of a listed workflow" (refused-at-admission $"($main)/regenerate.yml@refs/tags/v1" "push")
 
 	check "a cluster's BuildKit emulates amd64 to say emulate" (refused "cluster: context: \"k\"\namd64: \"emulate\"\nscaleSets: s: repo: \"r\"")
