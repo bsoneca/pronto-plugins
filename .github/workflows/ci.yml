@@ -293,11 +293,11 @@ jobs:
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
       # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
-      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.20.1, which the contract test holds
+      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.21.0 (module v1.21.1), which the contract test holds
       # the engine's release data, objects and order against.
       - name: Test the node engine
         env:
-          PRONTO_RUNTIME_VERSION: 1.20.1
+          PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
         run: |
           sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"

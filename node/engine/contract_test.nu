@@ -62,7 +62,7 @@ def sandbox [fx: record]: nothing -> record {
 	# the Secrets the fixture's services read are in the namespace
 	mkdir ($d | path join state secrets)
 	for n in ($fx.tuned?.secrets? | default []) { "" | save -f ($d | path join state secrets $n) }
-	# upstream's `main -e gke` (1.20.1) reads each HTTPS listener's certificate Secret before it applies anything
+	# upstream's `main -e gke` (1.21.1) reads each HTTPS listener's certificate Secret before it applies anything
 	"" | save -f ($d | path join state secrets $"($fx.name)-tls")
 	let services = $fx.services
 	$services | str join "\n" | save -f ($d | path join services.txt)

@@ -160,10 +160,11 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
 	let node = if ($raw | is-empty) { {} } else { {Node: {replays: $raw}} }
 	({App: ({
-		database: {tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])}
+		database: {tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default []), applied: $raw}
 		runtime: $runtime
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
+		realms: ($facts.realms? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject secretValues)
 	} | merge $migrate | merge $restate)} | merge $node)

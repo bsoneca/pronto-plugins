@@ -5,7 +5,7 @@ import (
 	node "local.test/brawlchess/node/schema"
 )
 
-// A Bonk Chess-shaped app on the engine, at upstream pronto v1.20.1: the renderer (render.enabled) and a
+// A Bonk Chess-shaped app on the engine, at upstream pronto v1.21.1: the renderer (render.enabled) and a
 // release on the Contabo node, with the fields the engine supports: replicas (`scale`), the database's instances, volume,
 // parameters and logins, containers' resources (PP2), and the app's own services (billing, analyst, flagd, collectors,
 // ticker, standin, notifier, an exporter on a database login), the blob plane and the metrics export (PP3). What
@@ -90,8 +90,8 @@ _appFields: {
 }
 
 App: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: false}
-// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.20.1), so its half has TLS on.
-GKEApp: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: true}
+// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.21.1), so its half has TLS on. The release data unifies with App alone, so GKEApp takes its migrate from it (upstream renders the migrate Job from that).
+GKEApp: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: true, if App.migrate != _|_ {migrate: App.migrate}}
 
 nodeManifests: (node.#Manifests & {
 	app:      App

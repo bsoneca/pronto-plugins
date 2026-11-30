@@ -43,8 +43,10 @@ const exports = {
 # unchanged since 1.18.1: the contract test holds the module's against the engine). Module v1.19.8 names 1.19.7, so apps pin v1.19.9.
 # 1.20.0 is the tool module v1.20.1 names, and 1.20.1 the tool an app's mise may pin beside it. Upstream's k8s/ moved from 1.19.9 (events and the lake writer, realm subdomains,
 # a simulated environment, `rollouts`, `migrate-env`, `release-refusals`). The engine follows `release-refusals` and `migrate-env`, and refuses an app that runs events (vector) rather than
-# release it without waiting on vector and the lake. The contract test checks the engine's data, objects and order against upstream's on its fixtures (none runs events), which render with 1.20.1's schema.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1"]
+# release it without waiting on vector and the lake. The contract test checks the engine's data, objects and order against upstream's on its fixtures (none runs events), which render with the newest pin's schema.
+# 1.21.0 is the tool module v1.21.1 names (module x.y.1 names x.y.0), and 1.21.1 the tool an app's mise may pin beside it; k8s/ is unchanged since 1.20.1 apart from the new
+# release-data fields `database.applied` and `realms` (render.nu mirrors them; the fixtures run neither). 1.19.8 stays validated for the apps that have not moved.
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
