@@ -328,3 +328,16 @@ Deno.test("graph: a part the repository's graph.json does not name is refused, n
   await assert.rejects(graph(r.dir, cache, "key", "app:a", "wholee"), /no part wholee/);
   assert.match(await graph(r.dir, cache, "key", "app:a", "whole"), /^[0-9a-f]{40}$/);
 });
+
+Deno.test("graph: a graph.json that does not parse fails key and affected; a commit without one reads the defaults", async () => {
+  const r = await repoWith();
+  const cache = await Deno.makeTempDir();
+  const before = await r.git("rev-parse", "HEAD");
+  await r.put(".github/graph.json", "{ not json");
+  await commit(r, "broken");
+  await assert.rejects(graph(r.dir, cache, "key", "app:a", "unit"), /graph\.json at [0-9a-f]{12} is not JSON/);
+  await assert.rejects(graph(r.dir, cache, "affected", before, "HEAD"), /is not JSON/);
+  await r.git("rm", "-q", ".github/graph.json");
+  await commit(r, "none");
+  assert.match(await graph(r.dir, cache, "key", "app:a", "anything"), /^[0-9a-f]{40}$/, "no graph.json: every part reads the defaults");
+});

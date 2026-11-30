@@ -126,8 +126,13 @@ async function commitOf(repo: string, ref: string): Promise<string> {
   try { return (await gitText(repo, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`])).trim(); } catch { return fail(`${ref} is not a commit`); }
 }
 
+// A commit without .github/graph.json reads the defaults; one whose file git cannot show or whose JSON does not
+// parse fails, never keyed or judged by the defaults in its place.
 async function spec(repo: string, ref: string): Promise<Spec> {
-  try { return JSON.parse(await gitText(repo, ["show", `${ref}:.github/graph.json`])); } catch { return {}; }
+  const path = ".github/graph.json";
+  if (!(await gitText(repo, ["ls-tree", "--name-only", ref, "--", path])).trim()) return {};
+  const text = await gitText(repo, ["show", `${ref}:${path}`]);
+  try { return JSON.parse(text); } catch (e) { return fail(`${path} at ${ref.slice(0, 12)} is not JSON: ${(e as Error).message}`); }
 }
 
 // The values of a flag that takes a list (up to the next flag), and the arguments left.
