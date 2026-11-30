@@ -2823,7 +2823,8 @@ def test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_ol
 	^ln -s (runtime-dir) $old
 	let off = (do $data $old "https://aprende.example.test")
 	assert equal (do $registered | length) 1 "runtime 1.14 must not register"
-	assert equal $off $on "the data is the same without registration, for a provider that registers nothing"
+	# (the 1.20 fields, which a runtime below 1.20 is not sent, are the only difference)
+	assert equal $off ($on | reject App.database.applied App.realms) "the data is the same without registration, for a provider that registers nothing"
 	rm -rf $w.dir
 }
 
