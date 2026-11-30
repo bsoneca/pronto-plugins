@@ -849,9 +849,15 @@ export const previewRun = async (pv, io, probes, signal) => {
   const bad = [];
   let reach;
   let downCode = null;
+  // An `up` that ended with ssh's own 255 (the connection dropped) says nothing of the node: the deployment may still be running there, and a
+  // `down` started now could be followed by resources the deployment still creates. The preview's state is unknown, so no `down` runs and its
+  // record stays: the next run stops on it and names the cleanup, a person's once the node's deployment is known to have ended.
+  let unknown = false;
   try {
     const up = await io.up();
-    if (up.code !== 0) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
+    unknown = sshDropped(up.code);
+    if (unknown) bad.push(`the preview (${pv.up.join(" ")}) lost its connection (exit ${up.code}): what runs on the node is unknown, so it is not removed and its record stays`);
+    else if (up.code !== 0) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
     else if (!io.stopped() && pv.reach) {
       // The port is the forward's alone (previewPortAddresses): what answers there now is someone else's listener, which the
       // probes would ask in the preview's place. A listener still closing (the kill rehearsal's own forward on the same port) is given
@@ -909,17 +915,19 @@ export const previewRun = async (pv, io, probes, signal) => {
     // `down` is idempotent (a preview already gone is removed), so a failure, most often ssh's own 255 when the connection to the node dropped
     // ("Read from remote host: Operation timed out", the 2026-11-22 02:09 run, which had passed its kill rehearsal), is tried again after a pause:
     // 15 s, 30 s, 60 s. A preview still standing after the last try fails the run, as ever.
-    let down = await io.down();
-    for (const wait of [15, 30, 60]) {
-      if (down.code === 0) break;
-      io.say(`preview: removing the preview failed (exit ${down.code}); again in ${wait} s`);
-      await io.sleep(wait * 1000);
-      down = await io.down();
+    if (!unknown) {
+      let down = await io.down();
+      for (const wait of [15, 30, 60]) {
+        if (down.code === 0) break;
+        io.say(`preview: removing the preview failed (exit ${down.code}); again in ${wait} s`);
+        await io.sleep(wait * 1000);
+        down = await io.down();
+      }
+      downCode = down.code;
+      // A preview left standing fails the run before the release: its namespace and what runs there stay until someone
+      // removes them, which a run that reads as released would hide.
+      if (down.code !== 0) { const m = `removing the preview (${pv.down.join(" ")}) failed (exit ${down.code})`; bad.push(m); io.say(`preview: ${m}`); }
     }
-    downCode = down.code;
-    // A preview left standing fails the run before the release: its namespace and what runs there stay until someone
-    // removes them, which a run that reads as released would hide.
-    if (down.code !== 0) { const m = `removing the preview (${pv.down.join(" ")}) failed (exit ${down.code})`; bad.push(m); io.say(`preview: ${m}`); }
   }
   return { bad, downCode };
 };
