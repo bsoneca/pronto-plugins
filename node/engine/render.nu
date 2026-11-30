@@ -187,10 +187,10 @@ export def objects [cue_path: string, data: record, preview: string, --tenant: s
 # A digest that cannot be an image's: what a check renders over where it pushed nothing.
 export const placeholder_digest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
-# Placeholder images for a check, which builds none: the database's tag is a Postgres major, the
-# others' the tag a release would push.
-export def placeholder-pushed [services: list<string>, tag: string]: nothing -> record {
-	$services | each {|s| [$s {tag: (if $s == "database" { "17" } else { $tag }), digest: $placeholder_digest}] } | into record
+# Placeholder images for a check, which builds none: the database's tag is a Postgres major (`database_major`: the live
+# Cluster's, or the pinned base's; CloudNativePG refuses a lower one), the others' the tag a release would push.
+export def placeholder-pushed [services: list<string>, tag: string, database_major: string]: nothing -> record {
+	$services | each {|s| [$s {tag: (if $s == "database" { $database_major } else { $tag }), digest: $placeholder_digest}] } | into record
 }
 
 # CloudNativePG reads the database image's tag as the Postgres major: read from the pushed image's own

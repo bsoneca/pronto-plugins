@@ -778,11 +778,26 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 	}
 }
 
+# The Postgres major a check's placeholder database image carries: the one the live Cluster runs
+# (`status.pgDataImageInfo.majorVersion`, a read-only get, in the first of `namespaces` that has a Cluster), else the pinned
+# base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
+	for ns in $namespaces {
+		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
+		if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed, so the check cannot tell its Postgres major: ($r.stderr | str trim)"} }
+		if ($r.stdout | str trim | is-empty) { continue }
+		let major = ($r.stdout | from json | get -o status.pgDataImageInfo.majorVersion)
+		if $major != null { return ($major | into string) }
+	}
+	(tenant database-images | first).major
+}
+
 # The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
 export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
-	let placeholders = (render placeholder-pushed $services "release")
+	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
+	let placeholders = (render placeholder-pushed $services "release" $major)
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}))
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
@@ -1086,7 +1101,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		# A dry run with no build holds no lease: no push identity is asked for.
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		let pushed = if $check and not $build {
-			let placeholders = (render placeholder-pushed $services "release")
+			let placeholders = (render placeholder-pushed $services "release" (placeholder-database-major $app_info.name [$node.namespace]))
 			if "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
@@ -1266,7 +1281,7 @@ def main [
 						renew-lease $node $lease --before-live
 						let preview_tag = if ($node.preview | is-empty) { "release" } else { $node.preview }
 						let pushed = if $check and not $build {
-							render placeholder-pushed $services $preview_tag
+							render placeholder-pushed $services $preview_tag (placeholder-database-major $app_info.name [$node.namespace $node.name])
 						} else {
 							print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the node's buildkitd"
 							build-images $app_info $node $fwd $services (if $check { "check" } else { $preview_tag }) $lease

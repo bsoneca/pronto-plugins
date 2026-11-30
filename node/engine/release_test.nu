@@ -247,6 +247,7 @@ def pushed-json [...extra: string]: nothing -> string {
 def main [] {
 	print "Running node release tests...\n"
 	test_check_makes_no_write
+	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_failed_rollout_undoes_only_the_changed_deployments
@@ -421,6 +422,19 @@ def test_check_makes_no_write [] {
 	assert ($all | any {|c| $c | str contains "apply --dry-run=server" }) "the objects were asked of the server"
 	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "no image was built"
 	assert (has $r.stdout "check passed")
+	rm -rf $w.dir
+}
+
+def test_check_tags_the_database_with_the_live_clusters_postgres_major [] {
+	print "test --check without --build tags the placeholder database image with the live Cluster's Postgres major, not a fixed one..."
+	let w = (sandbox)
+	mkdir ($w.state | path join pg_major)
+	"18" | save -f ($w.state | path join pg_major aprende)
+	let r = (in-world $w $release_nu --app $w.app --check)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let cluster = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
+	let image = ($cluster | get -o spec.imageName | default ($cluster._raw? | default "" | parse -r '(?m)^  imageName:\s*(\S+)' | get -o capture0.0))
+	assert ($image =~ '-database:18@') $image
 	rm -rf $w.dir
 }
 
