@@ -425,16 +425,41 @@ def test_check_makes_no_write [] {
 	rm -rf $w.dir
 }
 
-def test_check_tags_the_database_with_the_live_clusters_postgres_major [] {
-	print "test --check without --build tags the placeholder database image with the live Cluster's Postgres major, not a fixed one..."
-	let w = (sandbox)
-	mkdir ($w.state | path join pg_major)
-	"18" | save -f ($w.state | path join pg_major aprende)
-	let r = (in-world $w $release_nu --app $w.app --check)
+# The database tag a --check (no --build) renders its Cluster with, after `state` files are put in the world.
+def check-database-tag [w: record, state: record, flags: list<string> = []]: nothing -> string {
+	for f in ($state | transpose name value) {
+		mkdir ($w.state | path join $f.name | path dirname)
+		$f.value | save -f ($w.state | path join $f.name)
+	}
+	let r = (in-world $w $release_nu --app $w.app --check ...$flags)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let cluster = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
-	let image = ($cluster | get -o spec.imageName | default ($cluster._raw? | default "" | parse -r '(?m)^  imageName:\s*(\S+)' | get -o capture0.0))
-	assert ($image =~ '-database:18@') $image
+	($cluster.spec.imageName | parse -r '-database:(?<tag>[0-9]+)@' | get tag.0)
+}
+
+def test_check_tags_the_database_with_the_live_clusters_postgres_major [] {
+	print "test --check without --build tags the placeholder database image with the live Cluster's Postgres major, else the pinned base's..."
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17"}) "17"
+	rm -rf $w.dir
+	# a preview has no Cluster of its own: the live namespace's is read
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17", "no_cluster/aprende-rc": ""} [--preview rc]) "17"
+	rm -rf $w.dir
+	# no major anywhere: the pinned base's
+	let w = (sandbox)
+	assert equal (check-database-tag $w {}) "18"
+	rm -rf $w.dir
+	# a Cluster whose status is still empty: the tag of its image
+	let w = (sandbox)
+	assert equal (check-database-tag $w {previous_image: "reg/aprende-database:16@sha256:old"}) "16"
+	rm -rf $w.dir
+	# a failed read is never taken for absent
+	let w = (sandbox)
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w $release_nu --app $w.app --check)
+	assert ($r.exit_code != 0) "a failed read of the Cluster stops the check"
+	assert (has $r.stderr "cannot tell its Postgres major") $r.stderr
 	rm -rf $w.dir
 }
 

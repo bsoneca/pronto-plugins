@@ -779,15 +779,18 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 }
 
 # The Postgres major a check's placeholder database image carries: the one the live Cluster runs
-# (`status.pgDataImageInfo.majorVersion`, a read-only get, in the first of `namespaces` that has a Cluster), else the pinned
-# base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+# (`status.pgDataImageInfo.majorVersion`, or the tag of its `spec.imageName` while the status is still empty; a read-only get, in
+# the first of `namespaces` that has a Cluster), else the pinned base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
 export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
-	for ns in $namespaces {
+	for ns in ($namespaces | uniq) {
 		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 		if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed, so the check cannot tell its Postgres major: ($r.stderr | str trim)"} }
 		if ($r.stdout | str trim | is-empty) { continue }
-		let major = ($r.stdout | from json | get -o status.pgDataImageInfo.majorVersion)
+		let cluster = ($r.stdout | from json)
+		let major = ($cluster | get -o status.pgDataImageInfo.majorVersion)
 		if $major != null { return ($major | into string) }
+		let tag = ($cluster | get -o spec.imageName | default "" | parse -r ':(?<major>[0-9]+)(?:@|$)' | get -o major.0)
+		if $tag != null { return $tag }
 	}
 	(tenant database-images | first).major
 }
