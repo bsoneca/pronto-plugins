@@ -326,16 +326,18 @@ export const presses = (hasRegister) => signUpPresses(hasRegister);
 
 // The sign-up run against a strip that loses its open step `lost` times (omnishell 0.40's commitGuest replacing `.shell-me`), or never shows one: on a clock the
 // fake advances itself. Gives the presses made, or the error's message.
-export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false }) => {
-  let t = 0, open = false, step = false, left = lost;
+export const signedUp = async ({ lost = 0, never = false, deadline = 60000, hasRegister = false, goFails = 0, registerFails = false }) => {
+  let t = 0, open = false, step = false, left = lost, failing = goFails;
   const presses = [];
   const d = {
-    has: (sel) => Promise.resolve(sel.includes("passkey-go") ? step : true),
+    has: (sel) => Promise.resolve(sel.includes("passkey-go") ? step : sel.includes("shell-passkey:") ? open : true),
     press: (sel) => {
       presses.push(sel.includes("passkey-go") ? "go" : sel.includes("shell-passkey") ? "way" : sel.includes("shell-signin") ? "chip" : "register");
+      if (sel.includes("passkey-go") && failing > 0) { failing--; return Promise.resolve(false); }
+      if (sel.includes("shell-register") && registerFails) return Promise.resolve(false);
       if (sel.includes("shell-signin")) open = !open;
-      else if (sel.includes("shell-passkey:") ) { if (never) return Promise.resolve(); if (left > 0) { left--; open = false; step = false; } else step = true; }
-      return Promise.resolve();
+      else if (sel.includes("shell-passkey:") ) { if (never) return Promise.resolve(true); if (left > 0) { left--; open = false; step = false; } else step = true; }
+      return Promise.resolve(true);
     },
     expanded: () => Promise.resolve(open),
     sleep: (ms) => { t += ms; return Promise.resolve(); },

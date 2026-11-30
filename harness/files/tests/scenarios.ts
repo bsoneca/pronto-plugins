@@ -799,11 +799,13 @@ export class Run {
       await p.locator("body > nav .shell-register, body > nav .shell-signin").first().waitFor({ state: "attached", timeout: left() });
       // The presses are repeated when a step is lost between them (stack.ts signUp: omnishell 0.40's commitGuest replaces the open panel).
       const at = (sel: string) => p.locator(sel).first();
+      // A call's own time, never past the sign-up's deadline.
+      const within = (cap: number) => Math.max(500, Math.min(cap, end - Date.now()));
       await signUp({
         has: async (sel) => (await p.locator(sel).count()) > 0,
-        press: async (sel) => { await at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: 5000 }).catch(() => {}); },
-        expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: 2000 }).catch(() => null)) === "true",
-        sleep: (n) => sleep(n / 1000),
+        press: async (sel) => at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: within(5000) }).then(() => true, () => false),
+        expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
+        sleep: async (n) => { await sleep(n / 1000); },
         now: () => Date.now(),
       }, (await p.locator("body > nav .shell-register").count()) > 0, end);
       try {

@@ -603,6 +603,8 @@ cases: "a sign-up whose open step is removed presses again, and a step that neve
 		{call: "harness.signedUp", args: [{}], expect: {presses: ["chip", "way", "go"]}, why: "the step stays: pressed once each"},
 		{call: "harness.signedUp", args: [{lost: 1}], expect: {presses: ["chip", "way", "chip", "way", "go"]}, why: "the panel closed after the way: the chip and the way are pressed again"},
 		{call: "harness.signedUp", args: [{lost: 2}], expect: {presses: ["chip", "way", "chip", "way", "chip", "way", "go"]}, why: "and again, until the step stays"},
+		{call: "harness.signedUp", args: [{goFails: 1}], expect: {presses: ["chip", "way", "go", "go"]}, why: "a go press that did not run is made again, not taken as done"},
+		{call: "harness.signedUp", args: [{hasRegister: true, registerFails: true}], expect: {error: "sign-up: the register button (body > nav .shell-register): the press did not run", presses: ["register"]}, why: "and the register button's failure is named"},
 		{call: "harness.signedUp", args: [{hasRegister: true}], expect: {presses: ["register"]}, why: "before 0.37, the register button once"},
 		{call: "harness.signedUp", args: [{never: true, deadline: 12000}], expect: {error: "sign-up: the passkey step's go button (body > nav .shell-passkey-form .shell-passkey-go:not([disabled]):not([aria-disabled=\"true\"])): not present before the deadline; pressed the sign-in chip +0.0s; pressed the passkey way +0.1s; re-pressed the passkey way +3.1s (the step was gone); re-pressed the passkey way +6.1s (the step was gone); re-pressed the passkey way +9.1s (the step was gone)", presses: ["chip", "way", "way", "way", "way"]}, why: "a step that never comes fails at the deadline and says which presses were made"},
 	]

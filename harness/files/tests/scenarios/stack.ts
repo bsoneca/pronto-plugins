@@ -35,7 +35,8 @@ export const signUpPresses = (hasRegister: boolean): { name: string; selector: s
 // What the sign-up's presses need of a page, so the flow below runs against a fake one in the unit cases.
 export type SignUpDriver = {
   has(selector: string): Promise<boolean>;
-  press(selector: string): Promise<void>;
+  // Whether the press ran: false where the element went before it could be pressed.
+  press(selector: string): Promise<boolean>;
   // The chip's panel is open (aria-expanded="true").
   expanded(): Promise<boolean>;
   sleep(ms: number): Promise<void>;
@@ -52,12 +53,23 @@ export const signUp = async (d: SignUpDriver, hasRegister: boolean, end: number,
   const t0 = d.now(), at = () => `+${((d.now() - t0) / 1000).toFixed(1)}s`;
   const log: string[] = [];
   if (hasRegister) {
-    while (d.now() < end) { if (await d.has(first.selector)) { await d.press(first.selector); return; } await d.sleep(100); }
+    while (d.now() < end) {
+      if (await d.has(first.selector)) {
+        if (await d.press(first.selector)) return;
+        throw new Error(`sign-up: ${first.name} (${first.selector}): the press did not run`);
+      }
+      await d.sleep(100);
+    }
     throw new Error(`sign-up: ${first.name} (${first.selector}): not attached before the deadline`);
   }
   let chipAt = -Infinity, wayAt = -Infinity;
   while (d.now() < end) {
-    if (await d.has(go.selector)) { await d.press(go.selector); return; }
+    if (await d.has(go.selector)) {
+      if (await d.press(go.selector)) return;
+      log.push(`${go.name} was there at ${at()} but its press did not run`);
+      await d.sleep(100);
+      continue;
+    }
     if (await d.has(first.selector)) {
       const open = await d.expanded();
       if (!open && d.now() - chipAt >= stepMs) {
