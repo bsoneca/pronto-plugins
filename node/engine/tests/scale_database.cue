@@ -241,25 +241,25 @@ cases: {
 		_got:  {instances: _c.spec.instances, plugins: _c.spec.plugins != _|_}
 		_want: {instances: 3, plugins: false}
 	}
-	"the migrate Job gets an init container of its own image and environment that waits for the database, and its entrypoint is left alone": {
+	"the migrate Job gets an init container of its own image, environment and mounts that waits for the database (pg_isready, no $( in its command), and its entrypoint is left alone": {
 		_job: {
 			apiVersion: "batch/v1"
 			kind:       "Job"
 			metadata: {name: "app-migrate", namespace: "app"}
 			spec: template: spec: {
 				restartPolicy: "Never"
-				containers: [{name: "migrate", image: "m@sha256:1", imagePullPolicy: "IfNotPresent", env: [{name: "PGHOST", value: "database"}]}]
+				containers: [{name: "migrate", image: "m@sha256:1", imagePullPolicy: "IfNotPresent", env: [{name: "PGHOST", value: "database"}], envFrom: [{secretRef: name: "s"}], volumeMounts: [{name: "v", mountPath: "/v"}], securityContext: runAsNonRoot: true}]
 			}
 		}
-		_o: (schema.#TuneMigrate & {in: _job}).out
+		_o: (schema.#TuneJobWait & {in: _job}).out
 		_got: {
-			init:   [for c in _o.spec.template.spec.initContainers {{name: c.name, image: c.image, env: c.env, policy: c.imagePullPolicy, waits: strings.Contains(c.command[2], "PGCONNECT_TIMEOUT=2 psql")}}]
+			init:   [for c in _o.spec.template.spec.initContainers {{name: c.name, image: c.image, env: c.env, policy: c.imagePullPolicy, envFrom: c.envFrom, mounts: c.volumeMounts, security: c.securityContext, waits: strings.Contains(c.command[2], "pg_isready -d") && !strings.Contains(c.command[2], "$(")}}]
 			main:   _o.spec.template.spec.containers
 			policy: _o.spec.template.spec.restartPolicy
 		}
 		_want: {
-			init:   [{name: "wait-database", image: "m@sha256:1", env: [{name: "PGHOST", value: "database"}], policy: "IfNotPresent", waits: true}]
-			main:   [{name: "migrate", image: "m@sha256:1", imagePullPolicy: "IfNotPresent", env: [{name: "PGHOST", value: "database"}]}]
+			init:   [{name: "wait-database", image: "m@sha256:1", env: [{name: "PGHOST", value: "database"}], policy: "IfNotPresent", envFrom: [{secretRef: name: "s"}], mounts: [{name: "v", mountPath: "/v"}], security: runAsNonRoot: true, waits: true}]
+			main:   [{name: "migrate", image: "m@sha256:1", imagePullPolicy: "IfNotPresent", env: [{name: "PGHOST", value: "database"}], envFrom: [{secretRef: name: "s"}], volumeMounts: [{name: "v", mountPath: "/v"}], securityContext: runAsNonRoot: true}]
 			policy: "Never"
 		}
 	}
@@ -267,6 +267,12 @@ cases: {
 		_t: _tuned & {release: {}}
 		_mig: [for o in _t.objects if o.kind == "Job" && o.metadata.name == "app-migrate" {o}][0]
 		_ini: [for o in _t.objects if o.kind == "Job" && o.metadata.name == "app-initdb" {o}][0]
+		_air: (schema.#Tune & {release: schema.#Release & _base, in: {
+			apiVersion: "batch/v1"
+			kind:       "Job"
+			metadata: {name: "app-airlock-upgrade", namespace: "app"}
+			spec: template: spec: containers: [{name: "airlock-upgrade", image: "a"}]
+		}}).out
 		_with: (schema.#Tune & {release: schema.#Release & _base, in: {
 			apiVersion: "batch/v1"
 			kind:       "Job"
@@ -278,7 +284,8 @@ cases: {
 			waits:   _mig.spec.template.spec.initContainers[0].image == _mig.spec.template.spec.containers[0].image
 			initdb:  _ini.spec.template.spec.initContainers != _|_
 			ordered: [for c in _with.spec.template.spec.initContainers {c.name}]
+			airlock: [for c in _air.spec.template.spec.initContainers {c.name}]
 		}
-		_want: {names: ["wait-database"], waits: true, initdb: false, ordered: ["wait-database", "prior"]}
+		_want: {names: ["wait-database"], waits: true, initdb: false, ordered: ["wait-database", "prior"], airlock: ["wait-database"]}
 	}
 }
