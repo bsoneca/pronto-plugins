@@ -348,6 +348,7 @@ def main [] {
 	test_adopt_applies_server_side_and_forced
 	test_schema_from_copies_the_live_schema_once_and_reads_only
 	test_schema_from_carries_the_live_database_comment
+	test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_release
 	test_schema_from_is_refused_where_it_cannot_be_read
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
@@ -2638,7 +2639,11 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	let before = ($db | length)
 	let again = (do $run)
 	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
-	assert equal (db-calls $w | length) $before "a copied preview is not copied again"
+	# only the comment is looked at again (the preview's, and the live one's where the preview has none): nothing is dumped or applied, and nothing is written
+	let later = (db-calls $w | skip $before)
+	assert ($later | all {|c| $c.cmd | str starts-with "psql " }) "a copied preview is not dumped again"
+	assert ($later | all {|c| not ($c.cmd | str contains "--single-transaction") }) "a copied preview is not applied again"
+	assert ($later | all {|c| not ($c.stdin | str contains "ALTER") and not ($c.stdin | str contains "COMMENT ON") }) "a live database without a comment writes none"
 	assert (has $again.stdout "already in aprende-rc")
 	rm -rf $w.dir
 }
@@ -2667,6 +2672,37 @@ def test_schema_from_carries_the_live_database_comment [] {
 	assert ($quoted | str contains "IS 'it''s built';") "a quote in the comment is doubled"
 	let without = (do $copy "")
 	assert (not ($without | str contains "COMMENT ON DATABASE")) "a live database with no comment gets none in the copy"
+	# a backslash is literal in the quoted comment and a newline stays in it
+	let odd = (do $copy "a\\b\nline two")
+	assert ($odd | str contains "IS 'a\\b\nline two';") $odd
+}
+
+def test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_release [] {
+	print "test a later release gives a copied preview the live comment where it has none (idempotent), and writes nothing where it has one..."
+	let w = (sandbox)
+	mkdir ($w.state | path join namespaces)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	let run = {|| in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende") }
+	# the first release copies from a live database that has no comment yet
+	let first = (do $run)
+	assert equal $first.exit_code 0 $"($first.stdout)\n($first.stderr)"
+	let commented = {|| db-calls $w | where {|c| $c.stdin | str contains "COMMENT ON DATABASE" } }
+	assert equal (do $commented | length) 0
+	# the live database is marked later; the next release finds the preview annotated and gives it the comment, on the preview only, once
+	mkdir ($w.state | path join db_comment)
+	"pronto initdb" | save -f ($w.state | path join db_comment aprende)
+	let second = (do $run)
+	assert equal $second.exit_code 0 $"($second.stdout)\n($second.stderr)"
+	let writes_now = (do $commented)
+	assert equal ($writes_now | length) 1 ($writes_now | to json)
+	assert equal $writes_now.0.ns "aprende-rc"
+	assert ($writes_now.0.stdin | str contains "COMMENT ON DATABASE \"app\" IS 'pronto initdb';")
+	assert (not ($writes_now.0.cmd | str contains "pg_dump"))
+	# and a third finds it there: nothing more is written
+	let third = (do $run)
+	assert equal $third.exit_code 0 $"($third.stdout)\n($third.stderr)"
+	assert equal (do $commented | length) 1 "the comment is given once"
+	rm -rf $w.dir
 }
 
 def test_schema_from_is_refused_where_it_cannot_be_read [] {

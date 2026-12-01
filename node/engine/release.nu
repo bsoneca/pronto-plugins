@@ -664,6 +664,28 @@ const read_only = ["env" "PGOPTIONS=-c default_transaction_read_only=on"]
 # moved between them and the two copies would disagree.
 const pgroll_mark_sql = "SELECT count(*) || ' ' || md5(coalesce(string_agg(m::text, ',' ORDER BY m::text), '')) FROM pgroll.migrations m"
 
+# The live database's comment as the SQL that gives it to the preview's database, or "": `COMMENT ON DATABASE` statement. pg_dump --schema-only does not carry a database's comment, and
+# upstream's initdb Job reads it (`pronto initdb` marks a database initdb built): a preview without it takes the Job's fresh path, running every init file on tables the copy made
+# (Bonk's rc preview, 2026-12-01: job/brawl-chess-initdb failed in 22 s). The comment is quoted as a literal (a quote doubled; a backslash is literal under standard_conforming_strings,
+# which is on), the database's name as an identifier (a double quote doubled). Read in the live namespace's read-only session.
+def live-comment-sql [from: string, live_pod: string, live_db: string, db: string]: nothing -> string {
+	let comment = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim)
+	if ($comment | is-empty) { return "" }
+	$"COMMENT ON DATABASE \"($db | str replace --all '"' '""')\" IS '($comment | str replace --all "'" "''")';\n"
+}
+
+# A preview copied by an earlier release that found no comment on the live database, or before the comment was carried, is given it now, once: where the preview has none and the
+# live one has. The only write is that one statement, on the preview.
+def carry-comment [from: string, source: record, ns: string, pod: string, db: string] {
+	let has = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $ns $pod psql -U postgres -d $db -XAtq -f - | str trim)
+	if ($has | is-not-empty) { return }
+	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
+	let sql = (live-comment-sql $from ($source.status.currentPrimary) $live_db $db)
+	if ($sql | is-empty) { return }
+	print $"node: (stamp) giving ($ns)'s database the comment of ($from)'s"
+	$sql | db-exec $ns $pod psql -U postgres -d $db -Xq -v ON_ERROR_STOP=1 -f - | ignore
+}
+
 # The preview database starts as the live one's schema without its rows: its roles, a `pg_dump --schema-only` (owners and
 # privileges kept, so row-level security and grants behave as they do live; no publications, which Electric makes for itself)
 # and the rows of the `pgroll` schema (so the release's migrate applies only what is new on a schema that already has the
@@ -674,21 +696,23 @@ const pgroll_mark_sql = "SELECT count(*) || ' ' || md5(coalesce(string_agg(m::te
 export def copy-schema [app: string, from: string, ns: string] {
 	let cluster = $"cluster.postgresql.cnpg.io/($app)-db"
 	let target = (kubectl-json get $cluster -n $ns)
-	if (($target | get -o metadata.annotations | default {} | get -o "pronto.dev/schema-from") == $from) {
-		print $"node: (stamp) the schema of ($from) is already in ($ns)"
-		return
-	}
 	let source = (kubectl-json get $cluster -n $from)
 	let live_db = ($source | get -o spec.bootstrap.initdb.database | default "app")
 	let live_pod = $source.status.currentPrimary
 	let pod = ($target | get -o status.currentPrimary | default $"($app)-db-1")
 	let db = ($target | get -o spec.bootstrap.initdb.database | default $live_db)
+	if (($target | get -o metadata.annotations | default {} | get -o "pronto.dev/schema-from") == $from) {
+		print $"node: (stamp) the schema of ($from) is already in ($ns)"
+		carry-comment $from $source $ns $pod $db
+		return
+	}
 	let tables = ("SELECT count(*) FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') AND table_type = 'BASE TABLE'" | db-exec $ns $pod psql -U postgres -d $db -XAtq -f - | str trim | into int)
 	if $tables > 0 {
 		let marked = ("SELECT coalesce(current_setting('pronto.schema_from', true), '')" | db-exec $ns $pod psql -U postgres -d $db -XAtq -f - | str trim)
 		if $marked != $from { error make {msg: $"the database of ($ns) already has ($tables) tables and was not copied from ($from): delete the preview \(--delete\) and release it again"} }
 		print $"node: (stamp) the schema of ($from) was copied into ($ns) by a release that did not record it on the Cluster: recording it"
 		kubectl-ok annotate $cluster -n $ns --overwrite $"pronto.dev/schema-from=($from)"
+		carry-comment $from $source $ns $pod $db
 		return
 	}
 	print $"node: (stamp) copying the schema of ($from)/($live_pod) into ($ns)/($pod)"
@@ -700,11 +724,8 @@ export def copy-schema [app: string, from: string, ns: string] {
 	if $has_pgroll and ($pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim) != $mark {
 		error make {msg: $"the migrations of ($from) changed while its schema was being read: nothing was copied, release again"}
 	}
-	# The live database's comment, which pg_dump --schema-only does not carry: upstream's initdb Job reads it (`pronto initdb` marks a database initdb built), and a preview without it
-	# takes the Job's fresh path, running every init file on tables the copy made (Bonk's rc preview, 2026-12-01: job/brawl-chess-initdb failed in 22 s).
-	let comment = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim)
-	let commenting = if ($comment | is-empty) { "" } else { $"COMMENT ON DATABASE \"($db)\" IS '($comment | str replace --all "'" "''")';\n" }
-	let marking = $"($commenting)ALTER DATABASE \"($db)\" SET pronto.schema_from = '($from)';"
+	let commenting = (live-comment-sql $from $live_pod $live_db $db)
+	let marking = $"($commenting)ALTER DATABASE \"($db | str replace --all '"' '""')\" SET pronto.schema_from = '($from)';"
 	[$roles $schema $pgroll $marking] | str join "\n" | db-exec $ns $pod psql -U postgres -d $db -Xq --single-transaction -v ON_ERROR_STOP=1 -f - | ignore
 	kubectl-ok annotate $cluster -n $ns --overwrite $"pronto.dev/schema-from=($from)"
 }

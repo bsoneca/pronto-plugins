@@ -538,6 +538,11 @@ if verb == "exec":
             print("-- pgroll rows\nCOPY pgroll.migrations FROM stdin;" if "--data-only" in cmd else "CREATE TABLE public.game ();")
         elif "current_setting('pronto.schema_from'" in stdin:
             print(read("db_marked/" + (ns or ""), ""))
+        elif "COMMENT ON DATABASE" in stdin:
+            # a write that gives the database its comment (alone, or inside the copy's transaction): the next read of it finds one
+            import os
+            os.makedirs(d + "/db_comment", exist_ok=True)
+            open(d + "/db_comment/" + (ns or ""), "w").write("set")
         elif "shobj_description" in stdin:
             print(read("db_comment/" + (ns or ""), ""))
         elif "pgroll.migrations m" in stdin:
