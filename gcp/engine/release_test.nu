@@ -314,7 +314,7 @@ def test_golive_leaves_the_inputs_key_on_the_copied_images [] {
 # An app in a temp directory (the release runs in it, as in an app, so cue finds its module), holding the schema at gcp/schema as an app the gcp host wrote does,
 # with the pronto runtime the apps pin as its module's dependency (the schema's resilience
 # bounds); docker is a script that prints a compose project (no container runs), gcloud the fake
-# above.
+# above. An app on pronto v1.21.1 needs cue >= 0.18 (its module declares language v0.18.0); ci runs this test under 0.18.
 const pronto_pin = "v1.21.1"
 def preflight-app [sidecar_env: string]: nothing -> string {
 	let app = (mktemp -d -t gcp-preflight.XXXXXX)
