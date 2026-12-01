@@ -170,7 +170,7 @@ namespace and refuses the release's.
 namespace must exist, not be a preview, and hold `<app>-db` with a primary (its release label is not asked: Bonk's never had one).
 After the preview's primary is up and before the schema Jobs, the engine reads the live primary (roles beyond CloudNativePG's own,
 `pg_dump --schema-only --no-publications --no-subscriptions` with owners and privileges, and the rows of the `pgroll` schema, so
-`migrate` applies only what is new) and applies all of it to the preview in one transaction, then annotates the preview's Cluster
+`migrate` applies only what is new) and the live database's comment (`pronto initdb`, which `pg_dump --schema-only` does not carry and which upstream's initdb Job reads to know the schema is built) and applies all of it to the preview in one transaction, then annotates the preview's Cluster
 `pronto.dev/schema-from`. A release that finds the annotation copies nothing; a database that has tables and no annotation is refused
 (delete the preview first). The live namespace is only read.
 

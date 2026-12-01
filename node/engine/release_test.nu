@@ -347,6 +347,7 @@ def main [] {
 	test_a_database_image_without_pg_major_is_an_explicit_error
 	test_adopt_applies_server_side_and_forced
 	test_schema_from_copies_the_live_schema_once_and_reads_only
+	test_schema_from_carries_the_live_database_comment
 	test_schema_from_is_refused_where_it_cannot_be_read
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
@@ -2640,6 +2641,32 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	assert equal (db-calls $w | length) $before "a copied preview is not copied again"
 	assert (has $again.stdout "already in aprende-rc")
 	rm -rf $w.dir
+}
+
+def test_schema_from_carries_the_live_database_comment [] {
+	print "test --schema-from carries the live database's comment into the copy (a comment `pronto initdb` tells upstream's initdb Job the schema is built), and adds none where the live one has none..."
+	let copy = {|comment|
+		let w = (sandbox)
+		mkdir ($w.state | path join namespaces)
+		"{}" | save -f ($w.state | path join namespaces aprende)
+		if ($comment | is-not-empty) { mkdir ($w.state | path join db_comment); $comment | save -f ($w.state | path join db_comment aprende) }
+		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		let into = (db-calls $w | where ns == "aprende-rc" | where {|c| $c.cmd | str contains "--single-transaction" })
+		assert equal ($into | length) 1
+		let live_reads = (db-calls $w | where ns == "aprende" | where {|c| $c.cmd | str starts-with "psql " })
+		assert ($live_reads | all {|c| $c.read_only }) "the comment is read in a read-only session"
+		let stdin = $into.0.stdin
+		rm -rf $w.dir
+		$stdin
+	}
+	let with = (do $copy "pronto initdb")
+	assert ($with | str contains "COMMENT ON DATABASE \"app\" IS 'pronto initdb';") $with
+	assert (($with | str index-of "COMMENT ON DATABASE") < ($with | str index-of "ALTER DATABASE")) "the comment comes before the marking, in the same transaction"
+	let quoted = (do $copy "it's built")
+	assert ($quoted | str contains "IS 'it''s built';") "a quote in the comment is doubled"
+	let without = (do $copy "")
+	assert (not ($without | str contains "COMMENT ON DATABASE")) "a live database with no comment gets none in the copy"
 }
 
 def test_schema_from_is_refused_where_it_cannot_be_read [] {

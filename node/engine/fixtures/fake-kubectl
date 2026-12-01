@@ -538,6 +538,8 @@ if verb == "exec":
             print("-- pgroll rows\nCOPY pgroll.migrations FROM stdin;" if "--data-only" in cmd else "CREATE TABLE public.game ();")
         elif "current_setting('pronto.schema_from'" in stdin:
             print(read("db_marked/" + (ns or ""), ""))
+        elif "shobj_description" in stdin:
+            print(read("db_comment/" + (ns or ""), ""))
         elif "pgroll.migrations m" in stdin:
             print(read("pgroll_mark_after", "2 abc") if exists("pgroll_mark_seen") else "2 abc")
             open(d + "/pgroll_mark_seen", "w").write("1")

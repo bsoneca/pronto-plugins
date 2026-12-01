@@ -700,7 +700,11 @@ export def copy-schema [app: string, from: string, ns: string] {
 	if $has_pgroll and ($pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim) != $mark {
 		error make {msg: $"the migrations of ($from) changed while its schema was being read: nothing was copied, release again"}
 	}
-	let marking = $"ALTER DATABASE \"($db)\" SET pronto.schema_from = '($from)';"
+	# The live database's comment, which pg_dump --schema-only does not carry: upstream's initdb Job reads it (`pronto initdb` marks a database initdb built), and a preview without it
+	# takes the Job's fresh path, running every init file on tables the copy made (Bonk's rc preview, 2026-12-01: job/brawl-chess-initdb failed in 22 s).
+	let comment = ("SELECT coalesce(shobj_description(oid, 'pg_database'), '') FROM pg_database WHERE datname = current_database()" | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim)
+	let commenting = if ($comment | is-empty) { "" } else { $"COMMENT ON DATABASE \"($db)\" IS '($comment | str replace --all "'" "''")';\n" }
+	let marking = $"($commenting)ALTER DATABASE \"($db)\" SET pronto.schema_from = '($from)';"
 	[$roles $schema $pgroll $marking] | str join "\n" | db-exec $ns $pod psql -U postgres -d $db -Xq --single-transaction -v ON_ERROR_STOP=1 -f - | ignore
 	kubectl-ok annotate $cluster -n $ns --overwrite $"pronto.dev/schema-from=($from)"
 }
