@@ -801,9 +801,16 @@ export class Run {
       const at = (sel: string) => p.locator(sel).first();
       // A call's own time, never past the sign-up's deadline.
       const within = (cap: number) => Math.max(500, Math.min(cap, end - Date.now()));
+      let filled = "";
       await signUp({
         has: async (sel) => (await p.locator(sel).count()) > 0,
-        press: async (sel) => at(sel).evaluate((e: HTMLElement) => e.click(), undefined, { timeout: within(5000) }).then(() => true, () => false),
+        // The go button is pressed only with the name in the field (a fill that did not hold would name the account for the device).
+        press: (sel) => at(sel).evaluate((e: HTMLElement, want: string | null) => {
+          if (want !== null && (e.closest("form")?.querySelector("input") as HTMLInputElement | null)?.value !== want) return false;
+          e.click();
+          return true;
+        }, sel.includes("shell-passkey-go") ? filled : null, { timeout: within(5000) }).then((ran) => ran, () => false),
+        fill: (sel, value) => at(sel).fill(value, { timeout: within(5000) }).then(() => { filled = value; return true; }, () => false),
         expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
         finished: async () => {
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -816,7 +823,7 @@ export class Run {
         },
         sleep: async (n) => { await sleep(n / 1000); },
         now: () => Date.now(),
-      }, (await p.locator("body > nav .shell-register").count()) > 0, end);
+      }, (await p.locator("body > nav .shell-register").count()) > 0, end, 3000, 250, st.by);
       try {
         await this.until("an account's session", left() / 1000, async () => { const s = await this.session(a); return [!s.guest, s.guest]; });
       } catch (e) {
