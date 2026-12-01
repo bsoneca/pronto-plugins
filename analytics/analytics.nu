@@ -98,6 +98,8 @@ export def open-reader-login [port: string, db: string, pw: string] {
 		PGDATABASE: $db
 		PGUSER: ($env.POSTGRES_USER? | default "postgres")
 		PGPASSWORD: ($env.POSTGRES_PASSWORD? | default "postgres")
+		# Sampled logging is decided when a transaction begins, before any SET LOCAL: it is off from the connection's start.
+		PGOPTIONS: "-c log_transaction_sample_rate=0 -c log_min_duration_sample=-1"
 	}
 	$"\\set pw '($pw)'\nBEGIN;\nSET LOCAL log_statement = 'none';\nSET LOCAL log_min_duration_statement = -1;\nSET LOCAL log_min_error_statement = 'panic';\nALTER ROLE analytics_reader LOGIN PASSWORD :'pw';\nCOMMIT;\n" | with-env $admin { ^psql -X -q -v ON_ERROR_STOP=1 }
 }

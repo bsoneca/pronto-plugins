@@ -102,7 +102,7 @@ def main [] {
 	# PRONTO-2427: neither password reaches psql's command line (argv is readable by every process on the machine). A psql in a fresh
 	# directory of its own records what it was given: its arguments, its stdin, and the one variable of its environment that is a password.
 	let bin = mktemp --directory
-	"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\ncat > \"$0.stdin\"\nprintf '%s' \"$PGPASSWORD\" > \"$0.pgpassword\"\n" | save $"($bin)/psql"
+	"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\ncat > \"$0.stdin\"\nprintf '%s' \"$PGPASSWORD\" > \"$0.pgpassword\"\nprintf '%s' \"$PGOPTIONS\" > \"$0.pgoptions\"\n" | save $"($bin)/psql"
 	chmod +x $"($bin)/psql"
 	let admin_pw = "adminsecret-5f3a"
 	let reader_pw = "readersecret91c7"
@@ -120,7 +120,9 @@ def main [] {
 	let sql = open --raw $"($bin)/psql.stdin"
 	check "the change is one transaction" (($sql | str contains "\nBEGIN;\n") and ($sql | str trim | str ends-with "COMMIT;"))
 	check "the server logs no statement, duration or error statement of it" (($sql | str contains "SET LOCAL log_statement = 'none';") and ($sql | str contains "SET LOCAL log_min_duration_statement = -1;") and ($sql | str contains "SET LOCAL log_min_error_statement = 'panic';"))
-	check "the logging is off before the password is set" (($sql | str index-of "SET LOCAL log_min_error_statement") < ($sql | str index-of "ALTER ROLE") and ($sql | str index-of "BEGIN;") < ($sql | str index-of "SET LOCAL log_statement"))
+	let at = $sql | str index-of "ALTER ROLE"
+	check "the logging is off before the password is set" (($sql | str index-of "BEGIN;") < ($sql | str index-of "SET LOCAL log_statement") and ($sql | str index-of "SET LOCAL log_statement") < $at and ($sql | str index-of "SET LOCAL log_min_duration_statement") < $at and ($sql | str index-of "SET LOCAL log_min_error_statement") < $at)
+	check "sampled logging is off from the connection's start" ((open --raw $"($bin)/psql.pgoptions") == "-c log_transaction_sample_rate=0 -c log_min_duration_sample=-1")
 	check "psql is quiet and echoes no statement" (not ($argv =~ "(?m)^(-a|-e|--echo-all|--echo-queries)$"))
 	check "a password with syntax in it is refused" (try { analytics open-reader-login "33001" "shop" "x'; \\! id"; false } catch { true })
 	check "no password is printed" (not (($shown | str contains $admin_pw) or ($shown | str contains $reader_pw)))
