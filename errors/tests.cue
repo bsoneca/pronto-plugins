@@ -60,8 +60,8 @@ reporterFlag:   strings.Contains(_reporter, "fetch(`/ofrep/v1/evaluate/flags/${f
 reporterOnTrue: strings.Contains(_reporter, "(await res.json())?.value === true") & true
 reporterHolds:  strings.Contains(_reporter, "if (state === \"pending\") held.push(e);") & true
 reporterDrops:  strings.Contains(_reporter, "held = [];") & true
-// What it sends: the page's path without query or hash, the release, no user.
-reporterPath:     strings.Contains(_reporter, "request: { url: location.origin + location.pathname },") & true
+// What it sends: the page's path without query or hash, its id-like segments replaced, the release, no user.
+reporterPath:     strings.Contains(_reporter, "request: { url: location.origin + route(location.pathname) },") & true
 reporterRelease:  strings.Contains(_reporter, "getElementById(\"pronto-assets\")") & true
 reporterNoUser:   strings.Contains(_reporter, "user:") & false
 reporterNoCookie: strings.Contains(_reporter, "document.cookie") & false

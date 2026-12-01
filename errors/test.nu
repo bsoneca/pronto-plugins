@@ -93,6 +93,14 @@ def main [] {
 	check "Firefox's and Safari's stack is read" ($parsed.gecko == [{function: "?", filename: "https://h/c.js", abs_path: "https://h/c.js", lineno: 3, colno: 1} {function: "outer", filename: "https://h/b.js", abs_path: "https://h/b.js", lineno: 20, colno: 7} {function: "inner", filename: "https://h/a.js", abs_path: "https://h/a.js", lineno: 10, colno: 5}])
 	check "a bundle the stack runs through is named by its debug ID, one it does not is not" ($parsed.images == [{type: "sourcemap", code_file: "https://h/a.js", debug_id: "id-a"}])
 
+	# A browser before Chrome 92 and Safari 15.4 has no Array.prototype.at: the report is still made (PRONTO-1577), and the page's path
+	# reaches the event with an id-like segment replaced (PRONTO-1035).
+	let script = "delete Array.prototype.at; import { frames, debugImages, route } from './shell/errors.js'; const chrome = frames('Error: boom\\n    at inner (https://h/a.js:10:5)'); const images = debugImages(chrome, {'Error\\n    at https://h/a.js:900:1': 'id-a'}); console.log(JSON.stringify({images, paths: ['/player/196be594-b163-453b-bec5-e712e49a4943', '/table/2B7E9C41', '/game/12345', '/p/Zx81kQ9mTnW3vB7aLd2', '/', '/lobby/online', '/v2/games', '/player/Ana', '/pt-br/player/196BE594-B163-453B-BEA4-E712E49A4943', '/img/avatar/s3://b/196be594-b163-453b-bea4-e712e49a4943/2b7e9c41-5d3a-4f86-9a0b-7c1d2e3f4a5b.webp', '/p/196be594-b163-453b-bea4-e712e49a4943;x=1', '/room/AB12CD', '/p/abcdefghijklmnopqrstu', '/about', '/privacy'].map(route), bare: frames('Error: x\\n    at https://h/player/196be594-b163-453b-bea4-e712e49a4943:12:3').map((f) => f.filename)}));"
+	$script | save --force parse.js
+	let old = ^deno run --no-config --allow-read parse.js | from json
+	check "without Array.prototype.at a bundle is still named by its debug ID" ($old.images == [{type: "sourcemap", code_file: "https://h/a.js", debug_id: "id-a"}])
+	check "a path's id-like segments (uuid, number, hex, token, with a file extension or params) are replaced, in a frame's file too, words are kept" ($old.paths == ["/player/:id" "/table/:id" "/game/:id" "/p/:id" "/" "/lobby/online" "/v2/games" "/player/Ana" "/pt-br/player/:id" "/img/avatar/s3://b/:id/:id" "/p/:id" "/room/:id" "/p/:id" "/about" "/privacy"] and $old.bare == ["https://h/player/:id"])
+
 	cd -
 	rm --recursive $dir
 
