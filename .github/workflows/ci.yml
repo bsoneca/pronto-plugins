@@ -293,6 +293,12 @@ jobs:
         run: |
           sayt --script tools.nu cue vet -c ./gcp/engine
           sayt --script tools.nu cue vet -c ./gcp/engine/export
+          # The preflight tests render an app on upstream's pronto module (v1.21.1), which declares CUE language v0.18.0;
+          # the pinned cue (0.16.1) refuses it, so the tests run under 0.18 as the node engine's do.
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
+          cue18=$(sayt --script tools.nu mise where github:cue-lang/cue@0.18.0 | tail -n 1)
+          export PATH="$cue18:$PATH"
+          cue version
           for t in release build verify secrets; do sayt --script tools.nu nu "gcp/engine/${t}_test.nu" || exit 1; done
       # The node's host files (node/README.md, "The node host"): the schema and its export, and host.nu and
       # docker-gc.sh against a fake docker and systemctl, a temp root.
