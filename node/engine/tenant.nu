@@ -629,6 +629,30 @@ export def live-cluster-items [namespace: string]: nothing -> list {
 	$r.stdout | from json | get -o items | default []
 }
 
+# A Cluster's effective initdb owner: the one it names, else its database's name (CloudNativePG's default), else `app` (its default database).
+def cluster-owner [c: record]: nothing -> string {
+	let init = ($c.spec?.bootstrap?.initdb? | default {})
+	let owner = ($init.owner? | default "")
+	if ($owner | is-empty) { $init.database? | default "app" } else { $owner }
+}
+
+# PRONTO-2066: a release against a live Cluster whose owner is not the one it renders is refused, before `migrate-superuser` takes the postgres password away. A tenant's Jobs and services
+# log in as the rendered owner (`<app>-db-app`), a role a database made with the postgres superuser as its owner (Studio's legacy tenant Clusters) does not have: the release would lock itself
+# out of the database, with no way back. The owner of an existing database is not changed by a release (CloudNativePG ignores a changed bootstrap): the operator migrates it first.
+export def check-live-owners [objects: list, items: list] {
+	let moved = ($objects | where {|o| ($o.kind? | default "") == "Cluster" } | each {|o|
+		let live = ($items | where {|c| ($c.metadata?.name? | default "") == ($o.metadata?.name? | default "-") })
+		if ($live | is-empty) { null } else {
+			let was = (cluster-owner ($live | first))
+			let now = (cluster-owner $o)
+			if $was != $now { $"($o.metadata.name) is owned by ($was), the release renders it owned by ($now)" } else { null }
+		}
+	} | where {|m| $m != null })
+	if ($moved | is-not-empty) {
+		error make {msg: $"a tenant's release is refused \(PRONTO-2066): ($moved | str join '; '). Its Jobs and services would log in as a role the live database does not have, and the release would take the postgres password away. Migrate the owner first: the operator makes the rendered owner the database's owner, then release again"}
+	}
+}
+
 # The names of the live Clusters this release takes off the postgres superuser (PRONTO-2260): one that still has `enableSuperuserAccess` on or names a `superuserSecret`
 # (a legacy Cluster, made before the engine said false) and that the release renders again, which `harden-objects` makes say false with no `superuserSecret`.
 def superuser-migrations [items: list, objects: list]: nothing -> list<string> {

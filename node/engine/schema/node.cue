@@ -176,11 +176,12 @@ import (
 // (`FROM bonitao/mecha-database:<version>@sha256:...` plus COPYs of the app's SQL, which render.nu's database-base reads). A tenant builds its own database image from its
 // own Dockerfile, so running that image in the operator-created instance pod would run tenant code there; the Cluster runs the engine's approved base instead, copied into
 // the tenant's own registry path (`<registry>/<namespace>/<app>-database-base:<major>`), and the full tenant image stays with the schema and migration Jobs. `major` is the
-// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1 and 0.36.2). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
-// name 0.36.1 and pronto 1.19 names 0.36.2, so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
+// base's PG_MAJOR (`crane config` at the time it is added: 18 for mecha-database 0.36.1, 0.36.2 and 0.37.0). One entry for each mecha database the validated runtimes generate: pronto 1.17 and 1.18
+// name 0.36.1, pronto 1.19 names 0.36.2 and pronto 1.21 names 0.37.0, so a pin move that adds a runtime adds its mecha digest here in the same change, and keeps the previous runtime's (N and N-1).
 #TenantDatabaseImages: [...{name: string, ref: "\(name)@\(digest)", digest: =~"^sha256:[0-9a-f]{64}$", major: =~"^[0-9]+$"}] & [
 	{name: "bonitao/mecha-database:0.36.1", digest: "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598", major: "18"},
 	{name: "bonitao/mecha-database:0.36.2", digest: "sha256:85aa9cd6aa1124570b33e2138fd7f505ea0189592bb7de8f9dcb14c1e3101f58", major: "18"},
+	{name: "bonitao/mecha-database:0.37.0", digest: "sha256:40a92d385259c82108de4c56d819b3846eedc6047f135e6d20add650468c42e5", major: "18"},
 ]
 
 // The fields a tenant's Cluster may carry (PRONTO-740, Codex): what upstream renders and the engine patches, and nothing else, since a Cluster field is how tenant code or an
@@ -1167,9 +1168,12 @@ import (
 	// The app's own services, the blob plane and the metrics export: Deployments, Services, a clock's CronJob and what they read.
 	_services: [for o in (#ServiceObjects & {"release": release, "app": app}).out if !(publisher && o.kind == "NetworkPolicy") {o}]
 
+	// The managed roles a tenant's Cluster is rendered with (#TuneClusterOwner), which its initdb waits for. A database login's own role follows later, with its Secret.
+	_managedRoles: [for o in _with if o.kind == "Cluster" if release._publisher if o.spec.managed != _|_ if o.spec.managed.roles != _|_ for r in (#TuneClusterOwner & {in: o, "release": release}).out.spec.managed.roles {r.name}]
+
 	_pre:  list.Concat([_patched, _added])
 	_with: list.Concat([_pre, _services])
-	_all:  list.Concat([[for o in _with {(#Tune & {in: o, "release": release}).out}], _logins])
+	_all:  list.Concat([[for o in _with {(#Tune & {in: o, "release": release, "roles": _managedRoles}).out}], _logins])
 
 	// The images a pod template or a database names.
 	_images: list.Concat([
@@ -1236,6 +1240,10 @@ import (
 		// What a tenant's release (a namespace's publisher) may not write or ask (PRONTO-740 S2).
 		[if publisher if release.database != _|_ for l, v in release.database.logins for r in v.inRoles if list.Contains(#TenantRefusedRoles, r) {
 			"database.logins.\(l) is a member of \(r), which a tenant's database never is (#TenantRefusedRoles)"
+		}],
+		// PRONTO-2066: the database's owner is a managed role of the same name, so no other role of the Cluster (electric, authenticator, a token role) may be the app's name.
+		[if publisher for o in _with if o.kind == "Cluster" if o.spec.managed != _|_ if o.spec.managed.roles != _|_ for r in o.spec.managed.roles for n in list.Concat([[r.name], [if r.inRoles != _|_ for t in r.inRoles {t}]]) if n == release.name {
+			"a tenant named \(release.name) is the name of a role of the database (\(n)): the database's owner is a role of the app's name"
 		}],
 		[if publisher if len(dbBase) == 0 for o in _all if o.kind == "Cluster" {"Cluster/\(o.metadata.name) has no approved database base pushed: a tenant's Cluster runs the engine's approved image (#TenantDatabaseImages), copied to its own registry path"}],
 		[if publisher if !production {"a tenant's release (\(release.namespace)) is never a preview"}],
@@ -2002,10 +2010,70 @@ import (
 #Tune: {
 	in:      _
 	release: #Release
-	out: [
+	roles:   [...string] | *[]
+	let tuned = [
 		if in.kind == "Deployment" {(#TuneDeployment & {"in": in, "release": release}).out},
-		if in.kind == "Cluster" if release.database != _|_ {(#TuneCluster & {"in": in, "release": release}).out},
-		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in, "release": release}).out},
+		if in.kind == "Cluster" if release.database != _|_ {(#TuneCluster & {"in": (#TuneClusterOwner & {"in": in, "release": release}).out, "release": release}).out},
+		if in.kind == "Cluster" {(#TuneClusterOwner & {"in": in, "release": release}).out},
+		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in, "release": release, "roles": roles}).out},
+		in,
+	][0]
+	out: [
+		if tuned.kind == "Deployment" || tuned.kind == "Job" {(#TuneDatabaseLogin & {in: tuned, "release": release}).out},
+		tuned,
+	][0]
+}
+
+// PRONTO-2066: a tenant's pods connect to its database as the database's owner, never as the postgres superuser (a superuser's SQL reaches the instance pod: COPY ... TO PROGRAM).
+// Upstream's schema Jobs (initdb, airlock-upgrade, migrate) and its runtime services connect as `postgres` with the password of `<app>-db-postgres`, a Secret a tenant's Cluster
+// does not have and its workloads may not read. Each container of a tenant's Deployment or Job (upstream's, whatever made it) is rewritten to the owner's login instead, which
+// CloudNativePG keeps in `<app>-db-app` (keys username and password): the password reference moves to that Secret, a `postgres` user (PGUSER, POSTGRES_USER) becomes its username, and a
+// connection URL names `$(PGUSER)` (PGUSER is added first when the container has none). Anything else passes as it is. A release that is not a tenant's is left as upstream renders it.
+#TuneDatabaseLogin: {
+	in:      _
+	release: #Release
+	let own = "\(release.name)-db-app"
+	let superuser = "\(release.name)-db-postgres"
+	let url = "://postgres:$(PGPASSWORD)@"
+	let login = {
+		c: _
+		let reads = [if c.env != _|_ for e in c.env if e.valueFrom != _|_ if e.valueFrom.secretKeyRef != _|_ if e.valueFrom.secretKeyRef.name == superuser {e}]
+		let urls = [if c.env != _|_ for e in c.env if e.value != _|_ if strings.Contains(e.value, url) {e}]
+		// a PGUSER of the container's own that is not upstream's `postgres` stays where it is
+		let ownUser = [if c.env != _|_ for e in c.env if e.name == "PGUSER" if e.value == _|_ || e.value != "postgres" {e}]
+		// PGUSER comes first, so every $(PGUSER) after it reads a defined variable (Kubernetes leaves one defined later as it is)
+		let first = len(ownUser) == 0 && (len(reads) > 0 || len(urls) > 0)
+		out: {
+			for k, v in c if k != "env" {(k): v}
+			if c.env != _|_ {
+				env: list.Concat([
+					[if first {name: "PGUSER", valueFrom: secretKeyRef: {name: own, key: "username"}}],
+					[for e in c.env if !(first && e.name == "PGUSER") {
+						[
+							if e.valueFrom != _|_ if e.valueFrom.secretKeyRef != _|_ if e.valueFrom.secretKeyRef.name == superuser {name: e.name, valueFrom: secretKeyRef: {name: own, key: e.valueFrom.secretKeyRef.key}},
+							if e.value != _|_ if e.name == "POSTGRES_USER" || e.name == "PGUSER" if e.value == "postgres" {name: e.name, valueFrom: secretKeyRef: {name: own, key: "username"}},
+							if e.value != _|_ if strings.Contains(e.value, url) {name: e.name, value: strings.Replace(e.value, url, "://$(PGUSER):$(PGPASSWORD)@", -1)},
+							e,
+						][0]
+					}],
+				])
+			}
+		}
+	}
+	out: [
+		if release._publisher if in.kind == "Deployment" || in.kind == "Job" {
+			for k, v in in if k != "spec" {(k): v}
+			spec: {
+				for k, v in in.spec if k != "template" {(k): v}
+				template: {
+					for k, v in in.spec.template if k != "spec" {(k): v}
+					spec: {
+						for k, v in in.spec.template.spec if k != "containers" {(k): v}
+						containers: [for c in in.spec.template.spec.containers {(login & {"c": c}).out}]
+					}
+				}
+			}
+		},
 		in,
 	][0]
 }
@@ -2018,6 +2086,8 @@ import (
 #TuneInitdb: {
 	in:      _
 	release: #Release
+	// the managed roles a tenant's initdb waits for (#Tune hands the Cluster's)
+	roles: [...string] | *[]
 	// Where the script of an already built database ends its replays of 005 to 008: the raw migrations go just before this. The text is upstream's (pronto/k8s/schema),
 	// so a release whose script no longer holds it fails here, named, instead of quietly replaying none.
 	let anchor = "  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
@@ -2028,6 +2098,40 @@ import (
 	// replay, upstream's 005 to 008 included, would otherwise be recorded as an inferred migration, a chain that grows with each release. A raw migration whose replay fails is tried up
 	// to three times, five seconds apart (a migration that sets a short lock_timeout while the old pods still serve loses a lock race once and wins the next try); the Job fails on the third.
 	let replayLoop = "  for f in \(strings.Join(list.SortStrings(release.replays), " ")); do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n"
+
+	// PRONTO-2066: a tenant's initdb runs as the database's owner, who may not create or alter a role (CREATEROLE), grant a role it is not the admin of, or set a role's password. Those are the operator's:
+	// the Cluster's managed roles (#TuneClusterOwner) are the owner itself (login, BYPASSRLS, a member of the token roles), the token roles, `electric` and `authenticator`, with their attributes, memberships and
+	// passwords from the namespace's Secrets. The tuned script first waits for them all to exist (`roles`, the managed names the Cluster is rendered with), then runs a copy of the image's initdb directory, without
+	// 899's passwords and without the statements of the roles migration (`*_roles.sql`) that restate what the managed roles already are (ALTER ROLE ... LOGIN | BYPASSRLS | REPLICATION | SET | PASSWORD, and the
+	// grant of the token roles to authenticator): its CREATE ROLE are guarded by IF NOT EXISTS, so the managed roles are left as they are, and the grants the owner may make (on its own tables, ALTER DEFAULT
+	// PRIVILEGES) still run. Any other ALTER or DROP ROLE left in that file fails the Job, named. A role's own timeouts (ALTER ROLE ... SET) are not applied for a tenant (the operator has no path to set them):
+	// the database carries them instead (ALTER DATABASE ... SET, run as the owner before anything else, on a built database too), so an anonymous query is bounded all the same. Any other statement a
+	// superuser alone may run (an untrusted extension, an event trigger) fails the Job with Postgres's own refusal, naming it.
+	let rolesAnchor = "docker_process_init_files /docker-entrypoint-initdb.d/*"
+	let rolesStep = """
+		initdir=$(mktemp -d)
+		cp /docker-entrypoint-initdb.d/* "$initdir"/
+		rm -f "$initdir"/899_role_passwords.sh
+		for f in "$initdir"/*_roles.sql; do
+		  [ -f "$f" ] || continue
+		  sed -E -i.orig '/^ALTER ROLE [a-z_]+ (LOGIN|BYPASSRLS|REPLICATION|PASSWORD)/d;/^ALTER ROLE [a-z_]+ SET (statement_timeout|lock_timeout|idle_in_transaction_session_timeout) /d;/^GRANT [a-z_, ]+ TO authenticator;/d' "$f"
+		  if grep -nE '^(ALTER|DROP) ROLE ' "$f"; then echo "initdb: $f has a role statement only a superuser may run, which the managed roles do not state" >&2; exit 1; fi
+		done
+		docker_process_init_files "$initdir"/*
+		"""
+	let roleNames = [for r in roles if regexp.Match("^[a-z_][a-z0-9_]*$", r) {r}]
+	let rolesList = strings.Join([for r in roleNames {"'\(r)'"}], ",")
+	let waitRoles = """
+		want=\(len(roleNames))
+		for i in $(seq 30); do have=$(psql -XtAc "SELECT count(*) FROM pg_roles WHERE rolname IN (\(rolesList))" 2>/dev/null || true); [ "$have" = "$want" ] && break; sleep 2; done
+		[ "$have" = "$want" ] || { echo "initdb: the database's managed roles are not all there ($have of $want): the operator has not made them" >&2; exit 1; }
+		psql -Xq -v ON_ERROR_STOP=1 -v db="$PGDATABASE" <<'SQL' || { echo "initdb: the database's timeouts were not set" >&2; exit 1; }
+		ALTER DATABASE :"db" SET statement_timeout = '30s';
+		ALTER DATABASE :"db" SET lock_timeout = '5s';
+		ALTER DATABASE :"db" SET idle_in_transaction_session_timeout = '60s';
+		SQL
+
+		"""
 	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
 	out: {
 		for k, v in in if k != "spec" {(k): v}
@@ -2041,10 +2145,17 @@ import (
 						for k, v in c if k != "command" {(k): v}
 						if c.command != _|_ {
 							// ["bash", "-c", script]: the script is the one to wait before; any other shape is left alone
-							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) == 0 {command: [c.command[0], "-c", wait + c.command[2]]}
-							if len(c.command) == 3 if c.command[1] == "-c" if len(release.replays) > 0 {
-								"the initdb script has the text the raw migrations' replay goes before (node.cue #TuneInitdb anchor)": true & strings.Contains(c.command[2], anchor)
-								command: [c.command[0], "-c", wait + strings.Replace(c.command[2], anchor, replayLoop + anchor, 1)]
+							if len(c.command) == 3 if c.command[1] == "-c" {
+								let replayed = [if len(release.replays) > 0 {strings.Replace(c.command[2], anchor, replayLoop + anchor, 1)}, c.command[2]][0]
+								if len(release.replays) > 0 {
+									// hidden: it constrains (the initdb script has the text the raw migrations' replay goes before, node.cue #TuneInitdb anchor) without being emitted into the container
+									_initdbScriptHasAnchor: true & strings.Contains(c.command[2], anchor)
+								}
+								if release._publisher {
+									// hidden, likewise: the script has the text a tenant's roles step goes in place of (node.cue #TuneInitdb rolesAnchor)
+									_rolesAnchor: true & strings.Contains(c.command[2], rolesAnchor)
+								}
+								command: [c.command[0], "-c", wait + [if release._publisher {waitRoles + strings.Replace(replayed, rolesAnchor, rolesStep, 1)}, replayed][0]]
 							}
 							if len(c.command) != 3 {command: c.command}
 							if len(c.command) == 3 if c.command[1] != "-c" {command: c.command}
@@ -2102,6 +2213,60 @@ import (
 			}
 		}
 	}
+}
+
+// PRONTO-2066: a tenant's database is owned by a role of its own, not by the postgres superuser upstream makes its owner: CloudNativePG creates it with a generated password in
+// `<app>-db-app`, which the schema Jobs and the runtime services connect with (#TuneDatabaseLogin); it needs no bootstrap secret of ours. A tenant's token roles (the ones authenticator
+// is a member of: upstream lists them in its inRoles) are made by the operator, as managed roles, since the owner may not create a role: NOLOGIN, and BYPASSRLS for `service`, as the
+// roles migration (001_roles.sql) states it. A role the list already names is not repeated. The owner is excluded from the token roles it is made a member of by its own name. A Cluster that is not a tenant's passes as it is.
+#TuneClusterOwner: {
+	in:      _
+	release: #Release
+	let named = [if in.spec.managed != _|_ if in.spec.managed.roles != _|_ for r in in.spec.managed.roles {r.name}]
+	let tokens = [if in.spec.managed != _|_ if in.spec.managed.roles != _|_ for r in in.spec.managed.roles if r.name == "authenticator" if r.inRoles != _|_ for t in r.inRoles {t}]
+	let tokenManaged = [
+		for t in tokens if !list.Contains(named, t) && t != release.name {
+			name:      t
+			ensure:    "present"
+			login:     false
+			bypassrls: t == "service"
+		},
+	]
+	// The owner is a managed role too, with no passwordSecret (CloudNativePG keeps the generated one in `<app>-db-app`): it bypasses RLS and is a member of the token roles, which a
+	// superuser did before it (seeds under FORCE ROW LEVEL SECURITY, the validation migration, the auth service's SET LOCAL ROLE).
+	let ownerManaged = [{
+		name:      release.name
+		ensure:    "present"
+		login:     true
+		bypassrls: true
+		inRoles:   [for t in tokens if t != release.name {t}]
+	}]
+	out: [
+		if release._publisher {
+			for k, v in in if k != "spec" {(k): v}
+			spec: {
+				for k, v in in.spec if !list.Contains(["bootstrap", "managed"], k) {(k): v}
+				if in.spec.bootstrap != _|_ {
+					bootstrap: {
+						for k, v in in.spec.bootstrap if k != "initdb" {(k): v}
+						if in.spec.bootstrap.initdb != _|_ {
+							initdb: {
+								for k, v in in.spec.bootstrap.initdb if k != "owner" && k != "secret" {(k): v}
+								owner: release.name
+							}
+						}
+					}
+				}
+				if in.spec.managed != _|_ {
+					managed: {
+						for k, v in in.spec.managed if k != "roles" {(k): v}
+						if in.spec.managed.roles != _|_ {roles: list.Concat([in.spec.managed.roles, tokenManaged, ownerManaged])}
+					}
+				}
+			}
+		},
+		in,
+	][0]
 }
 
 #TuneCluster: {

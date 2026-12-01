@@ -18,12 +18,16 @@ Node: node.#Release & {
 	hooks: afterJobs: [["echo", "restate"]]
 }
 
-App: k8s.#ReleaseSpec & {
+_appFields: {
 	name:      "aprende"
 	namespace: Node.namespace
 	render: enabled: false
-	gateway: {host: Node.host, tls: enabled: false}
+	gateway: host: Node.host
 }
+
+App: k8s.#ReleaseSpec & _appFields & {gateway: tls: enabled: false}
+// upstream's `main -e gke` reads each HTTPS listener's certificate Secret (1.21.1), so its half has TLS on. The release data unifies with App alone, so GKEApp takes all of App but the gateway from it (upstream renders the migrate Job and the rest from that).
+GKEApp: k8s.#ReleaseSpec & {for k, v in App if k != "gateway" {(k): v}} & {gateway: {host: Node.host, tls: enabled: true}}
 
 nodeManifests: (node.#Manifests & {
 	app:      App
@@ -40,7 +44,7 @@ GKE: k8s.#GKE & {
 		storageClass: "local-path"
 	}
 }
-gkeManifests: (k8s.#BuildManifests & {release: App, env: GKE.environment}).manifests
+gkeManifests: (k8s.#BuildManifests & {release: GKEApp, env: GKE.environment}).manifests
 
 // What the contract test compares: upstream's objects, as the engine's start from.
 upstreamObjects: (k8s.#BuildManifests & {release: App, env: Node.environment}).objects

@@ -84,13 +84,33 @@ export def write [] {
 	}
 }
 
+# Opens the reader's login as the stack's superuser. Neither password is ever on psql's command line (PRONTO-2427: argv is
+# readable by every process of the machine): the superuser's goes in psql's own environment, for this call alone, and the
+# reader's is a variable set on stdin (-c does not substitute them). No password is printed.
+export def open-reader-login [port: string, db: string, pw: string] {
+	# The password is written into a psql line, so it must hold nothing psql reads as syntax.
+	if not ($pw =~ '^[A-Za-z0-9]+$') { error make {msg: "open-reader-login: the reader's password must be alphanumeric"} }
+	let admin = {
+		PGHOST: "127.0.0.1"
+		PGPORT: $port
+		PGDATABASE: $db
+		PGUSER: ($env.POSTGRES_USER? | default "postgres")
+		PGPASSWORD: ($env.POSTGRES_PASSWORD? | default "postgres")
+	}
+	$"\\set pw '($pw)'\nALTER ROLE analytics_reader LOGIN PASSWORD :'pw';\n" | with-env $admin { ^psql -X -q -v ON_ERROR_STOP=1 }
+}
+
 # The exporter on a host, as process-compose runs it: the stack's database as the read-only role
 # the views make, on the port the launch gave it (a slot's, else the stack's own, which
 # .bayt/process-compose.yaml names).
 export def exporter [package: string] {
 	let port = $env.DATABASE_PG_PORT? | default (open --raw .bayt/process-compose.yaml | parse --regex 'DATABASE_PG_PORT:-(?<p>[0-9]+)' | get p.0)
 	let db = $env.POSTGRES_DB? | default $package
-	$env.SQLEXPORTER_TARGET_DSN = $"postgres://analytics_reader:dev-analytics-password@127.0.0.1:($port)/($db)?sslmode=disable"
+	# The views' migration makes the role NOLOGIN; this stack's own login is opened here, as its superuser, with a password
+	# made at each start.
+	let pw = (random chars --length 32)
+	open-reader-login $port $db $pw
+	$env.SQLEXPORTER_TARGET_DSN = $"postgres://analytics_reader:($pw)@127.0.0.1:($port)/($db)?sslmode=disable"
 	exec sql_exporter -config.file observability/analytics.sql_exporter.yml -web.listen-address $"127.0.0.1:($env.ANALYTICS_METRICS_PORT? | default '9399')"
 }
 

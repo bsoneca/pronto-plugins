@@ -1,6 +1,6 @@
 #!/usr/bin/env nu
 # Run with: nu node/engine/release_test.nu   (needs `cue` and the CUE registry, and `PRONTO_RUNTIME` or
-# mise's github:bonisoft3/pronto@1.20.0: the seven helpers imported from upstream run for real)
+# mise's github:bonisoft3/pronto@1.21.0: the seven helpers imported from upstream run for real)
 #
 # The release flow (release.nu) over fakes of kubectl, sops, ssh, nc, curl, docker (with buildx) and crane on
 # the PATH: kubectl keeps a cluster's state in files and logs every call and the objects it was given, docker
@@ -20,11 +20,11 @@ use tenant.nu
 
 # The newest validated module (runtime.nu) the fixture renders with, and the runtime an app that pins it runs
 # (its distribution config's tool version; contract_test.nu holds that).
-const pin = "1.20.1"
-const runtime_pin = "1.20.0"
+const pin = "1.21.1"
+const runtime_pin = "1.21.0"
 const release_nu = (path self release.nu)
 
-# The runtime upstream pronto 1.20.0 is installed as.
+# The runtime upstream pronto 1.21.0 is installed as.
 def runtime-dir []: nothing -> string {
 	if ($env.PRONTO_RUNTIME? | is-not-empty) { $env.PRONTO_RUNTIME } else { ^mise where $"github:bonisoft3/pronto@($runtime_pin)" | str trim }
 }
@@ -207,9 +207,9 @@ printf 200
 }
 
 # The environment a run has: the fakes first on the PATH, the fakes' state, upstream's runtime.
-def --wrapped in-world [w: record, ...rest]: nothing -> record {
+def --wrapped in-world [w: record, --runtime: string = "", ...rest]: nothing -> record {
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
-	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
+	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (if ($runtime | is-empty) { runtime-dir } else { $runtime }), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
 		do { cd $w.app; ^$nu.current-exe --no-config-file ...$rest } | complete
 	}
 }
@@ -247,6 +247,7 @@ def pushed-json [...extra: string]: nothing -> string {
 def main [] {
 	print "Running node release tests...\n"
 	test_check_makes_no_write
+	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_failed_rollout_undoes_only_the_changed_deployments
@@ -351,6 +352,10 @@ def main [] {
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
+	test_the_programs_release_refusals_stop_a_release
+	test_a_program_with_realms_is_refused
+	test_release_data_renders_on_the_older_runtimes_schema
+	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
@@ -387,7 +392,7 @@ def main [] {
 	test_a_tenants_build_keys_that_reach_past_its_context_are_refused
 	test_a_tenants_database_base_must_be_one_the_engine_approves
 	test_a_tenants_cluster_keeps_the_engines_own_tuning_and_the_bases_uid
-	test_a_tenants_release_of_upstreams_render_is_refused_for_the_postgres_superuser
+	test_a_tenants_release_of_upstreams_render_runs_as_the_databases_owner
 	test_a_tenants_database_image_is_put_back_only_where_the_engine_approves_it
 	test_a_tenants_workload_never_runs_as_the_account_of_a_cluster_already_in_its_namespace
 	test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_release_writes
@@ -421,6 +426,44 @@ def test_check_makes_no_write [] {
 	assert ($all | any {|c| $c | str contains "apply --dry-run=server" }) "the objects were asked of the server"
 	assert (not ($w.dir | path join docker.log | path exists) or not (open --raw ($w.dir | path join docker.log) | str contains "buildx bake")) "no image was built"
 	assert (has $r.stdout "check passed")
+	rm -rf $w.dir
+}
+
+# The database tag a --check (no --build) renders its Cluster with, after `state` files are put in the world.
+def check-database-tag [w: record, state: record, flags: list<string> = []]: nothing -> string {
+	for f in ($state | transpose name value) {
+		mkdir ($w.state | path join $f.name | path dirname)
+		$f.value | save -f ($w.state | path join $f.name)
+	}
+	let r = (in-world $w $release_nu --app $w.app --check ...$flags)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let cluster = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
+	($cluster.spec.imageName | parse -r '-database:(?<tag>[0-9]+)@' | get tag.0)
+}
+
+def test_check_tags_the_database_with_the_live_clusters_postgres_major [] {
+	print "test --check without --build tags the placeholder database image with the live Cluster's Postgres major, else the pinned base's..."
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17"}) "17"
+	rm -rf $w.dir
+	# a preview has no Cluster of its own: the live namespace's is read
+	let w = (sandbox)
+	assert equal (check-database-tag $w {"pg_major/aprende": "17", "no_cluster/aprende-rc": ""} [--preview rc]) "17"
+	rm -rf $w.dir
+	# no major anywhere: the pinned base's
+	let w = (sandbox)
+	assert equal (check-database-tag $w {}) "18"
+	rm -rf $w.dir
+	# a Cluster whose status is still empty: the tag of its image
+	let w = (sandbox)
+	assert equal (check-database-tag $w {previous_image: "reg/aprende-database:16@sha256:old"}) "16"
+	rm -rf $w.dir
+	# a failed read is never taken for absent
+	let w = (sandbox)
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w $release_nu --app $w.app --check)
+	assert ($r.exit_code != 0) "a failed read of the Cluster stops the check"
+	assert (has $r.stderr "cannot tell its Postgres major") $r.stderr
 	rm -rf $w.dir
 }
 
@@ -985,6 +1028,59 @@ def test_refusals [] {
 	assert (has $r3.stderr "render.enabled is true but the app's compose project lacks a render service") $r3.stderr
 	let r4 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'x'\) $meta $compose false"))
 	assert (has $r4.stderr "the preview x would release into the production namespace aprende") $r4.stderr
+	let r5 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info $node $meta {services: {vector: {}}} false"))
+	assert (has $r5.stderr "runs events (vector and the lake writer)") $r5.stderr
+	rm -rf $w.dir
+}
+
+def test_the_programs_release_refusals_stop_a_release [] {
+	print "test the facts' releaseRefusals stop the release with their reasons, and facts without the field refuse nothing..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert releaseRefusals ['an effect reaches a sink the node does not run' 'a second reason']\)"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "an effect reaches a sink the node does not run\na second reason") $r.stderr
+	let ok = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | reject -o releaseRefusals\); check-release-refusals \($facts | upsert releaseRefusals []\)"))
+	assert equal $ok.exit_code 0 $ok.stderr
+	rm -rf $w.dir
+}
+
+# The facts' realms: the engine renders no realm subdomain, so a program that declares one is refused (the field still goes to the release data, from 1.20 on).
+def test_a_program_with_realms_is_refused [] {
+	print "test a program that declares realms is refused, and one with none is not..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert realms ['acme']\)"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "does not release realm subdomains yet") $r.stderr
+	let ok = (in-world $w -c (script $w $"(inputs $w) check-release-refusals \($facts | upsert realms []\); check-release-refusals \($facts | reject -o realms\)"))
+	assert equal $ok.exit_code 0 $ok.stderr
+	rm -rf $w.dir
+}
+
+# Upstream's #ReleaseSpec is closed, and 1.19's has neither `database.applied` nor `realms`: release data for a runtime below 1.20 must not carry them.
+# The older runtime: PRONTO_RUNTIME_1_19 (ci installs it), else mise's.
+def test_release_data_renders_on_the_older_runtimes_schema [] {
+	print "test an app on module v1.19.9 and runtime 1.19.8 renders (the release data carries no field its closed schema lacks)..."
+	let old = if ($env.PRONTO_RUNTIME_1_19? | is-not-empty) { $env.PRONTO_RUNTIME_1_19 } else { ^mise where "github:bonisoft3/pronto@1.19.8" | str trim }
+	assert ($old | path join k8s release.nu | path exists) $"no pronto runtime 1.19.8 at ($old): set PRONTO_RUNTIME_1_19 or install github:bonisoft3/pronto@1.19.8"
+	let w = (sandbox)
+	let mod = ($w.app | path join cue.mod module.cue)
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' 'pronto@v1": v: "v1.19.9"' | save -f $mod
+	let pushed = (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ("a" | fill -c "a" -w 64))}] } | into record)
+	let r = (in-world $w --runtime $old -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) ''\); if \(\($data.App | get -o realms\) != null or \($data.App.database | get -o applied\) != null\) { error make {msg: 'the 1.19 data carries applied or realms'} }; render objects $app_info.cue_path $data '' | length"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	rm -rf $w.dir
+}
+
+def test_the_lake_passwords_never_reach_the_migrate_job [] {
+	print "test compose's development lake passwords are not in the migrate Job's environment..."
+	let w = (sandbox)
+	let menv = {DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b", LAKE_PASSWORD: "dev-lake", LAKE_READER_PASSWORD: "dev-reader"}
+	let r = (in-world $w -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment ($menv | to nuon)\); render release-data $app_info.dir $compose $facts (pushed-json) '' | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let data = ($r.stdout | from json)
+	assert equal $data.App.migrate.env {REQUIRED_TABLES: "a,b"}
+	assert (not ($r.stdout | str contains "dev-lake")) "the lake password is in the data"
+	assert (not ($r.stdout | str contains "dev-reader")) "the reader password is in the data"
 	rm -rf $w.dir
 }
 
@@ -1160,12 +1256,24 @@ def test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file [] {
 	mkdir ($w.app | path join flags)
 	'{}' | save -f ($w.app | path join flags a.json)
 	'{}' | save -f ($w.app | path join flags b.json)
-	^ln -sf /etc/hosts ($w.app | path join flags link.json)
+	# a file of our own outside the app (/etc/hosts is not in every CI container)
+	'{}' | save -f ($w.dir | path join outside.json)
+	^ln -sf ($w.dir | path join outside.json) ($w.app | path join flags link.json)
 	let ask = {|seeds| in-world $w -c (script $w $"seed-files '($w.app)' {services: ($seeds)} | length") }
 	let ok = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/a.json"}}}')
 	assert equal ($ok.stdout | str trim) "1" $"($ok.stdout)($ok.stderr)"
 	let link = (do $ask '{x: {seed: {cm: "flags/link.json"}}}')
-	assert (has $link.stderr "resolves outside") $link.stderr
+	assert (has $link.stderr "resolves outside") $"exit ($link.exit_code) stdout ($link.stdout) stderr ($link.stderr)"
+	# a link in a parent directory, and a relative climb out of the app
+	'{}' | save -f ($w.dir | path join outside.json)
+	^ln -sfn $w.dir ($w.app | path join outdir)
+	let parent = (do $ask '{x: {seed: {cm: "outdir/outside.json"}}}')
+	assert (has $parent.stderr "resolves outside") $"exit ($parent.exit_code) stdout ($parent.stdout) stderr ($parent.stderr)"
+	let climb = (do $ask '{x: {seed: {cm: "flags/../../outside.json"}}}')
+	assert (has $climb.stderr "resolves outside") $"exit ($climb.exit_code) stdout ($climb.stdout) stderr ($climb.stderr)"
+	# a seed that is not a regular file (a directory) is refused
+	let dir = (do $ask '{x: {seed: {cm: "flags"}}}')
+	assert (has $dir.stderr "which is not a regular file") $"exit ($dir.exit_code) stdout ($dir.stdout) stderr ($dir.stderr)"
 	let clash = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/b.json"}}}')
 	assert (has $clash.stderr "seed the ConfigMap cm from more than one file") $clash.stderr
 	rm -rf $w.dir
@@ -2686,7 +2794,8 @@ def test_the_initdb_job_replays_the_apps_raw_migrations [] {
 	assert ($after | str contains 'export PGOPTIONS="-c pgroll.no_inferred_migrations=TRUE"') "every tuned script exports pgroll's capture off"
 	assert ($after | str contains "failed three times") "a raw migration whose replay fails is tried three times"
 	# the script differs from the other only by that loop and what it needs
-	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "") $before "nothing else of upstream's script moves"
+	# (upstream's own re-run loop now skips the raw migrations by name: release data's database.applied, mirrored from check-inputs.json, fills its `case` line)
+	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "" | str replace ' 680_flags.sql 780_turmas.sql ' '  ') $before "nothing else of upstream's script moves"
 	rm -rf $w.dir
 }
 
@@ -2714,7 +2823,8 @@ def test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_ol
 	^ln -s (runtime-dir) $old
 	let off = (do $data $old "https://aprende.example.test")
 	assert equal (do $registered | length) 1 "runtime 1.14 must not register"
-	assert equal $off $on "the data is the same without registration, for a provider that registers nothing"
+	# (the 1.20 fields, which a runtime below 1.20 is not sent, are the only difference)
+	assert equal $off ($on | reject App.database.applied App.realms) "the data is the same without registration, for a provider that registers nothing"
 	rm -rf $w.dir
 }
 
@@ -3235,6 +3345,19 @@ def test_a_legacy_cluster_with_the_superuser_on_is_taken_off_it_before_the_relea
 		assert equal ($reads | length) 1 $"($row.why): the namespace's Clusters were read ($reads | length) times"
 		rm -rf $w.dir
 	}
+	# PRONTO-2066: a live Cluster owned by the postgres superuser (Studio's legacy tenant Clusters) is refused before the superuser's password is taken away: no patch, nothing written
+	for live in ["game-db=game-db-postgres;su;owner=postgres" "game-db;owner=postgres" "game-db;owner=other"] {
+		let w = (tenant-world)
+		$"($live)\n" | save -f ($w.state | path join live_clusters)
+		let r = (tenant-release $w)
+		assert ($r.exit_code != 0) $"($live): a live Cluster of another owner was not refused"
+		assert (has $r.stderr "PRONTO-2066") $r.stderr
+		assert (has $r.stderr "Migrate the owner first") $r.stderr
+		assert (has $r.stderr "game-db is owned by") $r.stderr
+		assert equal (calls-by $w publisher.kubeconfig | where {|c| $c =~ "^patch " }) [] $"($live): a patch was made"
+		assert equal (writes $w) [] $"($live): the release wrote"
+		rm -rf $w.dir
+	}
 	# a Cluster the release does not render is the tenant's older database: kept as it is, its Secret still guarded
 	let w = (tenant-world)
 	"older-store=game-db-app\n" | save -f ($w.state | path join live_clusters)
@@ -3614,22 +3737,21 @@ def test_a_tenants_cluster_keeps_the_engines_own_tuning_and_the_bases_uid [] {
 	rm -rf $w.dir
 }
 
-def test_a_tenants_release_of_upstreams_render_is_refused_for_the_postgres_superuser [] {
-	print "test upstream's own render (the Cluster owned by postgres with its password secret, and the Jobs and services that read it) is refused before anything is written, whatever the Cluster's superuser flag says (PRONTO-2066)..."
+def test_a_tenants_release_of_upstreams_render_runs_as_the_databases_owner [] {
+	print "test upstream's own render (the Cluster owned by postgres with its password secret, and the Jobs and services that read it) is released as the database's owner: the Cluster owned by the app, every Job and service on <app>-db-app, none on the postgres superuser's Secret (PRONTO-2066)..."
 	let w = (tenant-world --upstream)
 	let r = (tenant-release $w)
-	assert ($r.exit_code != 0) "upstream's render was not refused"
-	assert (has $r.stderr "makes the database's owner postgres") $r.stderr
-	assert (has $r.stderr "reads the secret") $r.stderr
-	assert (has $r.stderr "game-db-postgres, the postgres superuser's password") $r.stderr
-	assert equal (calls $w | where {|x| ($x | str starts-with "apply") or (($x | str starts-with "create -f") and not ($x | str contains "Lease/")) or (($x | str starts-with "patch") and not ($x | str contains "lease ")) }) [] "something was written"
-	assert equal (writes $w) [] "the release wrote"
+	assert equal $r.exit_code 0 $"upstream's render was refused: ($r.stdout)\n($r.stderr)"
+	let objs = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten)
+	let cluster = ($objs | where kind == "Cluster" | last)
+	assert equal $cluster.spec.bootstrap.initdb.owner "game" "the database is owned by the app"
+	assert equal ($cluster.spec.bootstrap.initdb | get -o secret) null "no bootstrap secret"
+	assert equal $cluster.spec.enableSuperuserAccess false
+	let workloads = ($objs | where {|o| $o.kind in [Job Deployment] })
+	assert (($workloads | length) > 0) "no Job or Deployment was applied"
+	assert (not ($workloads | to json | str contains "-db-postgres")) "a Job or service still reads the postgres superuser's Secret"
+	assert ($workloads | to json | str contains "game-db-app") "no workload reads the owner's Secret"
 	rm -rf $w.dir
-	# the same render with the owner and the secret named otherwise (what PRONTO-2066 leaves) passes
-	let ok = (tenant-world)
-	let rr = (tenant-release $ok)
-	assert equal $rr.exit_code 0 $"($rr.stdout)\n($rr.stderr)"
-	rm -rf $ok.dir
 }
 
 def test_a_tenants_database_image_is_put_back_only_where_the_engine_approves_it [] {
@@ -4053,14 +4175,13 @@ def test_a_tenants_seed_is_a_file_git_tracks [] {
 	assert ($changed.exit_code != 0) "a modified tracked seed was not refused"
 	assert (has $changed.stderr "which differs from the commit") $changed.stderr
 	do { cd $app; ^git checkout -q -- data/tracked.json } | complete | ignore
-	# a seed reached through a link: seed-files resolves it, so one inside the folder is judged as the file it names (here untracked, refused)
-	# and one that leads out of the folder is refused
+	# a seed reached through a link: seed-files refuses any link in the path, one inside the folder as well as one that leads out of it
 	^ln -s untracked.json ($app | path join data link-in.json)
 	^ln -s /etc/hosts ($app | path join data link-out.json)
 	let through = {|rel: string| in-world $w -c (script $w $"let seeds = \(seed-files '($app)' {services: {a: {seed: {x: '($rel)'}}}}\); check-tracked-seeds '($app)' $seeds") }
 	let inside = (do $through "data/link-in.json")
-	assert ($inside.exit_code != 0) "a link to an untracked file was not refused"
-	assert (has $inside.stderr "which is not a file git tracks") $inside.stderr
+	assert ($inside.exit_code != 0) "a link inside the folder was not refused"
+	assert (has $inside.stderr "is a link") $inside.stderr
 	let outside = (do $through "data/link-out.json")
 	assert ($outside.exit_code != 0) "a link out of the folder was not refused"
 	assert (has $outside.stderr "resolves outside") $outside.stderr

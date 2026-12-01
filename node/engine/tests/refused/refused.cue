@@ -183,6 +183,17 @@ noAnchor: (schema.#TuneInitdb & {
 	}
 }).out
 
+// PRONTO-2066: a tenant's initdb script without the text its roles step goes in place of (upstream changed it): refused, not run with the superuser-only statements in it.
+tenantNoRolesAnchor: (schema.#TuneInitdb & {
+	release: schema.#Release & _tbase
+	in: {
+		apiVersion: "batch/v1"
+		kind:       "Job"
+		metadata: {name: "app-initdb", namespace: "app"}
+		spec: template: spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", "set -e\necho built"]}]
+	}
+}).out
+
 // PRONTO-2351: a replay name that is not NNN_snake_case.sql (its collation order and byte order could differ from a fresh database's): refused.
 replayBadName:    schema.#Release & _base & {replays: ["680_Flags.sql"]}
 replayNoPrefix:   schema.#Release & _base & {replays: ["flags.sql"]}

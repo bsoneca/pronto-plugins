@@ -27,6 +27,9 @@ def main [] {
 	test_an_origin_must_be_https
 	test_auth_oidc_is_oidc_settings_at_https_issuers
 	test_raw_migrations_need_the_initdb_anchor
+	test_a_tenants_initdb_filters_the_roles_migration_to_exactly_the_superuser_statements
+	test_a_tenants_timeout_step_fails_closed
+	test_a_tenants_initdb_needs_the_roles_anchor
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
@@ -44,7 +47,69 @@ def test_a_clock_path_cannot_carry_shell [] {
 
 def test_raw_migrations_need_the_initdb_anchor [] {
 	print "test raw migrations to replay and an initdb script without the text they go before are refused (PRONTO-2251)..."
-	assert ((refused noAnchor) | str contains "initdb script has the text the raw migrations")
+	assert ((refused noAnchor) | str contains "_initdbScriptHasAnchor")  # the hidden field of #TuneInitdb: the script has the text the replay goes before
+}
+
+def test_a_tenants_initdb_filters_the_roles_migration_to_exactly_the_superuser_statements [] {
+	print "test a tenant's initdb step leaves of upstream's 001_roles.sql exactly the lines in fixtures/001_roles.filtered.sql, and fails on a role statement it does not know (PRONTO-2066)..."
+	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
+	let r = (cue-in export ./node/engine/tests -e $expr --out text)
+	assert ($r.exit_code == 0) $r.stderr
+	let script = $r.stdout
+	# the step: from the copy of the directory to the run of the copy
+	let from = ($script | str index-of "initdir=$(mktemp -d)")
+	let to = (($script | str index-of 'docker_process_init_files "$initdir"/*') + ('docker_process_init_files "$initdir"/*' | str length))
+	assert ($from >= 0 and $to > $from) "the roles step is not in the tuned script"
+	let work = (mktemp -d | str trim)
+	let image = ($work | path join image)
+	mkdir $image
+	let step = ($script | str substring $from..<$to | str replace -a "/docker-entrypoint-initdb.d" $image)
+	cp ($engine_dir | path join fixtures 001_roles.sql) $image
+	"echo password" | save ($image | path join 899_role_passwords.sh)
+	"SELECT 1;" | save ($image | path join 002_grants.sql)
+	let run = (do { ^bash -c $"docker_process_init_files\() { for f in \"$@\"; do case \"$f\" in *.sql) cat \"$f\";; esac; done; }; ($step)" } | complete)
+	assert ($run.exit_code == 0) $run.stderr
+	let want = ((open --raw ($engine_dir | path join fixtures 001_roles.filtered.sql)) + "SELECT 1;")
+	assert equal ($run.stdout | str trim) ($want | str trim) "what is left of the roles migration"
+	# a role statement the filter does not know is not run: the Job stops, naming the file
+	"ALTER ROLE anon CREATEDB;\n" | save --append ($image | path join 001_roles.sql)
+	let bad = (do { ^bash -c $"docker_process_init_files\() { for f in \"$@\"; do case \"$f\" in *.sql) cat \"$f\";; esac; done; }; ($step)" } | complete)
+	assert ($bad.exit_code != 0) "an unknown ALTER ROLE was let through"
+	assert ($bad.stderr | str contains "has a role statement only a superuser may run") $bad.stderr
+	# a role setting other than the three timeouts stays in the file and trips the guard, by name
+	cp ($engine_dir | path join fixtures 001_roles.sql) ($image | path join 001_roles.sql)
+	"ALTER ROLE anon SET default_transaction_read_only = on;\n" | save --append ($image | path join 001_roles.sql)
+	let other = (do { ^bash -c $"docker_process_init_files\() { for f in \"$@\"; do case \"$f\" in *.sql) cat \"$f\";; esac; done; }; ($step)" } | complete)
+	assert ($other.exit_code != 0) "ALTER ROLE ... SET default_transaction_read_only was let through"
+	assert ($other.stderr | str contains "has a role statement only a superuser may run") $other.stderr
+	assert ($other.stdout | str contains "default_transaction_read_only") "the guard did not show the statement"
+	rm -rf $work
+}
+
+def test_a_tenants_timeout_step_fails_closed [] {
+	print "test a tenant's initdb stops, naming it, when the database's timeouts cannot be set (PRONTO-2066)..."
+	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
+	let r = (cue-in export ./node/engine/tests -e $expr --out text)
+	assert ($r.exit_code == 0) $r.stderr
+	let script = $r.stdout
+	let from = ($script | str index-of "psql -Xq -v ON_ERROR_STOP=1")
+	let end = (($script | str index-of "\nSQL\n") + 5)
+	assert ($from >= 0 and $end > $from) "the timeout step is not in the tuned script"
+	let step = ($script | str substring $from..<$end)
+	let work = (mktemp -d | str trim)
+	# a psql that fails: the step exits 1 with the message, before upstream's set -e would
+	"#!/bin/sh\ncat >/dev/null\nexit 1\n" | save ($work | path join psql)
+	^chmod +x ($work | path join psql)
+	let bad = (do { ^env $"PATH=($work):($env.PATH | str join (char esep))" PGDATABASE=x bash -c $"($step)\necho CONTINUED" } | complete)
+	assert ($bad.exit_code == 1) $"the step did not exit 1: ($bad.exit_code)"
+	assert ($bad.stderr | str contains "the database's timeouts were not set") $bad.stderr
+	assert (not ($bad.stdout | str contains "CONTINUED")) "the script went on after a failed timeout step"
+	rm -rf $work
+}
+
+def test_a_tenants_initdb_needs_the_roles_anchor [] {
+	print "test a tenant's initdb script without the text its roles step replaces is refused (PRONTO-2066)..."
+	assert ((refused tenantNoRolesAnchor) | str contains "_rolesAnchor")
 }
 
 def test_a_replay_name_must_be_nnn_snake_sql [] {

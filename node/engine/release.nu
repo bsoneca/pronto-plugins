@@ -130,6 +130,14 @@ export def refuse [app_info: record, node: record, meta: record, compose: record
 	}
 }
 
+# What the program refuses to every release (the app's facts, `releaseRefusals`: upstream's `release-refusals`). An older generate writes no such field: nothing is refused.
+export def check-release-refusals [facts: record] {
+	let refused = ($facts.releaseRefusals? | default [])
+	if ($refused | is-not-empty) { error make {msg: ($refused | str join "\n")} }
+	# Realm subdomains need a listener and certificate per realm, which the node engine does not render or release yet.
+	if ($facts.realms? | default [] | is-not-empty) { error make {msg: "the node engine does not release realm subdomains yet: the program declares realms"} }
+}
+
 # --- 5. secrets ---
 
 # The age key SOPS decrypts with: the environment's, else the Mac's Keychain.
@@ -168,7 +176,7 @@ def secrets-file [app_dir: string, node: record]: nothing -> any {
 	}
 	let f = ($app_dir | path join $own)
 	if not ($f | path exists) { return null }
-	if (($f | path type) == "symlink") or (($f | path expand) != ($app_dir | path expand | path join $own)) {
+	if (is-link $f) or (($f | path expand) != ($app_dir | path expand | path join $own)) {
 		error make {msg: $"the preview ($preview)'s secrets file ($own) is a link (or resolves outside ($app_dir)): it is refused"}
 	}
 	$f
@@ -778,16 +786,39 @@ export def check-read-secrets [node: record, objects: list, secrets: list, engin
 	}
 }
 
+# The Postgres major a check's placeholder database image carries: the one the live Cluster runs
+# (`status.pgDataImageInfo.majorVersion`, or the tag of its `spec.imageName` while the status is still empty; a read-only get, in
+# the first of `namespaces` that has a Cluster), else the pinned base's PG_MAJOR (`#TenantDatabaseImages`). A real release reads the base image's own, so only a check needs this.
+export def placeholder-database-major [app: string, namespaces: list<string>]: nothing -> string {
+	for ns in ($namespaces | uniq) {
+		let r = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
+		if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db in ($ns) failed, so the check cannot tell its Postgres major: ($r.stderr | str trim)"} }
+		if ($r.stdout | str trim | is-empty) { continue }
+		let cluster = ($r.stdout | from json)
+		let major = ($cluster | get -o status.pgDataImageInfo.majorVersion)
+		if $major != null { return ($major | into string) }
+		let tag = ($cluster | get -o spec.imageName | default "" | parse -r ':(?<major>[0-9]+)(?:@|$)' | get -o major.0)
+		if $tag != null { return $tag }
+	}
+	(tenant database-images | first).major
+}
+
 # The same check as `check-read-secrets`, before anything is built, pushed, leased or registered: over a render with placeholder digests and no origin (what
 # `--check` renders, which writes and registers nothing), so a Secret that no render can make and the namespace and the SOPS file lack is refused at the start,
 # not after the images are built and pushed. The check after the real render stays (it is the authoritative one).
 export def early-secret-check [app_info: record, node: record, compose: record, facts: record, services: list<string>, secrets: list, --tenant] {
-	let placeholders = (render placeholder-pushed $services "release")
+	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
+	let placeholders = (render placeholder-pushed $services "release" $major)
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
 	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}))
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
+}
+
+# Whether the path itself is a link. `path type` follows links on some nushell builds (Linux ci's accepted a seed link), so ask test(1).
+def is-link [path: string]: nothing -> bool {
+	(do { ^test -L $path } | complete | get exit_code) == 0
 }
 
 # The files the services' `seed` names, by ConfigMap: each in the app's folder (a link out of it is refused) and present, and
@@ -797,12 +828,24 @@ export def seed-files [app_dir: string, node: record]: nothing -> list {
 	let seeds = ($node.services? | default {} | items {|n, s| $s.seed? | default {} | transpose name path | insert service $n } | flatten)
 	let clash = ($seeds | group-by name | items {|name, g| {name: $name, paths: ($g | get path | uniq)} } | where {|g| ($g.paths | length) > 1 })
 	if ($clash | is-not-empty) { error make {msg: $"Node.services seed the ConfigMap ($clash.0.name) from more than one file: ($clash.0.paths | str join ', ')"} }
-	$seeds | uniq-by name | each {|s|
+	# A loop, not `each`: an error inside a lazy `each` stream is a value that `length` or `ignore` counts or drops instead of raising it.
+	mut found = []
+	for s in ($seeds | uniq-by name) {
+		# No part of the path may be a link or climb out of the folder: that is decided by looking at each part, not by where `path expand` ends up.
+		let parts = ($s.path | path split)
+		if ($s.path | str starts-with "/") or (".." in $parts) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
+		mut walked = $root
+		for part in $parts {
+			$walked = ($walked | path join $part)
+			if (is-link $walked) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir): ($part) is a link"} }
+		}
 		let file = ($root | path join $s.path | path expand)
 		if not ($file | path exists) { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not in ($app_dir): generate the app first"} }
 		if not ($file | str starts-with $"($root)/") { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which resolves outside ($app_dir)"} }
-		{name: $s.name, path: $s.path, file: $file}
+		if ($file | path type) != "file" { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which is not a regular file"} }
+		$found = ($found | append {name: $s.name, path: $s.path, file: $file})
 	}
+	$found
 }
 
 # The ConfigMaps a service's `seed` names, made from the app's file (its key the file's name) where the namespace has none:
@@ -837,6 +880,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# the Clusters the namespace holds, read once: what the check and the migration below both go by
 	let live_clusters = if $tenant { tenant live-cluster-items $node.namespace } else { [] }
 	if $tenant { tenant check-objects $objects $node (tenant publisher-kinds) (tenant cluster-names $live_clusters) (tenant live-superuser-secrets $live_clusters) (tenant migrating-secrets $live_clusters $objects) }
+	if $tenant { tenant check-live-owners $objects $live_clusters }
 	let retire = if $tenant { tenant check-retire $node (tenant retire-kinds) $objects } else { $node.retire }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
@@ -1076,6 +1120,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	refuse $app_info $node $meta $compose $meta.render.enabled
 	tenant tenant-refusals $app_info.dir $node
 	let facts = (render facts $app_info.dir)
+	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
 	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
 	early-secret-check $app_info $node $compose $facts $services [] --tenant
@@ -1086,7 +1131,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		# A dry run with no build holds no lease: no push identity is asked for.
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease --before-live } }
 		let pushed = if $check and not $build {
-			let placeholders = (render placeholder-pushed $services "release")
+			let placeholders = (render placeholder-pushed $services "release" (placeholder-database-major $app_info.name [$node.namespace]))
 			if "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
 		} else {
 			print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the tenants' buildkitd"
@@ -1245,6 +1290,7 @@ def main [
 	let meta = (render app-meta $app_info.cue_path $preview)
 	if not $delete { refuse $app_info $node $meta $compose $meta.render.enabled }
 	let facts = if $delete { {} } else { render facts $app_info.dir }
+	check-release-refusals $facts
 	let maintenance_failure = (tunnel with-tunnel $node.api $node.build {|fwd|
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {
@@ -1266,7 +1312,7 @@ def main [
 						renew-lease $node $lease --before-live
 						let preview_tag = if ($node.preview | is-empty) { "release" } else { $node.preview }
 						let pushed = if $check and not $build {
-							render placeholder-pushed $services $preview_tag
+							render placeholder-pushed $services $preview_tag (placeholder-database-major $app_info.name [$node.namespace $node.name])
 						} else {
 							print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the node's buildkitd"
 							build-images $app_info $node $fwd $services (if $check { "check" } else { $preview_tag }) $lease

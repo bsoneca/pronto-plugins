@@ -3,9 +3,10 @@
 // them and reads the result, for the runner (tests/scenarios.ts) and for a caller that plans from the same set (a
 // rehearsal's order of pass 1), so none copies it.
 import { processes, treeOf } from "../slot.ts";
+import { checkGap, type KnownGap } from "./gap.ts";
 export type Step = Record<string, any> & { by?: string; timeout?: number; why?: string };
 export type ActorDef = { name: string; device?: string; locale?: string } & Record<string, any>;
-export type Scenario = { id: string; slow?: true; shares?: string[]; accepts: string[]; actors: Record<string, ActorDef>; steps: Step[]; flags?: string[]; production?: true; standin?: true };
+export type Scenario = { id: string; slow?: true; shares?: string[]; accepts: string[]; actors: Record<string, ActorDef>; steps: Step[]; flags?: string[]; production?: true; standin?: true; knownGap?: KnownGap };
 export type Screen = { viewport?: { width: number; height: number }; device?: string };
 export type Spec = {
   parallel: number;
@@ -85,7 +86,10 @@ export const loadScenarios = async (dir: string, opts: { signal?: AbortSignal; t
   try {
     const [status, stdout, stderr] = await Promise.race([finished, aborted]);
     if (!status.success) throw new Error("the scenarios do not export: " + new TextDecoder().decode(stderr));
-    return JSON.parse(new TextDecoder().decode(stdout)) as Spec;
+    const spec = JSON.parse(new TextDecoder().decode(stdout)) as Spec;
+    // A known gap that names no step, or a text that does not compile or says nothing, fails the load, naming the scenario.
+    for (const [id, s] of Object.entries(spec.scenarios ?? {})) if ((s as Scenario).knownGap !== undefined) checkGap(id, (s as Scenario).knownGap);
+    return spec;
   } finally {
     if (onAbort) signal?.removeEventListener("abort", onAbort);
   }

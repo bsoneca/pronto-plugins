@@ -8,6 +8,7 @@ export type Verdict = {
   skipped: number; // scenarios not run for want of what they need
   failed: number; // scenarios this run ran and failed
   failedIds: string[]; // their ids (a step that failed or a page that threw), so a caller judges each one
+  knownGaps: string[]; // ids that failed as their own `knownGap` says (scenarios/gap.ts): said apart, in no count above; a page error keeps an id in failedIds
 };
 
 const keys: (keyof Verdict)[] = ["passed", "cached", "byOtherLane", "skipped", "failed"];
@@ -19,7 +20,10 @@ export const parseVerdict = (text: string): Verdict => {
     if (!Number.isInteger(v[k]) || v[k] < 0) throw new Error(`verdict.${k} is not a count: ${JSON.stringify(v[k])}`);
   }
   if (!Array.isArray(v.failedIds) || v.failedIds.length !== v.failed || !v.failedIds.every((x: unknown) => typeof x === "string")) throw new Error(`verdict.failedIds is not the ${v.failed} failed ids: ${JSON.stringify(v.failedIds)}`);
-  return { ...Object.fromEntries(keys.map((k) => [k, v[k]])), failedIds: v.failedIds } as Verdict;
+  // A verdict written before known gaps existed has none.
+  const gaps = v.knownGaps ?? [];
+  if (!Array.isArray(gaps) || !gaps.every((x: unknown) => typeof x === "string")) throw new Error(`verdict.knownGaps is not a list of ids: ${JSON.stringify(v.knownGaps)}`);
+  return { ...Object.fromEntries(keys.map((k) => [k, v[k]])), failedIds: v.failedIds, knownGaps: gaps } as Verdict;
 };
 
 export const writeVerdict = (path: string, v: Verdict) => Deno.writeTextFileSync(path, JSON.stringify(v) + "\n");

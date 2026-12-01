@@ -78,6 +78,8 @@ jobs:
           sayt --script tools.nu cue vet -c=false ./devflow
           sayt --script tools.nu cue vet -c ./harness
           sayt --script tools.nu cue vet -c -t scenarios=true ./harness/export
+          sayt --script tools.nu cue vet -c ./graph
+          sayt --script tools.nu cue vet -c ./graph/export
           sayt --script tools.nu cue export ./harness/files/tests/scenarios/schema.cue --out json > /dev/null
           sayt --script tools.nu cue vet -c ./release-cron
           sayt --script tools.nu cue vet -c -t package=check ./release-cron/export
@@ -161,9 +163,16 @@ jobs:
           for f in tests/slot.ts tests/unit.ts tests/unit/select.js tests/unit/schema.cue tests/browser.ts tests/lint.ts; do cmp "$app/$f" "harness/files/$f"; done
           test ! -e "$app/tests/scenarios/select.ts"
           touch "$app/tests/scenarios.ts" && ./bin/pronto-harness "$app"
-          for f in tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
+          for f in tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/stack.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
+      - name: Write the dependency graph into a repository, and hold this repository's own copies to it
+        run: |
+          repo=$(mktemp -d)/repo && mkdir -p "$repo" && git -C "$repo" init -q
+          ./bin/pronto-graph "$repo"
+          for f in graph.js cli.ts select.js; do cmp "$repo/.github/graph/$f" "graph/$f"; done
+          cmp "$repo/.github/graph/select.js" harness/files/tests/unit/select.js
+          ! ./bin/pronto-graph "$(mktemp -d)"
       - name: Opt an app into release-cron, then refresh it keeping its own opt-in
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -292,16 +301,51 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+      # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
+      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.21.0 (module v1.21.1), which the contract test holds
+      # the engine's release data, objects and order against.
+      - name: Test the node engine
+        env:
+          PRONTO_RUNTIME_VERSION: 1.21.0
+          MECHA_VERSION: 0.37.0
+        run: |
+          sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
+          PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
+          test -f "$PRONTO_RUNTIME/k8s/release.nu"
+          # upstream's own release_test.nu (run by the contract test) imports mecha from a sibling of the runtime's install directory: `../../libraries/mecha`.
+          sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION"
+          mkdir -p "$PRONTO_RUNTIME/../../libraries"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          export PRONTO_RUNTIME
+          # release_test.nu renders an app on module v1.19.9 under runtime 1.19.8 (the closed older schema), so that runtime is installed too.
+          sayt --script tools.nu mise install github:bonisoft3/pronto@1.19.8
+          PRONTO_RUNTIME_1_19=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.19.8 | tail -n 1)
+          export PRONTO_RUNTIME_1_19
+          # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
+          # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
+          sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
+          cue18=$(sayt --script tools.nu mise where github:cue-lang/cue@0.18.0 | tail -n 1)
+          export PATH="$cue18:$PATH"
+          # upstream's own k8s/release_test.nu (run by the contract test) shells out to `nu` (it runs gcp/release.nu), so nu is on the PATH too, at the version upstream's bootstrap/mise.lock pins at v1.21.1.
+          sayt --script tools.nu mise install github:nushell/nushell@0.116.1
+          nu116=$(sayt --script tools.nu mise where github:nushell/nushell@0.116.1 | tail -n 1)
+          export PATH="$nu116:$PATH"
+          nu --version
+          cue version
+          sayt --script tools.nu cue vet -c ./node/engine/tests
+          for t in schema release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
           deno test --no-config -A machine/tests/cue_test.ts machine/tests/slot_wedge_test.ts machine/tests/slot_port_base_test.ts
       - name: Test the Android host
         run: deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
+      - name: Test the dependency graph's command on a temporary git repository
+        run: deno test --no-config -A graph/tests/cli_test.ts
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch probe alerts runners migrations tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -311,7 +355,7 @@ jobs:
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
       - name: Test the intents (tests/unit/*.cue)
-        run: for s in stripe billing deploy release runner identity targets cron notes runners fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+        run: for s in stripe billing deploy release runner identity targets cron notes runners fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
