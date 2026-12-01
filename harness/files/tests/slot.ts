@@ -262,7 +262,7 @@ const stackPorts = () => config ??= portConfig(Deno.env.get("STACK_PORT_BASE"), 
 export const doorOf = (n: number, base = stackPorts().base) => base + 100 * (n - 1);
 
 // queued and admitted: when the claim asked for its slot and when it got it (ms since the epoch).
-export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number; free?: number };
+export type Slot = { n: number; dir: string; door: number; env: Record<string, string>; release: () => void; queued: number; admitted: number; free: number };
 
 // The slot's ports, from the app's process-compose: the variables and the literals, each its own.
 export const layout = (compose: string, n: number) => {
@@ -1401,7 +1401,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
           releaseBrowsers(pid);
         };
-        return { n, dir, door, env: {}, release, queued, admitted: Date.now() };
+        return { n, dir, door, env: {}, release, queued, admitted: Date.now(), free: 0 };
       }
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
@@ -1515,7 +1515,7 @@ export const slowVisual = (script: string): string => {
 // are the anchors, each found exactly once: a script that is not that shape fails the gate here, never runs on ports of its own choosing.
 export const slotPorts = (script: string, n: number, first: number, last: number): string => {
   const missing = (what: string) => new Error(`.bayt/Taskfile.integrate.yaml has no ${what} (found other than once): regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape`);
-  if (!Number.isInteger(first) || !Number.isInteger(last) || first > last) throw new Error(`slot ${n} has no port left for the integrate's stack (first free ${first}, last ${last})`);
+  if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || first > last) throw new Error(`slot ${n} has no port left for the integrate's stack (first free ${first}, last ${last})`);
   const once = (re: RegExp, what: string) => {
     const found = [...script.matchAll(re)];
     if (found.length !== 1) throw missing(what);
@@ -1530,7 +1530,7 @@ export const slotPorts = (script: string, n: number, first: number, last: number
     { at: carry.index!, add: `${carry[1]}if ($alloc._next | into int) > ($last_p + 1) { error make {msg: '${msg}'} }\n` },
     { at: alloc.index!, add: `${alloc[1]}$next_p = $first_p\n` },
   ].reduce((t, e) => t.slice(0, e.at) + e.add + t.slice(e.at), script)
-    .replace(start[0], `${start[1]}let first_p = ${first}\n${start[1]}let last_p = ${last}\n${start[1]}mut next_p = $first_p`);
+    .replace(start[0], () => `${start[1]}let first_p = ${first}\n${start[1]}let last_p = ${last}\n${start[1]}mut next_p = $first_p`);
 };
 // The gate's own steps around the host integrate, from pronto's runtime (integrate-local.ts's, which the
 // rehearsal still runs): the secrets the release reads, the tree's key before and its stamp after
@@ -2978,7 +2978,7 @@ if (import.meta.main) {
     const tmp = hostGate || gateSteps ? await runDir("gate.") : "";
     if (gateSteps) await gateSteps.upgrade(slot.dir, tmp);
     // On the slot's own ports (slotPorts): from its first unused port, each suite again, never past its 100.
-    const script = hostGate ? slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free ?? slot.door + 1, slot.door + 99) : "";
+    const script = hostGate ? slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free, slot.door + 99) : "";
     // INTEGRATE_LOCAL_RUN marks every host-tier integrate run (integrate@host and its alias), as integrate-local.ts's
     // tag did: Studio's builder reads it to run on the model's recordings and a clone of the repo, not the live model.
     // The command runs as the root of a run this process owns: a signal ends it, and what it started, in ownRun.
