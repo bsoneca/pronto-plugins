@@ -178,7 +178,7 @@ def differences [a: any, b: any]: nothing -> string {
 }
 
 # The command of the engine's wait for the database (node.cue's #TuneJobWait), here as the declared patch: the same text, so a change to it is a change here.
-const job_wait_command = ["sh" "-c" "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2 && exit 0; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in a minute' >&2; exit 1"]
+const job_wait_command = ["sh" "-c" "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2; r=$?; [ \"$r\" -eq 0 ] && exit 0; [ \"$r\" -eq 3 ] && { echo 'pg_isready was given parameters it cannot use (the DATABASE_URL?): no wait can run' >&2; exit 1; }; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in two minutes' >&2; exit 1"]
 
 # A schema Job as upstream renders it: the engine's wait taken out, and only where it is exactly the declared one (name, the Job's own image, environment and mounts, this command, and no
 # other key). A Job with no init containers is returned as it is; a wait that drifted stays, and shows as undeclared.

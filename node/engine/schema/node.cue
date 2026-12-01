@@ -2175,9 +2175,9 @@ import (
 // The migrate Job's pod (and the airlock-upgrade Job's: the same kind of Job, with no command of its own) is new too, and k3s's kube-router refuses a new pod's address for a few
 // seconds: upstream's Job runs its entrypoint at once, was refused ("Connection refused" from the database Service, whose primary was healthy), and the Job, which never retries
 // (backoffLimit 0), failed the release (Bonk's rc preview, 2026-12-01 12:12 and 12:37 BRT: job/brawl-chess-migrate did not complete, the pod ran 2 s). An init container of the
-// Job's own image, environment and mounts waits, up to a minute, until the database is accepting connections (`pg_isready`, at the DATABASE_URL the entrypoint will use where set,
+// Job's own image, environment and mounts waits, up to two minutes (30 tries of up to 2 s connect and 2 s sleep), until the database is accepting connections (`pg_isready`, at the DATABASE_URL the entrypoint will use where set,
 // else the PG* variables), so the entrypoint is never touched and its own errors, an authentication failure among them, still come from it; a database that never answers fails the
-// Job as before, and an image without `pg_isready` fails it at once, saying so. It runs after #TuneDatabaseLogin (see #Tune), so a tenant's init container carries the owner's login.
+// Job as before, and an image without `pg_isready`, or parameters it cannot use (exit 3), fails it at once, saying so. It runs after #TuneDatabaseLogin (see #Tune), so a tenant's init container carries the owner's login.
 // The command has no `$(` (the kubelet expands `$(NAME)` in a command), and contract_test.nu holds this exact shape as the declared patch.
 #TuneJobWait: {
 	in: _
@@ -2194,7 +2194,7 @@ import (
 						name:  "wait-database"
 						image: main.image
 						for k in ["imagePullPolicy", "env", "envFrom", "volumeMounts", "securityContext"] if main[k] != _|_ {(k): main[k]}
-						command: ["sh", "-c", "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2 && exit 0; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in a minute' >&2; exit 1"]
+						command: ["sh", "-c", "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2; r=$?; [ \"$r\" -eq 0 ] && exit 0; [ \"$r\" -eq 3 ] && { echo 'pg_isready was given parameters it cannot use (the DATABASE_URL?): no wait can run' >&2; exit 1; }; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in two minutes' >&2; exit 1"]
 					}], [if in.spec.template.spec.initContainers != _|_ for c in in.spec.template.spec.initContainers {c}]])
 				}
 			}

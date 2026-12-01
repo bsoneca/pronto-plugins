@@ -253,7 +253,7 @@ cases: {
 		}
 		_o: (schema.#TuneJobWait & {in: _job}).out
 		_got: {
-			init:   [for c in _o.spec.template.spec.initContainers {{name: c.name, image: c.image, env: c.env, policy: c.imagePullPolicy, envFrom: c.envFrom, mounts: c.volumeMounts, security: c.securityContext, waits: strings.Contains(c.command[2], "pg_isready -d") && !strings.Contains(c.command[2], "$(")}}]
+			init:   [for c in _o.spec.template.spec.initContainers {{name: c.name, image: c.image, env: c.env, policy: c.imagePullPolicy, envFrom: c.envFrom, mounts: c.volumeMounts, security: c.securityContext, waits: strings.Contains(c.command[2], "pg_isready -d") && strings.Contains(c.command[2], "-eq 3 ]") && strings.Contains(c.command[2], "command -v pg_isready") && !strings.Contains(c.command[2], "$(")}}]
 			main:   _o.spec.template.spec.containers
 			policy: _o.spec.template.spec.restartPolicy
 		}

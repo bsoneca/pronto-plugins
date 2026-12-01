@@ -147,7 +147,7 @@ export def run-job [manifest: string, name: string, namespace: string, --timeout
 	let r = (try {
 		call run-job 'run-job $p.manifest $p.name $p.namespace --timeout-s $p.timeout; print "ok"' {manifest: $manifest, name: $name, namespace: $namespace, timeout: $timeout_s}
 	} catch {|e|
-		let waited = (^kubectl logs -n $namespace $"job/($name)" -c wait-database --tail=20 | complete)
+		let waited = (^kubectl logs --request-timeout=15s -n $namespace $"job/($name)" -c wait-database --tail=20 | complete)
 		if $waited.exit_code == 0 and ($waited.stdout | str trim | is-not-empty) { print -e $"node: the wait for the database of job/($name):\n($waited.stdout | str trim)" }
 		error make {msg: $e.msg}
 	})
