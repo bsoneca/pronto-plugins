@@ -810,7 +810,14 @@ export class Run {
           e.click();
           return true;
         }, sel.includes("shell-passkey-go") ? filled : null, { timeout: within(5000) }).then((ran) => ran, () => false),
-        fill: (sel, value) => at(sel).fill(value, { timeout: within(5000) }).then(() => { filled = value; return true; }, () => false),
+        // Set as the press is made, in the page: the strip is `display: none` on a play screen (Bonk Chess), where Playwright's fill waits for a visible field and never gets one,
+        // while the press (a click run in the page) does not look. The input event is what the form reads.
+        fill: (sel, value) => at(sel).evaluate((e: HTMLInputElement, v: string) => {
+          e.value = v;
+          e.dispatchEvent(new Event("input", { bubbles: true }));
+          e.dispatchEvent(new Event("change", { bubbles: true }));
+          return e.value === v;
+        }, value, { timeout: within(5000) }).then((held) => { if (held) filled = value; return held; }, () => false),
         expanded: async () => (await p.locator("body > nav .shell-signin").first().getAttribute("aria-expanded", { timeout: within(2000) }).catch(() => null)) === "true",
         finished: async () => {
           let timer: ReturnType<typeof setTimeout> | undefined;
