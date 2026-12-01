@@ -262,6 +262,8 @@ def undeclared [own: list]: list -> list {
 				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr $o) $own)
 				# the initdb Job waits for the database (declared patch): upstream's script runs at once
 				"Job" if ($o.metadata.name | str ends-with "-initdb") => (restore-initdb-wait $o)
+				# the migrate Job waits for the database in an init container (declared patch): upstream's runs its entrypoint at once
+				"Job" if ($o.metadata.name | str ends-with "-migrate") => ($o | update spec.template.spec.initContainers {|x| ($x.spec.template.spec.initContainers? | default [] | where name != "wait-database") } | if ($in.spec.template.spec.initContainers | is-empty) { $in | reject spec.template.spec.initContainers } else { $in })
 				_ => $o
 			}
 		}
