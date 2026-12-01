@@ -98,4 +98,27 @@ def main [] {
 	check "an alert on a business metric is refused" (refused "package analytics\nx: #AnalyticsUnalerted & {alerts: [{alert: \"JourneyBurn\", expr: \"sum(business_orders) > 3\"}]}\n")
 	check "an alert that selects by __name__ what could be a business metric is refused" (refused "package analytics\nx: #AnalyticsUnalerted & {alerts: [{alert: \"JourneyBurn\", expr: \"sum({__name__=~\\\"business.*\\\"}) > 3\"}]}\n")
 	check "an alert on a journey's metric is fine" (not (refused "package analytics\nx: #AnalyticsUnalerted & {alerts: [{alert: \"JourneyBurn\", expr: \"sum(journey_runs_total) > 3\"}]}\n"))
+
+	# PRONTO-2427: neither password reaches psql's command line (argv is readable by every process on the machine). A psql in a fresh
+	# directory of its own records what it was given: its arguments, its stdin, and the one variable of its environment that is a password.
+	let bin = mktemp --directory
+	"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\ncat > \"$0.stdin\"\nprintf '%s' \"$PGPASSWORD\" > \"$0.pgpassword\"\n" | save $"($bin)/psql"
+	chmod +x $"($bin)/psql"
+	let admin_pw = "adminsecret-5f3a"
+	let reader_pw = "readersecret91c7"
+	let shown = with-env {PATH: ([$bin] | append $env.PATH | flatten), POSTGRES_PASSWORD: $admin_pw, POSTGRES_USER: "postgres"} {
+		analytics open-reader-login "33001" "shop" $reader_pw | into string
+	}
+	check "psql ran" (($bin | path join "psql.argv" | path exists))
+	let argv = open --raw $"($bin)/psql.argv"
+	check "the superuser's password is not on psql's command line" (not ($argv | str contains $admin_pw))
+	check "the reader's password is not on psql's command line" (not ($argv | str contains $reader_pw))
+	check "the command line names no connection string" (not ($argv | str contains "postgres://"))
+	check "the superuser's password is in psql's environment" ((open --raw $"($bin)/psql.pgpassword") == $admin_pw)
+	check "the reader's password is a variable set on stdin" ((open --raw $"($bin)/psql.stdin") | str contains $"\\set pw '($reader_pw)'")
+	check "the reader's role is altered with that variable" ((open --raw $"($bin)/psql.stdin") | str contains "ALTER ROLE analytics_reader LOGIN PASSWORD :'pw';")
+	check "psql is quiet and echoes no statement" (not ($argv =~ "(?m)^(-a|-e|--echo-all|--echo-queries)$"))
+	check "a password with syntax in it is refused" (try { analytics open-reader-login "33001" "shop" "x'; \\! id"; false } catch { true })
+	check "no password is printed" (not (($shown | str contains $admin_pw) or ($shown | str contains $reader_pw)))
+	rm --recursive $bin
 }
