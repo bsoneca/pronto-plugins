@@ -141,7 +141,15 @@ export def fresh-schema-runtime [manifest: string]: nothing -> string {
 }
 
 # upstream's run-job: a schema Job to completion, its logs the error when it fails (kubectl, in this environment).
+# A Job whose pod is still in its init container (the engine's wait for the database, node.cue's #TuneJobWait) shows `kubectl logs job/x` only PodInitializing: the wait's own output is
+# printed too when the Job fails, so a database that never answered says so.
 export def run-job [manifest: string, name: string, namespace: string, --timeout-s: int = 600] {
-	let r = (call run-job 'run-job $p.manifest $p.name $p.namespace --timeout-s $p.timeout; print "ok"' {manifest: $manifest, name: $name, namespace: $namespace, timeout: $timeout_s})
+	let r = (try {
+		call run-job 'run-job $p.manifest $p.name $p.namespace --timeout-s $p.timeout; print "ok"' {manifest: $manifest, name: $name, namespace: $namespace, timeout: $timeout_s}
+	} catch {|e|
+		let waited = (^kubectl logs --request-timeout=15s -n $namespace $"job/($name)" -c wait-database --tail=20 | complete)
+		if $waited.exit_code == 0 and ($waited.stdout | str trim | is-not-empty) { print -e $"node: the wait for the database of job/($name):\n($waited.stdout | str trim)" }
+		error make {msg: $e.msg}
+	})
 	print ($r.stdout | str replace -r "ok\\s*$" "" | str trim --right)
 }

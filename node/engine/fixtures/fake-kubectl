@@ -570,6 +570,9 @@ if verb == "exec":
     sys.exit(0)
 
 if verb == "logs":
+    if "-c" in args and args[args.index("-c") + 1] == "wait-database":
+        print("database:5432 - no response")
+        sys.exit(0)
     print("fake log")
     sys.exit(0)
 

@@ -177,10 +177,28 @@ def differences [a: any, b: any]: nothing -> string {
 	$"only in the engine: ($la | where {|l| $l not-in $lb } | str join '; ')\nonly in upstream: ($lb | where {|l| $l not-in $la } | str join '; ')"
 }
 
+# The command of the engine's wait for the database (node.cue's #TuneJobWait), here as the declared patch: the same text, so a change to it is a change here.
+const job_wait_command = ["sh" "-c" "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2; r=$?; [ \"$r\" -eq 0 ] && exit 0; [ \"$r\" -eq 3 ] && { echo 'pg_isready was given parameters it cannot use (the DATABASE_URL?): no wait can run' >&2; exit 1; }; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in two minutes' >&2; exit 1"]
+
+# A schema Job as upstream renders it: the engine's wait taken out, and only where it is exactly the declared one (name, the Job's own image, environment and mounts, this command, and no
+# other key). A Job with no init containers is returned as it is; a wait that drifted stays, and shows as undeclared.
+def restore-job-wait [o: record]: nothing -> record {
+	let init = ($o | get -o spec.template.spec.initContainers | default [])
+	if ($init | is-empty) { return $o }
+	let main = ($o.spec.template.spec.containers | first)
+	let expected = (["imagePullPolicy" "env" "envFrom" "volumeMounts" "securityContext"] | reduce -f {name: "wait-database", image: $main.image, command: $job_wait_command} {|k, acc| if ($main | get -o $k) != null { $acc | insert $k ($main | get $k) } else { $acc } })
+	let first_ = ($init | first)
+	let same = (($first_ | columns | sort) == ($expected | columns | sort)) and ($expected | columns | all {|k| ($first_ | get $k) == ($expected | get $k) })
+	if not $same { return $o }
+	let rest = ($init | skip 1)
+	if ($rest | is-empty) { $o | reject spec.template.spec.initContainers } else { $o | update spec.template.spec.initContainers $rest }
+}
+
 def main [] {
 	print $"Running node contract tests against upstream pronto (pronto-pin)...\n"
 	test_upstreams_own_release_test_passes
 	test_the_pin_is_validated
+	test_only_the_declared_wait_is_undone
 	for fx in (fixture-apps) {
 		test_objects_change_only_as_declared $fx
 		test_data_and_order_match_upstreams_main $fx
@@ -188,6 +206,29 @@ def main [] {
 	# --adopt changes how the objects are applied (server-side, forced), never which or in what order
 	test_data_and_order_match_upstreams_main (fixture-apps | first) --adopt
 	print "\nAll node contract tests passed."
+}
+
+def test_only_the_declared_wait_is_undone [] {
+	print "test the engine's wait for the database is undone only where it is exactly the declared one, and a drifted one shows as undeclared..."
+	let main = {name: "migrate", image: "m@sha256:1", env: [{name: "PGHOST", value: "database"}]}
+	let wait = {name: "wait-database", image: "m@sha256:1", env: [{name: "PGHOST", value: "database"}], command: $job_wait_command}
+	let job = {|init| {kind: "Job", metadata: {name: "app-migrate"}, spec: {template: {spec: ({containers: [$main]} | if ($init | is-empty) { $in } else { $in | insert initContainers $init })}}} }
+	let bare = (do $job [])
+	assert equal (restore-job-wait $bare) $bare "no init containers: returned as it is"
+	assert equal (restore-job-wait (do $job [$wait])) $bare "the declared wait is taken out, and the key with it"
+	let prior = {name: "prior", image: "p"}
+	assert equal ((restore-job-wait (do $job [$wait $prior])).spec.template.spec.initContainers) [$prior] "an init container upstream has stays"
+	for drift in [
+		($wait | update image "other@sha256:2")
+		($wait | update command ["sh" "-c" "exit 0"])
+		($wait | update env [])
+		($wait | insert resources {limits: {cpu: "1"}})
+		($wait | reject env)
+		($wait | update name "wait")
+	] {
+		let o = (do $job [$drift])
+		assert equal (restore-job-wait $o) $o $"a drifted wait stays: ($drift | to json --raw)"
+	}
 }
 
 def test_the_pin_is_validated [] {
@@ -262,6 +303,8 @@ def undeclared [own: list]: list -> list {
 				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr $o) $own)
 				# the initdb Job waits for the database (declared patch): upstream's script runs at once
 				"Job" if ($o.metadata.name | str ends-with "-initdb") => (restore-initdb-wait $o)
+				# the migrate and airlock-upgrade Jobs wait for the database in an init container (declared patch): upstream's run their entrypoint at once
+				"Job" if ($o.metadata.name | str ends-with "-migrate") or ($o.metadata.name | str ends-with "-airlock-upgrade") => (restore-job-wait $o)
 				_ => $o
 			}
 		}

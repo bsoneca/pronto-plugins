@@ -100,13 +100,17 @@ _ownerOf: {
 cases: {
 	"a tenant's schema Jobs and runtime service log in as the database's owner, from <app>-db-app, and never read <app>-db-postgres": {
 		_job:  (_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0]
-		_mig:  (_ownerOf & {kind: "Job", name: "app-migrate", m: _tenantOwner}).out.spec.template.spec.containers[0]
+		_migJob: (_ownerOf & {kind: "Job", name: "app-migrate", m: _tenantOwner}).out
+		_mig:  _migJob.spec.template.spec.containers[0]
 		_crud: (_ownerOf & {kind: "Deployment", name: "app-crud", m: _tenantOwner}).out.spec.template.spec.containers[0]
 		_got: {
 			initdb:  _job.env
 			migrate: [for e in _mig.env if e.name == "DATABASE_URL" || e.name == "PGUSER" || e.name == "PGPASSWORD" {e}]
 			crud:    _crud.env
 			reads:   len([for c in [_job, _mig, _crud] for e in c.env if e.valueFrom != _|_ if strings.HasSuffix(e.valueFrom.secretKeyRef.name, "-db-postgres") {e}])
+			// the migrate Job's wait-database init container logs in as the owner too: it reads no <app>-db-postgres either
+			waitReads: len([for c in _migJob.spec.template.spec.initContainers for e in c.env if e.valueFrom != _|_ if strings.HasSuffix(e.valueFrom.secretKeyRef.name, "-db-postgres") {e}])
+			waitSameEnv: _migJob.spec.template.spec.initContainers[0].env == _mig.env
 		}
 		// PGUSER comes first, where upstream had it after other variables, so a $(PGUSER) is always defined before it is read
 		_want: close({
@@ -127,7 +131,9 @@ cases: {
 				{name: "DATABASE_URL", value: "postgresql://$(PGUSER):$(PGPASSWORD)@database:5432/app?sslmode=disable"},
 				{name: "OTHER", value: "kept"},
 			]
-			reads: 0
+			reads:       0
+			waitReads:   0
+			waitSameEnv: true
 		})
 	}
 	"a PGUSER upstream states after the variable that uses it is moved before it, and one of the container's own is left": {

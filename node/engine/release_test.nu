@@ -546,6 +546,8 @@ def test_a_failed_job_stops_before_the_deployments [] {
 	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "did not complete") $r.stderr
+	assert (has $r.stderr "the wait for the database of job/") "the wait's own logs are printed when a Job fails"
+	assert (has $r.stderr "database:5432 - no response") $r.stderr
 	assert (not ((writes $w) | any {|c| $c | str contains "Deployment/" })) "no Deployment was applied"
 	rm -rf $w.dir
 }

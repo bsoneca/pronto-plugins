@@ -2018,9 +2018,14 @@ import (
 		if in.kind == "Job" if in.metadata.name == "\(release.name)-initdb" {(#TuneInitdb & {"in": in, "release": release, "roles": roles}).out},
 		in,
 	][0]
-	out: [
+	// The login first, so the migrate Job's wait copies the environment the Job really connects with (a tenant's is its owner's, never the superuser's).
+	let logged = [
 		if tuned.kind == "Deployment" || tuned.kind == "Job" {(#TuneDatabaseLogin & {in: tuned, "release": release}).out},
 		tuned,
+	][0]
+	out: [
+		if logged.kind == "Job" if logged.metadata.name == "\(release.name)-migrate" || logged.metadata.name == "\(release.name)-airlock-upgrade" {(#TuneJobWait & {in: logged}).out},
+		logged,
 	][0]
 }
 
@@ -2082,7 +2087,7 @@ import (
 // waits for it the same way): upstream's script ran psql at once, was refused ("Connection refused" from the database
 // Service, whose primary was healthy), and the Job, which never retries, failed the release. Its script is run after a wait,
 // up to a minute, for the database to take a connection; a database that never does fails it as before. The migrate Job
-// connects at once too, from its image's own entrypoint: it is not tuned here.
+// connects at once too, from its image's own entrypoint: #TuneJobWait waits for it in an init container.
 #TuneInitdb: {
 	in:      _
 	release: #Release
@@ -2161,6 +2166,36 @@ import (
 							if len(c.command) == 3 if c.command[1] != "-c" {command: c.command}
 						}
 					}]
+				}
+			}
+		}
+	}
+}
+
+// The migrate Job's pod (and the airlock-upgrade Job's: the same kind of Job, with no command of its own) is new too, and k3s's kube-router refuses a new pod's address for a few
+// seconds: upstream's Job runs its entrypoint at once, was refused ("Connection refused" from the database Service, whose primary was healthy), and the Job, which never retries
+// (backoffLimit 0), failed the release (Bonk's rc preview, 2026-12-01 12:12 and 12:37 BRT: job/brawl-chess-migrate did not complete, the pod ran 2 s). An init container of the
+// Job's own image, environment and mounts waits, up to two minutes (30 tries of up to 2 s connect and 2 s sleep), until the database is accepting connections (`pg_isready`, at the DATABASE_URL the entrypoint will use where set,
+// else the PG* variables), so the entrypoint is never touched and its own errors, an authentication failure among them, still come from it; a database that never answers fails the
+// Job as before, and an image without `pg_isready`, or parameters it cannot use (exit 3), fails it at once, saying so. It runs after #TuneDatabaseLogin (see #Tune), so a tenant's init container carries the owner's login.
+// The command has no `$(` (the kubelet expands `$(NAME)` in a command), and contract_test.nu holds this exact shape as the declared patch.
+#TuneJobWait: {
+	in: _
+	out: {
+		for k, v in in if k != "spec" {(k): v}
+		spec: {
+			for k, v in in.spec if k != "template" {(k): v}
+			template: {
+				for k, v in in.spec.template if k != "spec" {(k): v}
+				spec: {
+					for k, v in in.spec.template.spec if k != "initContainers" {(k): v}
+					let main = in.spec.template.spec.containers[0]
+					initContainers: list.Concat([[{
+						name:  "wait-database"
+						image: main.image
+						for k in ["imagePullPolicy", "env", "envFrom", "volumeMounts", "securityContext"] if main[k] != _|_ {(k): main[k]}
+						command: ["sh", "-c", "command -v pg_isready >/dev/null || { echo 'pg_isready is not in this image: the wait for the database cannot run' >&2; exit 1; }; i=0; while [ \"$i\" -lt 30 ]; do pg_isready -d \"${DATABASE_URL:-}\" -t 2; r=$?; [ \"$r\" -eq 0 ] && exit 0; [ \"$r\" -eq 3 ] && { echo 'pg_isready was given parameters it cannot use (the DATABASE_URL?): no wait can run' >&2; exit 1; }; i=`expr $i + 1`; sleep 2; done; echo 'the database took no connection in two minutes' >&2; exit 1"]
+					}], [if in.spec.template.spec.initContainers != _|_ for c in in.spec.template.spec.initContainers {c}]])
 				}
 			}
 		}
