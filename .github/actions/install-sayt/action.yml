@@ -34,7 +34,7 @@ runs:
           echo "url = \"https://github.com/bonisoft3/sayt/releases/download/$SAYT_VERSION/sayt-linux-x64.tar.gz\""
           echo "checksum = \"sha256:$SAYT_DIST_SHA256\""
         } > "$cache/sayt-full-$SAYT_VERSION.toml"
-        ./.github/scripts/retry-mise.sh ./saytw --help > "$RUNNER_TEMP/saytw.log" 2>&1 || { cat "$RUNNER_TEMP/saytw.log"; exit 1; }
+        "$GITHUB_ACTION_PATH/../../scripts/retry-mise.sh" ./saytw --help > "$RUNNER_TEMP/saytw.log" 2>&1 || { cat "$RUNNER_TEMP/saytw.log"; exit 1; }
         cat "$RUNNER_TEMP/saytw.log"
         # Nothing it fetched is unchecked: no download of its own for what is pinned above, and a
         # checksum on every tarball mise took.

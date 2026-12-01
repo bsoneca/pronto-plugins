@@ -13,6 +13,8 @@ set -uo pipefail
 
 attempts=4
 pause=${RETRY_MISE_PAUSE:-5}
+[[ $pause =~ ^[0-9]+$ ]] || pause=5
+base="$HOME/.local/share/mise"
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 
@@ -27,9 +29,10 @@ for n in $(seq 1 "$attempts"); do
   while IFS= read -r f; do
     f="${f/#\~/$HOME}"
     case "$f" in
-      "$HOME"/.local/share/mise/downloads/*/*/*)
-        dl=$(dirname "$f")
-        rm -rf "$dl" "${dl/\/downloads\//\/installs\/}"
+      *..*) ;;
+      "$base"/downloads/*/*/*)
+        rel=$(dirname "${f#"$base"/downloads/}")
+        rm -rf -- "$base/downloads/$rel" "$base/installs/$rel"
         ;;
     esac
   done <<< "$mismatches"
