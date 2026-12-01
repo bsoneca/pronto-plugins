@@ -19,7 +19,7 @@ runs:
         cache="$HOME/.cache/sayt"
         mkdir -p "$cache/$SAYT_VERSION" "$cache/mise-$MISE_VERSION" "$RUNNER_TEMP/sayt-tool"
         fetch() { # url, path, sha256
-          curl -fsSL -o "$2" "$1"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$2" "$1"
           echo "$3  $2" | sha256sum -c -
         }
         fetch "https://github.com/bonisoft3/sayt/releases/download/$SAYT_VERSION/sayt-linux-x64" "$cache/$SAYT_VERSION/sayt-linux-x64" "$SAYT_SHA256"

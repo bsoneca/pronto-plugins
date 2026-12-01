@@ -6,7 +6,8 @@
 # which mise 2026.8.11 takes for a success: it keeps the reply's body as the archive, so its checksum
 # differs on every try and the install fails with "Checksum mismatch for file ...". The next download
 # is usually fine. The checksum stays checked: a wrong pin, or an archive that is wrong every time,
-# fails all four tries and so fails the step. Any other failure ends at once.
+# fails all four tries and so fails the step. Any other failure ends at once. (The workflows' own
+# curl downloads get the same 618, as curl error 22, and retry it with curl --retry-all-errors.)
 #
 # usage: retry-mise.sh <command> [args...]
 set -uo pipefail
