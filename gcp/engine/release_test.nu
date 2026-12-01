@@ -314,8 +314,8 @@ def test_golive_leaves_the_inputs_key_on_the_copied_images [] {
 # An app in a temp directory (the release runs in it, as in an app, so cue finds its module), holding the schema at gcp/schema as an app the gcp host wrote does,
 # with the pronto runtime the apps pin as its module's dependency (the schema's resilience
 # bounds); docker is a script that prints a compose project (no container runs), gcloud the fake
-# above.
-const pronto_pin = "v1.1.4-gcp.44"
+# above. An app on pronto v1.21.1 needs cue >= 0.18 (its module declares language v0.18.0); ci runs this test under 0.18.
+const pronto_pin = "v1.21.1"
 def preflight-app [sidecar_env: string]: nothing -> string {
 	let app = (mktemp -d -t gcp-preflight.XXXXXX)
 	mkdir ($app | path join .pronto) ($app | path join cue.mod) ($app | path join gcp schema)
@@ -334,7 +334,7 @@ def preflight-app [sidecar_env: string]: nothing -> string {
 def test_the_door_listens_on_every_interface_of_its_instance [] {
 	print "test the Cloud Run door's container sets PRONTO_DOOR_BIND=0.0.0.0, and no other container does..."
 	let app = (preflight-app '{"X": "1"}')
-	let registry = ($env.CUE_REGISTRY? | default "github.com/bonisoft3/pronto=ghcr.io/bsoneca/cue-modules,github.com/bonisoft3/mecha=ghcr.io/bsoneca/cue-modules,registry.cue.works")
+	let registry = ($env.CUE_REGISTRY? | default "registry.cue.works")
 	let res = (with-env {CUE_REGISTRY: $registry} { do { cd $app; ^cue export . --expression 'gcpRelease.service.spec.template.spec.containers' --out json } | complete })
 	rm -r $app
 	assert equal $res.exit_code 0 $res.stderr
@@ -350,7 +350,7 @@ def test_sql_flags_keep_cloud_sqls_least_slots_and_senders [] {
 	print "test one replica's database keeps Cloud SQL's least 10 slots and WAL senders, more replicas more..."
 	let app = (preflight-app '{"X": "1"}')
 	"wide: schema.#Build & {release: GCP & {maxScale: 5, sqlTier: \"db-custom-1-3840\"}}\n" | save -a ($app | path join release.cue)
-	let registry = ($env.CUE_REGISTRY? | default "github.com/bonisoft3/pronto=ghcr.io/bsoneca/cue-modules,github.com/bonisoft3/mecha=ghcr.io/bsoneca/cue-modules,registry.cue.works")
+	let registry = ($env.CUE_REGISTRY? | default "registry.cue.works")
 	let res = (with-env {CUE_REGISTRY: $registry} { do { cd $app; ^cue export . --expression '[gcpRelease.plan.sqlFlags, wide.plan.sqlFlags]' --out json } | complete })
 	rm -r $app
 	assert equal $res.exit_code 0 $res.stderr
@@ -372,7 +372,7 @@ def test_sql_flags_keep_cloud_sqls_least_slots_and_senders [] {
 
 def preflight-run [d: string, app: string]: nothing -> record {
 	let script = $"$env.GCP_T0 = \(date now\); use ($gcp_dir | path join release.nu) [preflight]; preflight {dir: '($app)', cue_path: '($app | path join release.cue)'} [\"\"]"
-	let registry = ($env.CUE_REGISTRY? | default "github.com/bonisoft3/pronto=ghcr.io/bsoneca/cue-modules,github.com/bonisoft3/mecha=ghcr.io/bsoneca/cue-modules,registry.cue.works")
+	let registry = ($env.CUE_REGISTRY? | default "registry.cue.works")
 	with-env {PATH: ([($app) ($d | path join bin)] | append $env.PATH), CUE_REGISTRY: $registry} { do { cd $app; ^$nu.current-exe --no-config-file -c $script } | complete }
 }
 
