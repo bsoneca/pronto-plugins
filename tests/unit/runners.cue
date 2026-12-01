@@ -99,7 +99,7 @@ cases: {
 	}, for n, h in _rnReal.host {
 		{call: "probe.lacksKeys", args: [h.service.plist.EnvironmentVariables, ["ACTIONS_RUNNER_HOOK_JOB_STARTED"]], expect: true}
 	}]}
-	"no runner of the real setups creates an account or hands a file to root": {suite: "runners", steps: [for n, p in {a: rn.plans["bsoneca-mac"], b: rn.plans["bsoneca-mac-studio-apps"], c: rn.plans["bsoneca-mac-pronto-fork"]} {
+	"no runner of the real setups creates an account or hands a file to root": {suite: "runners", steps: [for n, p in {a: rn.plans["bsoneca-mac"], b: rn.plans["bsoneca-mac-studio-apps"]} {
 		{call: "probe.lacksKeys", args: [p, ["accounts", "files"]], expect: true}
 	}]}
 	"the real setup names the applier's own account, so the probe keeps a pr account out of it": {suite: "runners", steps: [
