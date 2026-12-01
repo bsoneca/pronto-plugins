@@ -102,7 +102,7 @@ def main [] {
 	# PRONTO-2427: neither password reaches psql's command line (argv is readable by every process on the machine). A psql in a fresh
 	# directory of its own records what it was given: its arguments, its stdin, and the one variable of its environment that is a password.
 	let bin = mktemp --directory
-	"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\ncat > \"$0.stdin\"\nprintf '%s' \"$PGPASSWORD\" > \"$0.pgpassword\"\n" | save $"($bin)/psql"
+	"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.argv\"\ncat > \"$0.stdin\"\nprintf '%s' \"$PGPASSWORD\" > \"$0.pgpassword\"\nprintf '%s' \"$PGOPTIONS\" > \"$0.pgoptions\"\n" | save $"($bin)/psql"
 	chmod +x $"($bin)/psql"
 	let admin_pw = "adminsecret-5f3a"
 	let reader_pw = "readersecret91c7"
@@ -117,8 +117,34 @@ def main [] {
 	check "the superuser's password is in psql's environment" ((open --raw $"($bin)/psql.pgpassword") == $admin_pw)
 	check "the reader's password is a variable set on stdin" ((open --raw $"($bin)/psql.stdin") | str contains $"\\set pw '($reader_pw)'")
 	check "the reader's role is altered with that variable" ((open --raw $"($bin)/psql.stdin") | str contains "ALTER ROLE analytics_reader LOGIN PASSWORD :'pw';")
+	let sql = open --raw $"($bin)/psql.stdin"
+	check "the change is one transaction" (($sql | str contains "\nBEGIN;\n") and ($sql | str trim | str ends-with "COMMIT;"))
+	check "the server logs no statement, duration or error statement of it" (($sql | str contains "SET LOCAL log_statement = 'none';") and ($sql | str contains "SET LOCAL log_min_duration_statement = -1;") and ($sql | str contains "SET LOCAL log_min_error_statement = 'panic';"))
+	let at = $sql | str index-of "ALTER ROLE"
+	check "the logging is off before the password is set" (($sql | str index-of "BEGIN;") < ($sql | str index-of "SET LOCAL log_statement") and ($sql | str index-of "SET LOCAL log_statement") < $at and ($sql | str index-of "SET LOCAL log_min_duration_statement") < $at and ($sql | str index-of "SET LOCAL log_min_error_statement") < $at)
+	check "sampled logging is off from the connection's start" ((open --raw $"($bin)/psql.pgoptions") == "-c log_transaction_sample_rate=0 -c log_min_duration_sample=-1")
 	check "psql is quiet and echoes no statement" (not ($argv =~ "(?m)^(-a|-e|--echo-all|--echo-queries)$"))
 	check "a password with syntax in it is refused" (try { analytics open-reader-login "33001" "shop" "x'; \\! id"; false } catch { true })
 	check "no password is printed" (not (($shown | str contains $admin_pw) or ($shown | str contains $reader_pw)))
 	rm --recursive $bin
+
+	# PRONTO-2440: neither password reaches the exporter's environment (readable through /proc and ps -E). A psql and a sql_exporter
+	# in a fresh directory of their own: the exporter records its environment's password variables and its DSN's presence.
+	let bin = mktemp --directory
+	let work = mktemp --directory
+	"#!/bin/sh\ncat > /dev/null\n" | save $"($bin)/psql"
+	"#!/bin/sh\nenv | grep -E '^(POSTGRES_PASSWORD|PGPASSWORD)=' > \"$0.pw\"\nprintf '%s' \"$SQLEXPORTER_TARGET_DSN\" > \"$0.dsn\"\n" | save $"($bin)/sql_exporter"
+	chmod +x $"($bin)/psql" $"($bin)/sql_exporter"
+	let module = $"($env.PWD | path join analytics analytics.nu)"
+	cd $work
+	mkdir .bayt observability
+	"DATABASE_PG_PORT:-33001\n" | save .bayt/process-compose.yaml
+	let ran = with-env {PATH: ([$bin] | append $env.PATH | flatten), POSTGRES_PASSWORD: $admin_pw, PGPASSWORD: $admin_pw} {
+		do { ^$nu.current-exe --no-config-file -c $"use ($module); analytics exporter shop" } | complete
+	}
+	check "the exporter ran" ($ran.exit_code == 0 and ($bin | path join "sql_exporter.dsn" | path exists))
+	check "neither password variable reaches the exporter" (open --raw $"($bin)/sql_exporter.pw" | is-empty)
+	check "the exporter still gets its DSN" ((open --raw $"($bin)/sql_exporter.dsn") | str starts-with "postgres://analytics_reader:")
+	cd -
+	rm --recursive $bin $work
 }

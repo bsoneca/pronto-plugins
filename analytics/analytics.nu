@@ -86,7 +86,9 @@ export def write [] {
 
 # Opens the reader's login as the stack's superuser. Neither password is ever on psql's command line (PRONTO-2427: argv is
 # readable by every process of the machine): the superuser's goes in psql's own environment, for this call alone, and the
-# reader's is a variable set on stdin (-c does not substitute them). No password is printed.
+# reader's is a variable set on stdin (-c does not substitute them). No password is printed, and the server logs none (PRONTO-2440):
+# the change runs in a transaction whose own settings, for it alone, turn off statement logging, duration logging and the
+# statement echoed with an error (a superuser may set all three).
 export def open-reader-login [port: string, db: string, pw: string] {
 	# The password is written into a psql line, so it must hold nothing psql reads as syntax.
 	if not ($pw =~ '^[A-Za-z0-9]+$') { error make {msg: "open-reader-login: the reader's password must be alphanumeric"} }
@@ -96,8 +98,10 @@ export def open-reader-login [port: string, db: string, pw: string] {
 		PGDATABASE: $db
 		PGUSER: ($env.POSTGRES_USER? | default "postgres")
 		PGPASSWORD: ($env.POSTGRES_PASSWORD? | default "postgres")
+		# Sampled logging is decided when a transaction begins, before any SET LOCAL: it is off from the connection's start.
+		PGOPTIONS: "-c log_transaction_sample_rate=0 -c log_min_duration_sample=-1"
 	}
-	$"\\set pw '($pw)'\nALTER ROLE analytics_reader LOGIN PASSWORD :'pw';\n" | with-env $admin { ^psql -X -q -v ON_ERROR_STOP=1 }
+	$"\\set pw '($pw)'\nBEGIN;\nSET LOCAL log_statement = 'none';\nSET LOCAL log_min_duration_statement = -1;\nSET LOCAL log_min_error_statement = 'panic';\nALTER ROLE analytics_reader LOGIN PASSWORD :'pw';\nCOMMIT;\n" | with-env $admin { ^psql -X -q -v ON_ERROR_STOP=1 }
 }
 
 # The exporter on a host, as process-compose runs it: the stack's database as the read-only role
@@ -110,6 +114,8 @@ export def exporter [package: string] {
 	# made at each start.
 	let pw = (random chars --length 32)
 	open-reader-login $port $db $pw
+	# The exporter reads its DSN only; the stack's passwords stay out of its environment (PRONTO-2440: /proc and ps -E show it).
+	for v in [POSTGRES_PASSWORD PGPASSWORD] { if $v in $env { hide-env $v } }
 	$env.SQLEXPORTER_TARGET_DSN = $"postgres://analytics_reader:($pw)@127.0.0.1:($port)/($db)?sslmode=disable"
 	exec sql_exporter -config.file observability/analytics.sql_exporter.yml -web.listen-address $"127.0.0.1:($env.ANALYTICS_METRICS_PORT? | default '9399')"
 }
