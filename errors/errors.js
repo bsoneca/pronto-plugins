@@ -7,7 +7,7 @@
 // envelope, POSTed to the page's own origin (config.prefix: the app's door routes it to GlitchTip,
 // so connect-src stays 'self'). An event holds the error's type, message and stack frames (without
 // their query or hash) with the debug IDs of the bundles they run through (their source maps are
-// GlitchTip's, sent at release, never the page's), the page's path (no query, no hash) and the release; no user, no cookie
+// GlitchTip's, sent at release, never the page's), the page's path (no query, no hash, an id-like segment as :id) and the release; no user, no cookie
 // (the request omits them), no breadcrumb and nothing a reader typed.
 //
 // It reports only when the pronto-flags flag config.flag answers true, asked over OFREP on the
@@ -29,13 +29,23 @@ let started = false;
 
 const hex = (bytes) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const text = (value) => String(value ?? "").slice(0, MAX_TEXT);
-// An address without its query or hash, where a token or an ad's parameters may be.
+// What names one person, game or table in an address: a UUID, a number, a hex id, a token of six or more characters with a
+// digit or a % in it, or a run of twenty (a nanoid with no digit), once its ";params" and its ".ext" are set aside. A segment
+// that is one is ":id", so /player/<id> and an avatar's file reach the operator without the id. Words are kept.
+const ID_CORE = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+|[0-9a-f]{8,}|(?=[^/]*[\d%])[A-Za-z0-9_%.-]{6,}|[A-Za-z0-9_-]{20,})$/i;
+const scrub = (segment) => (ID_CORE.test(segment.split(";")[0].replace(/\.[a-z0-9]{1,5}$/i, "")) ? ":id" : segment);
+export const route = (pathname) => String(pathname).split("/").map(scrub).join("/");
+// A UUID inside a message (an error that names a game) is ":id" too, so one issue is not made for each. Not for a debug ID, a UUID GlitchTip needs.
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const words = (value) => text(value).replace(UUID, ":id");
+
+// An address without its query or hash, where a token or an ad's parameters may be, and without an id in its path (a file's, a frame's).
 const bare = (address) => {
 	try {
 		const url = new URL(address, location.href);
-		return url.origin === "null" ? text(address).split(/[?#]/)[0] : url.origin + url.pathname;
+		return url.origin === "null" ? route(text(address).split(/[?#]/)[0]) : url.origin + route(url.pathname);
 	} catch {
-		return text(address).split(/[?#]/)[0];
+		return route(text(address).split(/[?#]/)[0]);
 	}
 };
 
@@ -62,7 +72,8 @@ export const debugImages = (stacktrace, ids = globalThis._sentryDebugIds) => {
 	const used = new Set(stacktrace.map((f) => f.abs_path));
 	const images = [];
 	for (const [stack, id] of Object.entries(ids ?? {})) {
-		const file = frames(stack).at(-1)?.abs_path;
+		const last = frames(stack);
+		const file = last[last.length - 1]?.abs_path; // not .at(-1): missing before Chrome 92 and Safari 15.4
 		if (file && used.has(file)) images.push({ type: "sourcemap", code_file: file, debug_id: text(id) });
 	}
 	return images;
@@ -88,7 +99,7 @@ const event = (type, value, stacktrace) => ({
 	environment: "production",
 	exception: { values: [{ type, value, stacktrace: { frames: stacktrace } }] },
 	debug_meta: { images: debugImages(stacktrace) },
-	request: { url: location.origin + location.pathname },
+	request: { url: location.origin + route(location.pathname) },
 	sdk: { name: "pronto-errors", version: "1" },
 });
 
@@ -117,13 +128,13 @@ const onError = (e) => {
 		return;
 	}
 	const error = e.error;
-	if (error instanceof Error) report(text(error.name || "Error"), text(error.message), frames(error.stack));
-	else report("Error", text(e.message), e.filename ? [{ function: "?", filename: bare(e.filename), abs_path: bare(e.filename), lineno: e.lineno, colno: e.colno }] : []);
+	if (error instanceof Error) report(words(error.name || "Error"), words(error.message), frames(error.stack));
+	else report("Error", words(e.message), e.filename ? [{ function: "?", filename: bare(e.filename), abs_path: bare(e.filename), lineno: e.lineno, colno: e.colno }] : []);
 };
 const onRejection = (e) => {
 	const reason = e.reason;
-	if (reason instanceof Error) report(text(reason.name || "Error"), text(reason.message), frames(reason.stack));
-	else report("UnhandledRejection", text(reason), []);
+	if (reason instanceof Error) report(words(reason.name || "Error"), words(reason.message), frames(reason.stack));
+	else report("UnhandledRejection", words(reason), []);
 };
 
 // The release this page runs: its entry's address map (`#pronto-assets`) names every file the page
