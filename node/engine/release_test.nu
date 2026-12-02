@@ -364,6 +364,7 @@ def main [] {
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
+	test_the_dev_door_is_held_again_in_trusted_code
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
 	test_a_secret_nobody_provides_is_refused_before_anything_is_built
@@ -4701,6 +4702,37 @@ def test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings [] {
 	assert (($off | where name == "WEBAUTHN_ORIGIN" | get value | first) != "https://localhost:*") "without the door the origin is upstream's own"
 	assert (($off | where name == "WEBAUTHN_RP_ID" | get value | first) != "localhost") "and so is the rpId"
 	rm -rf $w.dir
+}
+
+def test_the_dev_door_is_held_again_in_trusted_code [] {
+	print "test auth-door takes only origin and rpId, and refuses them for a tenant, off the rc, or with any other value (a tenant's Node may skip the schema, PRONTO-2503)..."
+	let door = {origin: "https://localhost:*", rpId: "localhost"}
+	let run = {|node: record, tenant: bool|
+		let r = (do { ^$nu.current-exe --no-config-file -c $"use ($release_nu) auth-door; auth-door ($node | to nuon) ($tenant) | to json --raw" } | complete)
+		$r
+	}
+	let ok = (do $run {preview: "rc", auth: ($door | insert oidcSecrets ["OIDC_X_CLIENT_SECRET"] | insert secretValues {a: "b"} | insert oidc {A: "b"})} false)
+	assert equal $ok.exit_code 0 $ok.stderr
+	assert equal ($ok.stdout | from json) $door "only the door is taken"
+	let none = (do $run {preview: "", auth: {oidc: {A: "b"}, oidcSecrets: ["X"]}} false)
+	assert equal ($none.stdout | from json) {} "no door, and nothing else of auth is forwarded"
+	let none2 = (do $run {preview: ""} false)
+	assert equal ($none2.stdout | from json) {} "no auth at all"
+	let tenant = (do $run {preview: "rc", auth: {origin: "https://localhost:*"}} true)
+	assert ($tenant.exit_code != 0) "a tenant's origin was not refused"
+	assert ($tenant.stderr | str contains "a tenant's release names Node.auth.origin or rpId") $tenant.stderr
+	let tenant_rp = (do $run {preview: "", auth: {rpId: "localhost"}} true)
+	assert ($tenant_rp.exit_code != 0) "a tenant's rpId was not refused"
+	let prod = (do $run {preview: "", auth: $door} false)
+	assert ($prod.exit_code != 0) "production's door was not refused"
+	assert ($prod.stderr | str contains "the dev door is the rc's alone") $prod.stderr
+	let other = (do $run {preview: "flip", auth: $door} false)
+	assert ($other.exit_code != 0) "another preview's door was not refused"
+	for bad in [{origin: "https://rc.bonkchess.com", rpId: "localhost"} {origin: "https://localhost:*", rpId: "rc.bonkchess.com"} {origin: "https://localhost:*"} {rpId: "localhost"}] {
+		let r = (do $run {preview: "rc", auth: $bad} false)
+		assert ($r.exit_code != 0) $"($bad | to nuon) was not refused"
+		assert ($r.stderr | str contains "the dev door's alone") $r.stderr
+	}
 }
 
 def test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace [] {

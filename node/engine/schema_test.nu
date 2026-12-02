@@ -138,9 +138,9 @@ def test_auth_oidc_is_oidc_settings_at_https_issuers [] {
 
 def test_auth_dev_door_is_the_rcs_alone [] {
 	print "test Node.auth.origin and rpId are the dev door and refused outside the rc (PRONTO-2503)..."
-	for e in [authDoorProduction authDoorRpIdProduction authDoorPreviewOther authDoorForeignOrigin authDoorForeignRpId] {
-		let r = (refused $e)
-		assert (($r | str contains "_devDoorIsTheRcsAlone") or ($r | str contains "auth.")) $"($e): ($r)"
+	for c in [[authDoorProduction "_devDoorIsTheRcsAlone"] [authDoorRpIdProduction "_devDoorIsTheRcsAlone"] [authDoorPreviewOther "_devDoorIsTheRcsAlone"] [authDoorForeignOrigin "auth.origin"] [authDoorForeignRpId "auth.rpId"]] {
+		let r = (refused $c.0)
+		assert ($r | str contains $c.1) $"($c.0) is not refused for ($c.1): ($r)"
 	}
 }
 

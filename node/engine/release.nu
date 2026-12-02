@@ -904,7 +904,7 @@ export def early-secret-check [app_info: record, node: record, compose: record, 
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
-	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door ($node.auth? | default {} | reject -o oidc))
+	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant))
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
@@ -966,7 +966,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door ($node.auth? | default {} | reject -o oidc))
+	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant))
 	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
@@ -1183,6 +1183,20 @@ export def check-tracked-seeds [app_dir: string, seeds: list] {
 		let same = (do { cd $root; ^env -i ...(render tenant-env) GIT_LITERAL_PATHSPECS=1 $git diff --quiet HEAD -- $rel } | complete)
 		if $same.exit_code != 0 { error make {msg: $"Node.services seeds the ConfigMap ($s.name) from ($s.path), which differs from the commit: a seed is the file as the release's commit holds it"} }
 	}
+}
+
+# The dev door of Node.auth (PRONTO-2503), re-checked here in trusted code: a tenant's release.cue may export a Node of its own that skips the schema, so what
+# the schema holds is held again before it reaches the release data. Only `origin` and `rpId` are taken (never `oidcSecrets` or anything else a Node's auth names),
+# and naming either is an error unless the release is no tenant's, its preview is `rc`, the origin is `https://localhost:*` and the rpId is `localhost`.
+export def auth-door [node: record, tenant: bool]: nothing -> record {
+	let door = ($node.auth? | default {} | select -o origin rpId | compact)
+	if ($door | is-empty) { return {} }
+	if $tenant { error make {msg: "a tenant's release names Node.auth.origin or rpId: the dev door is the engine's own rc's alone"} }
+	if ($node.preview? | default "") != "rc" { error make {msg: $"Node.auth.origin or rpId on the preview '($node.preview? | default '')': the dev door is the rc's alone"} }
+	if ($door.origin? | default null) != "https://localhost:*" or ($door.rpId? | default null) != "localhost" {
+		error make {msg: "Node.auth.origin and rpId are the dev door's alone: origin https://localhost:* and rpId localhost, both"}
+	}
+	$door
 }
 
 # Every issuer the tenant's auth names (the auth provider environment's OIDC settings, Node.auth.oidc's over them, and the compose auth service's own) is on the engine's list.
