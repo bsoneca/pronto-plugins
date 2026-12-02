@@ -19,8 +19,7 @@ settled. `.omc/flags-queue.md` is only pronto's local log of that list.
 ## Before
 
 1. **Owner holds are left alone.** AGENTS.md: the lane "leaves a flag the owner holds, and one whose spec
-   note says the owner turns it on". Only the owner lifts a hold; never ask about one, skip it. The same
-   for a flag the owner turned off live.
+   note says the owner turns it on". Only the owner lifts a hold; never ask about one, skip it.
 2. **Its code is released.** The merge that added the flag is in the commit production serves. A flag
    waiting for a release does not hold the lane; go to the next. A release-cron app (Bonk Chess,
    Studio) is never released by you.
@@ -32,15 +31,21 @@ settled. `.omc/flags-queue.md` is only pronto's local log of that list.
    to a bool going off to on.
 4. **Its prerequisites are on.** A spec `after: [...]` makes the push refuse until those flags are on
    live, naming them; turn them on first, in their own push. That refusal comes with pp#717 /
-   PRONTO-416. Also what the flip issue names: secrets, sidecars and migrations in every project.
+   PRONTO-416 and applies once the repo's `.github/flags.pin` includes it (151ebaa; the pin was
+   c2bbc231 when this was written). Until then check the prerequisites by hand with `history <app>`.
+   Also what the flip issue names: secrets, sidecars and migrations in every project.
 5. **A clean diff.** `tools/flags/pronto-flags show <app> --flip <flag>`: only that flag moves. `drift
-   <app>` exits 1 only for flags whose open record PR it names; any other difference is read first.
+   <app>` exits 1 when any flag's reach differs between the spec and live, with or without an open record
+   PR (it names the PR if there is one); metadata, definition, new and retired differences are listed but
+   do not set the exit code. Read every line before pushing.
 6. **Not in a release run, and nobody else flipping that app.** One release or flip per app at a time.
-7. **No stuck watch.** A version marked `cases: watching` blocks every push. Its way out is `watch
-   --resume <app>` (run it through live.nu: `bin/pronto-flags` does not dispatch `watch` yet) or a
-   `rollback`.
-8. **An app with no flag service (aprende)** flips by merging `default: true` to main and letting `cd`
-   release it; there is no push. Skip During, and watch as below after the release.
+7. **No stuck watch.** A version marked `cases: watching` blocks every push. Its way out is a
+   `rollback`, or the watch resumed: `bin/pronto-flags` does not dispatch `watch` yet (PRONTO-2504), so
+   from a pronto-plugins checkout at the pinned commit run
+   `./saytw --script tools.nu nu flags/live.nu watch <app-dir> --resume`.
+8. **An app with no `flagsLive`** (no flag service) flips by merging `default: true` to main and
+   letting `cd` release it; there is no push. Skip During, and watch as below after the release. An
+   app with `flagsLive` (aprende's bucket included) flips through `push`.
 
 ## During
 
@@ -65,7 +70,8 @@ settled. `.omc/flags-queue.md` is only pronto's local log of that list.
    checking at a timer, ask the lead first.
 3. **No regression:** the flag stays on, and its retirement follows (a PR that deletes the flag and keeps
    what the on path did; never reuse the name).
-4. **The record.** The push opened `fix/flags-record-<app>` with auto-merge armed. Confirm it merged;
+4. **The record.** The push opened `fix/flags-record-<app>` with auto-merge armed. If the push printed no "recorded in the spec by <PR>", run
+   `tools/flags/pronto-flags record <app>`. Confirm it merged;
    never admin-merge it.
 5. Write the outcome (time in BRT, cases, the hour's readings, record PR) on the flip issue, then go to
    the next flag.
