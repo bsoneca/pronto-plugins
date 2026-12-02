@@ -361,17 +361,19 @@ apiserver's `apiserver_validating_admission_policy_check_total{enforcement_actio
 An app's own objects never include a cluster-scoped kind (`#ClusterScoped`). What its tenants need beyond the namespace (a Namespace of its own, ServiceAccounts, the
 ClusterRoles and bindings of their rights, the admission policies of `#TenantAdmission`) is its **cluster part**, `Node.clusterPart` (`schema/node.cue` `#ClusterPart`): `objects`
 of the kinds in `#ClusterPartKinds` only, each labelled `label` (default `pronto.dev/cluster-part: <app>`), applied under `manager`. A token Secret
-(`kubernetes.io/service-account-token`) holds no data of its own. It is refused with `--preview` and for a tenant's release, and an app without one runs none of this.
+(`kubernetes.io/service-account-token`, naming a ServiceAccount of the part in its namespace) holds no data of its own, a ClusterRoleBinding names a ClusterRole of the part, and no `kube-*` namespace is the part's. The label key (`pronto.dev/cluster-part`), its value (the app) and `manager` (`pronto-<app>`) are the app's, not the Node's choice, and `cluster.nu` checks them again. It is refused with `--preview` and for a tenant's release, and an app without one runs none of this.
 
 `cluster.nu` applies it at step 4b of the live release, after the server's dry run of the render and before step 5, inside the namespace's Lease:
 1. **Read and classify** every object, then every labelled object of the four retirable kinds. An object is *ours* (the label), *adopted* (no label, but an apply
    under `manager` made it: the first adoption, labelled by the apply) or *foreign* (anything else, another part's label included). A foreign object stops the
    release before any write, and so does a failed read.
-2. **Apply**, server-side under `manager` and never forcing conflicts: policies, then bindings; the wait for each policy's type check at its current generation (a
-   warning fails); then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
-   the ClusterRoleBindings. PRONTO-735's probes and PRONTO-737's hashed names and staged swap go between the type check and the rights.
+2. **Apply**, server-side under `manager` and never forcing conflicts: policies; the wait for each policy's type check at its current generation (a
+   warning fails, before any binding makes the policy enforce); the bindings; then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
+   the ClusterRoleBindings. PRONTO-735's probes and PRONTO-737's hashed names and staged swap go between the bindings and the rights.
 3. **Retire** what carries the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each `kubectl delete --raw` carrying the uid and
    resourceVersion that were read. Nothing without the label is deleted.
+
+Removing the part from the Node leaves what it made: step 4b no longer runs, so its policies, bindings and rights stay until someone deletes them by hand (as do a Namespace, ServiceAccount or token Secret after an object leaves the spec; only the four retirable kinds are retired).
 
 `release.nu --check` runs the same reads and refusals and turns every write into a server dry run. The part only moves forward, like a migration: `rollback.nu` restores
 Deployments, not the part. `cluster_test.nu` holds it against `fixtures/fake-kubectl-cluster`.

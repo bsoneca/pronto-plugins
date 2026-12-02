@@ -6,13 +6,13 @@
 #   read      every object of the part, and every labelled object of the cluster, once, before any write
 #   classify  each object is ours (it carries the part's label, or an earlier apply made it under the part's manager: its first adoption), foreign (the cluster
 #             holds the name for someone else) or absent. A foreign object stops the release here, with nothing written.
-#   apply     the policies, then their bindings; the wait for each policy's type check at its current generation (a warning fails); then the rights: the Namespace,
+#   apply     the policies; the wait for each policy's type check at its current generation (a warning fails); then their bindings, then the rights: the Namespace,
 #             the ClusterRoles, the ServiceAccounts, the token Secrets (created if absent, never written again), the ClusterRoleBindings
 #   retire    the objects that carry the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each delete carrying the uid and the
 #             resourceVersion that were read, so one that changed since is refused
 #
 # `--check` reads the same and replaces every write by a server dry run. What PRONTO-735 (probes: a request the part must deny is denied before the rights apply)
-# and PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: between the type check and the rights.
+# and PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
 
 use build.nu [stamp]
 
@@ -101,8 +101,11 @@ def name-of [o: record]: nothing -> string {
 }
 
 # The objects held to the allow-list again, whatever schema the Node was loaded with: a kind outside it, or an object that does not carry the label, is never read or written.
-export def check-part [part: record] {
+export def check-part [part: record, app: string] {
 	if ($part.objects | is-empty) { error make {msg: "cluster part: it has no objects"} }
+	# the label and the manager are the app's own, whatever the Node says (schema/node.cue #ClusterPart): another's would adopt that app's objects, or a chart's, and retire them
+	if ($part.label? | default {}) != {key: "pronto.dev/cluster-part", value: $app} { error make {msg: $"cluster part: the label is pronto.dev/cluster-part=($app), not ($part.label? | default {} | to nuon)"} }
+	if ($part.manager? | default "") != $"pronto-($app)" { error make {msg: $"cluster part: the manager is pronto-($app), not ($part.manager? | default '')"} }
 	for o in $part.objects {
 		let k = ($kinds | get -o $o.kind)
 		if $k == null { error make {msg: $"cluster part: ($o.kind) is not a kind a cluster part may hold: (($kinds | columns) | str join ', ')"} }
@@ -112,6 +115,13 @@ export def check-part [part: record] {
 		if (not $k.namespaced) and ($ns | is-not-empty) { error make {msg: $"cluster part: (name-of $o) is cluster-scoped and names a namespace"} }
 		if (label-of $o $part.label.key) != $part.label.value { error make {msg: $"cluster part: (name-of $o) does not carry the label ($part.label.key)=($part.label.value)"} }
 		if ($o.metadata? | default {} | columns | any {|c| $c in [ownerReferences finalizers] }) { error make {msg: $"cluster part: (name-of $o) has an owner or a finalizer"} }
+		# a Secret is an empty service-account token, which the controller fills: a value of its own is never written
+		if $o.kind == "Secret" {
+			if ($o.type? | default "") != "kubernetes.io/service-account-token" { error make {msg: $"cluster part: (name-of $o) is not a service-account token Secret"} }
+			if ($o | columns | any {|c| $c in [data stringData] }) { error make {msg: $"cluster part: (name-of $o) carries data: a token Secret is created empty"} }
+			if ($o.metadata.annotations? | default {} | get -o "kubernetes.io/service-account.name" | default "" | is-empty) { error make {msg: $"cluster part: (name-of $o) names no ServiceAccount"} }
+		}
+		if ($o.metadata.namespace? | default "" | str starts-with "kube-") or ($o.kind == "Namespace" and ($o.metadata.name | str starts-with "kube-")) { error make {msg: $"cluster part: (name-of $o) is in a system namespace"} }
 	}
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }
@@ -179,13 +189,14 @@ def create-only [part: record, secrets: list, states: record, check: bool] {
 	}
 }
 
-# What step 4b writes, in its order. PRONTO-735's probes and PRONTO-737's staged swap go between the type check and the rights.
+# What step 4b writes, in its order. PRONTO-735's probes and PRONTO-737's staged swap go between the bindings and the rights.
 def apply-part [part: record, states: record, check: bool, deadline: duration, poll: duration] {
+	# A policy enforces nothing until a binding names it, so a policy whose type check warns fails the release before any binding is written
 	apply-kinds $part [ValidatingAdmissionPolicy] $check "applying policies"
-	apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
 	if not $check {
 		wait-type-check ($part.objects | where kind == ValidatingAdmissionPolicy) $part.label --deadline $deadline --poll $poll
 	}
+	apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
 	# <- probes (PRONTO-735) and the staged swap (PRONTO-737)
 	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
 	create-only $part ($part.objects | where kind == Secret) $states $check
@@ -205,8 +216,8 @@ def retire-leftovers [part: record, leftovers: list, check: bool]: nothing -> li
 }
 
 # Step 4b. Returns what it adopted, applied and retired. Nothing is written when a read fails, or an object is foreign.
-export def apply-cluster-part [part: record, --check, --deadline: duration = 60sec, --poll: duration = 1sec]: nothing -> record {
-	check-part $part
+export def apply-cluster-part [part: record, app: string, --check, --deadline: duration = 60sec, --poll: duration = 1sec]: nothing -> record {
+	check-part $part $app
 	# 1. all the reads, before any write
 	let states = ($part.objects | reduce -f {} {|o, acc| let live = (read-one $o); $acc | insert (name-of $o) (classify $live $part) })
 	let foreign = ($states | transpose name state | where state == "foreign" | get name)

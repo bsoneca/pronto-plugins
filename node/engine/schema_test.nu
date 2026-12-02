@@ -45,10 +45,12 @@ def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_releas
 	assert equal $ok.exit_code 0 $ok.stderr
 	let part = ($ok.stdout | from json)
 	assert equal $part.objects.0.metadata.labels {"pronto.dev/cluster-part": "app"} "the part's own label, the app's name"
-	for e in [clusterPartKindOutside clusterPartPod clusterPartWrongAPI clusterPartNamespacedWithout clusterPartClusterScopedInNamespace clusterPartSecretOpaque clusterPartSecretData clusterPartOwner clusterPartFinalizer clusterPartForeignLabel clusterPartDuplicate clusterPartEmpty clusterPartNoManager] {
+	for e in [clusterPartKindOutside clusterPartPod clusterPartWrongAPI clusterPartNamespacedWithout clusterPartClusterScopedInNamespace clusterPartSecretOpaque clusterPartSecretData clusterPartOwner clusterPartFinalizer clusterPartForeignLabel clusterPartDuplicate clusterPartEmpty clusterPartOtherKey clusterPartOtherManager clusterPartTokenNoAccount clusterPartTokenOtherNamespace clusterPartBindingRoleOutside clusterPartBindingClusterAdmin clusterPartBindingWrongRoleKind clusterPartKubeNamespace clusterPartKubeNamespacedObject] {
 		let r = (refused $e)
 		assert ($r | str contains "clusterPart") $"($e): ($r)"
 	}
+	let refs = (cue-in export ./node/engine/tests/refused -e clusterPartRefsOk.clusterPart --out json)
+	assert equal $refs.exit_code 0 $refs.stderr
 	for e in [clusterPartPreview clusterPartTenant] {
 		assert ((refused $e) | str contains "_clusterPartIsTheLiveReleasesAlone") $e
 	}

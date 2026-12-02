@@ -963,6 +963,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let ns = $node.namespace
 	let tenant_ns = (if $tenant { $node.namespace } else { "" })
 	let tenant_host = (if $tenant { $node.host } else { "" })
+	# The app's cluster part (4b) is the live release's alone: the schema refuses it for a preview or a tenant, and this refuses it again
+	let clustered = (($node.clusterPart? | default null) != null)
+	if $clustered and ($tenant or ($node.preview | is-not-empty)) { error make {msg: "Node.clusterPart is applied by the live release alone, never a preview's or a tenant's"} }
 	# 3. data and render
 	# A tenant's issuers are the engine's list alone, said before release-data registers a client at any of them.
 	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
@@ -981,9 +984,6 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
 	let parts = (namespace-split $objects)
-	# The app's cluster part (4b) is the live release's alone: the schema refuses it for a preview or a tenant, and this refuses it again
-	let clustered = (($node.clusterPart? | default null) != null)
-	if $clustered and ($tenant or ($node.preview | is-not-empty)) { error make {msg: "Node.clusterPart is applied by the live release alone, never a preview's or a tenant's"} }
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
 	# 4. the namespace, and the server's word on the rest
@@ -991,7 +991,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
 		dry-run $objects $ns --adopt=$adopt --tenant=$tenant
 		# 4b, as a check: the same reads and refusals, every write a server dry run
-		if $clustered { cluster apply-cluster-part $node.clusterPart --check | ignore }
+		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
 		print $"node: (stamp) check passed: nothing was written"
 		return
 	}
@@ -1033,7 +1033,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
 		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
 		# 4b. the app's cluster part: after the server's word on the render and before the first write that changes what serves (the record below, step 5 on)
-		if $clustered { cluster apply-cluster-part $node.clusterPart | ignore; if $ns_lease != "" { nslease renew $ns $ns_lease } }
+		if $clustered { cluster apply-cluster-part $node.clusterPart $app | ignore; if $ns_lease != "" { nslease renew $ns $ns_lease } }
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, so a release that fails halfway can never leave an old
 		# commit marked verified over new images. A first release has no record.

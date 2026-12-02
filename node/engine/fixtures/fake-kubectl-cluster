@@ -5,7 +5,7 @@
 #
 # Answers: get (a name, or -l key=value, --ignore-not-found), apply [--server-side] [--dry-run=server] [--field-manager=m] -f -, create [--dry-run=server] -f -,
 # label <plural> <name> [-n ns] --overwrite k=v, delete --raw <path> -f - (DeleteOptions: preconditions uid and resourceVersion, dryRun).
-# State files (all optional, in $FAKE_DIR): get_fail (every read fails), typecheck_warn (a policy's name: its type check warns), typecheck_never (a policy's name whose
+# State files (all optional, in $FAKE_DIR): get_fail (every read fails), list_fail (only a read by label fails), apply_fail (a Kind whose apply fails), typecheck_warn (a policy's name: its type check warns), typecheck_never (a policy's name whose
 # observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete).
 import json, os, sys
 
@@ -87,6 +87,8 @@ if verb == "get":
     ns = opt("-n")
     sel = opt("-l")
     if sel:
+        if read("list_fail"):
+            fail("Error from server (Forbidden): the server rejected the list")
         k, v = sel.split("=", 1)
         out = []
         base = f"{d}/objs/{p}"
@@ -113,6 +115,8 @@ if verb in ("apply", "create"):
     manager = opt("--field-manager") if "--field-manager" in args else "kubectl-client-side-apply"
     for o in objs:
         p = PLURALS[o["kind"]]
+        if verb == "apply" and read("apply_fail") == o["kind"]:
+            fail(f'Error from server (InternalError): the apply of {o["kind"]} failed')
         cur = load(p, o["metadata"].get("namespace"), o["metadata"]["name"])
         if verb == "create" and cur is not None:
             fail(f'Error from server (AlreadyExists): {p} "{o["metadata"]["name"]}" already exists')

@@ -1021,17 +1021,23 @@ import (
 // `manager`. A foreign object (a name the cluster holds without the label, and not first adopted through `manager`) stops the release before any write.
 #ClusterPart: {
 	_app: string
-	label: {
-		key:   *"pronto.dev/cluster-part" | =~"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9_.]*[a-z0-9])?$"
-		// the app's name, never another: an object that carries the key with a value of its own is refused, not taken as the part's
-		value: _app & =~"^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$"
-	}
+	// Both come from the app, never a choice of the Node: a key or a manager of another's would adopt that app's objects (or a chart's) as this part's, and retire
+	// them. cluster.nu holds them to the same two values again.
+	label: {key: "pronto.dev/cluster-part", value: _app & =~"^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$"}
 	// The field manager of the part's server-side applies. The objects an earlier hand's or release's apply made under this name (operation Apply) are adopted
 	// once, as the part's own.
-	manager: =~"^[a-z0-9]([-a-z0-9.]{0,61}[a-z0-9])?$"
+	manager: "pronto-\(_app)"
 	objects: [_, ...] & [...#ClusterPartObject & {metadata: labels: (label.key): label.value}]
 	// one object of a kind and name (in its namespace) once
 	_keys: list.UniqueItems() & [for o in objects {"\(o.kind)/\(o.metadata.namespace | *"") \(o.metadata.name)"}]
+	// A token Secret names a ServiceAccount of the part in its own namespace, and a ClusterRoleBinding a ClusterRole of the part: a reference that leaves the part would
+	// bind a right, or mint a token, for something the part does not own. (An undefined field here is the refusal.)
+	_accounts: {for o in objects if o.kind == "ServiceAccount" {"\(o.metadata.namespace)/\(o.metadata.name)": true}}
+	_roles: {for o in objects if o.kind == "ClusterRole" {(o.metadata.name): true}}
+	_tokenAccounts: [for o in objects if o.kind == "Secret" {_accounts["\(o.metadata.namespace)/\(o.metadata.annotations["kubernetes.io/service-account.name"])"]}]
+	_bindingRoles: [for o in objects if o.kind == "ClusterRoleBinding" {_roles[o.roleRef.name]}]
+	// Removing the part from the Node, or an object from it, retires nothing but the labelled policies, bindings, ClusterRoleBindings and ClusterRoles: a Namespace, a
+	// ServiceAccount or a token Secret it made stays until someone deletes it by hand, and so do its rights if the whole part is dropped (no part, no step 4b).
 }
 
 #ClusterPartObject: {
@@ -1040,7 +1046,7 @@ import (
 	apiVersion: #ClusterPartKinds[kind].apiVersion
 	metadata: {
 		name:       =~"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
-		namespace?: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+		namespace?: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" & !~"^kube-"
 		labels: {[string]: string}
 		annotations?: {[string]: string}
 		// an owner or a finalizer would tie a cluster-wide object to something the part does not control
@@ -1052,6 +1058,13 @@ import (
 	}
 	if !#ClusterPartKinds[kind].namespaced {
 		metadata: namespace?: _|_
+	}
+	// the system's namespaces are never the part's
+	if kind == "Namespace" {
+		metadata: name: !~"^kube-"
+	}
+	if kind == "ClusterRoleBinding" {
+		roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: string}
 	}
 	// A token Secret only: the controller fills it, and the engine creates it once and never writes it again (a value of its own would be overwritten, or leaked)
 	if kind == "Secret" {

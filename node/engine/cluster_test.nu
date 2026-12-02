@@ -30,6 +30,9 @@ def main [] {
 	test_a_delete_whose_object_changed_is_refused $part
 	test_a_check_writes_nothing $part
 	test_a_failed_read_stops_before_any_write $part
+	test_a_failed_listing_stops_before_any_write $part
+	test_an_apply_that_fails_midway_writes_no_rights $part
+	test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app $part
 	print "\nAll cluster part tests passed."
 }
 
@@ -76,7 +79,7 @@ def applied-by [manager: string]: nothing -> list { [{manager: $manager, operati
 
 def --wrapped release-part [w: record, ...flags: string]: nothing -> record {
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
-	let script = $"use ($cluster_nu); open ($w.part) | cluster apply-cluster-part $in ($flags | str join ' ') | to json --raw"
+	let script = $"use ($cluster_nu); open ($w.part) | cluster apply-cluster-part $in app ($flags | str join ' ') | to json --raw"
 	with-env {PATH: $path, FAKE_DIR: $w.state} {
 		do { ^$nu.current-exe --no-config-file -c $script } | complete
 	}
@@ -113,7 +116,7 @@ def test_the_part_is_held_to_the_allow_list [part: record] {
 	let unlabelled = {apiVersion: "v1", kind: "Namespace", metadata: {name: "x"}}
 	let wrong = {apiVersion: "v2", kind: "Namespace", metadata: {name: "x", labels: {($label): "app"}}}
 	for o in [$pod $unlabelled $wrong] {
-		let r = (try { cluster check-part ($part | update objects [$o]); "" } catch {|e| $e.msg })
+		let r = (try { cluster check-part ($part | update objects [$o]) app; "" } catch {|e| $e.msg })
 		assert ($r | str contains "cluster part") $"($o.kind): ($r)"
 	}
 	let w = (world ($part | update objects [$pod]))
@@ -142,7 +145,7 @@ def test_a_fresh_part_is_written_in_order_after_every_read [part: record] {
 	# every apply is server-side under the part's manager, and nothing is forced over another manager's fields
 	for c in (writes $w | where {|c| $c.args.0 == "apply" }) {
 		assert ($c.args | any {|a| $a == "--server-side" }) $"($c.args)"
-		assert ($c.args | any {|a| $a == "--field-manager=pronto-studio" }) $"($c.args)"
+		assert ($c.args | any {|a| $a == "--field-manager=pronto-app" }) $"($c.args)"
 		assert (not ($c.args | any {|a| $a == "--force-conflicts" })) "a conflict was forced"
 	}
 	assert equal (held $w ClusterRole studio-tenants | get metadata.labels) (mine)
@@ -156,7 +159,7 @@ def test_a_foreign_object_stops_the_release_before_any_write [part: record] {
 	print "test an object the cluster holds for someone else stops the release, naming it, with nothing written..."
 	for foreign in [
 		(stored studio-tenants ClusterRole {} (applied-by "kubectl-client-side-apply"))
-		(stored studio-tenants ClusterRole {($label): "other"} (applied-by "pronto-studio"))
+		(stored studio-tenants ClusterRole {($label): "other"} (applied-by "pronto-app"))
 		(stored studio-tenant-hosts ValidatingAdmissionPolicy {"app.kubernetes.io/managed-by": "helm"} [{manager: "helm", operation: "Update"}])
 	] {
 		let w = (world $part)
@@ -185,9 +188,9 @@ def test_a_foreign_object_stops_a_check_too [part: record] {
 def test_the_first_adoption_goes_through_the_manager [part: record] {
 	print "test objects an earlier apply made under the part's manager (no label yet) are adopted and labelled; the Secret is labelled, not recreated..."
 	let w = (world $part)
-	seed $w (stored studio-tenants ClusterRole {} (applied-by "pronto-studio"))
-	seed $w (stored studio-tenant-hosts ValidatingAdmissionPolicy {} (applied-by "pronto-studio"))
-	seed $w (stored builder-token Secret {} [{manager: "pronto-studio", operation: "Apply"}] --namespace studio-system)
+	seed $w (stored studio-tenants ClusterRole {} (applied-by "pronto-app"))
+	seed $w (stored studio-tenant-hosts ValidatingAdmissionPolicy {} (applied-by "pronto-app"))
+	seed $w (stored builder-token Secret {} [{manager: "pronto-app", operation: "Apply"}] --namespace studio-system)
 	let r = (release-part $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let out = ($r.stdout | lines | last | from json)
@@ -202,7 +205,7 @@ def test_the_first_adoption_goes_through_the_manager [part: record] {
 def test_the_token_secret_is_created_once [part: record] {
 	print "test a token Secret the part already made is not written again, and an absent one is created..."
 	let w = (world $part)
-	let token = (stored builder-token Secret (mine) [{manager: "pronto-studio", operation: "Update"}] --rv 77 --namespace studio-system | merge {type: "kubernetes.io/service-account-token", data: {token: "eA=="}})
+	let token = (stored builder-token Secret (mine) [{manager: "pronto-app", operation: "Update"}] --rv 77 --namespace studio-system | merge {type: "kubernetes.io/service-account-token", data: {token: "eA=="}})
 	seed $w $token
 	let r = (release-part $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
@@ -225,14 +228,15 @@ def test_the_token_secret_is_created_once [part: record] {
 }
 
 def test_a_type_check_warning_fails_before_the_rights [part: record] {
-	print "test a policy whose type check warns fails the release, and no right is applied..."
+	print "test a policy whose type check warns fails the release, and neither its binding nor a right is written..."
 	let w = (world $part)
 	"studio-tenant-hosts" | save -f ($w.state | path join typecheck_warn)
 	let r = (release-part $w)
 	assert ($r.exit_code != 0) "a type-check warning did not fail"
 	assert ($r.stderr | str contains "type check of studio-tenant-hosts warns") $r.stderr
 	assert ($r.stderr | str contains "HTTPRoute") "the warning's text is shown"
-	assert equal (writes $w | each {|c| shape $c }) ["apply ValidatingAdmissionPolicy/studio-tenant-hosts" "apply ValidatingAdmissionPolicyBinding/studio-tenant-hosts"]
+	assert equal (writes $w | each {|c| shape $c }) ["apply ValidatingAdmissionPolicy/studio-tenant-hosts"] "only the policy: no binding makes it enforce before its type check passed"
+	assert equal (held $w ValidatingAdmissionPolicyBinding studio-tenant-hosts) null "a binding was written past a failed type check"
 	assert equal (held $w ClusterRole studio-tenants) null "a right was applied past a failed type check"
 	done $w
 }
@@ -251,10 +255,10 @@ def test_a_type_check_that_never_comes_fails [part: record] {
 def test_a_leftover_is_retired_by_label_with_preconditions [part: record] {
 	print "test labelled objects that left the spec are retired in order with their uid and resourceVersion, and nothing without the label is deleted..."
 	let w = (world $part)
-	seed $w (stored old-binding ValidatingAdmissionPolicyBinding (mine) (applied-by "pronto-studio") --uid "ub" --rv "11")
-	seed $w (stored old-policy ValidatingAdmissionPolicy (mine) (applied-by "pronto-studio") --uid "up" --rv "12")
-	seed $w (stored old-crb ClusterRoleBinding (mine) (applied-by "pronto-studio") --uid "ucb" --rv "13")
-	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-studio") --uid "ucr" --rv "14")
+	seed $w (stored old-binding ValidatingAdmissionPolicyBinding (mine) (applied-by "pronto-app") --uid "ub" --rv "11")
+	seed $w (stored old-policy ValidatingAdmissionPolicy (mine) (applied-by "pronto-app") --uid "up" --rv "12")
+	seed $w (stored old-crb ClusterRoleBinding (mine) (applied-by "pronto-app") --uid "ucb" --rv "13")
+	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-app") --uid "ucr" --rv "14")
 	# not the part's: no label, another app's label, another manager's
 	seed $w (stored hand-role ClusterRole {} (applied-by "someone") --uid "uh")
 	seed $w (stored other-role ClusterRole {($label): "another"} (applied-by "someone") --uid "uo")
@@ -279,7 +283,7 @@ def test_a_leftover_is_retired_by_label_with_preconditions [part: record] {
 def test_a_delete_whose_object_changed_is_refused [part: record] {
 	print "test a retire of an object that changed since it was read is refused by its precondition, and the object stays..."
 	let w = (world $part)
-	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-studio") --uid "ucr" --rv "14")
+	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-app") --uid "ucr" --rv "14")
 	"old-role" | save -f ($w.state | path join change_before_delete)
 	let r = (release-part $w)
 	assert ($r.exit_code != 0) "a changed object was deleted"
@@ -291,8 +295,8 @@ def test_a_delete_whose_object_changed_is_refused [part: record] {
 def test_a_check_writes_nothing [part: record] {
 	print "test --check makes no write: every apply, create, label and delete is a server dry run..."
 	let w = (world $part)
-	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-studio") --uid "ucr" --rv "14")
-	seed $w (stored builder-token Secret {} [{manager: "pronto-studio", operation: "Apply"}] --namespace studio-system)
+	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-app") --uid "ucr" --rv "14")
+	seed $w (stored builder-token Secret {} [{manager: "pronto-app", operation: "Apply"}] --namespace studio-system)
 	let r = (release-part $w --check)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal (writes $w | length) 0 $"writes in a check: (writes $w | each {|c| shape $c } | str join '; ')"
@@ -315,4 +319,57 @@ def test_a_failed_read_stops_before_any_write [part: record] {
 	assert ($r.stderr | str contains "reading") $r.stderr
 	assert equal (writes $w | length) 0
 	done $w
+}
+
+def test_a_failed_listing_stops_before_any_write [part: record] {
+	print "test a read by label that fails, while every single read succeeds, stops the release with nothing written..."
+	let w = (world $part)
+	"1" | save -f ($w.state | path join list_fail)
+	let r = (release-part $w)
+	assert ($r.exit_code != 0) "a failed listing was taken as no leftovers"
+	assert ($r.stderr | str contains "listing") $r.stderr
+	assert equal (writes $w | length) 0 $"a write was made: (writes $w | each {|c| shape $c } | str join '; ')"
+	done $w
+}
+
+def test_an_apply_that_fails_midway_writes_no_rights [part: record] {
+	print "test an apply that fails after the policies went in writes no binding, no right and retires nothing..."
+	let w = (world $part)
+	seed $w (stored old-role ClusterRole (mine) (applied-by "pronto-app") --uid "ucr" --rv "14")
+	"ValidatingAdmissionPolicyBinding" | save -f ($w.state | path join apply_fail)
+	let r = (release-part $w)
+	assert ($r.exit_code != 0) "a failed apply did not stop the release"
+	assert equal (writes $w | each {|c| shape $c }) ["apply ValidatingAdmissionPolicy/studio-tenant-hosts" "apply ValidatingAdmissionPolicyBinding/studio-tenant-hosts"] "the failed apply is the last write"
+	assert equal (held $w ClusterRole studio-tenants) null "a right was applied after a failed apply"
+	assert ((held $w ClusterRole old-role) | is-not-empty) "a leftover was retired after a failed apply"
+	done $w
+}
+
+def test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app [part: record] {
+	print "test the engine refuses a label, a manager or a Secret the schema would refuse, whatever the Node says (another app's objects are never adopted or retired)..."
+	use cluster.nu
+	let token = ($part.objects | where kind == Secret | first)
+	let refusals = [
+		[other-key ($part | update label.key "app.kubernetes.io/name") "label is"]
+		[other-value ($part | update label.value "other-app") "label is"]
+		[other-manager ($part | update manager "pronto-other") "manager is"]
+		[no-manager ($part | reject manager) "manager is"]
+		[opaque ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | update type "Opaque" } else { $o } })) "service-account token"]
+		[data ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | insert data {token: "eA=="} } else { $o } })) "carries data"]
+		[string-data ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | insert stringData {token: "x"} } else { $o } })) "carries data"]
+		[no-account ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | update metadata.annotations {} } else { $o } })) "names no ServiceAccount"]
+		[kube-namespace ($part | update objects ($part.objects | append {apiVersion: "v1", kind: "Namespace", metadata: {name: "kube-system", labels: {($label): "app"}}})) "system namespace"]
+	]
+	for r in $refusals {
+		let msg = (try { cluster check-part $r.1 app; "" } catch {|e| $e.msg })
+		assert ($msg | str contains $r.2) $"($r.0): ($msg)"
+		# and the release over it reads nothing and writes nothing
+		let w = (world $r.1)
+		let run = (release-part $w)
+		assert ($run.exit_code != 0) $"($r.0) was applied"
+		assert equal (calls $w | length) 0 $"($r.0): a call was made"
+		done $w
+	}
+	assert equal $token.type "kubernetes.io/service-account-token"
+	cluster check-part $part app
 }
