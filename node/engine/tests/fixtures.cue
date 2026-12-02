@@ -64,7 +64,7 @@ _fixture: {
 			metadata:   {name: "\(app)-electric", namespace: ns}
 			spec: {
 				replicas: 1
-				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)"}]
+				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)", env: [{name: "ELECTRIC_PORT", value: "3000"}]}]
 			}
 		},
 		{

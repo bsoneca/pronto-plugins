@@ -347,6 +347,10 @@ cases: {
 			"services, blobs or metricsExport would emit Service/crud, which the render already has",
 		]
 	}
+	"componentEnv naming a service is refused: its environment is services.<n>.env": {
+		_got:  (_withServices & {release: {services: billing: port: 8688, componentEnv: billing: X: "1"}}).violations
+		_want: ["componentEnv names billing, a service of the release's own: its environment is services.billing.env"]
+	}
 	"a service whose image the build did not push is refused for its digest": {
 		_got:  (_withServices & {release: services: other: port: 8000}).violations
 		_want: ["image 127.0.0.1:5000/app-other:latest is not pinned by digest"]

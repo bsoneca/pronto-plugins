@@ -38,7 +38,7 @@ def runtime-dir []: nothing -> string {
 def fixture-apps []: nothing -> list<record> {
 	[
 		{name: "aprende", services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
-		{name: "brawl-chess", package: "brawlchess", tuned: {scaled: true, plane: true, clocks: [ticker], logins: [analytics_reader], parameters: [max_connections], resources: [electric caddy crud], replicas: [crud auth caddy render], own: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter], images: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter rclone-s3 imgproxy], secrets: [notify-vapid-private-key]}, services: [database crud electric caddy auth migrate render], build: [database crud electric auth caddy migrate render]}
+		{name: "brawl-chess", package: "brawlchess", tuned: {scaled: true, plane: true, clocks: [ticker], logins: [analytics_reader], parameters: [max_connections], resources: [electric caddy crud], env: [CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME], replicas: [crud auth caddy render], own: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter], images: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter rclone-s3 imgproxy], secrets: [notify-vapid-private-key]}, services: [database crud electric caddy auth migrate render], build: [database crud electric auth caddy migrate render]}
 		{name: "studio", tuned: {backed: true, logins: [], parameters: [], resources: [electric], replicas: [], own: [flagd builder], images: [flagd builder], secrets: [studio-play studio-auth-secrets studio-llm-chatgpt studio-backup-s3]}, services: [database crud electric caddy auth migrate render flagd builder], build: [database crud electric auth caddy migrate render]}
 	]
 }
@@ -327,7 +327,7 @@ def without-tunings [app: string, t: record]: list -> list {
 				"Deployment" => {
 					let scaled = ($o.metadata.name | str replace $"($app)-" "") in $t.replicas
 					let d = (if $scaled { $o | reject -o spec.replicas } else { $o })
-					$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| if $c.name in $t.resources { $c | reject -o resources } else { $c } } }
+					$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| (if $c.name in $t.resources { $c | reject -o resources } else { $c }) | strip-env ($t.env? | default []) } }
 				}
 				"Cluster" => {
 					let c = ($o | reject -o spec.instances spec.storage.size spec.postgresql.synchronous spec.primaryUpdateStrategy spec.primaryUpdateMethod spec.replicationSlots spec.enablePDB spec.smartShutdownTimeout spec.stopDelay spec.resources)
@@ -337,6 +337,14 @@ def without-tunings [app: string, t: record]: list -> list {
 				_ => $o
 			}
 		}
+}
+
+# A container without the variables a release's componentEnv adds, and without `env` if they were all it had.
+def strip-env [names: list<string>]: record -> record {
+	if ($in.env? | is-empty) or ($names | is-empty) { return $in }
+	let c = $in
+	let kept = ($c.env | where {|e| $e.name not-in $names })
+	if ($kept | is-empty) { $c | reject env } else { $c | update env $kept }
 }
 
 # The images a release would have pushed, as a CUE file: the engine refuses an image that is not pinned by digest.

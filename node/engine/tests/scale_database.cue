@@ -143,6 +143,35 @@ cases: {
 		_got:  (_tuned & {release: {database: {}, containerResources: {nope: limits: cpu: "1", postgres: limits: cpu: "1"}}}).violations
 		_want: ["containerResources names nope, which is no container of the render's Deployments (or postgres)"]
 	}
+	"componentEnv appends to a container's own variables in upstream's order, and gives a container with none one": {
+		_r:   (_tuned & {release: componentEnv: {electric: {CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN: "true", ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME: "true"}, crud: CRUD_X: "1"}})
+		_env: {for o in _r.objects if o.kind == "Deployment" {(o.metadata.name): [for c in o.spec.template.spec.containers if c.env != _|_ for e in c.env {"\(e.name)=\(e.value)"}]}}
+		_got: {violations: _r.violations, electric: _env["app-electric"], crud: _env["app-crud"], caddy: _env["app-caddy"]}
+		_want: {
+			violations: []
+			electric:   ["ELECTRIC_PORT=3000", "CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN=true", "ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME=true"]
+			crud:       ["CRUD_X=1"]
+			caddy:      ["PRONTO_DOOR_BIND=0.0.0.0"]
+		}
+	}
+	"componentEnv naming no container is refused": {
+		_got:  (_tuned & {release: componentEnv: nope: X: "1"}).violations
+		_want: ["componentEnv names nope, which is no container of upstream's Deployments"]
+	}
+	"componentEnv naming a variable the container already sets is refused, caddy's engine-added ones included": {
+		_got: [
+			(_tuned & {release: componentEnv: electric: ELECTRIC_PORT: "3001"}).violations,
+			(_tuned & {release: componentEnv: caddy: PRONTO_DOOR_BIND: "127.0.0.1"}).violations,
+		]
+		_want: [
+			["componentEnv.electric names ELECTRIC_PORT, which app-electric already sets: componentEnv adds variables, never replaces one"],
+			["componentEnv.caddy names PRONTO_DOOR_BIND, which app-caddy already sets: componentEnv adds variables, never replaces one"],
+		]
+	}
+	"componentEnv.auth refuses an OIDC_ variable": {
+		_got:  [for v in (_tuned & {release: componentEnv: auth: OIDC_X: "1"}).violations if strings.HasPrefix(v, "componentEnv.auth names") {v}]
+		_want: ["componentEnv.auth names OIDC_X: an OIDC_ setting is auth.oidc's, whose clients render.nu registers"]
+	}
 	"a database that is set but asks for little changes little: one instance, CloudNativePG's own stop settings stay": {
 		_c: (_tuned & {release: database: {}}).cluster
 		_got: {
