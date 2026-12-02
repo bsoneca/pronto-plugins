@@ -2267,8 +2267,17 @@ import (
 					containers: [for c in in.spec.template.spec.containers {
 						for k, v in c if k != "resources" && k != "env" {(k): v}
 						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v}]
+						// The dev door (Node.auth.origin, PRONTO-2503): auth reads the origin from the request's Host, and Dapr's service invocation rewrites it to the app's own
+						// address (127.0.0.1:9999; measured on daprd 1.16.1), which the door refuses. So caddy dials the auth Service itself, without the sidecar, which leaves the
+						// Host the page sent (caddy's reverse_proxy keeps it). Upstream's caddy sets every PRONTO_UPSTREAM_* to the sidecar (localhost:3500), the Caddyfile's own
+						// default for auth being the Service: the door replaces that one variable, and nothing else of the container, where it renders the door itself.
+						let door = len([if release.auth != _|_ if release.auth.origin != _|_ {true}]) > 0
+						let direct = door && c.name == "caddy" && c.env != _|_
 						if c.env != _|_ || len(added) > 0 {
-							env: list.Concat([[if c.env != _|_ for e in c.env {e}], added])
+							env: list.Concat([[if c.env != _|_ for e in c.env {
+								if direct && e.name == "PRONTO_UPSTREAM_AUTH" {{name: e.name, value: "auth:9999"}}
+								if !(direct && e.name == "PRONTO_UPSTREAM_AUTH") {e}
+							}], added])
 						}
 						let given = release.containerResources[c.name]
 						if given == _|_ {if c.resources != _|_ {resources: c.resources}}

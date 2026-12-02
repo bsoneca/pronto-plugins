@@ -180,7 +180,7 @@ passkey is bound to. The rc reached through a port-forward at `https://localhost
 page origin `https://localhost:<port>`, so it sets `Node.auth: {origin: "https://localhost:*", rpId: "localhost"}`, mecha's auth dev door,
 which the auth Deployment gets as `WEBAUTHN_ORIGIN` and `WEBAUTHN_RP_ID`. The schema allows those two values and only on `preview: "rc"`;
 production, any other preview and a tenant's release are refused (the schema, and again `auth-door` in release.nu, which takes only those two keys).
-With the door on, the rc signs in only through the port-forward: on `rc.bonkchess.com` itself passkeys fail, POSTs get 403 and Google sends a
+With the door on, caddy's `PRONTO_UPSTREAM_AUTH` is the auth Service (`auth:9999`) in place of Dapr's sidecar (`localhost:3500`), because Dapr's service invocation rewrites `Host` to the app's own address and auth reads the door's origin from it; caddy keeps the `Host` the page sent. With the door on, the rc signs in only through the port-forward: on `rc.bonkchess.com` itself passkeys fail, POSTs get 403 and Google sends a
 localhost redirect, so release-cron's `google` probe of the public rc would still pass while sign-in there is off.
 
 Not done yet, refused with a message: the airlock, `TRUSTED_JWKS`. A tenant's release is below.

@@ -364,6 +364,7 @@ def main [] {
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
+	test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar
 	test_the_dev_door_is_held_again_in_trusted_code
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
@@ -4701,6 +4702,44 @@ def test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings [] {
 	assert equal ($on | where name == "WEBAUTHN_RP_ID" | get value) ["localhost"] "and its rpId"
 	assert (($off | where name == "WEBAUTHN_ORIGIN" | get value | first) != "https://localhost:*") "without the door the origin is upstream's own"
 	assert (($off | where name == "WEBAUTHN_RP_ID" | get value | first) != "localhost") "and so is the rpId"
+	rm -rf $w.dir
+}
+
+def test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar [] {
+	print "test with the dev door the rc's caddy dials the auth Service itself (Dapr rewrites Host, PRONTO-2503), without it every render keeps the sidecar, and nothing else of the render moves..."
+	let w = (sandbox)
+	let cue = ($w.app | path join release.cue)
+	let plain = (open --raw $cue)
+	let objs = {|preview: string, override: string|
+		let r = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir)} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file -c (script $w $"(inputs $w --preview $preview) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) '' ($override)\); render objects $app_info.cue_path $data '($preview)' | to json --raw") } | complete
+		})
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let caddy_auth = {|objects| $objects | where kind == "Deployment" | each {|d| $d.spec.template.spec.containers | where name == "caddy" | each {|c| $c.env | where name == "PRONTO_UPSTREAM_AUTH" | get value } } | flatten | flatten }
+	let off_rc = (do $objs "rc" "")
+	let off_prod = (do $objs "" "")
+	assert equal (do $caddy_auth $off_rc) ["localhost:3500"] "the rc without the door dials the sidecar"
+	assert equal (do $caddy_auth $off_prod) ["localhost:3500"] "production dials the sidecar"
+	$"($plain)\nNode: auth: {origin: \"https://localhost:*\", rpId: \"localhost\"}\n" | save -f $cue
+	let door = {origin: "https://localhost:*", rpId: "localhost"}
+	let on_rc = (do $objs "rc" $"--auth-door ($door | to nuon) ")
+	assert equal (do $caddy_auth $on_rc) ["auth:9999"] "with the door the rc's caddy dials the auth Service"
+	# nothing else moves: the same render but for caddy's one variable and the auth container's two WEBAUTHN settings (the door itself)
+	let fix_env = {|c|
+		$c | update env {|cc|
+			$cc.env? | default [] | where {|e| $e.name not-in ["WEBAUTHN_ORIGIN" "WEBAUTHN_RP_ID"] } | each {|e|
+				if $c.name == "caddy" and $e.name == "PRONTO_UPSTREAM_AUTH" { $e | update value "localhost:3500" } else { $e }
+			}
+		}
+	}
+	let same = {|objects|
+		$objects | each {|o|
+			if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|d| $d.spec.template.spec.containers | each {|c| do $fix_env $c } } } else { $o }
+		}
+	}
+	assert equal (do $same $on_rc) (do $same $off_rc) "only caddy's PRONTO_UPSTREAM_AUTH and the auth container's WEBAUTHN settings differ"
 	rm -rf $w.dir
 }
 
