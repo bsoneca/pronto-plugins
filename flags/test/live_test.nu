@@ -288,6 +288,33 @@ check ((newest 1).metadata.cases == "watching" and (newest 0).metadata.cases == 
 check ((open --raw $"($dir)/journal.jsonl" | lines | last | from json | get reading) | str contains "rev=10/10") "watch: the journal holds the reading"
 off-again
 
+# A mark on the dashboards (PRONTO-417): each write is annotated with the flag, the stage and the guardrails' readings; a failing
+# mark warns and the push stands; no flagsLive.annotate marks nothing.
+wspec true
+("\nflagsLive: annotate: \"echo \\\"$FLAG|$STAGE|$CASES|$VERSION|$TEXT\\\" >> annotations.log\"\n") | save --append $"($app)/flags_spec.cue"
+wreaders
+rm -f $"($app)/annotations.log"
+let na = (object | length)
+let wa = (livex [push $app --sync premium] $wenv)
+let marks = (open --raw $"($app)/annotations.log" | lines)
+check ($wa.exit_code == 0 and (object | length) == $na + 3 and ($marks | length) == 3) $"annotate: one mark for each write of the push: ($marks | length)"
+check (($marks | first | str starts-with "premium|all|running|") and ($marks | last | str starts-with "premium|all|passed|") and ($marks | last | str contains "errs=1/1") and ($marks | last | str contains "probe=0/0")) "annotate: the flag, the stage, the version and the verdict's readings"
+check ($wa.stdout | str contains "flags: annotated: flag premium") "annotate: the push says each mark"
+off-again
+wspec true
+"\nflagsLive: annotate: \"exit 3\"\n" | save --append $"($app)/flags_spec.cue"
+wreaders
+let nf = (object | length)
+let wf = (livex [push $app --sync premium] $wenv)
+check ($wf.exit_code == 0 and (object | length) == $nf + 3 and ($wf.stderr | str contains "flagsLive.annotate failed, the write stands")) "annotate: a mark that fails warns and the push stands"
+off-again
+wspec true
+rm -f $"($app)/annotations.log"
+wreaders
+livex [push $app --sync premium] $wenv | ignore
+check (not ($"($app)/annotations.log" | path exists)) "annotate: an app that names none is marked nowhere"
+off-again
+
 # A breach after the first sample: the version before the push is written again, the reading its reason.
 wspec true
 wreaders

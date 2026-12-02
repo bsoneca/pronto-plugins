@@ -510,7 +510,24 @@ def commit [at: record, app: path, text: string, meta: record, from: string, --d
 	let file = (journal-file $app)
 	try { mkdir ($file | path dirname); $"($line)\n" | save -a $file } catch {|e| print -e $"flags: WARNING: could not note the write in ($file): ($e.msg)" }
 	print $"flags: journal ($line)"
+	annotate $at $app {flag: (if $names != "" { $names } else { $meta.flag? | default "" }), stage: ($meta.stage? | default ""), version: $gen, from: $from, cases: ($meta.cases? | default ""), reading: ($meta.reading? | default ""), note: ($meta.note? | default "")}
 	$gen
+}
+
+# A write marked where the business dashboards can be read before and after it (PRONTO-417): flagsLive.annotate, the app's
+# command, is run with sh in the app's folder with env FLAG, STAGE, VERSION, FROM, CASES, READING, NOTE, WHEN (UTC) and TEXT,
+# a line that says what moved (a flip, a stage, a verdict, a rollback) and each guardrail's reading where the write has one.
+# Every write of the live flags comes here, so each stage, verdict and restore is its own mark. The flags are written by now:
+# a mark that fails warns and never fails the push, as the journal's does. The command is the app's: a kubeconfig mirror's
+# push (whose credential is in reach) does not run it, as it refuses `database`.
+def annotate [at: record, app: path, w: record] {
+	let cmd = ($at.annotate? | default "")
+	if ($cmd | is-empty) { return }
+	if (has-kubeconfig $at) { print -e "flags: WARNING: flagsLive.annotate runs the app's command beside a kubeconfig mirror's credential, unjailed: not run"; return }
+	let what = if ($w.stage | is-empty) { "write" } else { $w.stage }
+	let text = $"flag ($w.flag | default '-'): ($what), cases ($w.cases | default '-'), version ($w.from) to ($w.version)" + (if ($w.reading | is-empty) { "" } else { $"; ($w.reading)" }) + (if ($w.note | is-empty) { "" } else { $"; ($w.note | str substring 0..<200)" })
+	let r = (run-cases $app $cmd ($w | merge {WHEN: (now-utc), TEXT: $text} | rename --column {flag: FLAG, stage: STAGE, version: VERSION, from: FROM, cases: CASES, reading: READING, note: NOTE}))
+	if $r.ok { print $"flags: annotated: ($text)" } else { print -e $"flags: WARNING: flagsLive.annotate failed, the write stands: ($r.out | lines | last 2 | str join ' / ' | str substring 0..<300)" }
 }
 
 # Before a write: the target is said, and refused when it is not the one the operator expected
