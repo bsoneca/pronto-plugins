@@ -20,8 +20,10 @@
 #
 # A caller whose token is a secret of a GitHub environment (not of the repository) names it
 # (`with: {environment: <name>}`, PRONTO-2269): the board job then runs in that environment and
-# reads PLANE_TOKEN from it, so the caller passes no `secrets:`. The default, no environment, keeps
-# the repository secret above.
+# reads PLANE_TOKEN from it. The caller still passes PLANE_TOKEN by name (`secrets: PLANE_TOKEN: ${{
+# secrets.PLANE_TOKEN }}`): a called workflow sees only what its caller passes, and the value then
+# comes from the environment. Keep it out of the repository's secrets. The default, no environment,
+# takes the repository secret above.
 #
 # A caller pins this file by commit (zizmor's unpinned-uses, which bsoneca/pronto's security check
 # enforces) and moves the pin when this file changes. The hook it runs is still main's pronto-plugins
@@ -53,7 +55,7 @@ on:
         default: ''
     secrets:
       PLANE_TOKEN:
-        description: The board's token. Omit it when `environment` holds it.
+        description: The board's token. The caller passes it by name; with `environment` set, its value comes from that environment.
         required: false
 
 permissions:
