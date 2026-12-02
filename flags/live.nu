@@ -499,8 +499,9 @@ def commit [at: record, app: path, text: string, meta: record, from: string, --d
 	let gen = (store-put $at $text ({pushed-by: $p.who, commit: $p.commit, plugin: $p.plugin} | merge $meta) $from)
 	mirror $at $text
 	database $at $app $text
+	let when = (now-utc)
 	let line = {
-		at: (now-utc), event: "flags.write", app: ($app | path expand | path basename), target: $at.url, version: $gen, from: $from
+		at: $when, event: "flags.write", app: ($app | path expand | path basename), target: $at.url, version: $gen, from: $from
 		stage: ($meta.stage? | default ""), flag: (if $names != "" { $names } else { $meta.flag? | default "" }), who: $p.who, commit: $p.commit, plugin: $p.plugin
 		defs: ($defs | where {|f| $f not-in $reached } | str join "+")
 		cases: ($meta.cases? | default ""), note: ($meta.note? | default ""), changes: $changes
@@ -510,24 +511,33 @@ def commit [at: record, app: path, text: string, meta: record, from: string, --d
 	let file = (journal-file $app)
 	try { mkdir ($file | path dirname); $"($line)\n" | save -a $file } catch {|e| print -e $"flags: WARNING: could not note the write in ($file): ($e.msg)" }
 	print $"flags: journal ($line)"
-	annotate $at $app {flag: (if $names != "" { $names } else { $meta.flag? | default "" }), stage: ($meta.stage? | default ""), version: $gen, from: $from, cases: ($meta.cases? | default ""), reading: ($meta.reading? | default ""), note: ($meta.note? | default "")}
+	annotate $at $app {when: $when, flag: (if $names != "" { $names } else { $meta.flag? | default "" }), stage: ($meta.stage? | default ""), version: $gen, from: $from, cases: ($meta.cases? | default ""), reading: ($meta.reading? | default ""), note: ($meta.note? | default "")}
 	$gen
 }
 
 # A write marked where the business dashboards can be read before and after it (PRONTO-417): flagsLive.annotate, the app's
-# command, is run with sh in the app's folder with env FLAG, STAGE, VERSION, FROM, CASES, READING, NOTE, WHEN (UTC) and TEXT,
-# a line that says what moved (a flip, a stage, a verdict, a rollback) and each guardrail's reading where the write has one.
-# Every write of the live flags comes here, so each stage, verdict and restore is its own mark. The flags are written by now:
-# a mark that fails warns and never fails the push, as the journal's does. The command is the app's: a kubeconfig mirror's
-# push (whose credential is in reach) does not run it, as it refuses `database`.
+# command, is run with sh in the app's folder with env FLAG, STAGE, VERSION, FROM, CASES, READING, NOTE (its first line), WHEN (the
+# journal line's `at`, UTC) and TEXT, one line that says what moved (a flip, a stage, a verdict, a restore, a rollback) and each
+# guardrail's reading where the write has one. Every write of the live flags comes here, so each stage, verdict and restore is its
+# own mark. The flags are written by now: a mark that fails, or runs past FLAGS_ANNOTATE_SEC (30), warns and never fails or holds
+# the push (the command is killed), as the journal's note does. The command is the app's: a kubeconfig mirror's push (whose
+# credential is in reach) does not run it, as it refuses `database`. A failure prints the exit code and stderr's first line only.
 def annotate [at: record, app: path, w: record] {
 	let cmd = ($at.annotate? | default "")
 	if ($cmd | is-empty) { return }
 	if (has-kubeconfig $at) { print -e "flags: WARNING: flagsLive.annotate runs the app's command beside a kubeconfig mirror's credential, unjailed: not run"; return }
 	let what = if ($w.stage | is-empty) { "write" } else { $w.stage }
-	let text = $"flag ($w.flag | default '-'): ($what), cases ($w.cases | default '-'), version ($w.from) to ($w.version)" + (if ($w.reading | is-empty) { "" } else { $"; ($w.reading)" }) + (if ($w.note | is-empty) { "" } else { $"; ($w.note | str substring 0..<200)" })
-	let r = (run-cases $app $cmd ($w | merge {WHEN: (now-utc), TEXT: $text} | rename --column {flag: FLAG, stage: STAGE, version: VERSION, from: FROM, cases: CASES, reading: READING, note: NOTE}))
-	if $r.ok { print $"flags: annotated: ($text)" } else { print -e $"flags: WARNING: flagsLive.annotate failed, the write stands: ($r.out | lines | last 2 | str join ' / ' | str substring 0..<300)" }
+	let flag = if ($w.flag | is-empty) { "-" } else { $w.flag }
+	let cases = if ($w.cases | is-empty) { "-" } else { $w.cases }
+	let note = ($w.note | lines | get -o 0 | default "" | str substring 0..<200)
+	let flat = {|x: string| $x | str replace -a -r '\s*[\r\n]+\s*' " " }
+	let text = (do $flat ($"flag ($flag): ($what), cases ($cases), version ($w.from) to ($w.version)" + (if ($w.reading | is-empty) { "" } else { $"; ($w.reading)" }) + (if ($note | is-empty) { "" } else { $"; ($note)" })))
+	let secs = ($env.FLAGS_ANNOTATE_SEC? | default "30")
+	# The command runs beside a watchdog that kills it at the deadline; its stderr goes to a file, so a grandchild holding a pipe cannot hold the push.
+	let guard = 'out=$(mktemp); sh -c "$ANNOTATE_CMD" >/dev/null 2>"$out" </dev/null & p=$!; (sleep "$ANNOTATE_SEC"; echo late > "$out.late"; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p; rc=$?; kill $w 2>/dev/null; if [ -f "$out.late" ]; then rm -f "$out" "$out.late"; echo "annotate timed out"; exit 124; fi; echo "exit $rc: $(head -n 1 "$out" | cut -c1-200)"; rm -f "$out"; exit $rc'
+	let vars = ($w | reject when | merge {WHEN: $w.when, TEXT: $text, ANNOTATE_CMD: $cmd, ANNOTATE_SEC: $secs} | rename --column {flag: FLAG, stage: STAGE, version: VERSION, from: FROM, cases: CASES, reading: READING, note: NOTE})
+	let r = (run-cases $app $guard ($vars | upsert NOTE $note))
+	if $r.ok { print $"flags: annotated: ($text)" } else if ($r.out | str contains "annotate timed out") { print -e $"flags: WARNING: annotate timed out after ($secs) s, the write stands" } else { print -e $"flags: WARNING: flagsLive.annotate failed, the write stands: ($r.out | lines | last | str substring 0..<300)" }
 }
 
 # Before a write: the target is said, and refused when it is not the one the operator expected
