@@ -276,6 +276,10 @@ Deno.test("the key scope guard holds a key's token to its scopes by the method f
   for (const t of [undefined, await session(ANA), await session(ANA, { guest: true })]) {
     for (const m of ["GET", "POST", undefined]) assertEquals([m, await scope(t, m)], [m, 204]);
   }
+  // With ?api=1 (the guard of /api/v1/* alone, PRONTO-393) a guest's session is refused too, in the fork's claim and upstream's; a signed-in session, a key's token and no token are as before.
+  const api = async (t: string | undefined, method = "GET") => (await call("GET", "/auth/keyscope?api=1", t, undefined, { "x-forwarded-method": method })).status;
+  for (const guest of [await session(ANA, { guest: true }), await session(ANA, { acr: "0" })]) assertEquals([await api(guest), await api(guest, "POST"), await scope(guest, "GET")], [403, 403, 204]);
+  assertEquals([await api(undefined), await api(await session(ANA)), await api(readOnly), await api(readOnly, "POST"), await api(both, "POST")], [204, 204, 204, 403, 204]);
   // What PostgREST reads as a token and `subjectOf` does not is refused here, never passed: a token that is not this secret's, the
   // scheme in any case or with more white space, the header sent twice (joined with a comma), a key's token just past its exp.
   const asHeader = async (authorization: string, method = "POST") => (await call("GET", "/auth/keyscope", undefined, undefined, { authorization, "x-forwarded-method": method })).status;

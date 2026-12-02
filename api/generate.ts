@@ -34,6 +34,10 @@ export interface Spec {
   /** The flag (pronto-flags) the API rides: off for a caller, every view is empty to them and
    * refuses their writes. */
   flag?: string;
+  /** The gate of machine scopes and guest refusal (PRONTO-393): `<schema>.<fn>(owner uuid) returns boolean`, asked for
+   * each call of a machine's command and open views. Where it answers true for the caller, a key's token needs
+   * `machines:<collection>` and a guest is refused; where it does not, or where the spec names none, neither applies. */
+  machineScopeGate?: string;
   resources: Resource[];
   /** The exported machines (PRONTO-314): each a collection of rooms. */
   machines?: Machine[];
@@ -241,7 +245,8 @@ const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
  *                   outcome; a rejection raises, so nothing is stored
  *   <view>_open     Create and join, the same way over the open table
  * Idempotency is the machine's: the command id carries request_id, so a retry is the stored row. */
-export function machineSql(m: Machine, schema: string, gated: boolean, prefix = "", grants?: Grants): string {
+export function machineSql(m: Machine, schema: string, gated: boolean, prefix = "", grants?: Grants, scopeGate?: string): string {
+  if (scopeGate !== undefined && !/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(scopeGate)) throw new Error(`api: ${JSON.stringify(scopeGate)} is not a schema-qualified function (machineScopeGate)`);
   const v = (n: string) => `${ident(schema)}.${ident(prefix + n)}`;
   const t = (n: string) => `public.${ident(n)}`;
   const where = gated ? `\n  WHERE ${GATE}(public.auth_uid())` : "";
@@ -278,8 +283,17 @@ export function machineSql(m: Machine, schema: string, gated: boolean, prefix = 
     `  kind text := ${header("x-api-event")};`,
     `  room uuid;`,
     `  got record;`,
+    ...(scopeGate ? [`  claims jsonb := coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb;`] : []),
     `BEGIN`,
     ...(gated ? [`  IF NOT ${GATE}(public.auth_uid()) THEN ${raise("PT403", "api_off")} END IF;`] : []),
+    // Where the gate answers true for the caller: a guest is refused (the fork's claim and upstream's, as the keys service
+    // reads them), and a key's token (it has a kid) needs this machine's scope, a missing scp holding none.
+    ...(scopeGate ? [
+      `  IF ${scopeGate}(public.auth_uid()) THEN`,
+      `    IF claims->>'guest' = 'true' OR claims->>'acr' = '0' THEN ${raise("PT403", "permission_denied", lit("guest"))} END IF;`,
+      `    IF claims ? 'kid' AND NOT coalesce(claims->'scp', '[]'::jsonb) ? ${lit("machines:" + m.collection)} THEN ${raise("PT403", "permission_denied", lit("machines:" + m.collection))} END IF;`,
+      `  END IF;`,
+    ] : []),
     `  IF room_name IS NULL OR room_name !~ ${lit(`^${m.collection}/${UUID}$`)} OR kind IS NULL OR NOT (kind = ANY (ARRAY[${kinds.map(lit).join(", ")}]::text[])) THEN`,
     `    ${raise("PT404", "not_found")}`,
     `  END IF;`,
@@ -436,14 +450,14 @@ export function sqlOf(spec: Spec, released?: Contract): string {
     ...(spec.flag ? [gateSql(spec.flag)] : []),
     ...spec.resources.map((r) => viewSql(r, spec.schema, releasedColumns(released, r), !!spec.flag)),
     ...(spec.machines?.length ? [`CREATE SCHEMA IF NOT EXISTS api_private;\nREVOKE ALL ON SCHEMA api_private FROM PUBLIC;\nGRANT USAGE ON SCHEMA api_private TO app_user;`] : []),
-    ...(spec.machines ?? []).map((m) => machineSql(m, spec.schema, !!spec.flag)),
+    ...(spec.machines ?? []).map((m) => machineSql(m, spec.schema, !!spec.flag, "", undefined, spec.machineScopeGate)),
     // The same views again in public as <schema>_<view>: PostgREST on a runtime that serves only
     // public (pronto upstream) reaches them there. Only added, so the schema's own stay for a door
     // or a rollback that still asks for them.
     `-- public.${publicPrefix(spec)}<view>: ${publicViews(spec).join(", ")}`,
     guardSql(publicViews(spec)),
     ...spec.resources.map((r) => viewSql(r, "public", releasedColumns(released, r), !!spec.flag, publicPrefix(spec))),
-    ...(spec.machines ?? []).map((m) => machineSql(m, "public", !!spec.flag, publicPrefix(spec))),
+    ...(spec.machines ?? []).map((m) => machineSql(m, "public", !!spec.flag, publicPrefix(spec), undefined, spec.machineScopeGate)),
     `NOTIFY pgrst, 'reload schema';`,
     "",
   ].join("\n\n");
@@ -457,9 +471,9 @@ export function sqlOf(spec: Spec, released?: Contract): string {
 export function grantsSqlOf(spec: Spec, released?: Contract): string {
   const grants: Grants = new Map();
   for (const r of spec.resources) viewSql(r, spec.schema, releasedColumns(released, r), !!spec.flag, "", grants);
-  for (const m of spec.machines ?? []) machineSql(m, spec.schema, !!spec.flag, "", grants);
+  for (const m of spec.machines ?? []) machineSql(m, spec.schema, !!spec.flag, "", grants, spec.machineScopeGate);
   for (const r of spec.resources) viewSql(r, "public", releasedColumns(released, r), !!spec.flag, publicPrefix(spec), grants);
-  for (const m of spec.machines ?? []) machineSql(m, "public", !!spec.flag, publicPrefix(spec), grants);
+  for (const m of spec.machines ?? []) machineSql(m, "public", !!spec.flag, publicPrefix(spec), grants, spec.machineScopeGate);
   return [
     `-- pronto-api: the grants of the app's ${spec.schema} views, replayed (api/${spec.version}/${spec.schema}_grants.sql). Generated, do not edit.`,
     `SET lock_timeout = '30s';\nSET statement_timeout = '60s';`,

@@ -65,6 +65,8 @@ CREATE TABLE public.note_tag (id uuid PRIMARY KEY, note_id uuid REFERENCES publi
 GRANT SELECT ON public.note_tag TO app_user;
 CREATE SCHEMA pronto_flags; CREATE TABLE pronto_flags.stub_on (player uuid PRIMARY KEY);
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT flag = 'api_export' AND EXISTS (SELECT 1 FROM pronto_flags.stub_on s WHERE s.player = flag_on_strict.player) $$;
+CREATE SCHEMA scope_gate; CREATE TABLE scope_gate.stub_scopes (player uuid PRIMARY KEY); GRANT USAGE ON SCHEMA scope_gate TO app_user;
+CREATE FUNCTION scope_gate.scopes_on(owner uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $$ SELECT EXISTS (SELECT 1 FROM scope_gate.stub_scopes s WHERE s.player = scopes_on.owner) $$;
 INSERT INTO public.tag VALUES ('0b0b0b0b-0000-4000-8000-0000000000f1', 'red', NULL), ('0b0b0b0b-0000-4000-8000-0000000000f2', 'blue', NULL);
 `;
 
@@ -222,6 +224,12 @@ export async function routedDoor(dir) {
   return { url, stop: async () => { child.kill(); await child.status; await upstream.shutdown(); } };
 }
 
+/** The machine-scope gate (the spec's machineScopeGate) answering true for the account `uid`; "on". */
+export async function scopesOn(pg, uid) {
+  await pg.query('INSERT INTO scope_gate.stub_scopes VALUES ($1)', [uid]);
+  return 'on';
+}
+
 /** pronto-flags' api_export turned on for the account `uid` (the fixture's stand-in of its
  * flag_on_strict); "on". */
 export async function flagOn(pg, uid) {
@@ -283,7 +291,8 @@ export async function as(pg, uid, sql, params = [], headers = {}) {
   try {
     return await pg.transaction(async (tx) => {
       await tx.exec(uid === 'anon' ? 'SET LOCAL ROLE anon' : 'SET LOCAL ROLE app_user');
-      await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify(uid === 'anon' ? { role: 'anon' } : { sub: uid, role: 'app_user' })]);
+      // uid may be the claims themselves (a key's token has kid and scp, a guest's has guest), with the caller's sub.
+      await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify(uid === 'anon' ? { role: 'anon' } : typeof uid === 'object' ? { role: 'app_user', ...uid } : { sub: uid, role: 'app_user' })]);
       await tx.query("SELECT set_config('request.headers', $1, true)", [JSON.stringify(headers)]);
       return (await tx.query(sql, params)).rows;
     });

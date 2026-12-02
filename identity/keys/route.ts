@@ -63,6 +63,12 @@ export const SCOPE = [
   "    }",
 ];
 
+/** The same guard for `/api/v1/*` alone, with `?api=1`: the keys service also refuses a guest's session there (PRONTO-393),
+ * where `/crud`, `/blobs` and `/blob-claim` keep the scope guard's own answers. */
+export const SCOPE_API = SCOPE.map((l) => l === "      uri /auth/keyscope" ? "      uri /auth/keyscope?api=1" : l);
+/** The scope guard a data handle takes. */
+const scopeOf = (path: string) => path === "/api/v1/*" ? SCOPE_API : SCOPE;
+
 // The refusal of a key's token is the guard of the `/auth/*` handle, spliced in the same form as the first directive of
 // each handle in GUARDED the app has: billing takes any `app_user` token as the account (its `billing_me` answers
 // `auth_uid()` for a key's token), so a read-only key could open the owner's Stripe portal.
@@ -82,7 +88,7 @@ export function routed(caddyfile: string): string {
   for (const path of SCOPED) {
     const at = lines.findIndex((l) => l === `  handle ${path} {`);
     if (at < 0) continue;
-    lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...SCOPE, SCOPE_END, ...lines.slice(at + 1)];
+    lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...scopeOf(path), SCOPE_END, ...lines.slice(at + 1)];
     scoped++;
   }
   for (const path of GUARDED) {
