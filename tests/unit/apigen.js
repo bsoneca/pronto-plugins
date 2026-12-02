@@ -5,7 +5,7 @@
 // fixture's users; its door runs in caddy (on PATH, or CADDY) in front of a stand-in PostgREST that
 // answers what it was asked. cue is the one on PATH, or CUE.
 import { PGlite } from 'npm:@electric-sql/pglite@0.3.7';
-import { check, generate, KEY_MACHINE_SCOPE, route } from '../../api/generate.ts';
+import { check, generate, KEY_MACHINE_SCOPE, route, upTo } from '../../api/generate.ts';
 import { KEY_SCOPE } from '../../identity/keys/keys.ts';
 import { named } from '../../api/lint.ts';
 
@@ -27,6 +27,9 @@ export async function edit(dir, file, from, to) {
   await Deno.writeTextFile(`${dir}/${file}`, text.replace(from, to));
   return dir;
 }
+
+/** Whether the door's page_size pattern for `max` takes `s`. */
+export const pageTakes = (max, s) => new RegExp(`^${upTo(max)}$`).test(s);
 
 /** The API generated in the app: its SQL, routes, contract and door. */
 export const generated = (dir) => generate(dir);
