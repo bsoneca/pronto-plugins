@@ -904,7 +904,7 @@ export def early-secret-check [app_info: record, node: record, compose: record, 
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
-	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}))
+	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door ($node.auth? | default {} | reject -o oidc))
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
@@ -966,7 +966,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}))
+	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door ($node.auth? | default {} | reject -o oidc))
 	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.

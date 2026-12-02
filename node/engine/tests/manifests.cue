@@ -234,3 +234,7 @@ _held: {for n, c in cases {(n): c._got & c._want}}
 // Node.auth.oidc (PRONTO-740 H0c): Bonk's override holds, and a release without one has no `auth` at all (every other app's render is as it was).
 authOverride: (schema.#Release & _base & {auth: oidc: {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_GOOGLE_INTERNAL: "https://id.bonkchess.com", OIDC_LEGACY_COOKIE: "off"}}).auth.oidc
 authAbsent:   true & ((schema.#Release & _base).auth == _|_)
+
+// Node.auth.origin and rpId (PRONTO-2503): the dev door, on the rc alone. The rc carries both, and a release that names none, an rc included, has no `auth`.
+authDoorRc:     true & ((schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", auth: {origin: "https://localhost:*", rpId: "localhost"}}).auth == {origin: "https://localhost:*", rpId: "localhost"})
+authDoorAbsent: true & ((schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com"}).auth == _|_)
