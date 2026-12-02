@@ -1,60 +1,71 @@
 ---
 name: pronto-flip
-description: "Flip one flag on in production with pronto-flags and see it through: the checklist before (released, cases, prerequisites, no hold), during (push, production cases) and after (watch window, keep or roll back, the record PR). Use when asked to flip a flag, turn a flag on, work the flags queue (.omc/flags-queue.md), or /flip."
+description: "Flip one flag on in production and see it through: the checklist before (released, cases, prerequisites, no hold), during (push, production cases) and after (an hour's watch, keep or turn off, the record PR). Use when asked to flip a flag, turn a flag on, or work the flag lane (pronto-devflow flags). Invoked as /pronto-studio:pronto-flip."
 ---
 
 # pronto-flip
 
-One flag, one flip, start to finish. The mechanism is [flag-flips.md](../../docs/flag-flips.md); the
-commands are in [flags/README.md](../../flags/README.md). `<app>` is the app's folder, `<flag>` its
-flag in `flags_spec.cue`. Flip from a clean `main`, one flag at a time, from the top of the queue
-(`.omc/flags-queue.md`: oldest first, a `blocked` row is skipped and its reason kept in the row).
+One flag, one flip, start to finish. Rules: pronto's AGENTS.md (read it from `origin/main`: `git show
+origin/main:AGENTS.md`, the paragraph "A deploy never changes behaviour"). Mechanism:
+[flag-flips.md](../../docs/flag-flips.md). Flags: [flags/README.md](../../flags/README.md).
 
-## Before: all of it, or the row stays blocked
+Run every command through the repo's pinned entry point, `tools/flags/pronto-flags` (`.github/flags.pin`
+names the commit it runs). Never a bare `pronto-flags` or a clone: an old one can turn retired flags off
+live. `<app>` is the app's folder, `<flag>` its flag in `flags_spec.cue`. A flip needs nobody's approval.
 
-1. **Nothing holds it.** Not an owner hold (the queue's header and the row), not a legal or
-   counsel hold in the spec's notes (`obmep`, `turmas`, `sugestoes` are such), not a flag the
-   owner turned off live (a flip back on needs the owner's yes). A flag with a hold is never
-   flipped on a general instruction; ask once, name the hold. AGENTS.md: a flag never leaves its
-   hold by a deploy or by an agent's guess.
-2. **Its code is released.** The merge that added the flag is in the commit production serves
-   (live OFREP and the last release's commit say it); a flag flipped before its release answers
-   nothing. A release-cron app (Bonk Chess) is never released by you: the row waits for the run.
-3. **Its cases exist.** `pronto-flags cases <app-dir> <flag>` lists scenarios and unit cases, and
-   a `production` scenario needing no sign-in. Off to on with none is refused (`liveWaived` is the
-   owner's words, never yours; `--untested` does not stand in for it).
-4. **Its prerequisites are on.** The spec's `after: [...]` flags must be on live first, in their
-   own push (a push refuses otherwise, naming them). Also what the flip issue names: secrets,
-   sidecars and migrations that exist in the project (a deploy never changes behaviour; the flag's
-   migrations only add).
-5. **A clean diff.** `pronto-flags show <app-dir>` and `pronto-flags drift <app-dir>`: only
-   the intended flag moves, and live and spec agree on the rest (an open record PR is not drift).
-6. **A good moment.** A weekday daytime, outside a release run, nobody else flipping that app.
+The lane takes the pending flags (`pronto-devflow flags`) one at a time, and goes to the next once one is
+settled. `.omc/flags-queue.md` is only pronto's local log of that list.
+
+## Before
+
+1. **Owner holds are left alone.** AGENTS.md: the lane "leaves a flag the owner holds, and one whose spec
+   note says the owner turns it on". Only the owner lifts a hold; never ask about one, skip it. The same
+   for a flag the owner turned off live.
+2. **Its code is released.** The merge that added the flag is in the commit production serves. A flag
+   waiting for a release does not hold the lane; go to the next. A release-cron app (Bonk Chess,
+   Studio) is never released by you.
+3. **Its cases exist.** `tools/flags/pronto-flags cases <app>` lists them. A flag with none is not
+   skipped: write its cases as the PR that added the flag would have (a `production` scenario where an
+   anonymous read can tell the flag on, else a local scenario or unit case naming it), merge them, and
+   flip once a release carries them. Never `--untested`, never `liveWaived` (the owner's word alone).
+   The production check is one anonymous, read-only actor that buys and writes nothing, and applies only
+   to a bool going off to on.
+4. **Its prerequisites are on.** A spec `after: [...]` makes the push refuse until those flags are on
+   live, naming them; turn them on first, in their own push. That refusal comes with pp#717 /
+   PRONTO-416. Also what the flip issue names: secrets, sidecars and migrations in every project.
+5. **A clean diff.** `tools/flags/pronto-flags show <app> --flip <flag>`: only that flag moves. `drift
+   <app>` exits 1 only for flags whose open record PR it names; any other difference is read first.
+6. **Not in a release run, and nobody else flipping that app.** One release or flip per app at a time.
+7. **No stuck watch.** A version marked `cases: watching` blocks every push. Its way out is `watch
+   --resume <app>` (run it through live.nu: `bin/pronto-flags` does not dispatch `watch` yet) or a
+   `rollback`.
+8. **An app with no flag service (aprende)** flips by merging `default: true` to main and letting `cd`
+   release it; there is no push. Skip During, and watch as below after the release.
 
 ## During
 
-1. `pronto-flags push <app-dir> --flip <flag>` (`--flip <flag>=<value>` for a string or number;
-   `--stages 5,25,100` for a flag worth a fractional rollout, one flag). Never two flags without
-   `--several "<why>"`.
-2. The push does the rest and rolls back on its own: it writes for everyone, waits for every
-   flagd pod to answer the new value, runs the flag's `production` scenarios, and refuses a green
-   run that exercised nothing (vacuous). Read its report: `cases=` says which ran.
-3. A failure, a flagd timeout or a vacuous pass restores the previous version and exits non-zero.
-   Do not retry in a loop: read the failure, file the bug, leave the row `blocked` with its reason.
-4. By hand, the fast way out is always `pronto-flags rollback <app-dir>` (it runs no cases).
+1. `tools/flags/pronto-flags push <app> --flip <flag>` (`--flip <flag>=<value>` for a string or number).
+   One flag; two need `--several "<why>"`. `--stages 5,25,100` takes one flag through a fractional
+   rollout: percentages rise and end at 100, a `client` flag needs `--keyed "<why every reader has a
+   key>"`, and each stage dwells `--dwell` (10min by default).
+2. The push writes for everyone, waits for every flagd pod to answer the new value, runs the production
+   cases and rolls back by itself on a failure, a timeout or a vacuous pass. Which cases ran: the
+   "running its production cases (<names>)" line, and `history`'s cases column. A pass that shows none
+   ran nothing: not evidence.
+3. A failing case: the push restored the old version. Treat it as a regression (After, 2).
 
 ## After
 
-1. **Watch.** If the app names `flagsLive.guardrails`, the push holds the window itself (default
-   30 min; a breach rolls back, an inconclusive watch leaves the flag on and needs your call). With
-   none, watch by hand for the same 30 minutes: the site answers 200, no new prod-watch
-   fingerprint or alert for the app, the probe journeys pass, and the flag's business metric (the
-   flip issue names it) has not fallen.
-2. **Keep or roll back.** Regression: `pronto-flags rollback <app-dir> <version before>`, file a
-   bug naming the flag and the reading, set the row `blocked`. Holds: keep it, no ask.
-3. **The record.** The push opened `fix/flags-record-<app>` (auto-merge armed); confirm it merged
-   and `pronto-flags drift <app-dir>` exits 0. Never admin-merge it.
-4. **Write it down.** The queue row says state, time (BRT), the production case's result, the
-   watch window's readings and the record PR. Comment the same on the flip issue, and file the
-   removal issue for a week on (code first, then the flag; never reuse the name).
-5. Next row.
+1. **Watch an hour.** Production for one hour after the push, against the hour before: prod-watch's
+   error logs, the journeys' error budgets and uptime. This is not the guardrail window
+   (`flagsLive.guardrails`, 30 minutes by default); it may run inside it, and the hour is the lane's.
+2. **A regression, or a failing case:** turn it off with `--flip <flag>=false` (no cases), file a P1 bug
+   for what broke, and put the flag back in the lane to flip again once that bug's fix is merged.
+   `rollback <app> [version]` is the emergency exit only. Before rolling back a flip the owner is
+   checking at a timer, ask the lead first.
+3. **No regression:** the flag stays on, and its retirement follows (a PR that deletes the flag and keeps
+   what the on path did; never reuse the name).
+4. **The record.** The push opened `fix/flags-record-<app>` with auto-merge armed. Confirm it merged;
+   never admin-merge it.
+5. Write the outcome (time in BRT, cases, the hour's readings, record PR) on the flip issue, then go to
+   the next flag.
