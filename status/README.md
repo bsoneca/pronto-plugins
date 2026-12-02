@@ -46,7 +46,14 @@ status: {
 item, and CUE refuses a file path that looks like a URL. The driver reads it at send time, inside its
 own process: never on a command line (`ps` shows nothing), never printed, never in `--dry-run`, never in
 an error. A secret that does not hold a Discord webhook URL (https, discord.com or discordapp.com) is not
-posted to. Messages never parse mentions.
+posted to. A secret file that group or others can read is refused (`chmod 600`), as ssh refuses a key. The
+Keychain is read with `/usr/bin/security`. Messages never parse mentions.
+
+**What goes to the channel.** Pull request titles, issue titles and release-cron's failure reason (its log's
+`why` text, cut at 100 characters) are written into the message. pronto-plugins is public, so a title is a
+stranger's text: markdown (links, bold, headings, mentions) in a title is escaped and shown as typed. Anyone
+who can name a title or a failure reason can put words in the channel, so keep the channel's readers in mind
+when choosing the `repos` and `apps`.
 
 ## Run it
 
@@ -61,8 +68,9 @@ deno run -A status/status.ts --scheduled  # what a scheduler runs: does nothing 
 Times are written in the configured zone. The message is capped at the target's limit (Discord's 2000):
 the lines of the lowest-priority section go first, then its title, and the last line says how many lines
 were cut. Discord's 429 is waited for once, as long as it says (at most 30 s). The last read of each app's
-flags is kept in `~/.cache/pronto/status/<project folder>/flags.json` by a real post only, so a dry run
-changes nothing a later post will say.
+flags is kept in `~/.cache/pronto/status/<project folder>/flags.json` after a post went through, so a failed
+post says the same changes next time and a dry run changes nothing. Every command it runs (`gh`, `gsutil`, the
+board) is stopped after 60 s, and the post after 15 s. The board is read from `pronto-devflow status --json`.
 
 ## The schedule is off
 

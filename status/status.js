@@ -6,6 +6,10 @@
 
 const cut = (s, n) => (s.length > n ? s.slice(0, n) : s);
 
+// Text a stranger wrote (a pull request's title: pronto-plugins is public), made inert in Discord's markdown: its
+// formatting, masked links, mentions and headings are shown as typed.
+export const esc = (s) => String(s).replace(/[\\*_~`|[\]()<>@#]/g, (c) => `\\${c}`);
+
 // A time in a zone, as `HH:MM`, and as `dd/mm HH:MM`.
 function parts(iso, zone) {
   const f = new Intl.DateTimeFormat('en-GB', { timeZone: zone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -20,14 +24,14 @@ export function releases(app, log, zone) {
   const re = new RegExp(`^(\\S+) ${app} (released|failed) ([0-9a-f]{8})\\S*(?: \\((.*)\\))?`);
   const last = log.split('\n').map((l) => l.match(re)).filter(Boolean).slice(-2);
   if (!last.length) return [`• ${app}: none logged`];
-  return last.map(([, at, outcome, sha, why]) => cut(`• ${app} ${clock(at, zone)} ${outcome} ${sha}${why ? ` (${cut(why, 100)})` : ''}`, 160));
+  return last.map(([, at, outcome, sha, why]) => cut(`• ${app} ${clock(at, zone)} ${outcome} ${sha}${why ? ` (${esc(cut(why, 100))})` : ''}`, 160));
 }
 
 // The pull requests `gh pr list --json number,title,mergeStateStatus` gives, as `• repo#N state — title`.
-export const prsOpen = (label, prs) => prs.map((p) => `• ${label}#${p.number} ${String(p.mergeStateStatus).toLowerCase()} — ${cut(p.title, 60)}`);
+export const prsOpen = (label, prs) => prs.map((p) => `• ${label}#${p.number} ${String(p.mergeStateStatus).toLowerCase()} — ${esc(cut(p.title, 60))}`);
 
-// The pull requests merged after `since` (an ISO time), from `gh pr list --state merged --json number,title,mergedAt`.
-export const prsMerged = (prs, since) => prs.filter((p) => p.mergedAt > since).map((p) => `• #${p.number} ${cut(p.title, 70)}`);
+// The pull requests merged after `since` (an ISO time), from `gh pr list --state merged --json number,title,mergedAt`, as `• repo#N title`.
+export const prsMerged = (label, prs, since) => prs.filter((p) => p.mergedAt > since).map((p) => `• ${label}#${p.number} ${esc(cut(p.title, 70))}`);
 
 // An app's flags document ({flags: {name: {defaultVariant, variants}}}) as {name: "on"|"off"}: the flags whose
 // default is a boolean, none other.
@@ -61,21 +65,20 @@ export function flagsOff(now) {
   return { n, lines };
 }
 
-// `pronto-devflow status`'s output as the board's line (its slots line and the start of the starving one, which can list a hundred issues) and the pending
-// issues, in the queue's order: `• PRONTO-n [where] title`, the title at most 110.
-export function board(out) {
-  const ls = out.split('\n');
-  const slots = ls.find((l) => /^\d+ of \d+ .*slots busy/.test(l));
-  const starving = ls.find((l) => /^starving:/.test(l));
-  const head = slots ? cut(starving ? `${slots} · ${cut(starving, 100)}…` : slots, 300) : null;
+// `pronto-devflow status --json` as the board's line (the slots busy of each lane and how many issues starve) and the
+// pending issues, in the queue's order then the open states': `• KEY [where] title`, the title at most 110. The key's
+// prefix is the board's own, read from the data.
+export function board(st) {
+  if (!st?.slots) return { head: null, pending: [] };
+  const slots = Object.entries(st.slots).map(([lane, v]) => `${lane} ${v.on?.length ?? 0}/${v.of}`).join(', ');
+  const starving = st.starving?.length ?? 0;
+  const head = `slots busy: ${slots}${starving ? ` · starving: ${starving}` : ''}`;
   const pending = [];
-  for (const l of ls) {
-    const m = l.match(/^\s+(ready to pull, \w+|open, (?:Refine|Implementing|Review|Merged)): (.*)$/);
-    if (!m) continue;
-    const where = m[1].startsWith('ready') ? `ready ${m[1].split(', ')[1]}` : m[1].split(', ')[1].toLowerCase();
-    for (const item of m[2].split(/; (?=PRONTO-\d+ )/)) {
-      const k = item.match(/^(PRONTO-\d+) (.*)$/);
-      if (k) pending.push(`• ${k[1]} [${where}] ${cut(k[2], 110)}`);
+  for (const [lane, q] of Object.entries(st.queue ?? {})) for (const i of q) pending.push(`• ${i.key} [ready ${lane}] ${esc(cut(i.title, 110))}`);
+  for (const state of ['Refine', 'Implementing', 'Review', 'Merged']) {
+    for (const item of st.issues?.[state] ?? []) {
+      const sp = item.indexOf(' ');
+      if (sp > 0) pending.push(`• ${item.slice(0, sp)} [${state.toLowerCase()}] ${esc(cut(item.slice(sp + 1), 110))}`);
     }
   }
   return { head, pending };
@@ -99,23 +102,36 @@ const TITLES = {
 export function compose({ title, now, sections, limit, data }) {
   const head = `**${title}, ${now}**\n**Board:** ${data.board?.head ?? 'unavailable'} · Mac load ${data.load ?? '?'}`;
   const blocks = [];
-  for (const s of sections) {
-    if (s === 'board' || s === 'load') continue;
-    if (s === 'flags_off') blocks.push({ title: `**Flags still off in production (${data.flags_off?.n ?? '?'}), to switch:**`, lines: data.flags_off?.lines ?? [] });
-    else if (s === 'pending') blocks.push({ title: TITLES.pending, lines: data.board?.pending ?? [] });
-    else blocks.push({ title: TITLES[s], lines: data[s] ?? [] });
+  for (const sec of sections) {
+    if (sec === 'board' || sec === 'load') continue;
+    if (sec === 'flags_off') blocks.push({ title: `**Flags still off in production (${data.flags_off?.n ?? '?'}), to switch:**`, lines: [...(data.flags_off?.lines ?? [])] });
+    else if (sec === 'pending') blocks.push({ title: TITLES.pending, lines: [...(data.board?.pending ?? [])] });
+    else blocks.push({ title: TITLES[sec], lines: [...(data[sec] ?? [])] });
   }
-  const render = () => [head, ...blocks.map((b) => [b.title, ...(b.lines.length ? b.lines : ['• none'])].join('\n'))].join('\n\n');
+  // A section with lines trimmed away shows its title and what is left, never "none".
+  const render = () => [head, ...blocks.map((b) => [b.title, ...(b.lines.length ? b.lines : b.trimmed ? [] : ['• none'])].join('\n'))].join('\n\n');
   let dropped = 0;
-  const note = () => `… ${dropped} lines cut to fit ${limit} characters`;
-  const fits = () => (dropped ? `${render()}\n${note()}` : render()).length <= limit;
-  while (!fits() && blocks.length) {
+  const note = () => `… ${dropped} ${dropped === 1 ? 'line' : 'lines'} cut to fit ${limit} characters`;
+  const full = () => (dropped ? `${render()}\n${note()}` : render());
+  while (full().length > limit && blocks.length) {
     const last = blocks[blocks.length - 1];
-    if (last.lines.length) { last.lines.pop(); dropped++; } else blocks.pop();
+    if (last.lines.length) { last.lines.pop(); last.trimmed = true; dropped++; } else { blocks.pop(); dropped++; }
   }
-  const text = dropped ? `${render()}\n${note()}` : render();
-  return cut(text, limit);
+  if (full().length <= limit) return full();
+  // Even the header does not fit: it is cut, and the note stays whole.
+  if (!dropped) dropped = 1;
+  return `${cut(render(), limit - note().length - 1)}\n${note()}`;
 }
+
+// Delivers a message and only then saves what a later message will compare with: a failed post leaves it as it was.
+export async function send(doPost, save) {
+  const code = await doPost();
+  await save();
+  return code;
+}
+
+// A secret file nobody but its owner may read (mode bits of group and others clear), as ssh asks of a key.
+export const privateMode = (mode) => (mode & 0o077) === 0;
 
 // A Discord webhook: https on discord.com's (or discordapp.com's) webhooks path. Anything else is not posted to.
 export const isWebhook = (u) => /^https:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(u);
@@ -124,7 +140,7 @@ export const isWebhook = (u) => /^https:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/a
 // which is waited for once (a documented protocol, not a retry of a failure). Mentions are never parsed. Neither the
 // URL nor the response body is ever in what is thrown or returned: only the status.
 export async function post(fetchFn, url, text, sleep) {
-  const send = () => fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }) });
+  const send = () => fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000), body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }) });
   let r = await send();
   if (r.status === 429) {
     const wait = Number((await r.json().catch(() => ({}))).retry_after);

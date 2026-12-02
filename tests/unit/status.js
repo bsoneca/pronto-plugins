@@ -1,7 +1,7 @@
 // status' post (status/status.js) on a fake webhook: `answers` are the statuses the endpoint gives in turn (a 429 with its
 // retry_after, then what follows); the result is the calls made (their payloads, never the URL), the waits asked for,
 // and what came back or was thrown. The URL is a stand-in: nothing here is a real webhook.
-import { post } from '../../status/status.js';
+import { compose, post, send } from '../../status/status.js';
 
 export async function posted({ answers, text = 'hello' }) {
   const calls = [], waits = [];
@@ -16,5 +16,44 @@ export async function posted({ answers, text = 'hello' }) {
     return { status, calls: calls.map((c) => c.body), urls: [...new Set(calls.map((c) => c.url))], waits };
   } catch (e) {
     return { error: e.message, calls: calls.map((c) => c.body), waits };
+  }
+}
+
+// The rules called twice on a frozen input: the same message, and the input as it was.
+export function composedTwice(input) {
+  const before = JSON.stringify(input);
+  const a = compose(input), b = compose(input);
+  return { same: a === b, untouched: JSON.stringify(input) === before };
+}
+
+// A message delivered through `send`: the save of what the next message compares with runs only when the post went through.
+export async function delivered({ fail }) {
+  let saves = 0;
+  try {
+    await send(() => (fail ? Promise.reject(new Error('refused')) : Promise.resolve(204)), () => { saves++; });
+    return { saves };
+  } catch (e) {
+    return { saves, error: e.message };
+  }
+}
+
+// The driver (status/status.ts) as a scheduler or a person runs it, in a temporary project of its own: the files the
+// installer writes, a status.cue with these sections, `enabled` and a secret file of this mode and content (none: no
+// file). Needs `cue` on the PATH, as every case that reads CUE does. The webhook content is a stand-in.
+export async function driver({ args, enabled = false, secret = null }) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.mkdirSync(`${dir}/status`);
+    for (const f of ['status.ts', 'status.js']) Deno.copyFileSync(new URL(`../../status/${f}`, import.meta.url), `${dir}/status/${f}`);
+    const schema = Deno.readTextFileSync(new URL('../../status/schema.cue', import.meta.url));
+    Deno.writeTextFileSync(`${dir}/status_plugin.cue`, schema.replace('\npackage status\n', '\npackage demo\n'));
+    const file = `${dir}/webhook`;
+    if (secret) { Deno.writeTextFileSync(file, secret.content); Deno.chmodSync(file, secret.mode); }
+    Deno.writeTextFileSync(`${dir}/status.cue`, `package demo\nstatus: {sections: ["load"], schedule: enabled: ${enabled}, target: {kind: "discord", secret: file: "${file}"}}\n`);
+    const o = await new Deno.Command(Deno.execPath(), { args: ['run', '-A', '--no-config', `${dir}/status/status.ts`, ...args], cwd: dir, stdout: 'piped', stderr: 'piped' }).output();
+    const t = (b) => new TextDecoder().decode(b);
+    return { code: o.code, out: t(o.stdout), err: t(o.stderr) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
   }
 }

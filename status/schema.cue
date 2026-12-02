@@ -58,4 +58,4 @@ status: #Status
 	limit: *2000 | (int & >0 & <=2000)
 }
 
-#Secret: {file: string & !="" & !~"://"} | {keychain: string & =~"^[A-Za-z0-9._-]+$"}
+#Secret: {file: string & !="" & !~"://" & !~"discord(app)?\\.com|/webhooks/"} | {keychain: string & =~"^[A-Za-z0-9._-]+$"}
