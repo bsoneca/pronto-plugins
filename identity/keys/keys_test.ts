@@ -268,6 +268,8 @@ Deno.test("the key scope guard holds a key's token to its scopes by the method f
   const tokenOf = async (scopes: string[]) => (await (await call("POST", "/auth/key", undefined, { key: (await made(call, ANA, scopes)).key })).json()).token as string;
   const scope = async (token: string | undefined, method?: string) => (await call("GET", "/auth/keyscope", token, undefined, method ? { "x-forwarded-method": method } : {})).status;
   const readOnly = await tokenOf(["read"]), writeOnly = await tokenOf(["write"]), both = await tokenOf(["read", "write", "machines:bot_1"]);
+  // A machine's collection is lowerCamelCase (api_plugin.cue), and a key can be made with its scope.
+  assertEquals((await made(call, ANA, ["write", "machines:chessMatches"])).scopes, ["write", "machines:chessMatches"]);
   for (const m of ["GET", "HEAD", "OPTIONS", "get"]) assertEquals([m, await scope(readOnly, m), await scope(writeOnly, m), await scope(both, m)], [m, 204, 403, 204]);
   for (const m of ["POST", "PUT", "PATCH", "DELETE", undefined, "", "BREW"]) assertEquals([m, await scope(readOnly, m), await scope(writeOnly, m), await scope(both, m)], [m, 403, 204, 204]);
   // A key's token with no scp at all, or a malformed one, holds no scope.

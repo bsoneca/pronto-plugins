@@ -70,7 +70,9 @@ Deno.test("the scope guard is the first directive of each data handle, never a t
   for (const path of SCOPED) {
     const at = out.indexOf(`  handle ${path} {`);
     assert(at >= 0, path);
-    assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...(path === "/api/v1/*" ? SCOPE_API : SCOPE), SCOPE_END], "only /api/v1/* asks for the guest refusal (?api=1)");
+    assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...SCOPE, SCOPE_END], "no gate in the contract: every handle takes the plain scope guard");
+    const gated = routed(caddy, true).split("\n");
+    assertEquals(gated.slice(gated.indexOf(`  handle ${path} {`) + 1, gated.indexOf(`  handle ${path} {`) + 3 + SCOPE.length), [SCOPE_BEGIN, ...(path === "/api/v1/*" ? SCOPE_API : SCOPE), SCOPE_END], "with a gate, only /api/v1/* asks for the guest refusal (?api=1)");
   }
   assertEquals(out[out.indexOf("  handle /crud/* {") + 3 + SCOPE.length], "    uri strip_prefix /crud");
   assert(SCOPE.join("\n").includes("forward_auth {$PRONTO_UPSTREAM_KEYS:keys:8702} {\n      uri /auth/keyscope\n      header_up dapr-app-id keys\n      import bounded-auth\n    }"));

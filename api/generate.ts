@@ -78,6 +78,8 @@ export interface Contract {
   version: string;
   resources: { collection: string; fields: { name: string; type: string; writable: boolean }[]; methods: string[] }[];
   machines?: { collection: string; fields: { name: string; type: string }[]; events: string[]; opens: string[] }[];
+  /** The spec's machineScopeGate, when it has one: the keys plugin reads it to ask the door for the guest refusal on /api/v1/*. */
+  machineScopeGate?: string;
   routes: { method: string; path: string }[];
 }
 
@@ -235,6 +237,47 @@ const REQUEST_ID = "^[A-Za-z0-9_-]{1,36}$";
 export const camel = (e: string) => e.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
+/** The machine scope gate's name, a schema-qualified function; throws on any other text. */
+function scopeGateOf(gate: string): string {
+  if (!/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(gate)) throw new Error(`api: ${JSON.stringify(gate)} is not a schema-qualified function (machineScopeGate)`);
+  return gate;
+}
+
+/** A key's scope for a machine, `machines:<collection>`, as the keys service issues it (its KEY_SCOPE): a collection it cannot
+ * issue makes a gated machine impossible to call with a key, so generate refuses it. */
+const KEY_MACHINE_SCOPE = /^machines:[a-z][a-zA-Z0-9_]{0,62}$/;
+
+/** api_private.machine_scope_check (PRONTO-393), the one function behind a gated spec's scope and guest refusal: where the app's gate
+ * answers true for the caller (a NULL is false), a key's token (it has a kid) needs `machines:<collection>` in its scp, a missing scp holding none,
+ * and, when `guests` is true, a guest (the fork's claim `guest`, upstream's `acr` "0") is refused. PT403 permission_denied, the detail naming
+ * the scope or `guest`. The views ask it with guests; the command and open tables' BEFORE INSERT trigger asks without, since a guest plays
+ * through /crud, but a key's token cannot write the tables there without the scope. */
+function scopeSql(gate: string): string {
+  return [
+    `CREATE OR REPLACE FUNCTION api_private.machine_scope_check(collection text, guests boolean) RETURNS void`,
+    `LANGUAGE plpgsql SET search_path = pg_catalog AS $f$`,
+    `DECLARE`,
+    `  claims jsonb := coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb;`,
+    `BEGIN`,
+    `  IF coalesce(${scopeGateOf(gate)}(public.auth_uid()), false) THEN`,
+    `    IF guests AND (claims->>'guest' = 'true' OR claims->>'acr' = '0') THEN ${"RAISE SQLSTATE 'PT403' USING MESSAGE = 'permission_denied', DETAIL = 'guest';"} END IF;`,
+    `    IF claims ? 'kid' AND NOT coalesce(claims->'scp', '[]'::jsonb) ? ('machines:' || collection) THEN RAISE SQLSTATE 'PT403' USING MESSAGE = 'permission_denied', DETAIL = 'machines:' || collection; END IF;`,
+    `  END IF;`,
+    `END`,
+    `$f$;`,
+    `REVOKE EXECUTE ON FUNCTION api_private.machine_scope_check(text, boolean) FROM PUBLIC;`,
+    `GRANT EXECUTE ON FUNCTION api_private.machine_scope_check(text, boolean) TO app_user;`,
+    `CREATE OR REPLACE FUNCTION api_private.machine_scope_trigger() RETURNS trigger`,
+    `LANGUAGE plpgsql SET search_path = pg_catalog AS $f$`,
+    `BEGIN`,
+    `  PERFORM api_private.machine_scope_check(TG_ARGV[0], false);`,
+    `  RETURN NEW;`,
+    `END`,
+    `$f$;`,
+    `REVOKE EXECUTE ON FUNCTION api_private.machine_scope_trigger() FROM PUBLIC;`,
+  ].join("\n");
+}
+
 /** A machine's views and their triggers (PRONTO-314, v1): the machine runs as it does for the
  * browser, so nothing here changes how a room advances.
  *   <view>          the caller's seat in a room (Get): seat, phase, view, etag (the seat's revision)
@@ -246,7 +289,7 @@ const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
  *   <view>_open     Create and join, the same way over the open table
  * Idempotency is the machine's: the command id carries request_id, so a retry is the stored row. */
 export function machineSql(m: Machine, schema: string, gated: boolean, prefix = "", grants?: Grants, scopeGate?: string): string {
-  if (scopeGate !== undefined && !/^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(scopeGate)) throw new Error(`api: ${JSON.stringify(scopeGate)} is not a schema-qualified function (machineScopeGate)`);
+  if (scopeGate !== undefined) scopeGateOf(scopeGate);
   const v = (n: string) => `${ident(schema)}.${ident(prefix + n)}`;
   const t = (n: string) => `public.${ident(n)}`;
   const where = gated ? `\n  WHERE ${GATE}(public.auth_uid())` : "";
@@ -283,17 +326,11 @@ export function machineSql(m: Machine, schema: string, gated: boolean, prefix = 
     `  kind text := ${header("x-api-event")};`,
     `  room uuid;`,
     `  got record;`,
-    ...(scopeGate ? [`  claims jsonb := coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb;`] : []),
     `BEGIN`,
     ...(gated ? [`  IF NOT ${GATE}(public.auth_uid()) THEN ${raise("PT403", "api_off")} END IF;`] : []),
-    // Where the gate answers true for the caller: a guest is refused (the fork's claim and upstream's, as the keys service
-    // reads them), and a key's token (it has a kid) needs this machine's scope, a missing scp holding none.
-    ...(scopeGate ? [
-      `  IF ${scopeGate}(public.auth_uid()) THEN`,
-      `    IF claims->>'guest' = 'true' OR claims->>'acr' = '0' THEN ${raise("PT403", "permission_denied", lit("guest"))} END IF;`,
-      `    IF claims ? 'kid' AND NOT coalesce(claims->'scp', '[]'::jsonb) ? ${lit("machines:" + m.collection)} THEN ${raise("PT403", "permission_denied", lit("machines:" + m.collection))} END IF;`,
-      `  END IF;`,
-    ] : []),
+    // Where the gate answers true for the caller: a guest is refused and a key's token needs this machine's scope (the
+    // same check the command and open tables' own trigger makes, for a key's token, on /crud).
+    ...(scopeGate ? [`  PERFORM api_private.machine_scope_check(${lit(m.collection)}, true);`] : []),
     `  IF room_name IS NULL OR room_name !~ ${lit(`^${m.collection}/${UUID}$`)} OR kind IS NULL OR NOT (kind = ANY (ARRAY[${kinds.map(lit).join(", ")}]::text[])) THEN`,
     `    ${raise("PT404", "not_found")}`,
     `  END IF;`,
@@ -321,6 +358,13 @@ export function machineSql(m: Machine, schema: string, gated: boolean, prefix = 
   const trigger = (view: string, name: string) => [
     `CREATE OR REPLACE TRIGGER "write" INSTEAD OF INSERT ON ${v(view)} FOR EACH ROW EXECUTE FUNCTION api_private.${ident(name)}();`,
   ];
+  // With the gate, the command and open tables themselves refuse a key's token without the machine's scope, so /crud cannot
+  // reach them around the views (their own check is the same function).
+  if (scopeGate && !prefix) {
+    for (const table of [m.tables.command, m.tables.open]) {
+      if (table) out.push(`CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT ON ${t(table)} FOR EACH ROW EXECUTE FUNCTION api_private.machine_scope_trigger(${lit(m.collection)});`);
+    }
+  }
   // An event: the command view.
   {
     const view = m.view + "_command";
@@ -440,6 +484,11 @@ function guardSql(names: string[]): string {
  * to reload. */
 export function sqlOf(spec: Spec, released?: Contract): string {
   const s = ident(spec.schema);
+  if (spec.machineScopeGate) {
+    for (const m of spec.machines ?? []) {
+      if (!KEY_MACHINE_SCOPE.test(`machines:${m.collection}`)) throw new Error(`api: the keys service cannot issue machines:${m.collection} (machineScopeGate would lock keys out of ${m.collection})`);
+    }
+  }
   return [
     `-- pronto-api: the app's ${spec.schema} (api/${spec.version}/${spec.schema}.sql). Generated, do not edit.`,
     // A replayed migration waits on a lock for so long, and runs for so long, and no longer.
@@ -450,6 +499,7 @@ export function sqlOf(spec: Spec, released?: Contract): string {
     ...(spec.flag ? [gateSql(spec.flag)] : []),
     ...spec.resources.map((r) => viewSql(r, spec.schema, releasedColumns(released, r), !!spec.flag)),
     ...(spec.machines?.length ? [`CREATE SCHEMA IF NOT EXISTS api_private;\nREVOKE ALL ON SCHEMA api_private FROM PUBLIC;\nGRANT USAGE ON SCHEMA api_private TO app_user;`] : []),
+    ...(spec.machines?.length && spec.machineScopeGate ? [scopeSql(spec.machineScopeGate)] : []),
     ...(spec.machines ?? []).map((m) => machineSql(m, spec.schema, !!spec.flag, "", undefined, spec.machineScopeGate)),
     // The same views again in public as <schema>_<view>: PostgREST on a runtime that serves only
     // public (pronto upstream) reaches them there. Only added, so the schema's own stay for a door
@@ -609,6 +659,7 @@ export function contractOf(spec: Spec, routes: Route[], released?: Contract): Co
       methods: [...r.methods].sort(),
     })).sort((a, b) => a.collection.localeCompare(b.collection)),
     ...(spec.machines?.length ? { machines: spec.machines.map((m) => ({ collection: m.collection, fields: machineFields(m), events: [...m.events].sort(), opens: [...m.opens].sort() })) } : {}),
+    ...(spec.machineScopeGate ? { machineScopeGate: spec.machineScopeGate } : {}),
     routes: routes.map((r) => ({ method: r.method, path: googlePath(r, spec) })).sort((a, b) => `${a.path} ${a.method}`.localeCompare(`${b.path} ${b.method}`)),
   };
 }
