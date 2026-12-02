@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+# A kubectl for cluster_test.nu (PRONTO-734): a small API server for the objects of an app's cluster part. Every call is logged to $FAKE_DIR/calls.jsonl with its
+# arguments, the objects it was given, and whether it wrote; the objects live in $FAKE_DIR/objs/<plural>/<namespace>_<name>.json (a test seeds them), with a uid, a
+# resourceVersion, a generation and managedFields as a cluster keeps them. Nothing here reaches a cluster.
+#
+# Answers: get (a name, or -l key=value, --ignore-not-found), apply [--server-side] [--dry-run=server] [--field-manager=m] -f -, create [--dry-run=server] -f -,
+# label <plural> <name> [-n ns] --overwrite k=v, delete --raw <path> -f - (DeleteOptions: preconditions uid and resourceVersion, dryRun).
+# State files (all optional, in $FAKE_DIR): get_fail (every read fails), typecheck_warn (a policy's name: its type check warns), typecheck_never (a policy's name whose
+# observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete).
+import json, os, sys
+
+d = os.environ["FAKE_DIR"]
+args = sys.argv[1:]
+stdin = sys.stdin.read() if "-f" in args and "-" in args else ""
+os.makedirs(d + "/objs", exist_ok=True)
+
+def read(path, default=""):
+    try:
+        return open(d + "/" + path).read().strip()
+    except FileNotFoundError:
+        return default
+
+def fail(msg, code=1):
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+def plural(resource):
+    return resource.split(".")[0]
+
+def path(plural_, ns, name):
+    return f"{d}/objs/{plural_}/{ns or ''}_{name}.json"
+
+KINDS = {"namespaces": "Namespace", "serviceaccounts": "ServiceAccount", "secrets": "Secret", "clusterroles": "ClusterRole", "clusterrolebindings": "ClusterRoleBinding",
+         "validatingadmissionpolicies": "ValidatingAdmissionPolicy", "validatingadmissionpolicybindings": "ValidatingAdmissionPolicyBinding"}
+PLURALS = {v: k for k, v in KINDS.items()}
+
+def load(plural_, ns, name):
+    try:
+        return json.load(open(path(plural_, ns, name)))
+    except FileNotFoundError:
+        return None
+
+def save(o):
+    p = PLURALS[o["kind"]]
+    os.makedirs(f"{d}/objs/{p}", exist_ok=True)
+    json.dump(o, open(path(p, o["metadata"].get("namespace"), o["metadata"]["name"]), "w"))
+
+def next_rv():
+    n = int(read("rv", "1000")) + 1
+    open(d + "/rv", "w").write(str(n))
+    return str(n)
+
+def opt(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+def items(text):
+    doc = json.loads(text)
+    return doc["items"] if doc.get("kind") == "List" else [doc]
+
+dry = any(a.startswith("--dry-run") for a in args)
+verb = args[0] if args else ""
+objs = items(stdin) if stdin else []
+body = None
+if verb == "delete" and "--raw" in args and stdin:
+    body = json.loads(stdin)
+    objs = []
+wrote = False
+if verb == "apply" and not dry or verb == "create" and not dry or verb == "label" and not dry or (verb == "delete" and not (body or {}).get("dryRun")):
+    wrote = True
+with open(d + "/calls.jsonl", "a") as f:
+    f.write(json.dumps({"args": args, "write": wrote, "body": body,
+                        "objects": [{"kind": o.get("kind"), "name": o["metadata"]["name"], "namespace": o["metadata"].get("namespace")} for o in objs]}) + "\n")
+
+def present(o):
+    if o["kind"] == "ValidatingAdmissionPolicy":
+        name = o["metadata"]["name"]
+        seen = o["metadata"]["generation"] if read("typecheck_never") != name else 0
+        o["status"] = {"observedGeneration": seen}
+        if read("typecheck_warn") == name:
+            o["status"]["typeChecking"] = {"expressionWarnings": [{"fieldRef": "spec.validations[0].expression", "warning": "no matches for kind \"HTTPRoute\" in group gateway.networking.k8s.io"}]}
+    return o
+
+if verb == "get":
+    if read("get_fail"):
+        fail("Error from server (Forbidden): the server rejected the read")
+    p = plural(args[1])
+    ns = opt("-n")
+    sel = opt("-l")
+    if sel:
+        k, v = sel.split("=", 1)
+        out = []
+        base = f"{d}/objs/{p}"
+        for fn in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            o = present(json.load(open(base + "/" + fn)))
+            if (o["metadata"].get("labels") or {}).get(k) == v:
+                out.append(o)
+        print(json.dumps({"apiVersion": "v1", "kind": "List", "items": out}))
+        sys.exit(0)
+    name = args[2]
+    o = load(p, ns, name)
+    if o is None:
+        if "--ignore-not-found" in args:
+            sys.exit(0)
+        fail(f'Error from server (NotFound): {p} "{name}" not found')
+    if read("change_before_delete") == name:
+        pass  # the read is what the release holds; the move happens at the delete
+    if "--show-managed-fields" not in args:
+        o["metadata"].pop("managedFields", None)
+    print(json.dumps(present(o)))
+    sys.exit(0)
+
+if verb in ("apply", "create"):
+    manager = opt("--field-manager") if "--field-manager" in args else "kubectl-client-side-apply"
+    for o in objs:
+        p = PLURALS[o["kind"]]
+        cur = load(p, o["metadata"].get("namespace"), o["metadata"]["name"])
+        if verb == "create" and cur is not None:
+            fail(f'Error from server (AlreadyExists): {p} "{o["metadata"]["name"]}" already exists')
+        if dry:
+            continue
+        o["metadata"]["uid"] = cur["metadata"]["uid"] if cur else f"uid-{next_rv()}"
+        o["metadata"]["resourceVersion"] = next_rv()
+        o["metadata"]["generation"] = (cur["metadata"].get("generation", 0) + 1) if cur else 1
+        o["metadata"]["managedFields"] = [{"manager": manager, "operation": "Apply" if verb == "apply" else "Update"}]
+        if cur and verb == "apply" and cur["metadata"].get("managedFields"):
+            others = [m for m in cur["metadata"]["managedFields"] if m["manager"] != manager]
+            o["metadata"]["managedFields"] += others
+        save(o)
+        print(f'{o["kind"].lower()}/{o["metadata"]["name"]} {"configured" if cur else "created"}')
+    sys.exit(0)
+
+if verb == "label":
+    p = plural(args[1])
+    name = args[2]
+    ns = opt("-n")
+    o = load(p, ns, name)
+    if o is None:
+        fail(f'Error from server (NotFound): {p} "{name}" not found')
+    k, v = args[-1].split("=", 1)
+    if not dry:
+        o["metadata"].setdefault("labels", {})[k] = v
+        o["metadata"]["resourceVersion"] = next_rv()
+        save(o)
+    print(f"{p}/{name} labeled")
+    sys.exit(0)
+
+if verb == "delete" and "--raw" in args:
+    parts = opt("--raw").strip("/").split("/")
+    p, name = parts[-2], parts[-1]
+    o = load(p, None, name)
+    if o is None:
+        fail(f'Error from server (NotFound): {p} "{name}" not found')
+    if read("change_before_delete") == name:
+        o["metadata"]["resourceVersion"] = next_rv()
+        save(o)
+    pre = (body or {}).get("preconditions") or {}
+    if pre.get("uid") and pre["uid"] != o["metadata"]["uid"]:
+        fail(f'Error from server (Conflict): Precondition failed: UID in precondition: {pre["uid"]}, UID in object meta: {o["metadata"]["uid"]}', 1)
+    if pre.get("resourceVersion") and pre["resourceVersion"] != o["metadata"]["resourceVersion"]:
+        fail(f'Error from server (Conflict): Precondition failed: ResourceVersion in precondition: {pre["resourceVersion"]}, ResourceVersion in object meta: {o["metadata"]["resourceVersion"]}', 1)
+    if not (body or {}).get("dryRun"):
+        os.remove(path(p, None, name))
+    print(json.dumps({"kind": "Status", "status": "Success"}))
+    sys.exit(0)
+
+fail(f"fake kubectl: nothing answers {' '.join(args)}")

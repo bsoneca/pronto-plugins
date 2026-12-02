@@ -261,6 +261,7 @@ def main [] {
 	test_a_preview_without_its_own_sops_file_decrypts_nothing
 	test_a_preview_refuses_a_sops_file_that_is_not_its_own
 	test_hooks_run_in_the_app_with_the_release_named
+	test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check
 	test_quiesce_is_asked_first_and_scaled_after_copy_schema_and_before_the_hook
 	test_quiesce_stops_the_writers_between_copy_schema_and_the_jobs_and_step_12_clears_the_record
 	test_quiesce_skip_scales_nothing_but_the_hook_runs_and_busy_or_a_bad_answer_stops_the_release
@@ -614,6 +615,41 @@ def test_hooks_run_in_the_app_with_the_release_named [] {
 	let failed = (try { run-hooks [["sh" "-c" "echo boom >&2; exit 3"]] $d c n a; "no" } catch {|e| $e.msg })
 	assert (has $failed "boom") $failed
 	rm -rf $d
+}
+
+# --- the cluster part, step 4b (PRONTO-734; cluster.nu, cluster_test.nu) ---
+
+# The part tests/cluster_part.cue renders for the app named "app", as the Node of the fixture app (aprende) would hold it, its objects labelled for it.
+def cluster-part-for [app: string]: nothing -> record {
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e clusterPartRelease.clusterPart --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	$r.stdout | str replace -a '"app"' $'"($app)"' | from json
+}
+
+def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
+	print "test a Node.clusterPart is applied after the server's dry run of the render and before the first write that changes what serves; --check only asks the server (PRONTO-734)..."
+	let part = (cluster-part-for aprende)
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) let node = \($node | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	let log = (calls $w)
+	assert equal $r.exit_code 1 "the fake cluster has no type check to wait on: the release stops there, after the policies"
+	assert (has $r.stderr "cluster part") $r.stderr
+	let dry = (at $log '^apply --dry-run=server -f - <- ')
+	let policy = (at $log '^apply --server-side --field-manager=pronto-studio -f - <- ValidatingAdmissionPolicy/')
+	let invalidated = (at $log '^patch configmap pronto-release')
+	let secrets = (at $log '^apply -f - <- Secret')
+	assert ($dry >= 0 and $dry < $policy) $"the part comes after the render's dry run: ($log | to nuon)"
+	assert (($invalidated < 0) or $policy < $invalidated) $"the part comes before the record is invalidated: ($log | to nuon)"
+	assert (($secrets < 0) or $policy < $secrets) "the part comes before step 5"
+	rm -rf $w.dir
+	# a check asks the server about the part's writes and writes none
+	let c = (sandbox)
+	let k = (in-world $c -c (script $c $"(inputs $c) let node = \($node | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json) --check"))
+	assert equal $k.exit_code 0 $"($k.stdout)\n($k.stderr)"
+	assert equal (writes $c) []
+	assert ((calls $c) | any {|l| $l =~ '^apply --server-side --field-manager=pronto-studio --dry-run=server -f - <- ValidatingAdmissionPolicy/' }) "the check did not ask the server about the policy"
+	assert (has $k.stdout "check passed")
+	rm -rf $c.dir
 }
 
 # --- quiesce and hooks.beforeJobs (PRONTO-740 S4c) ---

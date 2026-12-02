@@ -356,6 +356,26 @@ rendered object before them. A request that changes nothing of a Cluster's `spec
 apiserver's `apiserver_validating_admission_policy_check_total{enforcement_action="warn"}`: the node's k3s may write no audit log.
 `node/engine/admission_test.nu` holds a test for each rule; with `--kind <context>` (a kind cluster with CloudNativePG's CRDs) it also asks the API server.
 
+### An app's cluster part (PRONTO-734)
+
+An app's own objects never include a cluster-scoped kind (`#ClusterScoped`). What its tenants need beyond the namespace (a Namespace of its own, ServiceAccounts, the
+ClusterRoles and bindings of their rights, the admission policies of `#TenantAdmission`) is its **cluster part**, `Node.clusterPart` (`schema/node.cue` `#ClusterPart`): `objects`
+of the kinds in `#ClusterPartKinds` only, each labelled `label` (default `pronto.dev/cluster-part: <app>`), applied under `manager`. A token Secret
+(`kubernetes.io/service-account-token`) holds no data of its own. It is refused with `--preview` and for a tenant's release, and an app without one runs none of this.
+
+`cluster.nu` applies it at step 4b of the live release, after the server's dry run of the render and before step 5, inside the namespace's Lease:
+1. **Read and classify** every object, then every labelled object of the four retirable kinds. An object is *ours* (the label), *adopted* (no label, but an apply
+   under `manager` made it: the first adoption, labelled by the apply) or *foreign* (anything else, another part's label included). A foreign object stops the
+   release before any write, and so does a failed read.
+2. **Apply**, server-side under `manager` and never forcing conflicts: policies, then bindings; the wait for each policy's type check at its current generation (a
+   warning fails); then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
+   the ClusterRoleBindings. PRONTO-735's probes and PRONTO-737's hashed names and staged swap go between the type check and the rights.
+3. **Retire** what carries the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each `kubectl delete --raw` carrying the uid and
+   resourceVersion that were read. Nothing without the label is deleted.
+
+`release.nu --check` runs the same reads and refusals and turns every write into a server dry run. The part only moves forward, like a migration: `rollback.nu` restores
+Deployments, not the part. `cluster_test.nu` holds it against `fixtures/fake-kubectl-cluster`.
+
 ### A tenant's build on the shared buildkitd (PRONTO-1945)
 
 The tenants' buildkitd (`pronto-buildkit-tenants`) is shared, and its cache mounts (`RUN --mount=type=cache`) are shared by id across builds: the id is the Dockerfile's choice, the target

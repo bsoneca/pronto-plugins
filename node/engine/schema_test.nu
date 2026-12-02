@@ -35,7 +35,23 @@ def main [] {
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
 	test_a_tenant_release_writes_only_what_its_publisher_may
+	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
 	print "\nAll node schema tests passed."
+}
+
+def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release [] {
+	print "test an app's cluster part takes only the allow-listed kinds, labelled, and is refused for a preview or a tenant's release (PRONTO-734)..."
+	let ok = (cue-in export ./node/engine/tests/refused -e clusterPartOk.clusterPart --out json)
+	assert equal $ok.exit_code 0 $ok.stderr
+	let part = ($ok.stdout | from json)
+	assert equal $part.objects.0.metadata.labels {"pronto.dev/cluster-part": "app"} "the part's own label, the app's name"
+	for e in [clusterPartKindOutside clusterPartPod clusterPartWrongAPI clusterPartNamespacedWithout clusterPartClusterScopedInNamespace clusterPartSecretOpaque clusterPartSecretData clusterPartOwner clusterPartFinalizer clusterPartForeignLabel clusterPartDuplicate clusterPartEmpty clusterPartNoManager] {
+		let r = (refused $e)
+		assert ($r | str contains "clusterPart") $"($e): ($r)"
+	}
+	for e in [clusterPartPreview clusterPartTenant] {
+		assert ((refused $e) | str contains "_clusterPartIsTheLiveReleasesAlone") $e
+	}
 }
 
 def test_a_clock_path_cannot_carry_shell [] {

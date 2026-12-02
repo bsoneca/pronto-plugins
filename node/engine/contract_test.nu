@@ -46,6 +46,10 @@ def fixture-apps []: nothing -> list<record> {
 # The engine's own steps and patches, which upstream has no counterpart of.
 const own_kinds = [ObjectStore ScheduledBackup ResourceQuota LimitRange]
 
+# Step 4b, an app's cluster part (Node.clusterPart, cluster.nu), is an extra step of the engine: upstream has none, and an app without a part runs nothing of it. The
+# fixture apps have none, so the engine's calls hold no read or write of these resources (checked below); an app with one writes them in cluster_test.nu's order.
+const cluster_part_resources = [validatingadmissionpolicies validatingadmissionpolicybindings clusterroles clusterrolebindings]
+
 # A scratch world: the fixture app, a git repository (upstream's bake asks for its top), the fakes.
 def sandbox [fx: record]: nothing -> record {
 	let d = (mktemp -d -t node-contract.XXXXXX | str trim)
@@ -456,5 +460,8 @@ def test_data_and_order_match_upstreams_main [fx: record, --adopt] {
 	}
 	print $"  ($want | length) writes and ((open ($en.dir | path join data.json) | columns | length)) data fields compared"
 	assert equal $got $want
+	# 4b is declared and idle: an app without a clusterPart leaves the cluster-part resources alone, in a read as in a write
+	let touched = (open --raw ($en.state | path join calls.jsonl) | lines | each {|l| $l | from json } | where {|c| $c.args | any {|a| $cluster_part_resources | any {|r| $a | str starts-with $r } } })
+	assert equal ($touched | length) 0 $"an app without a cluster part touched cluster-scoped resources: ($touched | each {|c| $c.args | str join ' ' } | str join '; ')"
 	rm -rf $up.dir $en.dir
 }

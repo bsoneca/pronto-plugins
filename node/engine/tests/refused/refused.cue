@@ -207,3 +207,24 @@ replayHyphen:     schema.#Release & _base & {replays: ["680_my-flags.sql"]}
 replayDot:        schema.#Release & _base & {replays: ["680_a.b.sql"]}
 // A shared prefix: the collation and byte orders of 680_a and 680_b could differ once a name like 680_a_b joins them.
 replaySharedPrefix: schema.#Release & _base & {replays: ["680_a.sql", "680_b.sql"]}
+
+// An app's cluster part (PRONTO-734): only the kinds of #ClusterPartKinds, objects of a namespace or of none as their kind is, a token Secret that
+// carries no data, a label nobody else's, no owner or finalizer, a name once, and never a preview's or a tenant's.
+_cpObject: {apiVersion: "v1", kind: "Namespace", metadata: name: "studio-system"}
+_cp: {manager: "pronto-studio", objects: [_cpObject]}
+clusterPartOk: schema.#Release & _base & {clusterPart: _cp}
+clusterPartKindOutside: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: name: "widgets.acme.io"}]}}
+clusterPartPod: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Pod", metadata: {name: "p", namespace: "x"}}]}}
+clusterPartWrongAPI: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v2", kind: "Namespace", metadata: name: "x"}]}}
+clusterPartNamespacedWithout: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: name: "x"}]}}
+clusterPartClusterScopedInNamespace: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "x", namespace: "y"}}]}}
+clusterPartSecretOpaque: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "x", namespace: "y", annotations: "kubernetes.io/service-account.name": "z"}}]}}
+clusterPartSecretData: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token", data: token: "eA==", metadata: {name: "x", namespace: "y", annotations: "kubernetes.io/service-account.name": "z"}}]}}
+clusterPartOwner: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", ownerReferences: [{kind: "Node", name: "n"}]}}]}}
+clusterPartFinalizer: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", finalizers: ["x/y"]}}]}}
+clusterPartForeignLabel: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", labels: "pronto.dev/cluster-part": "other"}}]}}
+clusterPartDuplicate: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: [_cpObject, _cpObject]}}
+clusterPartEmpty: schema.#Release & _base & {clusterPart: {manager: "pronto-studio", objects: []}}
+clusterPartNoManager: schema.#Release & _base & {clusterPart: {objects: [_cpObject]}}
+clusterPartPreview: schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", clusterPart: _cp}
+clusterPartTenant: schema.#Release & _base & {tenant: {namespace: "t-1", host: "t1.example.com"}, clusterPart: _cp}
