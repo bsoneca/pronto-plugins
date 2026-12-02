@@ -86,6 +86,8 @@ jobs:
           sayt --script tools.nu cue vet -c -t package=check ./release-cron/export
           sayt --script tools.nu cue vet -c ./prod-watch
           sayt --script tools.nu cue vet -c -t package=check ./prod-watch/export
+          sayt --script tools.nu cue vet -c ./status
+          sayt --script tools.nu cue vet -c -t package=check ./status/export
           sayt --script tools.nu cue vet -c ./alerts
           sayt --script tools.nu cue vet -c -t package=check -t app=check -t project=check-project-1 ./alerts/export
           sayt --script tools.nu cue vet -c ./probe
@@ -193,6 +195,18 @@ jobs:
           grep -q "the app's own" "$app/prod_watch.cue"
           (cd "$app" && cue export prod_watch.cue prod_watch_plugin.cue -e prodWatch.lifecycle.start.within) | grep -qx 60
           ! ./bin/pronto-prod-watch "$app" nope=1
+      - name: Opt an app into status, then refresh it keeping its own opt-in, and refuse a webhook URL as a secret
+        run: |
+          app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
+          ./bin/pronto-status "$app"
+          echo "// the app's own" >> "$app/status.cue"
+          ./bin/pronto-status "$app"
+          grep -q "the app's own" "$app/status.cue"
+          (cd "$app" && cue export status.cue status_plugin.cue -e status.schedule.enabled) | grep -qx false
+          (cd "$app" && cue export status.cue status_plugin.cue -e status.target.limit) | grep -qx 2000
+          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "https://discord.example/not-a-secret"}}\n' > "$app/status.cue"
+          ! (cd "$app" && cue export status.cue status_plugin.cue -e status 2>/dev/null)
+          ! ./bin/pronto-status "$app" nope=1
       - name: Opt an app into pronto-probe, then refresh it keeping its own journeys
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -352,7 +366,7 @@ jobs:
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch status probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -362,7 +376,7 @@ jobs:
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
       - name: Test the intents (tests/unit/*.cue)
-        run: for s in stripe billing deploy release runner identity targets cron notes runners fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+        run: for s in stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
