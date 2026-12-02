@@ -120,7 +120,7 @@ without cases unless `--untested`, and `rollback` restores any version without r
 | One flag per push | A habit: push writes whatever the spec says | PRONTO-415: refuse a push where two flags' values move; `show` prints the per-flag diff |
 | Prerequisites | Written in notes (save_progress_ask after keep_guest and google_adopts_guest) | PRONTO-416: `after: [...]` in flags_spec, enforced by push |
 | Before/after marks | The flags journal and version metadata | PRONTO-417: dashboard annotations and each guardrail's reading in the report |
-| A written procedure | AGENTS.md's flag rules and this repo's README | PRONTO-414: the `pronto-flip` skill, the release engineer's checklist |
+| A written procedure | AGENTS.md's flag rules and this repo's README | PRONTO-414: the [`pronto-flip` skill](../skills/pronto-flip/SKILL.md), the release engineer's checklist |
 | Every app can flip | Studio lacks `flagsCases.live`; Prontoweeper has no `flagsLive` | PRONTO-418 |
 | Kill switch without a deploy | `pronto-flags rollback`, no cases | None |
 | Removal after the flip | A removal issue a week after each flip (PRONTO-283, PRONTO-287) | None |
