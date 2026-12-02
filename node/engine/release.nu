@@ -144,7 +144,9 @@ export def check-release-refusals [facts: record] {
 def age-key []: nothing -> string {
 	if ($env.SOPS_AGE_KEY? | is-not-empty) { return $env.SOPS_AGE_KEY }
 	let key = (do { ^security find-generic-password -s pronto-sops-age -w } | complete)
-	if $key.exit_code != 0 { error make {msg: "no Keychain item pronto-sops-age on this Mac (and no SOPS_AGE_KEY): the node's secrets cannot be decrypted"} }
+	# `security`'s own words (its stderr and exit code, never its stdout: that is the key) say why: no item (44), or an item this process
+	# cannot read, as in a launchd job started with SessionCreate (36 or 128, "User interaction is not allowed").
+	if $key.exit_code != 0 { error make {msg: $"cannot read the Keychain item pronto-sops-age \(security exit ($key.exit_code): ($key.stderr | str trim)\) and no SOPS_AGE_KEY is set: the node's secrets cannot be decrypted"} }
 	$key.stdout | str trim
 }
 
