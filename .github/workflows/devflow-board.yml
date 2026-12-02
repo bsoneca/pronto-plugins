@@ -16,11 +16,11 @@
 #     board:
 #       uses: bsoneca/pronto-plugins/.github/workflows/devflow-board.yml@<commit> # main
 #       secrets:
-#         PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
+#         BOARD_TOKEN: ${{ secrets.PLANE_TOKEN }}
 #
 # A caller whose token is a secret of a GitHub environment (not of the repository) names it
 # (`with: {environment: <name>}`, PRONTO-2269): the board job then runs in that environment and
-# reads PLANE_TOKEN from it, so the caller passes no `secrets:`. The default, no environment, keeps
+# reads its PLANE_TOKEN secret, so the caller passes no `secrets:`. The default, no environment, keeps
 # the repository secret above.
 #
 # A caller pins this file by commit (zizmor's unpinned-uses, which bsoneca/pronto's security check
@@ -52,8 +52,10 @@ on:
         type: string
         default: ''
     secrets:
-      PLANE_TOKEN:
-        description: The board's token. Omit it when `environment` holds it.
+      # Not named PLANE_TOKEN: with that name declared and not passed, `secrets.PLANE_TOKEN` read empty
+      # in the environment case although the environment held it (pronto#2166 follow-up).
+      BOARD_TOKEN:
+        description: The board's token. Omit it when `environment` holds a PLANE_TOKEN secret.
         required: false
 
 permissions:
@@ -109,7 +111,7 @@ jobs:
         if: inputs.environment != ''
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
+          PLANE_TOKEN: ${{ secrets.BOARD_TOKEN || secrets.PLANE_TOKEN }}
         run: |
           if [ -z "$PLANE_TOKEN" ]; then
             echo "::error::environment '$ENVIRONMENT' holds no PLANE_TOKEN"
@@ -117,7 +119,7 @@ jobs:
           fi
       - name: Tell the board
         env:
-          PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
+          PLANE_TOKEN: ${{ secrets.BOARD_TOKEN || secrets.PLANE_TOKEN }}
           WARN: ${{ inputs.warn }}
         run: |
           set --
