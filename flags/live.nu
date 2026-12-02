@@ -533,8 +533,8 @@ def annotate [at: record, app: path, w: record] {
 	let flat = {|x: string| $x | str replace -a -r '\s*[\r\n]+\s*' " " }
 	let text = (do $flat ($"flag ($flag): ($what), cases ($cases), version ($w.from) to ($w.version)" + (if ($w.reading | is-empty) { "" } else { $"; ($w.reading)" }) + (if ($note | is-empty) { "" } else { $"; ($note)" })))
 	let secs = ($env.FLAGS_ANNOTATE_SEC? | default "30")
-	# The command runs beside a watchdog that kills it at the deadline; its stderr goes to a file, so a grandchild holding a pipe cannot hold the push.
-	let guard = 'out=$(mktemp); sh -c "$ANNOTATE_CMD" >/dev/null 2>"$out" </dev/null & p=$!; (sleep "$ANNOTATE_SEC"; echo late > "$out.late"; kill -9 $p) >/dev/null 2>&1 & w=$!; wait $p; rc=$?; kill $w 2>/dev/null; if [ -f "$out.late" ]; then rm -f "$out" "$out.late"; echo "annotate timed out"; exit 124; fi; echo "exit $rc: $(head -n 1 "$out" | cut -c1-200)"; rm -f "$out"; exit $rc'
+	# The command runs beside a watchdog that kills its whole process group at the deadline (job control, so each is a group; the watchdog's sleep goes with it); its stderr goes to a file, so a grandchild holding a pipe cannot hold the push.
+	let guard = 'set -m; out=$(mktemp); sh -c "$ANNOTATE_CMD" >/dev/null 2>"$out" </dev/null & p=$!; (sleep "$ANNOTATE_SEC"; echo late > "$out.late"; kill -9 -$p) >/dev/null 2>&1 & w=$!; wait $p; rc=$?; kill -- -$w 2>/dev/null; if [ -f "$out.late" ]; then rm -f "$out" "$out.late"; echo "annotate timed out"; exit 124; fi; echo "exit $rc: $(head -n 1 "$out" | cut -c1-200)"; rm -f "$out"; exit $rc'
 	let vars = ($w | reject when | merge {WHEN: $w.when, TEXT: $text, ANNOTATE_CMD: $cmd, ANNOTATE_SEC: $secs} | rename --column {flag: FLAG, stage: STAGE, version: VERSION, from: FROM, cases: CASES, reading: READING, note: NOTE})
 	let r = (run-cases $app $guard ($vars | upsert NOTE $note))
 	if $r.ok { print $"flags: annotated: ($text)" } else if ($r.out | str contains "annotate timed out") { print -e $"flags: WARNING: annotate timed out after ($secs) s, the write stands" } else { print -e $"flags: WARNING: flagsLive.annotate failed, the write stands: ($r.out | lines | last | str substring 0..<300)" }

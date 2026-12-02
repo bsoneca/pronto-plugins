@@ -332,12 +332,17 @@ check (($abm | last | split row "|" | get 3) == (open --raw $"($dir)/journal.jso
 rm -f $"($app)/annotations.log"
 let war = (livex [rollback $app])
 check ($war.exit_code == 0 and (open --raw $"($app)/annotations.log" | lines | last | str starts-with "premium|rollback|") and ((open --raw $"($app)/annotations.log" | lines | length) == 1)) "annotate: a rollback is marked rollback, one line"
-aspec 'sleep 5; echo late >> annotations.log'
+aspec '(sleep 5; echo late >> annotations.log) & sleep 47 | cat; echo late >> annotations.log'
 let t0 = (date now)
 let wto = (livex [push $app --sync premium] ($wenv | merge {FLAGS_ANNOTATE_SEC: "1"}))
 check ($wto.exit_code == 0 and ($wto.stderr | str contains "annotate timed out") and ($wto.stderr | str contains "the write stands") and ((date now) - $t0) < 15sec) "annotate: a hung command is killed at the deadline, warns, and the push goes on"
 sleep 5sec
-check (not ($"($app)/annotations.log" | path exists)) "annotate: a killed command wrote nothing"
+check (not ($"($app)/annotations.log" | path exists)) "annotate: a killed command wrote nothing, its children with it"
+check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 47") } | length) == 0) "annotate: no orphaned child of a killed command is left"
+aspec 'true'
+livex [push $app --sync premium] $wenv | ignore
+sleep 1sec
+check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 30") } | length) == 0) "annotate: a fast annotate leaves no watchdog sleep behind"
 off-again
 
 # A breach after the first sample: the version before the push is written again, the reading its reason.
