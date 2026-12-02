@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [db_exec_script db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [db_exec_script db_exec_pack_script db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -351,6 +351,8 @@ def main [] {
 	test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_release
 	test_schema_from_is_refused_where_it_cannot_be_read
 	test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it
+	test_a_dump_that_arrives_damaged_is_read_again_by_its_gzip_check
+	test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line
 	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
 	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
 	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
@@ -2822,6 +2824,45 @@ def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_kee
 	assert (has $dump_always.r.stderr "gave a short output three times") $dump_always.r.stderr
 	assert equal $dump_always.dumps 3 "the schema dump is read three times and the release stops there"
 	assert equal $dump_always.written 0
+}
+
+def test_a_dump_that_arrives_damaged_is_read_again_by_its_gzip_check [] {
+	print "test a dump whose closing line arrived but whose gzip stream is cut is read again, and refused after three, with nothing written..."
+	let run = {|count|
+		let w = (sandbox)
+		mkdir ($w.state | path join namespaces)
+		"{}" | save -f ($w.state | path join namespaces aprende)
+		$count | into string | save -f ($w.state | path join pack_corrupt)
+		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
+		let into = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
+		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
+		let out = {r: $r, written: ($into | length), dumps: $dumps, stdin: ($into | get -o 0.stdin | default "")}
+		rm -rf $w.dir
+		$out
+	}
+	let twice = (do $run 2)
+	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
+	assert (has $twice.r.stderr "not a whole gzip stream") $twice.r.stderr
+	assert equal $twice.dumps 4 "two damaged dumps are dumped again: 4 dumps where a whole read makes 2"
+	assert ($twice.stdin | str contains "CREATE TABLE public.game") "the schema is in the copy, unpacked"
+	assert ($twice.stdin | str contains "pgroll.migrations") "the pgroll rows are in the copy, unpacked"
+	let always = (do $run 100)
+	assert ($always.r.exit_code != 0)
+	assert (has $always.r.stderr "gave a short output three times") $always.r.stderr
+	assert equal $always.written 0
+}
+
+def test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line [] {
+	print "test the packing shell of a dump prints its command's output gzipped and base64'd on one line, the closing line with the command's status, and exits with that status..."
+	let r = (^sh -c $db_exec_pack_script sh sh -c 'echo x; exit 3' | complete)
+	assert equal $r.exit_code 3
+	assert ($r.stdout | str ends-with $"\n($db_exec_done) 3\n")
+	let packed = ($r.stdout | str replace --regex $"\n($db_exec_done) 3\n$" "")
+	assert (not ($packed | str contains "\n")) "one line"
+	assert equal ($packed | decode base64 | ^gzip -dc | complete | get stdout) "x\n"
+	let ok = (^sh -c $db_exec_pack_script sh sh -c 'seq 1 100000' | complete)
+	assert equal $ok.exit_code 0
+	assert equal ($ok.stdout | str replace --regex $"\n($db_exec_done) 0\n$" "" | decode base64 | ^gzip -dc | complete | get stdout | lines | length) 100000
 }
 
 def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {

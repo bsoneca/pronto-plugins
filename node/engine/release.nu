@@ -658,6 +658,42 @@ export const db_exec_done = "pronto-db-exec-done"
 # kubectl's own exit.
 export const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; sleep 2; exit \"$s\""
 
+# The same shell for a dump: the command's output is gzipped and base64'd in the pod before it crosses kubectl exec, with the
+# command's own status kept (the pipe would hide it). Bonk's rc copy read a 23.8 MB pgroll dump through one exec stream (this Mac,
+# an ssh tunnel, the apiserver, the kubelet) and it came back short three times in a row, then the stream itself died ("read
+# message: unexpected EOF", 2026-12-02, node load 20 to 26); 2.9 MB of base64 is a tenth of that stream, and gzip's own CRC and
+# length say whether all of it arrived, which a closing line cannot (a cut in the middle of the stream leaves the line off, but
+# a damaged stream would not). The loss is the stream's, so what crosses it is made small, and checked.
+export const db_exec_pack_script = "exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; sleep 2; exit \"$s\""
+
+# A dump in a database pod's postgres container: pg_dump's output, as db-exec reads it, but packed in the pod (db_exec_pack_script)
+# and unpacked here. An output that lacks the closing line, is not base64, or is not a whole gzip stream (gzip checks its CRC and
+# length) is a short one: read again up to three times, then refused. Nothing is written by a dump, so reading again is safe.
+def --wrapped db-dump [namespace: string, pod: string, ...args: string]: nothing -> string {
+	let name = ($args | first 1 | str join ' ')
+	mut got = 0
+	mut out = ""
+	mut whole = false
+	for attempt in 1..3 {
+		let r = (^kubectl exec -n $namespace $pod -c postgres -- sh -c $db_exec_pack_script sh ...$args | complete)
+		if $r.exit_code != 0 { error make {msg: $"($name) in ($pod) failed: ($r.stderr | str trim)"} }
+		$got = ($r.stdout | str length -b)
+		let done = $"\n($db_exec_done) 0\n"
+		if ($r.stdout | str ends-with $done) {
+			let packed = ($r.stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
+			let plain = (try { $packed | decode base64 | ^gzip -dc | complete } catch { {exit_code: 1, stdout: ""} })
+			if $plain.exit_code == 0 {
+				$out = $plain.stdout
+				$whole = true
+				break
+			}
+		}
+		if $attempt < 3 { print -e $"node: (stamp) ($name) in ($pod) gave a short output \(($got) bytes, not a whole gzip stream\): reading it again" }
+	}
+	if not $whole { error make {msg: $"($name) in ($pod) gave a short output three times \(the last was ($got) bytes, not a whole gzip stream\): kubectl exec lost the end of it"} }
+	$out
+}
+
 # One call under the remote shell: {whole, stdout, bytes}. `whole` is whether the closing line arrived, `stdout` the output
 # without it, `bytes` what arrived. A command that fails is an error naming the call (kubectl exits with its status).
 def --wrapped db-run [namespace: string, pod: string, ...args: string]: any -> record {
@@ -784,8 +820,8 @@ export def copy-schema [app: string, from: string, ns: string] {
 	let has_pgroll = ("SELECT 1 FROM pg_namespace WHERE nspname = 'pgroll'" | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim | is-not-empty)
 	let mark = if $has_pgroll { $pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim } else { "" }
 	let roles = ($live_roles_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f -)
-	let schema = (null | db-exec $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --schema-only --no-publications --no-subscriptions)
-	let pgroll = if $has_pgroll { null | db-exec $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --data-only --schema=pgroll ($"--exclude-table=($pgroll_backup_tables)") } else { "" }
+	let schema = (db-dump $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --schema-only --no-publications --no-subscriptions)
+	let pgroll = if $has_pgroll { db-dump $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --data-only --schema=pgroll ($"--exclude-table=($pgroll_backup_tables)") } else { "" }
 	if $has_pgroll and ($pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim) != $mark {
 		error make {msg: $"the migrations of ($from) changed while its schema was being read: nothing was copied, release again"}
 	}

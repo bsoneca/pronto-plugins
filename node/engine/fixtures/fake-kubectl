@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), pack_corrupt (a count: that many dumps arrive with their closing line but a cut gzip stream), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -528,6 +528,8 @@ if verb == "exec":
     # a read in a database pod runs under the engine's remote shell (`sh -c <script> sh <command>...`): the command is what follows, and its output is followed
     # by the shell's closing line, as the real one prints it, unless exec_short (a count, read down one a call) makes the call lose its end as kubectl exec does
     wrapped = rest[:2] == ["sh", "-c"] and len(rest) > 3 and "pronto-db-exec-done" in rest[2]
+    # a dump runs under the packing shell: its output leaves the pod gzipped and base64'd on one line, then the closing line
+    packed = wrapped and "gzip -c" in rest[2]
     if wrapped:
         rest = rest[4:]
     cmd = " ".join(rest)
@@ -540,6 +542,10 @@ if verb == "exec":
             g.write(json.dumps({"ns": ns, "cmd": cmd, "stdin": stdin, "read_only": read_only}) + "\n")
         if exists("db_fail"):
             fail("psql: error: connection to server failed")
+        if packed:
+            import io
+            real_stdout = sys.stdout
+            sys.stdout = io.StringIO()
         if cmd.startswith("pg_dump "):
             print("-- pgroll rows\nCOPY pgroll.migrations FROM stdin;" if "--data-only" in cmd else "CREATE TABLE public.game ();")
         elif "current_setting('pronto.schema_from'" in stdin:
@@ -565,6 +571,11 @@ if verb == "exec":
             for line in stdin.splitlines():
                 if line.startswith("\\echo "):
                     print(line[len("\\echo "):])
+        if packed:
+            import base64, gzip
+            body = sys.stdout.getvalue()
+            sys.stdout = real_stdout
+            blob = base64.b64encode(gzip.compress(body.encode())).decode()
         if wrapped:
             # exec_short (a count, read down a call at a time) cuts any call's end; exec_short_dump only a pg_dump's, exec_short_write only a write's (a stdin with an \\echo)
             lost = False
@@ -575,6 +586,14 @@ if verb == "exec":
                     open(d + "/" + f, "w").write(str(left - 1))
                     lost = True
                     break
+            if packed and not lost and int(read("pack_corrupt", "0") or 0) > 0:
+                # the closing line arrives but the stream was damaged on the way (the tail of the gzip stream is gone): gzip's CRC refuses it
+                left_corrupt = int(read("pack_corrupt", "0"))
+                open(d + "/pack_corrupt", "w").write(str(left_corrupt - 1))
+                blob = blob[:len(blob) // 2]
+            if packed:
+                # a lost end takes the tail of the stream with it: the gzip stream is cut, as kubectl exec cuts it
+                sys.stdout.write(blob[:len(blob) // 2] if lost else blob)
             if not lost:
                 sys.stdout.write("\npronto-db-exec-done 0\n")
         sys.exit(0)
