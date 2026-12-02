@@ -16,4 +16,4 @@ jobs:
   board:
     uses: ./.github/workflows/devflow-board.yml
     secrets:
-      BOARD_TOKEN: ${{ secrets.PLANE_TOKEN }}
+      PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}

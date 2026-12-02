@@ -16,12 +16,14 @@
 #     board:
 #       uses: bsoneca/pronto-plugins/.github/workflows/devflow-board.yml@<commit> # main
 #       secrets:
-#         BOARD_TOKEN: ${{ secrets.PLANE_TOKEN }}
+#         PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
 #
 # A caller whose token is a secret of a GitHub environment (not of the repository) names it
 # (`with: {environment: <name>}`, PRONTO-2269): the board job then runs in that environment and
-# reads its PLANE_TOKEN secret, so the caller passes no `secrets:`. The default, no environment, keeps
-# the repository secret above.
+# reads PLANE_TOKEN from it. The caller still passes PLANE_TOKEN by name (`secrets: PLANE_TOKEN: ${{
+# secrets.PLANE_TOKEN }}`): a called workflow sees only what its caller passes, and the value then
+# comes from the environment. Keep it out of the repository's secrets. The default, no environment,
+# takes the repository secret above.
 #
 # A caller pins this file by commit (zizmor's unpinned-uses, which bsoneca/pronto's security check
 # enforces) and moves the pin when this file changes. The hook it runs is still main's pronto-plugins
@@ -52,10 +54,8 @@ on:
         type: string
         default: ''
     secrets:
-      # Not named PLANE_TOKEN: with that name declared and not passed, `secrets.PLANE_TOKEN` read empty
-      # in the environment case although the environment held it (pronto#2166 follow-up).
-      BOARD_TOKEN:
-        description: The board's token. Omit it when `environment` holds a PLANE_TOKEN secret.
+      PLANE_TOKEN:
+        description: The board's token. The caller passes it by name; with `environment` set, its value comes from that environment.
         required: false
 
 permissions:
@@ -111,7 +111,7 @@ jobs:
         if: inputs.environment != ''
         env:
           ENVIRONMENT: ${{ inputs.environment }}
-          PLANE_TOKEN: ${{ secrets.BOARD_TOKEN || secrets.PLANE_TOKEN }}
+          PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
         run: |
           if [ -z "$PLANE_TOKEN" ]; then
             echo "::error::environment '$ENVIRONMENT' holds no PLANE_TOKEN"
@@ -119,7 +119,7 @@ jobs:
           fi
       - name: Tell the board
         env:
-          PLANE_TOKEN: ${{ secrets.BOARD_TOKEN || secrets.PLANE_TOKEN }}
+          PLANE_TOKEN: ${{ secrets.PLANE_TOKEN }}
           WARN: ${{ inputs.warn }}
         run: |
           set --
