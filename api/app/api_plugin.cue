@@ -30,6 +30,12 @@ import (
 	// caller, a key's token needs `machines:<collection>` to send a machine's event or open, and a guest is refused.
 	// Unset, or false for the caller, nothing is checked beyond the keys service's read and write.
 	machineScopeGate?: =~"^[a-z_][a-z0-9_]*\\.[a-z_][a-z0-9_]*$"
+	// A List's page size (PRONTO-445), written once: the door passes `page_size` when it is 1 to `max`, else
+	// `default`, and openapi.json says the same. A spec that lowers `max` below 50 names its `default` too.
+	page: {
+		max:     *200 | (int & >=1 & <=1000)
+		default: *50 | (int & >=1 & <=max)
+	}
 }
 
 #Entity: {
@@ -99,6 +105,7 @@ apiContract: {
 	schema:  "api_\(api.version)"
 	if api.flag != _|_ {flag: api.flag}
 	if api.machineScopeGate != _|_ {machineScopeGate: api.machineScopeGate}
+	page: api.page
 	resources: [for coll in list.SortStrings([for c, _ in api.entities {c}]) {
 		let s = api.entities[coll]
 		let e = [if _apiByTable[s.table] != _|_ {_apiByTable[s.table]}, error("api: no entity has the table \(s.table), which the spec's \(coll) names")][0]

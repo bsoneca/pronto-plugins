@@ -78,7 +78,7 @@ is not granted for `UPDATE`, so writing either is `42501`.
 
 The door builds every PostgREST query itself from the route: `GET /api/v1/notes/{id}` becomes
 `GET /note?name=eq.notes/{id}` with the singular `Accept`, a List
-`?order=name.asc&name=gt.{after}&limit={page_size}` (1 to 200, else 50), `PATCH` with `If-Match`
+`?order=name.asc&name=gt.{after}&limit={page_size}` (1 to 200, else 50: the spec's `api: page: {max, default}`, written once in api_plugin.cue), `PATCH` with `If-Match`
 adds `etag=eq.…`. The client's query, `Prefer` and profile headers never reach PostgREST; an id or
 cursor that could start a filter, and every path not generated, is `404`.
 

@@ -71,6 +71,23 @@ cases: {
 		{call: "apigen.as", args: ["$db", _ada, "UPDATE api_v1.note SET id = $1 WHERE name = $2", [_n2, "notes/" + _n1]], throws: "42501", why: "the key is not updated"},
 		{call: "apigen.as", args: ["$db", _ada, "INSERT INTO api_v1.tag (id, label) VALUES ($1, 'x')", [_n1]], throws: "42501", why: "tags export no Create"},
 	]}
+	"a spec that names no page size gets 50 and 200, in the door and in openapi.json, as before PRONTO-445": {suite: "api", steps: [
+		{call: "apigen.app"}, {keep: "app"},
+		{call: "apigen.generated", args: ["$app"]},
+		{call: "apigen.files", args: ["$app"]}, {keep: "f"},
+		{get: "door", matches: #"matches\('\^\(\[1-9\]\|\[1-9\]\[0-9\]\|1\[0-9\]\[0-9\]\|200\)\$'\)"#},
+		{use: "f"}, {get: "door", matches: #"&limit=50\n"#},
+		{use: "f"}, {get: "openapi", matches: #""minimum": 1,\n\s+"maximum": 200,\n\s+"default": 50"#},
+	]}
+	"a spec's page names the one size the door and openapi.json both use": {suite: "api", steps: [
+		{call: "apigen.app"}, {keep: "app"},
+		{call: "apigen.edit", args: ["$app", "api_spec.cue", "api: {\n", "api: {\n\tpage: {max: 20, default: 10}\n"]},
+		{call: "apigen.generated", args: ["$app"]},
+		{call: "apigen.files", args: ["$app"]}, {keep: "f"},
+		{get: "door", matches: #"matches\('\^\(\[1-9\]\|1\[0-9\]\|20\)\$'\)"#},
+		{use: "f"}, {get: "door", matches: #"&limit=10\n"#},
+		{use: "f"}, {get: "openapi", matches: #""minimum": 1,\n\s+"maximum": 20,\n\s+"default": 10"#},
+	]}
 	"the door rewrites each route onto its view and drops the client's query grammar, Prefer and profile": {suite: "api", steps: [
 		{call: "apigen.app"}, {keep: "app"},
 		{call: "apigen.generated", args: ["$app"]},

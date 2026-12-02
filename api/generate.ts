@@ -38,6 +38,8 @@ export interface Spec {
    * each call of a machine's command and open views. Where it answers true for the caller, a key's token needs
    * `machines:<collection>` and a guest is refused; where it does not, or where the spec names none, neither applies. */
   machineScopeGate?: string;
+  /** A List's page size (PRONTO-445), from api_plugin.cue's `page`: `page_size` is taken from 1 to `max`, else `default`. */
+  page: { default: number; max: number };
   resources: Resource[];
   /** The exported machines (PRONTO-314): each a collection of rooms. */
   machines?: Machine[];
@@ -81,6 +83,17 @@ export interface Contract {
   /** The spec's machineScopeGate, when it has one: the keys plugin reads it to ask the door for the guest refusal on /api/v1/*. */
   machineScopeGate?: string;
   routes: { method: string; path: string }[];
+}
+
+/** A regex for the integers 1 to `max`, no leading zero: `([1-9]|[1-9][0-9]|1[0-9][0-9]|200)` for 200. */
+export function upTo(max: number): string {
+  const d = String(max), alts: string[] = [];
+  for (let k = 1; k < d.length; k++) alts.push("[1-9]" + "[0-9]".repeat(k - 1));
+  for (let i = 0; i < d.length; i++) {
+    const hi = Number(d[i]) - 1, lo = i === 0 ? 1 : 0;
+    if (hi >= lo) alts.push(d.slice(0, i) + (hi === lo ? `${lo}` : `[${lo}-${hi}]`) + "[0-9]".repeat(d.length - i - 1));
+  }
+  return `(${[...alts, d].join("|")})`;
 }
 
 const tool = (name: string) => Deno.env.get(name.toUpperCase()) ?? name;
@@ -606,8 +619,8 @@ export function caddyOf(spec: Spec, routes: Route[]): string {
       // A cursor is a resource name: anything else (an `&` that would start a filter) is 404.
       // One expression a matcher: caddy keeps only the last of two.
       const after = `{query.after}.matches('^[A-Za-z0-9_.~/-]*$')`;
-      handle("_sized", [`expression ${after} && {query.page_size}.matches('^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$')`], `${r.query}&limit={query.page_size}`);
-      handle("", [`expression ${after}`], `${r.query}&limit=50`);
+      handle("_sized", [`expression ${after} && {query.page_size}.matches('^${upTo(spec.page.max)}$')`], `${r.query}&limit={query.page_size}`);
+      handle("", [`expression ${after}`], `${r.query}&limit=${spec.page.default}`);
     } else if (r.ifMatch) {
       handle("_if", [`header_regexp ${id}_etag If-Match ^"?([0-9a-f]{32})"?$`], `${r.query}&etag=eq.{re.${id}_etag.1}`);
       handle("", [`not header If-Match *`], r.query);
@@ -711,7 +724,7 @@ export function openapiOf(spec: Spec, routes: Route[]): Record<string, unknown> 
     const p = googlePath(r, spec);
     const ref = { $ref: `#/components/schemas/${r.view}` };
     const params = [...p.matchAll(/\{([a-z_]+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: { type: "string" } }));
-    if (r.pageSize) params.push({ name: "page_size", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 200, default: 50 } as never }, { name: "after", in: "query", required: false, schema: { type: "string" } });
+    if (r.pageSize) params.push({ name: "page_size", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: spec.page.max, default: spec.page.default } as never }, { name: "after", in: "query", required: false, schema: { type: "string" } });
     if (r.ifMatch) params.push({ name: "If-Match", in: "header", required: false, schema: { type: "string" } });
     if (r.createId) params.push({ name: r.createId, in: "query", required: true, schema: { type: "string", format: "uuid" } as never });
     const ok = r.method === "DELETE"
