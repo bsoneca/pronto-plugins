@@ -360,7 +360,7 @@ apiserver's `apiserver_validating_admission_policy_check_total{enforcement_actio
 
 An app's own objects never include a cluster-scoped kind (`#ClusterScoped`). What its tenants need beyond the namespace (a Namespace of its own, ServiceAccounts, the
 ClusterRoles and bindings of their rights, the admission policies of `#TenantAdmission`) is its **cluster part**, `Node.clusterPart` (`schema/node.cue` `#ClusterPart`): `objects`
-of the kinds in `#ClusterPartKinds` only, each labelled `label` (default `pronto.dev/cluster-part: <app>`), applied under `manager`. A token Secret
+of the kinds in `#ClusterPartKinds` only, each labelled `label` (the fixed value `pronto.dev/cluster-part: <app>`), applied under `manager`. A token Secret
 (`kubernetes.io/service-account-token`, naming a ServiceAccount of the part in its namespace) holds no data of its own, a ClusterRoleBinding names a ClusterRole of the part, and no `kube-*` namespace is the part's. The label key (`pronto.dev/cluster-part`), its value (the app) and `manager` (`pronto-<app>`) are the app's, not the Node's choice, and `cluster.nu` checks them again. It is refused with `--preview` and for a tenant's release, and an app without one runs none of this.
 
 `cluster.nu` applies it at step 4b of the live release, after the server's dry run of the render and before step 5, inside the namespace's Lease:

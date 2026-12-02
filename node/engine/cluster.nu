@@ -104,6 +104,7 @@ def name-of [o: record]: nothing -> string {
 export def check-part [part: record, app: string] {
 	if ($part.objects | is-empty) { error make {msg: "cluster part: it has no objects"} }
 	# the label and the manager are the app's own, whatever the Node says (schema/node.cue #ClusterPart): another's would adopt that app's objects, or a chart's, and retire them
+	if $app in [release sops runtime oidc] { error make {msg: $"cluster part: pronto-($app) is the engine's own field manager; an app of that name cannot hold a cluster part"} }
 	if ($part.label? | default {}) != {key: "pronto.dev/cluster-part", value: $app} { error make {msg: $"cluster part: the label is pronto.dev/cluster-part=($app), not ($part.label? | default {} | to nuon)"} }
 	if ($part.manager? | default "") != $"pronto-($app)" { error make {msg: $"cluster part: the manager is pronto-($app), not ($part.manager? | default '')"} }
 	for o in $part.objects {
@@ -122,6 +123,22 @@ export def check-part [part: record, app: string] {
 			if ($o.metadata.annotations? | default {} | get -o "kubernetes.io/service-account.name" | default "" | is-empty) { error make {msg: $"cluster part: (name-of $o) names no ServiceAccount"} }
 		}
 		if ($o.metadata.namespace? | default "" | str starts-with "kube-") or ($o.kind == "Namespace" and ($o.metadata.name | str starts-with "kube-")) { error make {msg: $"cluster part: (name-of $o) is in a system namespace"} }
+	}
+	# a reference never leaves the part (schema/node.cue #ClusterPart): a token names a ServiceAccount of the part, a binding a ClusterRole of the part
+	let accounts = ($part.objects | where kind == ServiceAccount | each {|o| $"($o.metadata.namespace)/($o.metadata.name)" })
+	let roles = ($part.objects | where kind == ClusterRole | each {|o| $o.metadata.name })
+	for o in ($part.objects | where kind == Secret) {
+		let ref = ($o.metadata.annotations? | default {} | get -o "kubernetes.io/service-account.name" | default "")
+		if $"($o.metadata.namespace)/($ref)" not-in $accounts { error make {msg: $"cluster part: (name-of $o) names ($ref), not a ServiceAccount of the part in its namespace"} }
+	}
+	for o in ($part.objects | where kind == ClusterRoleBinding) {
+		let r = ($o.roleRef? | default {})
+		if ($r.kind? | default "") != "ClusterRole" or ($r.apiGroup? | default "") != "rbac.authorization.k8s.io" { error make {msg: $"cluster part: (name-of $o) binds a ($r.kind? | default '') of ($r.apiGroup? | default ''), not a ClusterRole of rbac.authorization.k8s.io"} }
+		if ($r.name? | default "") not-in $roles { error make {msg: $"cluster part: (name-of $o) binds ($r.name? | default ''), not a ClusterRole of the part"} }
+		for s in ($o.subjects? | default []) {
+			let key = $"($s.kind? | default '')/($s.name? | default '')"
+			if $key in [Group/system:authenticated Group/system:unauthenticated User/system:anonymous] { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), which is everyone"} }
+		}
 	}
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }

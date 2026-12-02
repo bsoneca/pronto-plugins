@@ -27,7 +27,7 @@ clusterPartRelease: schema.#Release & _base & {
 	}
 }
 
-// every kind of the allow-list is accepted, and each object carries the part's label (the app's name, by default)
+// every kind of the allow-list is accepted, and each object carries the part's label (the app's name, a fixed value)
 clusterPartLabelled: true & (len([for o in clusterPartRelease.clusterPart.objects if o.metadata.labels["pronto.dev/cluster-part"] == "app" {o}]) == 7)
 
 // the label and the manager are the app's, not the Node's choice

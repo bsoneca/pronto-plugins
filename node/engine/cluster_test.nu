@@ -359,7 +359,17 @@ def test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app [part
 		[string-data ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | insert stringData {token: "x"} } else { $o } })) "carries data"]
 		[no-account ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | update metadata.annotations {} } else { $o } })) "names no ServiceAccount"]
 		[kube-namespace ($part | update objects ($part.objects | append {apiVersion: "v1", kind: "Namespace", metadata: {name: "kube-system", labels: {($label): "app"}}})) "system namespace"]
+		[token-other-account ($part | update objects ($part.objects | each {|o| if $o.kind == Secret { $o | update metadata.annotations {"kubernetes.io/service-account.name": "elsewhere"} } else { $o } })) "not a ServiceAccount of the part"]
+		[binding-role-outside ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update roleRef.name "cluster-admin" } else { $o } })) "not a ClusterRole of the part"]
+		[binding-role-kind ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update roleRef.kind "Role" } else { $o } })) "not a ClusterRole of rbac"]
+		[binding-group ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update subjects [{kind: "Group", name: "system:authenticated", apiGroup: "rbac.authorization.k8s.io"}] } else { $o } })) "which is everyone"]
+		[binding-anonymous ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update subjects [{kind: "User", name: "system:anonymous", apiGroup: "rbac.authorization.k8s.io"}] } else { $o } })) "which is everyone"]
 	]
+	# an app named for one of the engine's own field managers adopts the objects those applies made
+	for a in [release sops runtime oidc] {
+		let msg = (try { cluster check-part ($part | update label.value $a | update manager $"pronto-($a)") $a; "" } catch {|e| $e.msg })
+		assert ($msg | str contains "own field manager") $"($a): ($msg)"
+	}
 	for r in $refusals {
 		let msg = (try { cluster check-part $r.1 app; "" } catch {|e| $e.msg })
 		assert ($msg | str contains $r.2) $"($r.0): ($msg)"

@@ -1020,7 +1020,8 @@ import (
 // An app's cluster part: `objects`, each labelled with `label` (what makes it the part's own, and what retiring one that left the spec goes by), applied by
 // `manager`. A foreign object (a name the cluster holds without the label, and not first adopted through `manager`) stops the release before any write.
 #ClusterPart: {
-	_app: string
+	// not a name the engine's own field managers carry (pronto-release, -sops, -runtime, -oidc): an app of that name would adopt the objects those applies made, as its own
+	_app: string & !="release" & !="sops" & !="runtime" & !="oidc"
 	// Both come from the app, never a choice of the Node: a key or a manager of another's would adopt that app's objects (or a chart's) as this part's, and retire
 	// them. cluster.nu holds them to the same two values again.
 	label: {key: "pronto.dev/cluster-part", value: _app & =~"^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$"}
@@ -1065,6 +1066,8 @@ import (
 	}
 	if kind == "ClusterRoleBinding" {
 		roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: string}
+		// never everyone: the groups every caller (or no caller) belongs to, and the anonymous user, are not the part's to bind a right to
+		subjects?: [...({kind: "ServiceAccount", ...} | {kind: "User", name: !="system:anonymous", ...} | {kind: "Group", name: !="system:authenticated" & !="system:unauthenticated", ...})]
 	}
 	// A token Secret only: the controller fills it, and the engine creates it once and never writes it again (a value of its own would be overwritten, or leaked)
 	if kind == "Secret" {

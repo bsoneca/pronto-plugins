@@ -241,5 +241,13 @@ clusterPartTokenOtherNamespace: schema.#Release & _base & {clusterPart: objects:
 clusterPartBindingRoleOutside: schema.#Release & _base & {clusterPart: objects: [_cpBinding]}
 clusterPartBindingClusterAdmin: schema.#Release & _base & {clusterPart: objects: [_cpRole, {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "cluster-admin"}}]}
 clusterPartBindingWrongRoleKind: schema.#Release & _base & {clusterPart: objects: [_cpRole, {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "r"}}]}
+clusterPartAppNamedRelease: schema.#Release & _base & {name: "release", clusterPart: _cp}
+clusterPartAppNamedSops: schema.#Release & _base & {name: "sops", clusterPart: _cp}
+clusterPartAppNamedRuntime: schema.#Release & _base & {name: "runtime", clusterPart: _cp}
+clusterPartAppNamedOidc: schema.#Release & _base & {name: "oidc", clusterPart: _cp}
+_cpBindTo: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "r"}, subjects: [...]}
+clusterPartBindingAuthenticated: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:authenticated", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingUnauthenticated: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:unauthenticated", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingAnonymous: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "User", name: "system:anonymous", apiGroup: "rbac.authorization.k8s.io"}]}]}
 clusterPartKubeNamespace: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "Namespace", metadata: name: "kube-system"}]}
 clusterPartKubeNamespacedObject: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "x", namespace: "kube-system"}}]}
