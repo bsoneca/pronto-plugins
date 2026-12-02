@@ -55,6 +55,31 @@ cases: {
 		{call: "watch.titleOf", args: ["$tb"], expect: "httpx.ConnectError: All connection attempts failed"},
 		{call: "watch.frameOf", args: ["$tb"], expect: "proxy/server.py:reload"},
 	]}
+	"a Nushell error is named by its message, the lines it wraps onto, not by its error code": {suite: "fingerprint", steps: [
+		// As release-cron's log has it (not a terminal): "x" for "×", the wrapped lines after a "|", then the source box.
+		{value: "Error: nu::shell::error\n\n  x docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud\n  | and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard\n  | plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's\n  | generate) and commit the Caddyfile\n      ,-[/x/release.nu:1342:18]\n 1341 |                     if $body_failure != null {\n"},
+		{keep: "nu"},
+		{call: "watch.titleOf", args: ["$nu"], expect: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plug", why: "capped at 200 characters"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  × pg_dump failed\n  ╰─▶ boom"], expect: "pg_dump failed", why: "on a terminal the marker is ×"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x pg_dump failed\n  | \n  | after the blank line\n"], expect: "pg_dump failed", why: "a wrapped message ends at its first blank line"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream register-clients failed: Error: nu::shell::error\n  | \n  |   x registering https://rc.example.com's clients\n"], expect: "upstream register-clients failed", why: "cut at the nested Error"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error"], expect: "Error: nu::shell::error", why: "no message line: the first line stays"},
+		{call: "watch.titleOf", args: ["Error: something else\n  x not nushell"], expect: "Error: something else"},
+	]}
+	"a Nushell error written a line an entry is stitched into one and named by its message": {suite: "fingerprint", steps: [
+		{value: [
+			(_entry & {text: "Error: nu::shell::error", container: "-"}).out,
+			(_entry & {text: "  x pg_dump in brawl-chess-db-1 failed: exit 1", container: "-", at: "2026-11-02T13:59:13.482Z"}).out,
+			(_entry & {text: "      ,-[/x/release.nu:1342:18]", container: "-", at: "2026-11-02T13:59:13.483Z"}).out,
+			(_entry & {text: "Error: nu::shell::error", container: "-", at: "2026-11-02T14:10:00.000Z"}).out,
+			(_entry & {text: "  \u00d7 disk full", container: "-", at: "2026-11-02T14:10:00.001Z"}).out,
+		]},
+		{call: "watch.stitch", args: ["$"]},
+		{keep: "stitched"},
+		{get: "length", expect: 2, why: "each report, an entry a line, is one entry"},
+		{call: "watch.titleOf", args: ["$stitched.0.textPayload"], expect: "pg_dump in brawl-chess-db-1 failed: exit 1"},
+		{call: "watch.titleOf", args: ["$stitched.1.textPayload"], expect: "disk full"},
+	]}
 	"a traceback all in a dependency is named by its innermost frame, from the dependency's root": {suite: "fingerprint", steps: [
 		{call: "watch.frameOf", args: ["Traceback (most recent call last):\n  File \"/app/.venv/lib/python3.13/site-packages/litellm/proxy/proxy_server.py\", line 9294, in _init\n  File \"/app/.venv/lib/python3.13/site-packages/httpx/_transports/default.py\", line 118, in map_httpcore_exceptions\nhttpx.ConnectError: x"], expect: "_transports/default.py:map_httpcore_exceptions"},
 	]}

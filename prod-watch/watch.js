@@ -284,13 +284,35 @@ export function normalize(line) {
 // What the message says went wrong: a traceback's last line, else its first line.
 export function titleOf(text) {
   // A collector's fields after its message ("\t{...}") vary and say nothing of what.
-  const lines = clean(text).replace(/\t\{.*$/gm, "").split("\n").map((l) => l.trim()).filter(Boolean);
+  const raw = clean(text).replace(/\t\{.*$/gm, "").split("\n").map((l) => l.trim());
+  const lines = raw.filter(Boolean);
   if (!lines.length) return "";
+  if (/Error: nu::\S+$/.test(lines[0])) {
+    const msg = nushellMessage(raw);
+    if (msg) return msg;
+  }
   if (/^Traceback \(most recent call last\)/.test(lines[0])) {
     const last = [...lines].reverse().find((l) => !/^(File "|\^+$|~+)/.test(l) && !/^During handling|^The above exception/.test(l));
     return last ?? lines[0];
   }
   return lines[0];
+}
+
+// Nushell's report opens with its error code ("Error: nu::shell::error"), the same for every failure. The
+// message is the first "x" line under it ("×" on a terminal, "x" in a log), its wrapped lines the "|" lines
+// after it up to the first blank one or the box ",-[" that follows: joined, cut at a nested "Error:", capped.
+const NU_MESSAGE_CAP = 200;
+function nushellMessage(raw) {
+  const i = raw.findIndex((l) => /^[x×]\s+\S/.test(l));
+  if (i < 0) return "";
+  const parts = [raw[i].replace(/^[x×]\s+/, "")];
+  for (let j = i + 1; j < raw.length && raw[j].startsWith("|"); j++) {
+    const more = raw[j].replace(/^\|\s*/, "");
+    if (!more) break;
+    parts.push(more);
+  }
+  const joined = parts.join(" ");
+  return (joined.replace(/:?\s*Error: .*$/, "") || joined).slice(0, NU_MESSAGE_CAP);
 }
 
 // The frames of a stack: Python's `File "path", line N, in fn` and JS's `at fn (path:line:col)`.
