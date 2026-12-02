@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [db_exec_script db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -350,6 +350,10 @@ def main [] {
 	test_schema_from_carries_the_live_database_comment
 	test_a_preview_copied_without_the_comment_is_given_it_once_on_a_later_release
 	test_schema_from_is_refused_where_it_cannot_be_read
+	test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it
+	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
+	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
+	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
@@ -2616,15 +2620,19 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	# the live namespace is only read: pg_dump, and psql reading roles and the pgroll schema's name, never a transaction of writes
 	let live = ($db | where ns == "aprende")
 	assert ($live | is-not-empty)
-	assert ($live | all {|c| not ($c.cmd | str contains "--single-transaction") })
+	assert ($live | all {|c| not ($c.stdin | str contains "BEGIN;") })
 	assert ($live | where {|c| $c.cmd | str starts-with "psql " } | all {|c| $c.read_only }) "every psql on the live database is a read-only session"
 	assert ($live | where {|c| $c.cmd | str starts-with "pg_dump " } | all {|c| $c.cmd | str contains "--lock-wait-timeout=10s" }) "a dump never waits long for a lock live holds"
 	assert ($live | any {|c| ($c.cmd | str contains "pg_dump") and ($c.cmd | str contains "--schema-only") and ($c.cmd | str contains "--no-publications") })
 	assert ($live | any {|c| ($c.cmd | str contains "pg_dump") and ($c.cmd | str contains "--data-only") and ($c.cmd | str contains "--schema=pgroll") })
-	# the preview gets one transaction holding the roles, the schema and the pgroll rows
-	let into = ($db | where ns == "aprende-rc" | where {|c| $c.cmd | str contains "--single-transaction" })
+	# the pgroll backup tables' rows (`*_before_cleanup*`: 98% of Bonk's dump, read by nothing) are not dumped
+	assert ($live | any {|c| ($c.cmd | str contains "--data-only") and ($c.cmd | str contains "--exclude-table=pgroll.*_before_cleanup*") }) "the pgroll dump leaves out the backup tables' rows"
+	# the preview gets one transaction holding the roles, the schema and the pgroll rows, its BEGIN and COMMIT in the stream
+	let into = ($db | where ns == "aprende-rc" | where {|c| $c.stdin | str starts-with "BEGIN;" })
 	assert equal ($into | length) 1 ($db | to json)
 	assert ($into.0.cmd | str contains "ON_ERROR_STOP=1")
+	assert (not ($into.0.cmd | str contains "--single-transaction")) "a stream cut at a statement must not commit: the COMMIT is in the stream"
+	assert ($into.0.stdin | str ends-with "COMMIT;\n\\echo pronto-schema-copy-committed\n") $into.0.stdin
 	assert ($into.0.stdin | str contains "CREATE ROLE analytics_reader")
 	assert ($into.0.stdin | str contains "CREATE TABLE public.game")
 	assert ($into.0.stdin | str contains "pgroll.migrations")
@@ -2634,7 +2642,7 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	assert ((writes $w) | any {|c| $c == "annotate cluster.postgresql.cnpg.io/aprende-db -n aprende-rc --overwrite pronto.dev/schema-from=aprende" })
 	# in order: the copy is before the first Job, the Jobs migrate on top of it
 	let log = (calls $w)
-	let copied = ($log | enumerate | where {|e| $e.item | str contains "--single-transaction" } | get index | first)
+	let copied = ($log | enumerate | where {|e| $e.item | str contains "ON_ERROR_STOP=1" } | get index | first)
 	let first_job = ($log | enumerate | where {|e| $e.item =~ "Job/aprende-" and not ($e.item | str contains "dry-run") } | get index | first)
 	assert ($copied < $first_job) "the schema is copied before the schema Jobs"
 	# a second release of the same preview: the Cluster says it was copied, nothing is dumped or applied
@@ -2644,7 +2652,7 @@ def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
 	# only the comment is looked at again (the preview's, and the live one's where the preview has none): nothing is dumped or applied, and nothing is written
 	let later = (db-calls $w | skip $before)
 	assert ($later | all {|c| $c.cmd | str starts-with "psql " }) "a copied preview is not dumped again"
-	assert ($later | all {|c| not ($c.cmd | str contains "--single-transaction") }) "a copied preview is not applied again"
+	assert ($later | all {|c| not ($c.stdin | str contains "BEGIN;") }) "a copied preview is not applied again"
 	assert ($later | all {|c| not ($c.stdin | str contains "ALTER") and not ($c.stdin | str contains "COMMENT ON") }) "a live database without a comment writes none"
 	assert (has $again.stdout "already in aprende-rc")
 	rm -rf $w.dir
@@ -2659,7 +2667,7 @@ def test_schema_from_carries_the_live_database_comment [] {
 		if ($comment | is-not-empty) { mkdir ($w.state | path join db_comment); $comment | save -f ($w.state | path join db_comment aprende) }
 		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
 		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
-		let into = (db-calls $w | where ns == "aprende-rc" | where {|c| $c.cmd | str contains "--single-transaction" })
+		let into = (db-calls $w | where ns == "aprende-rc" | where {|c| $c.stdin | str starts-with "BEGIN;" })
 		assert equal ($into | length) 1
 		let live_reads = (db-calls $w | where ns == "aprende" | where {|c| $c.cmd | str starts-with "psql " })
 		assert ($live_reads | all {|c| $c.read_only }) "the comment is read in a read-only session"
@@ -2744,13 +2752,13 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 	let tables = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
 	assert ($tables.exit_code != 0)
 	assert (has $tables.stderr "already has 3 tables") $tables.stderr
-	assert (not (db-calls $w | any {|c| $c.cmd | str contains "--single-transaction" }))
+	assert (not (db-calls $w | any {|c| $c.stdin | str starts-with "BEGIN;" }))
 	# a copy that committed, marking the database, and whose annotate failed: recorded again, not copied again, not refused
 	mkdir ($w.state | path join db_marked)
 	"aprende" | save -f ($w.state | path join db_marked aprende-rc)
 	let marked = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
 	assert equal $marked.exit_code 0 $"($marked.stdout)\n($marked.stderr)"
-	assert (not (db-calls $w | any {|c| $c.cmd | str contains "--single-transaction" }))
+	assert (not (db-calls $w | any {|c| $c.stdin | str starts-with "BEGIN;" }))
 	assert ((writes $w) | any {|c| $c == "annotate cluster.postgresql.cnpg.io/aprende-db -n aprende-rc --overwrite pronto.dev/schema-from=aprende" })
 	rm -f ($w.state | path join schema_from aprende-rc)
 	rm -f ($w.state | path join calls.jsonl)
@@ -2760,7 +2768,7 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 	let moved = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
 	assert ($moved.exit_code != 0)
 	assert (has $moved.stderr "changed while its schema was being read") $moved.stderr
-	assert (not (db-calls $w | any {|c| $c.cmd | str contains "--single-transaction" }))
+	assert (not (db-calls $w | any {|c| $c.stdin | str starts-with "BEGIN;" }))
 	rm -f ($w.state | path join pgroll_mark_after)
 	rm -f ($w.state | path join pgroll_mark_seen)
 	# a dump that fails copies nothing and records nothing
@@ -2768,8 +2776,86 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 	"" | save -f ($w.state | path join db_fail)
 	let failed = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
 	assert ($failed.exit_code != 0)
-	assert (not (db-calls $w | any {|c| $c.cmd | str contains "--single-transaction" }))
+	assert (not (db-calls $w | any {|c| $c.stdin | str starts-with "BEGIN;" }))
 	assert (not ((calls $w) | any {|c| $c | str contains "pronto.dev/schema-from" }))
+	rm -rf $w.dir
+}
+
+def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it [] {
+	print "test a read in a database pod whose output kubectl exec cut short (no closing line) is read again, up to three times, and refused loudly after that: it is never taken as whole..."
+	let run = {|switch, count|
+		let w = (sandbox)
+		mkdir ($w.state | path join namespaces)
+		"{}" | save -f ($w.state | path join namespaces aprende)
+		$count | into string | save -f ($w.state | path join $switch)
+		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
+		let into = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
+		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
+		let out = {r: $r, written: ($into | length), dumps: $dumps, stdin: ($into | get -o 0.stdin | default "")}
+		rm -rf $w.dir
+		$out
+	}
+	# the first two reads of the database lose their end (the roles and the schema dump are each read once more): the copy is whole
+	let twice = (do $run exec_short 2)
+	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
+	assert (has $twice.r.stderr "gave a short output") $twice.r.stderr
+	assert equal $twice.written 1
+	assert (not ($twice.stdin | str contains "pronto-db-exec-done")) "the closing line is removed from what is copied"
+	assert ($twice.stdin | str contains "CREATE TABLE public.game") "the schema is in the copy"
+	# only the dumps lose their end, twice: the schema dump is read again twice, so four dumps where a whole read makes two, and the copy is whole
+	let dumped = (do $run exec_short_dump 2)
+	assert equal $dumped.r.exit_code 0 $"($dumped.r.stdout)\n($dumped.r.stderr)"
+	assert equal $dumped.dumps 4 "a short dump is dumped again: 4 dumps where a whole read makes 2"
+	assert equal $dumped.written 1
+	assert ($dumped.stdin | str contains "pgroll.migrations")
+	# every read loses its end, three times over: refused, and nothing is written to the preview
+	let always = (do $run exec_short 100)
+	assert ($always.r.exit_code != 0)
+	assert (has $always.r.stderr "gave a short output three times") $always.r.stderr
+	assert equal $always.written 0
+	# a dump that is always short: read three times, then refused, and nothing is written
+	let dump_always = (do $run exec_short_dump 100)
+	assert ($dump_always.r.exit_code != 0)
+	assert (has $dump_always.r.stderr "gave a short output three times") $dump_always.r.stderr
+	assert equal $dump_always.dumps 3 "the schema dump is read three times and the release stops there"
+	assert equal $dump_always.written 0
+}
+
+def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {
+	print "test the remote shell of a database call prints its command's output, the closing line with the command's status, and exits with that status..."
+	let r = (^sh -c $db_exec_script sh sh -c 'echo x; exit 3' | complete)
+	assert equal $r.exit_code 3
+	assert equal $r.stdout $"x\n\n($db_exec_done) 3\n"
+	let ok = (^sh -c $db_exec_script sh sh -c 'printf abc' | complete)
+	assert equal $ok.exit_code 0
+	assert equal $ok.stdout $"abc\n($db_exec_done) 0\n"
+}
+
+def test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back [] {
+	print "test a write that lost its closing line says it may have committed and is not repeated, one that closed without its echo says it did not, and a comment is confirmed by an echo too..."
+	let w = (sandbox)
+	mkdir ($w.state | path join namespaces)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	"1" | save -f ($w.state | path join exec_short_write)
+	let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "may have committed; release again") $r.stderr
+	assert (has $r.stderr "pronto.schema_from mark") $r.stderr
+	assert equal (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" } | length) 1 "a write is run once"
+	assert (not ((calls $w) | any {|c| $c | str contains "pronto.dev/schema-from" })) "an unknown outcome is not recorded"
+	rm -rf $w.dir
+}
+
+def test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made [] {
+	print "test a copy whose stream psql did not read to its COMMIT (so it echoed nothing) fails the release, and the Cluster is not annotated..."
+	let w = (sandbox)
+	mkdir ($w.state | path join namespaces)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	"" | save -f ($w.state | path join stdin_cut)
+	let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "was not confirmed") $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str contains "pronto.dev/schema-from" })) "a copy that was not confirmed is not recorded"
 	rm -rf $w.dir
 }
 
