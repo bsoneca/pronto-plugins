@@ -1722,7 +1722,7 @@ scenarios: look: {flags: ["seen"], production: true, steps: [{by: "tester", open
 cases: u1: {flags: ["feat", "waived", "plain"], steps: [{call: "x"}]}
 ' | save $"($pc)/tests/unit/pc.cue"
 let waiver = "owner, 2026-11-12: no live page shows it"
-def pcspec [waived: bool, plain_waived: bool, acc: bool = false, grants: string = ""] {
+def pcspec [waived: bool, plain_waived: bool, acc: bool = false, grants: string = "", extra: string = ""] {
 	let w = if $waived { $", liveWaived: \"($waiver)\"" } else { "" }
 	let wa = if $acc { ", accounts: [\"u1\"]" } else { "" }
 	let gr = if $grants != "" { $"flags: grants: {default: \"($grants)\", local: \"($grants)\"}\n" } else { "" }
@@ -1733,7 +1733,7 @@ flags: waived: {default: ($acc), local: true($w)($wa)}
 flags: seen: {default: false, local: true}
 flags: plain: {default: false, local: true($pw)}
 flags: bare: {default: false, local: true}
-($gr)flagsLive: {dir: \"flagstore\", url: \"https://pc.example\"}
+($gr)($extra)flagsLive: {dir: \"flagstore\", url: \"https://pc.example\"}
 flagsCases: {live: \"echo '✓ look 1s: pc'\"}
 " | save -f $"($pc)/flags_spec.cue"
 }
@@ -1742,6 +1742,8 @@ let pcstore = $"(($pc | path expand))/flagstore"
 def pclive [args: list<string>] { livex $args {PRONTO_FLAGS_JOURNAL: $pcj, FLAGS_OFREP_CMD: $"python3 ($here)/fake_ofrep.py", FAKE_OFREP_FILE: $"($pcstore)/flags.json"} }
 def pcgen [] { glob $"($pcstore)/versions/*.meta.json" | length }
 def pcflag [f: string] { open $"($pcstore)/flags.json" | get flags | get $f | get variants.default }
+# A flag the live object lacks is off.
+def pcon [f: string] { (open $"($pcstore)/flags.json" | get flags | get -o $f | default {} | get -o variants.default | default false) == true }
 def pcj-last [] { open --raw $pcj | lines | each {|l| $l | from json } | last }
 
 pcspec true true
@@ -1792,6 +1794,68 @@ let po = (pclive [push $pc --flip plain=false])
 check ($po.exit_code == 0 and (pcflag plain) == false) "production check: turning a flag off is never refused"
 let pq = (pclive [push $pc --flip waived=false])
 check ($pq.exit_code == 0 and (pcflag waived) == false) "production check: off, with no case and no waiver in the spec"
+
+# ---- PRONTO-416: a flag with `after: [<flags>]` goes on only while each of them is on live ----
+# `late` waits for `seen` (on live here) and `feat` (off); `gate` waits for `seen` alone. Every flag is waived, so only the
+# prerequisites are under test.
+waive-all $pc pc
+let pre_extra = r#'flags: late: {default: false, local: true, after: ["seen", "feat"]}
+flags: gate: {default: false, local: true, after: ["seen"]}
+'#
+pcspec false false false "b" $pre_extra
+let pr0 = (pcgen)
+let pra = (pclive [push $pc --flip late --untested "x"])
+let pre = ($pra.stderr | flat)
+check ($pra.exit_code != 0 and ($pre | str contains "late waits for feat, off live") and (pcgen) == $pr0 and (pcon late) == false) "prerequisites: a flag whose prerequisite is off live is refused, naming the one that is off; nothing written"
+let prd = (pclive [push $pc --flip late --untested "x" --dry-run])
+check ($prd.exit_code != 0 and ($prd.stderr | flat | str contains "late waits for feat") and (pcgen) == $pr0) "prerequisites: a dry run refuses what the real run refuses"
+let prg = (pclive [push $pc --flip gate --untested "x"])
+check ($prg.exit_code == 0 and (pcflag gate) == true) "prerequisites: a flag whose prerequisite is on live goes on"
+let prgo = (pclive [push $pc --flip gate=false --untested "x"])
+check ($prgo.exit_code == 0 and (pcflag gate) == false) "prerequisites: turning it off asks nothing"
+# A prerequisite turned on in the same push is still off live.
+let prf = (pclive [push $pc --flip "late,feat" --several "x" --untested "x"])
+check ($prf.exit_code != 0 and ($prf.stderr | flat | str contains "late waits for feat") and (pcflag feat) == false) "prerequisites: a prerequisite turned on in the same push is still off live: refused, nothing written"
+# The prerequisite in its own push, then the flag.
+let prp = (pclive [push $pc --flip feat --untested "x"])
+let prl = (pclive [push $pc --flip late --untested "x"])
+check ($prp.exit_code == 0 and $prl.exit_code == 0 and (pcflag feat) == true and (pcflag late) == true) "prerequisites: with the prerequisite on live, the flag goes on in the next push"
+# An `after` naming a flag the spec lacks, or the flag itself, is refused.
+pcspec false false false "b" 'flags: stray: {default: false, local: true, after: ["nope"]}
+flags: loop: {default: false, local: true, after: ["loop"]}
+'
+let prn = (pclive [push $pc --flip stray --untested "x"])
+check ($prn.exit_code != 0 and ($prn.stderr | flat | str contains "stray after nope") and (pcflag late) == true) "prerequisites: an `after` naming no flag of the spec is refused"
+let prq = (pclive [push $pc --flip loop --untested "x"])
+check ($prq.exit_code != 0 and ($prq.stderr | flat | str contains "loop after loop")) "prerequisites: a flag after itself is refused"
+
+# A prerequisite the live object lacks is off; a dry run whose prerequisite is met goes.
+pcspec false false false "b" 'flags: gate: {default: false, local: true, after: ["seen"]}
+flags: fresh: {default: false, local: true}
+flags: needs: {default: false, local: true, after: ["fresh"]}
+'
+let pn0 = (pcgen)
+let pna = (pclive [push $pc --flip needs --untested "x"])
+check ($pna.exit_code != 0 and ($pna.stderr | flat | str contains "needs waits for fresh, off live") and (pcgen) == $pn0) "prerequisites: a prerequisite absent from live is off: refused"
+let pnd = (pclive [push $pc --flip gate --untested "x" --dry-run])
+check ($pnd.exit_code == 0 and ($pnd.stdout | str contains "dry run: nothing written") and (pcgen) == $pn0) "prerequisites: a dry run whose prerequisites are on live goes"
+# Spec errors: a data flag named in `after`, and a cycle (two flags, then three).
+pcspec false false false "b" 'flags: tdata: {default: "x", local: "x"}
+flags: onstr: {default: false, local: true, after: ["tdata"]}
+'
+let pds = (pclive [push $pc --flip onstr --untested "x"])
+check ($pds.exit_code != 0 and ($pds.stderr | flat | str contains "onstr after tdata") and ($pds.stderr | flat | str contains "data flag") and not ($pds.stderr | flat | str contains "off live")) "prerequisites: an `after` naming a data flag is a spec error of its own, not `off live`"
+pcspec false false false "b" 'flags: ca: {default: false, local: true, after: ["cb"]}
+flags: cb: {default: false, local: true, after: ["ca"]}
+'
+let pc2 = (pclive [push $pc --flip ca --untested "x"])
+check ($pc2.exit_code != 0 and ($pc2.stderr | flat | str contains "ca waits, through `after`, for itself") and not ($pc2.stderr | flat | str contains "off live")) "prerequisites: a two-flag cycle is a spec error, not an impossible request"
+pcspec false false false "b" 'flags: xa: {default: false, local: true, after: ["xb"]}
+flags: xb: {default: false, local: true, after: ["xc"]}
+flags: xc: {default: false, local: true, after: ["xa"]}
+'
+let pc3 = (pclive [push $pc --flip xb --untested "x"])
+check ($pc3.exit_code != 0 and ($pc3.stderr | flat | str contains "xb waits, through `after`, for itself")) "prerequisites: a three-flag cycle is refused too"
 
 rm -rf $dir
 print "flags: live commands pass"
