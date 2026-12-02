@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [db_exec_script db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -352,6 +352,8 @@ def main [] {
 	test_schema_from_is_refused_where_it_cannot_be_read
 	test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it
 	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
+	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
+	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
@@ -2781,11 +2783,11 @@ def test_schema_from_is_refused_where_it_cannot_be_read [] {
 
 def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it [] {
 	print "test a read in a database pod whose output kubectl exec cut short (no closing line) is read again, up to three times, and refused loudly after that: it is never taken as whole..."
-	let run = {|short|
+	let run = {|switch, count|
 		let w = (sandbox)
 		mkdir ($w.state | path join namespaces)
 		"{}" | save -f ($w.state | path join namespaces aprende)
-		$short | into string | save -f ($w.state | path join exec_short)
+		$count | into string | save -f ($w.state | path join $switch)
 		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
 		let into = (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" })
 		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
@@ -2794,17 +2796,54 @@ def test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_kee
 		$out
 	}
 	# the first two reads of the database lose their end (the roles and the schema dump are each read once more): the copy is whole
-	let twice = (do $run 2)
+	let twice = (do $run exec_short 2)
 	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
 	assert (has $twice.r.stderr "gave a short output") $twice.r.stderr
 	assert equal $twice.written 1
 	assert (not ($twice.stdin | str contains "pronto-db-exec-done")) "the closing line is removed from what is copied"
 	assert ($twice.stdin | str contains "CREATE TABLE public.game") "the schema is in the copy"
+	# only the dumps lose their end, twice: the schema dump is read again twice, so four dumps where a whole read makes two, and the copy is whole
+	let dumped = (do $run exec_short_dump 2)
+	assert equal $dumped.r.exit_code 0 $"($dumped.r.stdout)\n($dumped.r.stderr)"
+	assert equal $dumped.dumps 4 "a short dump is dumped again: 4 dumps where a whole read makes 2"
+	assert equal $dumped.written 1
+	assert ($dumped.stdin | str contains "pgroll.migrations")
 	# every read loses its end, three times over: refused, and nothing is written to the preview
-	let always = (do $run 100)
+	let always = (do $run exec_short 100)
 	assert ($always.r.exit_code != 0)
 	assert (has $always.r.stderr "gave a short output three times") $always.r.stderr
 	assert equal $always.written 0
+	# a dump that is always short: read three times, then refused, and nothing is written
+	let dump_always = (do $run exec_short_dump 100)
+	assert ($dump_always.r.exit_code != 0)
+	assert (has $dump_always.r.stderr "gave a short output three times") $dump_always.r.stderr
+	assert equal $dump_always.dumps 3 "the schema dump is read three times and the release stops there"
+	assert equal $dump_always.written 0
+}
+
+def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {
+	print "test the remote shell of a database call prints its command's output, the closing line with the command's status, and exits with that status..."
+	let r = (^sh -c $db_exec_script sh sh -c 'echo x; exit 3' | complete)
+	assert equal $r.exit_code 3
+	assert equal $r.stdout $"x\n\n($db_exec_done) 3\n"
+	let ok = (^sh -c $db_exec_script sh sh -c 'printf abc' | complete)
+	assert equal $ok.exit_code 0
+	assert equal $ok.stdout $"abc\n($db_exec_done) 0\n"
+}
+
+def test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back [] {
+	print "test a write that lost its closing line says it may have committed and is not repeated, one that closed without its echo says it did not, and a comment is confirmed by an echo too..."
+	let w = (sandbox)
+	mkdir ($w.state | path join namespaces)
+	"{}" | save -f ($w.state | path join namespaces aprende)
+	"1" | save -f ($w.state | path join exec_short_write)
+	let r = (in-world $w -c (script $w $"(inputs $w --preview rc) copy-schema aprende aprende aprende-rc"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "may have committed; release again") $r.stderr
+	assert (has $r.stderr "pronto.schema_from mark") $r.stderr
+	assert equal (db-calls $w | where {|c| $c.stdin | str starts-with "BEGIN;" } | length) 1 "a write is run once"
+	assert (not ((calls $w) | any {|c| $c | str contains "pronto.dev/schema-from" })) "an unknown outcome is not recorded"
+	rm -rf $w.dir
 }
 
 def test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made [] {
