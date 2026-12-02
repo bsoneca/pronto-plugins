@@ -52,7 +52,8 @@ production (`released`): `release-cron` when the app has a `release_cron.cue`, e
 - **Which services**: the app's `release.cue` (`GCP`): its `service`, and `<service>-<name>` for each
   sidecar that runs `apart`; plus the `services` of its `prodWatch`.
 - **Which entries** (Cloud Logging): a warning or worse, a 5xx, or a line with no severity that says it failed
-  (error, panic, exception, traceback, fatal, refused, failed); never a request answered below 500.
+  (error, panic, exception, traceback, fatal, refused, failed), or a Nushell error's message line (`x ` or
+  `×` first, from stderr), which holds none of those words; never a request answered below 500.
   Also Cloud Run's start and shutdown lines, which open an instance's windows (below) and are
   never reported themselves.
 - **A node's pods** (`prodWatch.node`, for an app released with release@k8s): see [A node's logs](#a-nodes-logs).

@@ -3,6 +3,7 @@
 // redaction every sample goes through before it can reach a pull request.
 package unit
 
+import "strings"
 import pw "github.com/bsoneca/pronto-plugins/prod-watch:prodwatch"
 
 // An entry as Cloud Logging returns it, with only what prod-watch reads.
@@ -54,6 +55,39 @@ cases: {
 		{keep: "tb"},
 		{call: "watch.titleOf", args: ["$tb"], expect: "httpx.ConnectError: All connection attempts failed"},
 		{call: "watch.frameOf", args: ["$tb"], expect: "proxy/server.py:reload"},
+	]}
+	"a Nushell error is named by its message, the lines it wraps onto, not by its error code": {suite: "fingerprint", steps: [
+		// As release-cron's log has it (not a terminal): "x" for "×", the wrapped lines after a "|", then the source box.
+		{value: "Error: nu::shell::error\n\n  x docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud\n  | and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard\n  | plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's\n  | generate) and commit the Caddyfile\n      ,-[/x/release.nu:1342:18]\n 1341 |                     if $body_failure != null {\n"},
+		{keep: "nu"},
+		{call: "watch.titleOf", args: ["$nu"], expect: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's generate) and commit the Caddyfile", why: "joined whole, the source box left out: only keyOf caps"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  × pg_dump failed\n  ╰─▶ boom"], expect: "pg_dump failed", why: "on a terminal the marker is ×"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x pg_dump failed\n  | \n  | after the blank line\n"], expect: "pg_dump failed", why: "a wrapped message ends at its first blank line"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream run-job failed: Error: nu::shell::error\n  | \n  |   x job/brawl-chess-initdb in brawl-chess-rc did not complete\n  |      ,-[/x/release.nu:271:15]\n  |  270 | kubectl logs\n"], expect: "upstream run-job failed: job/brawl-chess-initdb in brawl-chess-rc did not complete", why: "a nested Nushell error is titled outer: inner, so initdb and migrate are two fingerprints (copied from release-cron's log)"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream run-job failed: Error: nu::shell::error\n  | \n  |   x job/brawl-chess-migrate in brawl-chess-rc did not complete\n"], expect: "upstream run-job failed: job/brawl-chess-migrate in brawl-chess-rc did not complete"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x docker buildx bake on the node's buildkitd failed:\n  | \n  | #33 [battlechess-rclone-s3 rclone-s3 3/3] COPY .bayt/Taskfile.yml .bayt/\n  | Taskfile.bayt.yml .bayt/bayt.rclone-s3.json ./.bayt/\n  | #33 CACHED\n  | \n  | #26 [database internal] load build context\n  | #26 transferring context: 1.07MB 32.7s\n"], expect: "docker buildx bake on the node's buildkitd failed:", why: "the buildx progress a message quotes is not part of it (7 occurrences made 6 fingerprints)"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x buildx failed: no space\n  | left over\n  | ,-[/x/a.nu:1:1]\n  | 270 | code\n"], expect: "buildx failed: no space left over", why: "a source box under the | lines ends the message"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x FROM ghcr.io/imgproxy/\n  | imgproxy:v3 and bonk-\n  | chess done\n"], expect: "FROM ghcr.io/imgproxy/imgproxy:v3 and bonk-chess done", why: "no space where a wrap follows a / or a -"},
+		{call: "watch.keyOf", args: [(_entry & {text: "Error: nu::shell::error\n\n  x \(strings.Repeat("a", 183)) failed after 9 tries"}).out]},
+		{keep: "short"},
+		{call: "watch.keyOf", args: [(_entry & {text: "Error: nu::shell::error\n\n  x \(strings.Repeat("a", 183)) failed after 10 tries"}).out]},
+		{call: "probe.differs", args: ["$", "$short"], expect: false, why: "a number's length near the cap does not move the cut: the cap comes after normalize"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error"], expect: "Error: nu::shell::error", why: "no message line: the first line stays"},
+		{call: "watch.titleOf", args: ["Error: something else\n  x not nushell"], expect: "Error: something else"},
+	]}
+	"a Nushell error written a line an entry is stitched into one and named by its message": {suite: "fingerprint", steps: [
+		{value: [
+			(_entry & {text: "Error: nu::shell::error", container: "-"}).out,
+			(_entry & {text: "  x pg_dump in brawl-chess-db-1 failed: exit 1", container: "-", at: "2026-11-02T13:59:13.482Z"}).out,
+			(_entry & {text: "      ,-[/x/release.nu:1342:18]", container: "-", at: "2026-11-02T13:59:13.483Z"}).out,
+			(_entry & {text: "Error: nu::shell::error", container: "-", at: "2026-11-02T14:10:00.000Z"}).out,
+			(_entry & {text: "  \u00d7 disk full", container: "-", at: "2026-11-02T14:10:00.001Z"}).out,
+		]},
+		{call: "watch.stitch", args: ["$"]},
+		{keep: "stitched"},
+		{get: "length", expect: 2, why: "each report, an entry a line, is one entry"},
+		{call: "watch.titleOf", args: ["$stitched.0.textPayload"], expect: "pg_dump in brawl-chess-db-1 failed: exit 1"},
+		{call: "watch.titleOf", args: ["$stitched.1.textPayload"], expect: "disk full"},
 	]}
 	"a traceback all in a dependency is named by its innermost frame, from the dependency's root": {suite: "fingerprint", steps: [
 		{call: "watch.frameOf", args: ["Traceback (most recent call last):\n  File \"/app/.venv/lib/python3.13/site-packages/litellm/proxy/proxy_server.py\", line 9294, in _init\n  File \"/app/.venv/lib/python3.13/site-packages/httpx/_transports/default.py\", line 118, in map_httpcore_exceptions\nhttpx.ConnectError: x"], expect: "_transports/default.py:map_httpcore_exceptions"},
