@@ -5,7 +5,8 @@
 // fixture's users; its door runs in caddy (on PATH, or CADDY) in front of a stand-in PostgREST that
 // answers what it was asked. cue is the one on PATH, or CUE.
 import { PGlite } from 'npm:@electric-sql/pglite@0.3.7';
-import { check, generate, route } from '../../api/generate.ts';
+import { check, generate, KEY_MACHINE_SCOPE, route } from '../../api/generate.ts';
+import { KEY_SCOPE } from '../../identity/keys/keys.ts';
 import { named } from '../../api/lint.ts';
 
 const here = new URL('.', import.meta.url).pathname;
@@ -90,6 +91,9 @@ CREATE POLICY own ON public.counter_command TO app_user USING (actor = public.au
 CREATE POLICY own ON public.counter_open TO app_user USING (actor = public.auth_uid()) WITH CHECK (actor = public.auth_uid());
 GRANT SELECT ON public.counter_seat, public.counter_public TO app_user;
 GRANT SELECT, INSERT ON public.counter_command, public.counter_open TO app_user;
+GRANT UPDATE, DELETE ON public.counter_open TO app_user;
+CREATE ROLE machine_service NOLOGIN BYPASSRLS;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.counter_command, public.counter_open TO machine_service;
 CREATE FUNCTION public.counter_seated(room uuid, who uuid, s text) RETURNS void LANGUAGE sql AS $$
   INSERT INTO public.counter_seat SELECT room || '/' || s, room, who, s, r.revision, r.phase, json_build_object('total', r.total) FROM public.counter_room r WHERE r.id = room
 $$;
@@ -300,6 +304,21 @@ export async function as(pg, uid, sql, params = [], headers = {}) {
     throw new Error(`${e.code ?? '?'}: ${e.message}${e.detail ? ` (${e.detail})` : ''}`);
   }
 }
+
+/** `sql` run as a role of the app's own server side, like an app's `service`: it has no EXECUTE on api_private and writes tables with no token, so no claims at all. */
+export async function asService(pg, sql, params = []) {
+  try {
+    return await pg.transaction(async (tx) => {
+      await tx.exec('SET LOCAL ROLE machine_service');
+      return (await tx.query(sql, params)).rows;
+    });
+  } catch (e) {
+    throw new Error(`${e.code ?? '?'}: ${e.message}${e.detail ? ` (${e.detail})` : ''}`);
+  }
+}
+
+/** For each text, whether the keys service takes it as a scope and whether the generator takes it as a machine's: they must agree. */
+export const scopePatterns = (texts) => texts.map((t) => ({ text: t, keys: KEY_SCOPE.test(t), generator: KEY_MACHINE_SCOPE.test(t) }));
 
 /** A machine's call as the door makes it: `sql` as `uid` with the room's name and the event (or
  * open kind) in X-Api-Name and X-Api-Event. */

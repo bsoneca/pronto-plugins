@@ -243,9 +243,9 @@ function scopeGateOf(gate: string): string {
   return gate;
 }
 
-/** A key's scope for a machine, `machines:<collection>`, as the keys service issues it (its KEY_SCOPE): a collection it cannot
+/** A key's scope for a machine, `machines:<collection>`, as the keys service issues it (its KEY_SCOPE; a case holds the two to the same texts): a collection it cannot
  * issue makes a gated machine impossible to call with a key, so generate refuses it. */
-const KEY_MACHINE_SCOPE = /^machines:[a-z][a-zA-Z0-9_]{0,62}$/;
+export const KEY_MACHINE_SCOPE = /^machines:[a-z][a-zA-Z0-9_]{0,62}$/;
 
 /** api_private.machine_scope_check (PRONTO-393), the one function behind a gated spec's scope and guest refusal: where the app's gate
  * answers true for the caller (a NULL is false), a key's token (it has a kid) needs `machines:<collection>` in its scp, a missing scp holding none,
@@ -270,8 +270,10 @@ function scopeSql(gate: string): string {
     `CREATE OR REPLACE FUNCTION api_private.machine_scope_trigger() RETURNS trigger`,
     `LANGUAGE plpgsql SET search_path = pg_catalog AS $f$`,
     `BEGIN`,
-    `  PERFORM api_private.machine_scope_check(TG_ARGV[0], false);`,
-    `  RETURN NEW;`,
+    // Only a key's token (it has a kid) is held to the scope: the app's own service role writes these tables with no token
+    // and has no EXECUTE on the check, and a session or a guest plays through them.
+    `  IF coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb ? 'kid' THEN PERFORM api_private.machine_scope_check(TG_ARGV[0], false); END IF;`,
+    `  RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;`,
     `END`,
     `$f$;`,
     `REVOKE EXECUTE ON FUNCTION api_private.machine_scope_trigger() FROM PUBLIC;`,
@@ -362,7 +364,7 @@ export function machineSql(m: Machine, schema: string, gated: boolean, prefix = 
   // reach them around the views (their own check is the same function).
   if (scopeGate && !prefix) {
     for (const table of [m.tables.command, m.tables.open]) {
-      if (table) out.push(`CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT ON ${t(table)} FOR EACH ROW EXECUTE FUNCTION api_private.machine_scope_trigger(${lit(m.collection)});`);
+      if (table) out.push(`CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT OR UPDATE OR DELETE ON ${t(table)} FOR EACH ROW EXECUTE FUNCTION api_private.machine_scope_trigger(${lit(m.collection)});`);
     }
   }
   // An event: the command view.

@@ -318,7 +318,7 @@ cases: {
 		{call: "apigen.files", args: ["$app"]}, {get: "sql", matches: #"^(?:(?!machine_scope)[\s\S])*$"#, why: "no gate in the spec: nothing about scopes is generated, so the output is what it was"},
 		{call: "apigen.edit", args: ["$app", "api_spec.cue", "api: {", "api: {\n\tmachineScopeGate: \"scope_gate.scopes_on\""]},
 		{call: "apigen.generated", args: ["$app"]},
-		{call: "apigen.files", args: ["$app"]}, {get: "sql", matches: #"coalesce\(scope_gate\.scopes_on\(public\.auth_uid\(\)\), false\)[\s\S]*'machines:' \|\| collection[\s\S]*CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT ON public\."counter_command"[\s\S]*CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT ON public\."counter_open""#},
+		{call: "apigen.files", args: ["$app"]}, {get: "sql", matches: #"coalesce\(scope_gate\.scopes_on\(public\.auth_uid\(\)\), false\)[\s\S]*'machines:' \|\| collection[\s\S]*CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT OR UPDATE OR DELETE ON public\."counter_command"[\s\S]*CREATE OR REPLACE TRIGGER "api_machine_scope" BEFORE INSERT OR UPDATE OR DELETE ON public\."counter_open""#},
 		{call: "apigen.db", args: ["$app"]}, {keep: "db"},
 		{call: "apigen.sent", args: ["$db", {sub: _ada, kid: "k1", scp: ["read", "write"]}, _room, "create", "INSERT INTO api_v1.counter_open (request_id) VALUES ('g1') RETURNING outcome"], expect: [{outcome: "accepted"}], why: "the gate answers false for her: a key without the scope still writes, as before"},
 		{call: "apigen.sent", args: ["$db", {sub: _bob, guest: true}, "counters/" + _n2, "create", "INSERT INTO api_v1.counter_open (request_id) VALUES ('g1') RETURNING outcome"], expect: [{outcome: "accepted"}], why: "the gate off, a guest is not refused"},
@@ -330,6 +330,10 @@ cases: {
 		{call: "apigen.as", args: ["$db", {sub: _ada, kid: "k1", scp: ["write"]}, "INSERT INTO public.counter_command (id, instance_id, request) VALUES ($1, $2, '{}')", ["x2", _room_id]], throws: "PT403: permission_denied \\(machines:counters\\)", why: "and to the command table"},
 		{call: "apigen.as", args: ["$db", {sub: _ada, acr: "phr"}, "INSERT INTO public.counter_open (id, instance_id, kind, input) VALUES ($1, $2, 'create', '{}') RETURNING id", ["x3", _n1]], expect: [{id: "x3"}], why: "a session on /crud is as before"},
 		{call: "apigen.as", args: ["$db", {sub: _ada, guest: true}, "INSERT INTO public.counter_open (id, instance_id, kind, input) VALUES ($1, $2, 'create', '{}') RETURNING id", ["x4", "0b0b0b0b-0000-4000-8000-0000000000a3"]], expect: [{id: "x4"}], why: "a guest plays through /crud: the tables refuse a key's token alone, never a guest"},
+		{call: "apigen.asService", args: ["$db", "INSERT INTO public.counter_open (id, instance_id, kind, input, actor) VALUES ($1, $2, 'create', '{}', $3) RETURNING id", ["x5", "0b0b0b0b-0000-4000-8000-0000000000a5", _bob]], expect: [{id: "x5"}], why: "the app's own service role writes the table with no token, the gate on: the trigger asks nothing of it"},
+		{call: "apigen.as", args: ["$db", {sub: _ada, kid: "k1", scp: ["write"]}, "UPDATE public.counter_open SET input = '{}' WHERE id = $1", ["x3"]], throws: "PT403: permission_denied \\(machines:counters\\)", why: "a key without the scope cannot update its rows through /crud"},
+		{call: "apigen.as", args: ["$db", {sub: _ada, kid: "k1", scp: ["write"]}, "DELETE FROM public.counter_open WHERE id = $1", ["x3"]], throws: "PT403: permission_denied \\(machines:counters\\)", why: "nor delete them"},
+		{call: "apigen.as", args: ["$db", {sub: _ada, acr: "phr"}, "DELETE FROM public.counter_open WHERE id = $1 RETURNING id", ["x3"]], expect: [{id: "x3"}], why: "a session does both, a delete returning the old row"},
 		{call: "apigen.sent", args: ["$db", {sub: _ada, guest: true}, _room, "create", "INSERT INTO api_v1.counter_open (request_id) VALUES ('g5')"], throws: "PT403: permission_denied \\(guest\\)", why: "on the API's views a guest, in the fork's claim, is refused"},
 		{call: "apigen.sent", args: ["$db", {sub: _ada, acr: "0"}, _room, "create", "INSERT INTO api_v1.counter_open (request_id) VALUES ('g6')"], throws: "PT403: permission_denied \\(guest\\)", why: "and in upstream's"},
 		{call: "apigen.sent", args: ["$db", {sub: _ada, kid: "k1", scp: ["write", "machines:counters"]}, "counters/0b0b0b0b-0000-4000-8000-0000000000a4", "create", "INSERT INTO api_v1.counter_open (request_id) VALUES ('g7') RETURNING outcome"], expect: [{outcome: "accepted"}], why: "a key with the scope writes"},
@@ -337,6 +341,18 @@ cases: {
 		{call: "apigen.sent", args: ["$db", {sub: _ada, acr: "phr"}, _room, "add", "INSERT INTO api_v1.counter_command (request_id, etag) VALUES ('g9', '2') RETURNING outcome"], expect: [{outcome: "accepted"}], why: "a session token (no kid, not a guest) is unchanged"},
 		{call: "apigen.edit", args: ["$app", "api_spec.cue", "scope_gate.scopes_on", "scopes_on"]},
 		{call: "apigen.generated", args: ["$app"], throws: "machineScopeGate"},
+	]}
+	"the keys service and the generator take the same machine scopes": {suite: "api", steps: [
+		{call: "apigen.scopePatterns", args: [["machines:counters", "machines:chessMatches", "machines:a_b1", "machines:" + "a" * 0 + "A", "machines:1a", "machines:", "machines:a-b", "machines:a.b"]], expect: [
+			{text: "machines:counters", keys: true, generator: true},
+			{text: "machines:chessMatches", keys: true, generator: true},
+			{text: "machines:a_b1", keys: true, generator: true},
+			{text: "machines:A", keys: false, generator: false},
+			{text: "machines:1a", keys: false, generator: false},
+			{text: "machines:", keys: false, generator: false},
+			{text: "machines:a-b", keys: false, generator: false},
+			{text: "machines:a.b", keys: false, generator: false},
+		]},
 	]}
 	"a gated spec whose machine collection the keys service cannot issue as a scope fails generate": {suite: "api", steps: [
 		{call: "apigen.app"}, {keep: "app"},
