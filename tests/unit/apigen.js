@@ -5,7 +5,8 @@
 // fixture's users; its door runs in caddy (on PATH, or CADDY) in front of a stand-in PostgREST that
 // answers what it was asked. cue is the one on PATH, or CUE.
 import { PGlite } from 'npm:@electric-sql/pglite@0.3.7';
-import { check, generate, route } from '../../api/generate.ts';
+import { check, generate, KEY_MACHINE_SCOPE, route } from '../../api/generate.ts';
+import { KEY_SCOPE } from '../../identity/keys/keys.ts';
 import { named } from '../../api/lint.ts';
 
 const here = new URL('.', import.meta.url).pathname;
@@ -65,6 +66,8 @@ CREATE TABLE public.note_tag (id uuid PRIMARY KEY, note_id uuid REFERENCES publi
 GRANT SELECT ON public.note_tag TO app_user;
 CREATE SCHEMA pronto_flags; CREATE TABLE pronto_flags.stub_on (player uuid PRIMARY KEY);
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT flag = 'api_export' AND EXISTS (SELECT 1 FROM pronto_flags.stub_on s WHERE s.player = flag_on_strict.player) $$;
+CREATE SCHEMA scope_gate; CREATE TABLE scope_gate.stub_scopes (player uuid PRIMARY KEY); GRANT USAGE ON SCHEMA scope_gate TO app_user;
+CREATE FUNCTION scope_gate.scopes_on(owner uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $$ SELECT EXISTS (SELECT 1 FROM scope_gate.stub_scopes s WHERE s.player = scopes_on.owner) $$;
 INSERT INTO public.tag VALUES ('0b0b0b0b-0000-4000-8000-0000000000f1', 'red', NULL), ('0b0b0b0b-0000-4000-8000-0000000000f2', 'blue', NULL);
 `;
 
@@ -88,6 +91,9 @@ CREATE POLICY own ON public.counter_command TO app_user USING (actor = public.au
 CREATE POLICY own ON public.counter_open TO app_user USING (actor = public.auth_uid()) WITH CHECK (actor = public.auth_uid());
 GRANT SELECT ON public.counter_seat, public.counter_public TO app_user;
 GRANT SELECT, INSERT ON public.counter_command, public.counter_open TO app_user;
+GRANT UPDATE, DELETE ON public.counter_open TO app_user;
+CREATE ROLE machine_service NOLOGIN BYPASSRLS;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.counter_command, public.counter_open TO machine_service;
 CREATE FUNCTION public.counter_seated(room uuid, who uuid, s text) RETURNS void LANGUAGE sql AS $$
   INSERT INTO public.counter_seat SELECT room || '/' || s, room, who, s, r.revision, r.phase, json_build_object('total', r.total) FROM public.counter_room r WHERE r.id = room
 $$;
@@ -222,6 +228,12 @@ export async function routedDoor(dir) {
   return { url, stop: async () => { child.kill(); await child.status; await upstream.shutdown(); } };
 }
 
+/** The machine-scope gate (the spec's machineScopeGate) answering true for the account `uid`; "on". */
+export async function scopesOn(pg, uid) {
+  await pg.query('INSERT INTO scope_gate.stub_scopes VALUES ($1)', [uid]);
+  return 'on';
+}
+
 /** pronto-flags' api_export turned on for the account `uid` (the fixture's stand-in of its
  * flag_on_strict); "on". */
 export async function flagOn(pg, uid) {
@@ -283,7 +295,8 @@ export async function as(pg, uid, sql, params = [], headers = {}) {
   try {
     return await pg.transaction(async (tx) => {
       await tx.exec(uid === 'anon' ? 'SET LOCAL ROLE anon' : 'SET LOCAL ROLE app_user');
-      await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify(uid === 'anon' ? { role: 'anon' } : { sub: uid, role: 'app_user' })]);
+      // uid may be the claims themselves (a key's token has kid and scp, a guest's has guest), with the caller's sub.
+      await tx.query("SELECT set_config('request.jwt.claims', $1, true)", [JSON.stringify(uid === 'anon' ? { role: 'anon' } : typeof uid === 'object' ? { role: 'app_user', ...uid } : { sub: uid, role: 'app_user' })]);
       await tx.query("SELECT set_config('request.headers', $1, true)", [JSON.stringify(headers)]);
       return (await tx.query(sql, params)).rows;
     });
@@ -291,6 +304,21 @@ export async function as(pg, uid, sql, params = [], headers = {}) {
     throw new Error(`${e.code ?? '?'}: ${e.message}${e.detail ? ` (${e.detail})` : ''}`);
   }
 }
+
+/** `sql` run as a role of the app's own server side, like an app's `service`: it has no EXECUTE on api_private and writes tables with no token, so no claims at all. */
+export async function asService(pg, sql, params = []) {
+  try {
+    return await pg.transaction(async (tx) => {
+      await tx.exec('SET LOCAL ROLE machine_service');
+      return (await tx.query(sql, params)).rows;
+    });
+  } catch (e) {
+    throw new Error(`${e.code ?? '?'}: ${e.message}${e.detail ? ` (${e.detail})` : ''}`);
+  }
+}
+
+/** For each text, whether the keys service takes it as a scope and whether the generator takes it as a machine's: they must agree. */
+export const scopePatterns = (texts) => texts.map((t) => ({ text: t, keys: KEY_SCOPE.test(t), generator: KEY_MACHINE_SCOPE.test(t) }));
 
 /** A machine's call as the door makes it: `sql` as `uid` with the room's name and the event (or
  * open kind) in X-Api-Name and X-Api-Event. */

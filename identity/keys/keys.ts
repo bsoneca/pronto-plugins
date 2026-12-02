@@ -32,7 +32,7 @@ export const STACK_ISSUER = "mecha:stack";
 export const KEY_PREFIX = "pk_live_";
 export const KEY_TOKEN_TTL_S = 900;
 export const MAX_LIVE_KEYS = 5;
-const KEY_SCOPE = /^(read|write|machines:[a-z][a-z0-9_]{0,62})$/;
+export const KEY_SCOPE = /^(read|write|machines:[a-z][a-zA-Z0-9_]{0,62})$/;
 const KEY_LABEL_MAX = 64;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PLAIN = /^[a-z_][a-z0-9_]*$/;
@@ -258,14 +258,16 @@ export async function keyguard(cfg: Config, req: Request): Promise<Response> {
  * What reads the token behind the door is more lenient than `subjectOf`, so a request that is not exactly
  * `Bearer <token>` of this secret is refused here (401), never passed unchecked: the scheme in any case and any
  * white space (PostgREST accepts them), a header sent twice (joined with a comma), and a token past its `exp` by
- * the clock skew PostgREST allows are all a key's token to it. */
+ * the clock skew PostgREST allows are all a key's token to it.
+ * With `?api=1` (the guard of `/api/v1/*` alone, PRONTO-393) a guest's session is refused too, 403: the API is a key
+ * holder's surface and a guest cannot make a key. A signed-in session and no token still pass. */
 export async function keyscope(cfg: Config, req: Request): Promise<Response> {
   const auth = req.headers.get("authorization");
   if (auth === null) return new Response(null, { status: 204 });
   const token = /^bearer\s+(\S+)\s*$/i.exec(auth)?.[1];
   const claims = token ? await signed(cfg.secret, token) : null;
   if (claims === null) return fail(401, "invalid token");
-  if (!("kid" in claims)) return new Response(null, { status: 204 });
+  if (!("kid" in claims)) return new URL(req.url).searchParams.get("api") === "1" && isGuest(claims) ? fail(403, "guest") : new Response(null, { status: 204 });
   const method = (req.headers.get("x-forwarded-method") ?? "").toUpperCase();
   const need = method === "GET" || method === "HEAD" || method === "OPTIONS" ? "read" : "write";
   if (!Array.isArray(claims.scp) || !claims.scp.includes(need)) return fail(403, "key scope");

@@ -1,6 +1,6 @@
 // The keys routes in the door's Caddyfile, and the installer that gives an app the service.
 import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
-import { BEGIN, END, GUARD, GUARD_BEGIN, GUARD_END, GUARDED, ROUTES, ROUTES_BEGIN, ROUTES_END, route, routed, SCOPE, SCOPE_BEGIN, SCOPE_END, SCOPED } from "./route.ts";
+import { BEGIN, END, GUARD, GUARD_BEGIN, GUARD_END, GUARDED, ROUTES, ROUTES_BEGIN, ROUTES_END, route, routed, SCOPE, SCOPE_API, SCOPE_BEGIN, SCOPE_END, SCOPED } from "./route.ts";
 import { type Config, type Db, keys, sign, STACK_ISSUER } from "./keys.ts";
 
 const caddy = `(app) {
@@ -70,10 +70,13 @@ Deno.test("the scope guard is the first directive of each data handle, never a t
   for (const path of SCOPED) {
     const at = out.indexOf(`  handle ${path} {`);
     assert(at >= 0, path);
-    assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...SCOPE, SCOPE_END]);
+    assertEquals(out.slice(at + 1, at + 3 + SCOPE.length), [SCOPE_BEGIN, ...SCOPE, SCOPE_END], "no gate in the contract: every handle takes the plain scope guard");
+    const gated = routed(caddy, true).split("\n");
+    assertEquals(gated.slice(gated.indexOf(`  handle ${path} {`) + 1, gated.indexOf(`  handle ${path} {`) + 3 + SCOPE.length), [SCOPE_BEGIN, ...(path === "/api/v1/*" ? SCOPE_API : SCOPE), SCOPE_END], "with a gate, only /api/v1/* asks for the guest refusal (?api=1)");
   }
   assertEquals(out[out.indexOf("  handle /crud/* {") + 3 + SCOPE.length], "    uri strip_prefix /crud");
   assert(SCOPE.join("\n").includes("forward_auth {$PRONTO_UPSTREAM_KEYS:keys:8702} {\n      uri /auth/keyscope\n      header_up dapr-app-id keys\n      import bounded-auth\n    }"));
+  assert(SCOPE_API.includes("      uri /auth/keyscope?api=1") && !SCOPE.some((l) => l.includes("api=1")));
   // Every forward_auth the block adds is inside a handle (four spaces in), none at the door's top level.
   assert(out.filter((l) => l.includes("forward_auth")).every((l) => l.startsWith("    ")));
   assertEquals(out.filter((l) => l === SCOPE_BEGIN).length, SCOPED.length);

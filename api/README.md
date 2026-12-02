@@ -109,7 +109,7 @@ is `PT409 idempotency_conflict`. A rejection raises and rolls back, so nothing i
 `stale_revision` is `PT409`, any other reason `P0001` with the reason in `DETAIL`. No seat, or an
 event the spec does not export, is `PT404`. The cases run a stand-in counter machine on PGlite
 (`tests/unit/apigen.js`), since a real machine's step function is plv8. A plain insert answering
-in one call (PRONTO-392) and the `machines:{name}` scope with guest refusal (PRONTO-393) come later.
+in one call (PRONTO-392) comes later. The `machines:{name}` scope with guest refusal (PRONTO-393) is built, behind the optional `machineScopeGate`: `<schema>.<fn>(owner uuid) returns boolean`.
 
 [`lint.ts`](lint.ts) keeps every app's name, and the wire formats this plugin no longer is, out of
 `api/`. The words are the cases' data (`tests/unit/api_generate.cue`).

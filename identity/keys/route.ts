@@ -63,12 +63,19 @@ export const SCOPE = [
   "    }",
 ];
 
+/** The same guard for `/api/v1/*` alone, with `?api=1`: the keys service also refuses a guest's session there (PRONTO-393),
+ * where `/crud`, `/blobs` and `/blob-claim` keep the scope guard's own answers. Only for an app whose API contract has a
+ * `machineScopeGate`; any other app's Caddyfile is as it was. */
+export const SCOPE_API = SCOPE.map((l) => l === "      uri /auth/keyscope" ? "      uri /auth/keyscope?api=1" : l);
+/** The scope guard a data handle takes. */
+const scopeOf = (path: string, guests: boolean) => guests && path === "/api/v1/*" ? SCOPE_API : SCOPE;
+
 // The refusal of a key's token is the guard of the `/auth/*` handle, spliced in the same form as the first directive of
 // each handle in GUARDED the app has: billing takes any `app_user` token as the account (its `billing_me` answers
 // `auth_uid()` for a key's token), so a read-only key could open the owner's Stripe portal.
 /** The Caddyfile with the keys block as the first lines of its `handle /auth/*` and the scope guard in each of the
  * data handles it has; an earlier copy of either is taken out first. */
-export function routed(caddyfile: string): string {
+export function routed(caddyfile: string, guests = false): string {
   let lines = caddyfile.split("\n");
   for (const [begin, end] of [[BEGIN, END], [ROUTES_BEGIN, ROUTES_END], [SCOPE_BEGIN, SCOPE_END], [GUARD_BEGIN, GUARD_END]]) {
     for (let from = lines.indexOf(begin), to = lines.indexOf(end); from >= 0 && to > from; from = lines.indexOf(begin), to = lines.indexOf(end)) {
@@ -82,7 +89,7 @@ export function routed(caddyfile: string): string {
   for (const path of SCOPED) {
     const at = lines.findIndex((l) => l === `  handle ${path} {`);
     if (at < 0) continue;
-    lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...SCOPE, SCOPE_END, ...lines.slice(at + 1)];
+    lines = [...lines.slice(0, at + 1), SCOPE_BEGIN, ...scopeOf(path, guests), SCOPE_END, ...lines.slice(at + 1)];
     scoped++;
   }
   for (const path of GUARDED) {
@@ -100,7 +107,9 @@ export function routed(caddyfile: string): string {
 export async function route(app: string) {
   const path = `${app}/docker/Caddyfile`;
   const held = await Deno.readTextFile(path);
-  const text = routed(held);
+  // pronto-api's generate step (priority 0) wrote the contract before this one (6): a gate in it asks the door for the guest refusal.
+  const contract = await Deno.readTextFile(`${app}/api/v1/contract.json`).then((t) => JSON.parse(t), () => null);
+  const text = routed(held, typeof contract?.machineScopeGate === "string");
   if (text !== held) await Deno.writeTextFile(path, text);
 }
 

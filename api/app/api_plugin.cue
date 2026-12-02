@@ -26,6 +26,10 @@ import (
 	// to it and refuses its writes, and the auth service makes, lists and exchanges none of its keys
 	// (capabilities.auth.apiKeysGate): `pronto-flags push` turns the API on and off, no deploy.
 	flag?: =~"^[a-z][a-z0-9_-]{0,63}$"
+	// A function the app owns, `<schema>.<fn>(owner uuid) returns boolean` (PRONTO-393): where it answers true for the
+	// caller, a key's token needs `machines:<collection>` to send a machine's event or open, and a guest is refused.
+	// Unset, or false for the caller, nothing is checked beyond the keys service's read and write.
+	machineScopeGate?: =~"^[a-z_][a-z0-9_]*\\.[a-z_][a-z0-9_]*$"
 }
 
 #Entity: {
@@ -94,6 +98,7 @@ apiContract: {
 	version: api.version
 	schema:  "api_\(api.version)"
 	if api.flag != _|_ {flag: api.flag}
+	if api.machineScopeGate != _|_ {machineScopeGate: api.machineScopeGate}
 	resources: [for coll in list.SortStrings([for c, _ in api.entities {c}]) {
 		let s = api.entities[coll]
 		let e = [if _apiByTable[s.table] != _|_ {_apiByTable[s.table]}, error("api: no entity has the table \(s.table), which the spec's \(coll) names")][0]
