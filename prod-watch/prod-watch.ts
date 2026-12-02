@@ -100,7 +100,7 @@ const filter = [
   `resource.type="cloud_run_revision"`,
   `resource.labels.service_name=(${services.map((s) => JSON.stringify(s)).join(" OR ")})`,
   `timestamp>"${from}"`, `timestamp<="${to}"`,
-  `(severity>=WARNING OR httpRequest.status>=500 OR textPayload=~"(?i)(error|panic|exception|traceback|fatal|refused|failed)" OR textPayload=~"(^Starting new instance|^Shutting down|SIGTERM)" OR textPayload=~"^ *[x×] ")`,
+  `(severity>=WARNING OR httpRequest.status>=500 OR textPayload=~"(?i)(error|panic|exception|traceback|fatal|refused|failed)" OR textPayload=~"(^Starting new instance|^Shutting down|SIGTERM)" OR (textPayload=~"^ *[x×] " AND logName:"run.googleapis.com%2Fstderr"))`,
   `(NOT httpRequest:* OR httpRequest.status>=500)`,
 ].join(" AND ");
 const limit = 50000;

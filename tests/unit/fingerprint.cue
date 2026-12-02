@@ -3,6 +3,7 @@
 // redaction every sample goes through before it can reach a pull request.
 package unit
 
+import "strings"
 import pw "github.com/bsoneca/pronto-plugins/prod-watch:prodwatch"
 
 // An entry as Cloud Logging returns it, with only what prod-watch reads.
@@ -59,10 +60,18 @@ cases: {
 		// As release-cron's log has it (not a terminal): "x" for "×", the wrapped lines after a "|", then the source box.
 		{value: "Error: nu::shell::error\n\n  x docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud\n  | and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard\n  | plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's\n  | generate) and commit the Caddyfile\n      ,-[/x/release.nu:1342:18]\n 1341 |                     if $body_failure != null {\n"},
 		{keep: "nu"},
-		{call: "watch.titleOf", args: ["$nu"], expect: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plug", why: "capped at 200 characters"},
+		{call: "watch.titleOf", args: ["$nu"], expect: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's generate) and commit the Caddyfile", why: "joined whole, the source box left out: only keyOf caps"},
 		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  × pg_dump failed\n  ╰─▶ boom"], expect: "pg_dump failed", why: "on a terminal the marker is ×"},
 		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x pg_dump failed\n  | \n  | after the blank line\n"], expect: "pg_dump failed", why: "a wrapped message ends at its first blank line"},
-		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream register-clients failed: Error: nu::shell::error\n  | \n  |   x registering https://rc.example.com's clients\n"], expect: "upstream register-clients failed", why: "cut at the nested Error"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream run-job failed: Error: nu::shell::error\n  | \n  |   x job/brawl-chess-initdb in brawl-chess-rc did not complete\n  |      ,-[/x/release.nu:271:15]\n  |  270 | kubectl logs\n"], expect: "upstream run-job failed: job/brawl-chess-initdb in brawl-chess-rc did not complete", why: "a nested Nushell error is titled outer: inner, so initdb and migrate are two fingerprints (copied from release-cron's log)"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x upstream run-job failed: Error: nu::shell::error\n  | \n  |   x job/brawl-chess-migrate in brawl-chess-rc did not complete\n"], expect: "upstream run-job failed: job/brawl-chess-migrate in brawl-chess-rc did not complete"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x docker buildx bake on the node's buildkitd failed:\n  | \n  | #33 [battlechess-rclone-s3 rclone-s3 3/3] COPY .bayt/Taskfile.yml .bayt/\n  | Taskfile.bayt.yml .bayt/bayt.rclone-s3.json ./.bayt/\n  | #33 CACHED\n  | \n  | #26 [database internal] load build context\n  | #26 transferring context: 1.07MB 32.7s\n"], expect: "docker buildx bake on the node's buildkitd failed:", why: "the buildx progress a message quotes is not part of it (7 occurrences made 6 fingerprints)"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x buildx failed: no space\n  | left over\n  | ,-[/x/a.nu:1:1]\n  | 270 | code\n"], expect: "buildx failed: no space left over", why: "a source box under the | lines ends the message"},
+		{call: "watch.titleOf", args: ["Error: nu::shell::error\n\n  x FROM ghcr.io/imgproxy/\n  | imgproxy:v3 and bonk-\n  | chess done\n"], expect: "FROM ghcr.io/imgproxy/imgproxy:v3 and bonk-chess done", why: "no space where a wrap follows a / or a -"},
+		{call: "watch.keyOf", args: [(_entry & {text: "Error: nu::shell::error\n\n  x \(strings.Repeat("a", 183)) failed after 9 tries"}).out]},
+		{keep: "short"},
+		{call: "watch.keyOf", args: [(_entry & {text: "Error: nu::shell::error\n\n  x \(strings.Repeat("a", 183)) failed after 10 tries"}).out]},
+		{call: "probe.differs", args: ["$", "$short"], expect: false, why: "a number's length near the cap does not move the cut: the cap comes after normalize"},
 		{call: "watch.titleOf", args: ["Error: nu::shell::error"], expect: "Error: nu::shell::error", why: "no message line: the first line stays"},
 		{call: "watch.titleOf", args: ["Error: something else\n  x not nushell"], expect: "Error: something else"},
 	]}

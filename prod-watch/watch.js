@@ -287,7 +287,7 @@ export function titleOf(text) {
   const raw = clean(text).replace(/\t\{.*$/gm, "").split("\n").map((l) => l.trim());
   const lines = raw.filter(Boolean);
   if (!lines.length) return "";
-  if (/Error: nu::\S+$/.test(lines[0])) {
+  if (NU_HEADER.test(lines[0])) {
     const msg = nushellMessage(raw);
     if (msg) return msg;
   }
@@ -300,19 +300,32 @@ export function titleOf(text) {
 
 // Nushell's report opens with its error code ("Error: nu::shell::error"), the same for every failure. The
 // message is the first "x" line under it ("×" on a terminal, "x" in a log), its wrapped lines the "|" lines
-// after it up to the first blank one or the box ",-[" that follows: joined, cut at a nested "Error:", capped.
-const NU_MESSAGE_CAP = 200;
+// after it, joined up to the first blank one, the source box (",-[") or a line that ends in ":" (what follows
+// is output the message quotes, like buildx's progress), uncapped: keyOf caps what it normalized. A message that
+// ends in a nested "Error: nu::..." is titled "outer: inner", the inner being the first nested "x" line.
+const NU_HEADER = /Error: nu::\S+$/;
+const NU_NESTED = /:?\s*Error: nu::\S+$/;
+const NU_MARK = /^[x×]\s+\S/;
+const NU_CAP = 200;
 function nushellMessage(raw) {
-  const i = raw.findIndex((l) => /^[x×]\s+\S/.test(l));
+  const i = raw.findIndex((l) => NU_MARK.test(l));
   if (i < 0) return "";
-  const parts = [raw[i].replace(/^[x×]\s+/, "")];
-  for (let j = i + 1; j < raw.length && raw[j].startsWith("|"); j++) {
-    const more = raw[j].replace(/^\|\s*/, "");
-    if (!more) break;
-    parts.push(more);
+  let msg = raw[i].replace(/^[x×]\s+/, "");
+  const piped = [];
+  for (let j = i + 1; j < raw.length && raw[j].startsWith("|"); j++) piped.push(raw[j].replace(/^\|\s?/, ""));
+  let wrapping = true;
+  for (const l of piped) {
+    const t = l.trim();
+    if (!t || /^,-\[/.test(t) || msg.endsWith(":")) wrapping = false;
+    if (!wrapping) break;
+    msg += /[-/]$/.test(msg) ? t : ` ${t}`;
   }
-  const joined = parts.join(" ");
-  return (joined.replace(/:?\s*Error: .*$/, "") || joined).slice(0, NU_MESSAGE_CAP);
+  if (NU_NESTED.test(msg)) {
+    const outer = msg.replace(NU_NESTED, "");
+    const inner = piped.map((l) => l.trim()).find((l) => NU_MARK.test(l));
+    return inner ? `${outer}: ${inner.replace(/^[x×]\s+/, "")}` : outer || msg;
+  }
+  return msg.replace(/:?\s*Error: .*$/, "") || msg;
 }
 
 // The frames of a stack: Python's `File "path", line N, in fn` and JS's `at fn (path:line:col)`.
@@ -345,7 +358,9 @@ export function frameOf(text) {
 export function keyOf(entry) {
   const text = messageOf(entry);
   const where = `${entry.resource?.labels?.service_name ?? "?"}/${entry.labels?.container_name ?? "-"}`;
-  return `${where}|${normalize(titleOf(text))}|${frameOf(text)}`;
+  // A Nushell message is not capped before normalize, which changes a number's length: after it.
+  const title = normalize(titleOf(text));
+  return `${where}|${NU_HEADER.test(clean(text).split("\n")[0].trim()) ? title.slice(0, NU_CAP) : title}|${frameOf(text)}`;
 }
 export const fingerprint = (key) => createHash("sha1").update(key).digest("hex").slice(0, 10);
 
