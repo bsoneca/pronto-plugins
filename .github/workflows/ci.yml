@@ -195,23 +195,6 @@ jobs:
           grep -q "the app's own" "$app/prod_watch.cue"
           (cd "$app" && cue export prod_watch.cue prod_watch_plugin.cue -e prodWatch.lifecycle.start.within) | grep -qx 60
           ! ./bin/pronto-prod-watch "$app" nope=1
-      - name: Opt an app into status, then refresh it keeping its own opt-in, and refuse a webhook URL as a secret
-        run: |
-          app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
-          ./bin/pronto-status "$app"
-          echo "// the app's own" >> "$app/status.cue"
-          ./bin/pronto-status "$app"
-          grep -q "the app's own" "$app/status.cue"
-          (cd "$app" && cue export status.cue status_plugin.cue -e status.schedule.enabled) | grep -qx false
-          (cd "$app" && cue export status.cue status_plugin.cue -e status.target.limit) | grep -qx 2000
-          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "https://discord.example/not-a-secret"}}\n' > "$app/status.cue"
-          ! (cd "$app" && cue export status.cue status_plugin.cue -e status 2>/dev/null)
-          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "discord.com/api/webhooks/1/not-a-secret"}}\n' > "$app/status.cue"
-          ! (cd "$app" && cue export status.cue status_plugin.cue -e status 2>/dev/null)
-          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "~/.config/pronto/discord-webhook"}}\n' > "$app/status.cue"
-          # The schedule is off: a scheduler's run does nothing and succeeds.
-          (cd "$app" && deno run -A status/status.ts --scheduled) | grep -q "the schedule is off"
-          ! ./bin/pronto-status "$app" nope=1
       - name: Opt an app into pronto-probe, then refresh it keeping its own journeys
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -287,6 +270,24 @@ jobs:
           echo "$DENO_SHA256  $dir/deno.zip" | sha256sum -c -
           unzip -q "$dir/deno.zip" -d "$dir"
           echo "$dir" >> "$GITHUB_PATH"
+      # After the step that puts deno on the PATH: the driver is a deno script.
+      - name: Opt an app into status, then refresh it keeping its own opt-in, and refuse a webhook URL as a secret
+        run: |
+          app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
+          ./bin/pronto-status "$app"
+          echo "// the app's own" >> "$app/status.cue"
+          ./bin/pronto-status "$app"
+          grep -q "the app's own" "$app/status.cue"
+          (cd "$app" && cue export status.cue status_plugin.cue -e status.schedule.enabled) | grep -qx false
+          (cd "$app" && cue export status.cue status_plugin.cue -e status.target.limit) | grep -qx 2000
+          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "https://discord.example/not-a-secret"}}\n' > "$app/status.cue"
+          ! (cd "$app" && cue export status.cue status_plugin.cue -e status 2>/dev/null)
+          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "discord.com/api/webhooks/1/not-a-secret"}}\n' > "$app/status.cue"
+          ! (cd "$app" && cue export status.cue status_plugin.cue -e status 2>/dev/null)
+          printf 'package demo\nstatus: {target: {kind: "discord", secret: file: "~/.config/pronto/discord-webhook"}}\n' > "$app/status.cue"
+          # The schedule is off: a scheduler's run does nothing and succeeds.
+          (cd "$app" && deno run -A status/status.ts --scheduled) | grep -q "the schedule is off"
+          ! ./bin/pronto-status "$app" nope=1
       - name: Test the journeys reporter in a page's globals (needs deno)
         run: sayt --script tools.nu nu journeys/reporter_test.nu
       - name: Test errors (needs deno, for its stand-in)

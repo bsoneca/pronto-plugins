@@ -157,14 +157,16 @@ export async function post(fetchFn, url, text, sleep) {
   return r.status;
 }
 
-// A command bounded by a deadline that holds for what it starts too: it is spawned, and at `ms` it is killed (SIGKILL) and
-// the answer is `timed out` without waiting for its pipes, which a grandchild (saytw, sayt, nu, mise, deno) may hold open
-// long after. A caller that has such children ends with Deno.exit so none keeps it alive.
+// A command bounded by a deadline that holds for everything it starts: it runs in a process group of its own (perl's
+// setpgrp, then exec: Deno has no way to ask for one), and at `ms` the whole group is killed (SIGKILL) and the answer
+// is `timed out` without waiting for its pipes. saytw, sayt, nu, mise, deno and gh below a board read all die with it,
+// so a wedged read on an hourly schedule leaves no tree behind. `pid` is the group's id. perl is on macOS and on the
+// ubuntu runner.
 export async function run(cmd, args, opts = {}, ms = 60_000) {
   const decode = (b) => new TextDecoder().decode(b);
   let child;
   try {
-    child = new Deno.Command(cmd, { args, ...opts, stdin: 'null', stdout: 'piped', stderr: 'piped' }).spawn();
+    child = new Deno.Command('/usr/bin/perl', { args: ['-e', 'setpgrp(0,0); exec @ARGV or exit 127', cmd, ...args], ...opts, stdin: 'null', stdout: 'piped', stderr: 'piped' }).spawn();
   } catch (e) {
     return { ok: false, out: '', err: String(e) };
   }
@@ -174,8 +176,8 @@ export async function run(cmd, args, opts = {}, ms = 60_000) {
   const o = await Promise.race([done, late]);
   clearTimeout(timer);
   if (!o) {
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
-    return { ok: false, out: '', err: 'timed out' };
+    try { Deno.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+    return { ok: false, out: '', err: 'timed out', pid: child.pid };
   }
-  return { ok: o.success, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
+  return { ok: o.success, out: decode(o.stdout).trim(), err: decode(o.stderr).trim(), pid: child.pid };
 }

@@ -58,10 +58,16 @@ export async function driver({ args, enabled = false, secret = null }) {
   }
 }
 
-// A command whose grandchild holds its stdout (sh forks a sleep and waits for it): `run` answers at its deadline, not
-// when the pipe closes. The sleep ends by itself in three seconds.
+// A command whose grandchildren hold its stdout for thirty seconds (sh forks a sleep and waits for it): `run` answers at its
+// deadline, and nothing of its process group is left (pgrep -g). Anything left is stopped by its exact pid, so a leak
+// fails the case without outliving it.
 export async function hung({ ms }) {
   const t = Date.now();
-  const r = await run('sh', ['-c', 'sleep 3 & sleep 3'], {}, ms);
-  return { ...r, quick: Date.now() - t < 2000 };
+  const r = await run('sh', ['-c', 'sleep 30 & sleep 30'], {}, ms);
+  const quick = Date.now() - t < 2000;
+  await new Promise((res) => setTimeout(res, 300));
+  const p = await new Deno.Command('pgrep', { args: ['-g', String(r.pid)], stdout: 'piped', stderr: 'null' }).output();
+  const left = new TextDecoder().decode(p.stdout).split('\n').filter(Boolean).map(Number);
+  for (const pid of left) { try { Deno.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+  return { ok: r.ok, err: r.err, quick, left: left.length };
 }

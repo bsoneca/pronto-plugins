@@ -78,8 +78,8 @@ cases: {
 		{call: "status.board", args: [{slots: _board.slots, starving: [], queue: {engineer: [{key: "ACME-1", title: "one"}], feature: [{key: "ACME-1", title: "one"}]}, issues: {Refine: ["ACME-1 one", "ACME-2 two\nline"], Merged: ["ACME-3 merged"]}}]},
 		{get: "pending", expect: ["• ACME-1 [ready engineer] one", "• ACME-2 [refine] two line"]},
 	]}
-	"a command whose grandchild holds its output answers at its deadline, timed out": {suite: "status", steps: [
-		{call: "statusrun.hung", args: [{ms: 300}], holds: {ok: false, err: "timed out", quick: true}},
+	"a command whose grandchildren hold its output answers at its deadline, timed out, and its whole process group is gone": {suite: "status", steps: [
+		{call: "statusrun.hung", args: [{ms: 300}], holds: {ok: false, err: "timed out", quick: true, left: 0}},
 	]}
 	"a title a stranger wrote is shown as typed: masked links, bold, mentions and headings are escaped": {suite: "status", steps: [
 		{call: "status.esc", args: ["[x](https://e) **b** @everyone # h"], expect: "\\[x\\]\\(https://e\\) \\*\\*b\\*\\* \\@everyone \\# h"},
