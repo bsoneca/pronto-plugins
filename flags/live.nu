@@ -921,6 +921,30 @@ def watch-window [app: path, guard: any, flag: string, stage: string, wrap: stri
 	}
 }
 
+# The prerequisites (PRONTO-416): a flag whose spec says `after: [<flags>]` goes from off to on only while each of those is
+# on live (a bool default that is true and not fully off, in the live object `old`; a flag the live object lacks is off). Asked
+# of the same flips the production check is, a dry run too, and refuses with nothing written, naming each flag and what it waits for.
+# A prerequisite the spec does not name, or the flag itself, is refused as well. --untested does not waive it.
+def prerequisite-check [app: path, old: record, doc: record, changed: list<string>] {
+	let turning = ($changed | where {|f|
+		let now = ($doc.flags | get $f)
+		(default-of $now) == true and (default-of ($old.flags | get -o $f)) != true and not (fully-off $now)
+	})
+	if ($turning | is-empty) { return }
+	let spec_flags = (cue-of $app flags | default {})
+	let waits = ($turning | each {|f| {flag: $f, after: ($spec_flags | get -o $f | default {} | get -o after | default [])} } | where {|w| $w.after | is-not-empty })
+	let unknown = ($waits | each {|w| $w.after | where {|p| $p == $w.flag or ($spec_flags | get -o $p) == null } | each {|p| $"($w.flag) after ($p)" } } | flatten)
+	if ($unknown | is-not-empty) { error make {msg: $"flags: ($unknown | str join ', '): `after` names a flag that is not another flag of the spec; nothing was written"} }
+	let blocked = ($waits | each {|w|
+		let off = ($w.after | where {|p| let d = ($old.flags | get -o $p); $d == null or (default-of $d) != true or (fully-off $d) })
+		{flag: $w.flag, off: $off}
+	} | where {|b| $b.off | is-not-empty })
+	if ($blocked | is-not-empty) {
+		let said = ($blocked | each {|b| $b.flag + " waits for " + ($b.off | str join ", ") + ", off live" } | str join "; ")
+		error make {msg: $"flags: ($said): turn the prerequisites on first, in their own push \(`after` in the flag's spec\); nothing was written"}
+	}
+}
+
 # The production check (PRONTO-439, the owner, 2026-11-12: "When you implement new features, always implement with the
 # production check verification"). Asked only of a flag whose value moves from off to on: a bool default that was false
 # (or is new to the live object) and is now true. A data flag (a string or a number), a flag already on whose accounts or
@@ -969,6 +993,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		# The production check is asked of a dry run too.
 		let dm = (merge-live $at $app (cue-of $app flagd.document) $flip $drop $sync)
 		push-guard $dm.old $dm.doc $flip $sync $drop ($dm.dropped | get flag) $several
+		prerequisite-check $app $dm.old $dm.doc (changed-flags $dm.old $dm.doc)
 		production-check $app $dm.old $dm.doc (changed-flags $dm.old $dm.doc) | ignore
 		# The watch's refusals too: a bad --watch, or a reader that cannot be run.
 		let dg = (guard-of $at $watch)
@@ -1009,6 +1034,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		error make {msg: $"a push changes ($bare | str join ', '), which has no cases: name the flag in a scenario's `flags` \(tests/scenarios/*.cue\) or a unit case's \(tests/unit/*.cue\); `pronto-flags cases` lists them; or push with --untested \"<why>\""}
 	}
 	let live = ($all | where {|c| $c.production | is-not-empty })
+	prerequisite-check $app $old $doc $changed
 	let waived = (production-check $app $old $doc $changed)
 	let cmds = (cue-of $app flagsCases | default {})
 	if ($live | is-not-empty) and (($at.site | default "" | is-empty) or ($cmds.live? | default "" | is-empty)) {

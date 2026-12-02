@@ -42,6 +42,10 @@ import (
 	// owner's own words, copied from the owner, never written by an agent. Spec only: flagd's document,
 	// flags.sql and the live object never carry it; the push puts it in the version's journal note.
 	liveWaived?: string & !=""
+	// The flags that must already be on live before this one goes on (PRONTO-416): `pronto-flags push` refuses,
+	// with nothing written, to turn this flag on while any of them is off live, naming each. Each is a
+	// flag of this spec. Spec only: flagd's document, flags.sql and the live object never carry it.
+	after?: [...string & =~"^[a-z][a-z0-9_-]{0,63}$"]
 }
 #Flags: [=~"^[a-z][a-z0-9_-]{0,63}$"]: #Flag
 flags: #Flags
