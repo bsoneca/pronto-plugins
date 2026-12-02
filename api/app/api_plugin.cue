@@ -31,10 +31,10 @@ import (
 	// Unset, or false for the caller, nothing is checked beyond the keys service's read and write.
 	machineScopeGate?: =~"^[a-z_][a-z0-9_]*\\.[a-z_][a-z0-9_]*$"
 	// A List's page size (PRONTO-445), written once: the door passes `page_size` when it is 1 to `max`, else
-	// `default`, and openapi.json says the same. A spec that lowers `max` below 50 names its `default` too.
+	// `default`, and openapi.json says the same. A spec that lowers `max` below 50 must name its `default`.
 	page: {
 		max:     *200 | (int & >=1 & <=1000)
-		default: *50 | (int & >=1 & <=max)
+		default: (*50 | int) & >=1 & <=max
 	}
 }
 
