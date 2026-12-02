@@ -67,6 +67,20 @@ cases: {
 		{get: "pending", expect: ["• ACME-90 [ready engineer] OBMEP track live \\(2d\\)", "• ACME-463 [ready engineer] Studio hot swap: \\[x\\]\\(https://e\\) \\*\\*now\\*\\*", "• ACME-471 [implementing] a status-notify plugin"], why: "Backlog is not pending work"},
 		{call: "status.board", args: [{}], expect: {head: null, pending: []}, why: "a board that gave nothing"},
 	]}
+	"a board with a phase devflow could not read is unavailable, whole, and a lane that is no list is skipped": {suite: "status", steps: [
+		{call: "status.board", args: [{slots: _board.slots, queue: {unavailable: "x"}, starving: {unavailable: "x"}}], expect: {head: null, pending: []}},
+		{call: "status.board", args: [{slots: {unavailable: "x"}, queue: {}, starving: []}], expect: {head: null, pending: []}},
+		{call: "status.board", args: [{slots: _board.slots, queue: {}}], expect: {head: null, pending: []}, why: "no starving list"},
+		{call: "status.board", args: ["unavailable"], expect: {head: null, pending: []}},
+		{call: "status.board", args: [{slots: _board.slots, starving: [], queue: {engineer: {unavailable: "x"}, SRE: [{key: "ACME-1", title: "one"}]}, issues: {Refine: "x"}}], expect: {head: "slots busy: engineer 2/9, SRE 0/1", pending: ["• ACME-1 [ready SRE] one"]}},
+	]}
+	"an issue in the queue and in an open state is listed once, and a title's newlines are flattened": {suite: "status", steps: [
+		{call: "status.board", args: [{slots: _board.slots, starving: [], queue: {engineer: [{key: "ACME-1", title: "one"}], feature: [{key: "ACME-1", title: "one"}]}, issues: {Refine: ["ACME-1 one", "ACME-2 two\nline"], Merged: ["ACME-3 merged"]}}]},
+		{get: "pending", expect: ["• ACME-1 [ready engineer] one", "• ACME-2 [refine] two line"]},
+	]}
+	"a command whose grandchild holds its output answers at its deadline, timed out": {suite: "status", steps: [
+		{call: "statusrun.hung", args: [{ms: 300}], holds: {ok: false, err: "timed out", quick: true}},
+	]}
 	"a title a stranger wrote is shown as typed: masked links, bold, mentions and headings are escaped": {suite: "status", steps: [
 		{call: "status.esc", args: ["[x](https://e) **b** @everyone # h"], expect: "\\[x\\]\\(https://e\\) \\*\\*b\\*\\* \\@everyone \\# h"},
 		{call: "status.prsOpen", args: ["pronto", [{number: 1, title: "[x](https://e) **b**", mergeStateStatus: "CLEAN"}]], expect: ["• pronto#1 clean — \\[x\\]\\(https://e\\) \\*\\*b\\*\\*"]},
@@ -102,7 +116,7 @@ cases: {
 		{call: "status.isWebhook", args: ["~/.config/pronto/discord-webhook"], expect: false},
 	]}
 	"posting: one call with the text and no mention parsed; the URL is the stand-in's alone": {suite: "status", steps: [
-		{call: "statusrun.posted", args: [{answers: [{status: 204}], text: "hi @everyone"}], holds: {status: 204, calls: [{content: "hi @everyone", allowed_mentions: {parse: []}}], waits: []}},
+		{call: "statusrun.posted", args: [{answers: [{status: 204}], text: "hi @everyone"}], holds: {status: 204, calls: [{content: "hi @everyone", allowed_mentions: {parse: []}, flags: 4}], waits: []}},
 	]}
 	"posting: a 429 is waited for once, as long as Discord says, and posted again": {suite: "status", steps: [
 		{call: "statusrun.posted", args: [{answers: [{status: 429, body: {retry_after: 1.5}}, {status: 204}]}], holds: {status: 204, waits: [1500]}},
@@ -155,8 +169,8 @@ cases: {
 		{get: "out", matches: "^\\*\\*Status, "},
 	]}
 	"the driver refuses a secret others can read, and one that is no Discord webhook, before any post": {suite: "status", steps: [
-		{call: "statusrun.driver", args: [{args: [], secret: {content: "https://discord.com/api/webhooks/1/x", mode: 0o644}}], holds: {code: 2}},
-		{call: "statusrun.driver", args: [{args: [], secret: {content: "https://discord.com/api/webhooks/1/x", mode: 0o644}}]},
+		{call: "statusrun.driver", args: [{args: [], secret: {content: "https://stand-in.invalid/api/webhooks/1/x", mode: 0o644}}], holds: {code: 2}},
+		{call: "statusrun.driver", args: [{args: [], secret: {content: "https://stand-in.invalid/api/webhooks/1/x", mode: 0o644}}]},
 		{get: "err", matches: "readable by others"},
 		{call: "statusrun.driver", args: [{args: [], secret: {content: "not a webhook", mode: 0o600}}], holds: {code: 2}},
 		{call: "statusrun.driver", args: [{args: [], secret: {content: "not a webhook", mode: 0o600}}]},

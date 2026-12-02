@@ -8,7 +8,7 @@ const cut = (s, n) => (s.length > n ? s.slice(0, n) : s);
 
 // Text a stranger wrote (a pull request's title: pronto-plugins is public), made inert in Discord's markdown: its
 // formatting, masked links, mentions and headings are shown as typed.
-export const esc = (s) => String(s).replace(/[\\*_~`|[\]()<>@#]/g, (c) => `\\${c}`);
+export const esc = (s) => String(s).replace(/\s*[\r\n]+\s*/g, ' ').replace(/[\\*_~`|[\]()<>@#]/g, (c) => `\\${c}`);
 
 // A time in a zone, as `HH:MM`, and as `dd/mm HH:MM`.
 function parts(iso, zone) {
@@ -69,16 +69,22 @@ export function flagsOff(now) {
 // pending issues, in the queue's order then the open states': `• KEY [where] title`, the title at most 110. The key's
 // prefix is the board's own, read from the data.
 export function board(st) {
-  if (!st?.slots) return { head: null, pending: [] };
-  const slots = Object.entries(st.slots).map(([lane, v]) => `${lane} ${v.on?.length ?? 0}/${v.of}`).join(', ');
-  const starving = st.starving?.length ?? 0;
-  const head = `slots busy: ${slots}${starving ? ` · starving: ${starving}` : ''}`;
+  const none = { head: null, pending: [] };
+  // A phase devflow could not read comes as {unavailable: "..."} where its data would be: the board is then unavailable, whole.
+  const ok = (v) => v && typeof v === 'object' && !v.unavailable;
+  if (!ok(st) || !ok(st.slots) || !ok(st.queue) || !Array.isArray(st.starving)) return none;
+  const slots = Object.entries(st.slots).map(([lane, v]) => `${lane} ${v?.on?.length ?? 0}/${v?.of}`).join(', ');
+  const head = `slots busy: ${slots}${st.starving.length ? ` · starving: ${st.starving.length}` : ''}`;
   const pending = [];
-  for (const [lane, q] of Object.entries(st.queue ?? {})) for (const i of q) pending.push(`• ${i.key} [ready ${lane}] ${esc(cut(i.title, 110))}`);
-  for (const state of ['Refine', 'Implementing', 'Review', 'Merged']) {
-    for (const item of st.issues?.[state] ?? []) {
-      const sp = item.indexOf(' ');
-      if (sp > 0) pending.push(`• ${item.slice(0, sp)} [${state.toLowerCase()}] ${esc(cut(item.slice(sp + 1), 110))}`);
+  const seen = new Set();
+  const add = (key, where, title) => { if (!seen.has(key)) { seen.add(key); pending.push(`• ${key} [${where}] ${esc(cut(String(title), 110))}`); } };
+  for (const [lane, q] of Object.entries(st.queue)) if (Array.isArray(q)) for (const i of q) if (i?.key) add(i.key, `ready ${lane}`, i.title ?? '');
+  for (const state of ['Refine', 'Implementing', 'Review']) {
+    const items = st.issues?.[state];
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      const sp = typeof item === 'string' ? item.indexOf(' ') : -1;
+      if (sp > 0) add(item.slice(0, sp), state.toLowerCase(), item.slice(sp + 1));
     }
   }
   return { head, pending };
@@ -137,10 +143,10 @@ export const privateMode = (mode) => (mode & 0o077) === 0;
 export const isWebhook = (u) => /^https:\/\/(?:[a-z]+\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(u);
 
 // One post of `text` to a webhook through `fetchFn`: Discord answers 429 with how long to wait (retry_after, seconds),
-// which is waited for once (a documented protocol, not a retry of a failure). Mentions are never parsed. Neither the
+// which is waited for once (a documented protocol, not a retry of a failure). Mentions are never parsed and no link is unfurled (flags 4, SUPPRESS_EMBEDS). Neither the
 // URL nor the response body is ever in what is thrown or returned: only the status.
 export async function post(fetchFn, url, text, sleep) {
-  const send = () => fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000), body: JSON.stringify({ content: text, allowed_mentions: { parse: [] } }) });
+  const send = () => fetchFn(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000), body: JSON.stringify({ content: text, allowed_mentions: { parse: [] }, flags: 4 }) });
   let r = await send();
   if (r.status === 429) {
     const wait = Number((await r.json().catch(() => ({}))).retry_after);
@@ -149,4 +155,27 @@ export async function post(fetchFn, url, text, sleep) {
   }
   if (r.status < 200 || r.status > 299) throw new Error(`the webhook answered ${r.status}`);
   return r.status;
+}
+
+// A command bounded by a deadline that holds for what it starts too: it is spawned, and at `ms` it is killed (SIGKILL) and
+// the answer is `timed out` without waiting for its pipes, which a grandchild (saytw, sayt, nu, mise, deno) may hold open
+// long after. A caller that has such children ends with Deno.exit so none keeps it alive.
+export async function run(cmd, args, opts = {}, ms = 60_000) {
+  const decode = (b) => new TextDecoder().decode(b);
+  let child;
+  try {
+    child = new Deno.Command(cmd, { args, ...opts, stdin: 'null', stdout: 'piped', stderr: 'piped' }).spawn();
+  } catch (e) {
+    return { ok: false, out: '', err: String(e) };
+  }
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(null), ms); });
+  const done = child.output().catch(() => null);
+  const o = await Promise.race([done, late]);
+  clearTimeout(timer);
+  if (!o) {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    return { ok: false, out: '', err: 'timed out' };
+  }
+  return { ok: o.success, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
 }

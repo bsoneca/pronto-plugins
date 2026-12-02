@@ -7,18 +7,10 @@
 // What it reports and where it goes is the project's `status` (status.cue, held to #Status by
 // status_plugin.cue). The webhook is read at send time from the file or Keychain item the project names,
 // inside this process: never on a command line, never printed, never in the dry run.
-import { board, compose, flagStates, flagsChanged, flagsOff, isWebhook, load, post, privateMode, prsMerged, prsOpen, releases, send, stamp } from "./status.js";
+import { board, compose, flagStates, flagsChanged, flagsOff, isWebhook, load, post, privateMode, prsMerged, prsOpen, releases, run, send, stamp } from "./status.js";
 
-const decode = (b: Uint8Array) => new TextDecoder().decode(b);
-// Every command is bounded: a hung gh, gsutil or board read ends after a minute and counts as unavailable.
-const sh = async (cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) => {
-  try {
-    const o = await new Deno.Command(cmd, { args, ...opts, stdin: "null", stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(60_000) }).output();
-    return { ok: o.success, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
-  } catch (e) {
-    return { ok: false, out: "", err: String(e) };
-  }
-};
+// Every command is bounded (run in status.js): a hung gh, gsutil or board read is killed after a minute and counts as unavailable.
+const sh = (cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string> } = {}) => run(cmd, args, opts);
 const usage = (m: string): never => { console.error(`status: ${m}`); Deno.exit(2); };
 
 const flagsArgs = Deno.args;
@@ -61,11 +53,12 @@ if (wants.has("flags_changed") || wants.has("flags_off")) {
   if (Object.keys(now).length) saveFlags = () => { Deno.mkdirSync(cache, { recursive: true }); Deno.writeTextFileSync(`${cache}/flags.json`, JSON.stringify(now)); };
 }
 if (cfg.board && (wants.has("board") || wants.has("pending"))) {
-  const r = await sh("./saytw", ["--script", "tools.nu", "mise", "exec", "deno@2.5.0", "--", "bin/pronto-devflow", "status", tilde(cfg.board.repo), "--json"], { cwd: tilde(cfg.board.plugins), env: { CLOUDSDK_ACTIVE_CONFIG_NAME: "pronto" } });
-  // The board exits 1 when it has pull requests nobody drives, so its exit is not its answer. Its JSON is what stdout holds from its first `{` line (the launcher may print its own lines before it).
+  // The board read goes through saytw, mise and deno and takes minutes on a busy Mac: five, not one.
+  const r = await run("./saytw", ["--script", "tools.nu", "mise", "exec", "deno@2.5.0", "--", "bin/pronto-devflow", "status", tilde(cfg.board.repo), "--json"], { cwd: tilde(cfg.board.plugins), env: { CLOUDSDK_ACTIVE_CONFIG_NAME: "pronto" } }, 300_000);
+  // The board exits 1 when a read failed (devflow/board.ts: failures > 0) yet prints what it read, so its exit is not its answer. Its JSON is what stdout holds from its first `{` line (the launcher may print its own lines before it).
   const at = r.out.search(/^\{/m);
   const st = at >= 0 ? json(r.out.slice(at), null) : null;
-  if (st) data.board = board(st);
+  try { if (st) data.board = board(st); } catch { /* an unreadable board is an unavailable one */ }
 }
 data.load = load((await sh("uptime", [])).out);
 
@@ -87,6 +80,7 @@ if (!isWebhook(url)) usage("the secret does not hold a Discord webhook URL");
 try {
   const code = await send(() => post(fetch, url, message, (ms: number) => new Promise((r) => setTimeout(r, ms))), saveFlags);
   console.log(`${stamp(nowIso, cfg.zone)} ${cfg.zoneLabel} posted ${code}`);
+  Deno.exit(0); // a grandchild of a killed command may still hold a pipe
 } catch (e) {
   console.error(`status: ${(e as Error).message.replaceAll(url, "<webhook>")}`);
   Deno.exit(1);

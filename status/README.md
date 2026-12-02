@@ -69,8 +69,9 @@ Times are written in the configured zone. The message is capped at the target's 
 the lines of the lowest-priority section go first, then its title, and the last line says how many lines
 were cut. Discord's 429 is waited for once, as long as it says (at most 30 s). The last read of each app's
 flags is kept in `~/.cache/pronto/status/<project folder>/flags.json` after a post went through, so a failed
-post says the same changes next time and a dry run changes nothing. Every command it runs (`gh`, `gsutil`, the
-board) is stopped after 60 s, and the post after 15 s. The board is read from `pronto-devflow status --json`.
+post says the same changes next time and a dry run changes nothing. Every command it runs (`gh`, `gsutil`) is killed after
+60 s, the board read after 5 minutes (it goes through saytw, mise and deno), and the post is abandoned after 15 s;
+a killed command counts as unavailable. The board is read from `pronto-devflow status --json`.
 
 ## The schedule is off
 

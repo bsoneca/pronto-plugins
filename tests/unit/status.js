@@ -1,7 +1,7 @@
 // status' post (status/status.js) on a fake webhook: `answers` are the statuses the endpoint gives in turn (a 429 with its
 // retry_after, then what follows); the result is the calls made (their payloads, never the URL), the waits asked for,
 // and what came back or was thrown. The URL is a stand-in: nothing here is a real webhook.
-import { compose, post, send } from '../../status/status.js';
+import { compose, post, run, send } from '../../status/status.js';
 
 export async function posted({ answers, text = 'hello' }) {
   const calls = [], waits = [];
@@ -56,4 +56,12 @@ export async function driver({ args, enabled = false, secret = null }) {
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+// A command whose grandchild holds its stdout (sh forks a sleep and waits for it): `run` answers at its deadline, not
+// when the pipe closes. The sleep ends by itself in three seconds.
+export async function hung({ ms }) {
+  const t = Date.now();
+  const r = await run('sh', ['-c', 'sleep 3 & sleep 3'], {}, ms);
+  return { ...r, quick: Date.now() - t < 2000 };
 }
