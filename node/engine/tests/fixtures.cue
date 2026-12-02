@@ -44,7 +44,7 @@ _fixture: {
 				replicas: 1
 				template: spec: {
 					initContainers: [{name: "wait", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)"}]
-					containers:     [{name: "crud", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)", resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
+					containers:     [{name: "crud", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)", env: [{name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}], resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
 				}
 			}
 		},
@@ -64,7 +64,7 @@ _fixture: {
 			metadata:   {name: "\(app)-electric", namespace: ns}
 			spec: {
 				replicas: 1
-				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)"}]
+				template: spec: containers: [{name: "electric", image: "\(reg)/\(app)-electric:latest@sha256:\(_d)", env: [{name: "ELECTRIC_PORT", value: "3000"}]}]
 			}
 		},
 		{

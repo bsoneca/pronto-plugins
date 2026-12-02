@@ -41,6 +41,11 @@ Node: node.#Release & {
 		postgres: requests: cpu: "250m"
 		billing: limits: memory: "512Mi"
 	}
+	// Electric's temporary replication slot, as production runs it: variables upstream's render does not set.
+	componentEnv: electric: {
+		CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN:               "true"
+		ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME: "true"
+	}
 	// What the compose project runs beside the cluster's own, each its own Deployment.
 	services: {
 		billing: {
