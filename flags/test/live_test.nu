@@ -1829,5 +1829,33 @@ check ($prn.exit_code != 0 and ($prn.stderr | flat | str contains "stray after n
 let prq = (pclive [push $pc --flip loop --untested "x"])
 check ($prq.exit_code != 0 and ($prq.stderr | flat | str contains "loop after loop")) "prerequisites: a flag after itself is refused"
 
+# A prerequisite the live object lacks is off; a dry run whose prerequisite is met goes.
+pcspec false false false "b" 'flags: gate: {default: false, local: true, after: ["seen"]}
+flags: fresh: {default: false, local: true}
+flags: needs: {default: false, local: true, after: ["fresh"]}
+'
+let pn0 = (pcgen)
+let pna = (pclive [push $pc --flip needs --untested "x"])
+check ($pna.exit_code != 0 and ($pna.stderr | flat | str contains "needs waits for fresh, off live") and (pcgen) == $pn0) "prerequisites: a prerequisite absent from live is off: refused"
+let pnd = (pclive [push $pc --flip gate --untested "x" --dry-run])
+check ($pnd.exit_code == 0 and ($pnd.stdout | str contains "dry run: nothing written") and (pcgen) == $pn0) "prerequisites: a dry run whose prerequisites are on live goes"
+# Spec errors: a data flag named in `after`, and a cycle (two flags, then three).
+pcspec false false false "b" 'flags: tdata: {default: "x", local: "x"}
+flags: onstr: {default: false, local: true, after: ["tdata"]}
+'
+let pds = (pclive [push $pc --flip onstr --untested "x"])
+check ($pds.exit_code != 0 and ($pds.stderr | flat | str contains "onstr after tdata") and ($pds.stderr | flat | str contains "data flag") and not ($pds.stderr | flat | str contains "off live")) "prerequisites: an `after` naming a data flag is a spec error of its own, not `off live`"
+pcspec false false false "b" 'flags: ca: {default: false, local: true, after: ["cb"]}
+flags: cb: {default: false, local: true, after: ["ca"]}
+'
+let pc2 = (pclive [push $pc --flip ca --untested "x"])
+check ($pc2.exit_code != 0 and ($pc2.stderr | flat | str contains "ca waits, through `after`, for itself") and not ($pc2.stderr | flat | str contains "off live")) "prerequisites: a two-flag cycle is a spec error, not an impossible request"
+pcspec false false false "b" 'flags: xa: {default: false, local: true, after: ["xb"]}
+flags: xb: {default: false, local: true, after: ["xc"]}
+flags: xc: {default: false, local: true, after: ["xa"]}
+'
+let pc3 = (pclive [push $pc --flip xb --untested "x"])
+check ($pc3.exit_code != 0 and ($pc3.stderr | flat | str contains "xb waits, through `after`, for itself")) "prerequisites: a three-flag cycle is refused too"
+
 rm -rf $dir
 print "flags: live commands pass"

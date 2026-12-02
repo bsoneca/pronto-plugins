@@ -921,20 +921,45 @@ def watch-window [app: path, guard: any, flag: string, stage: string, wrap: stri
 	}
 }
 
-# The prerequisites (PRONTO-416): a flag whose spec says `after: [<flags>]` goes from off to on only while each of those is
-# on live (a bool default that is true and not fully off, in the live object `old`; a flag the live object lacks is off). Asked
-# of the same flips the production check is, a dry run too, and refuses with nothing written, naming each flag and what it waits for.
-# A prerequisite the spec does not name, or the flag itself, is refused as well. --untested does not waive it.
-def prerequisite-check [app: path, old: record, doc: record, changed: list<string>] {
-	let turning = ($changed | where {|f|
+# The flags a push turns from off to on: a bool default that was not true live (or is new to the live object) and is now true.
+# The production check and the prerequisites are both asked of exactly these.
+def turning-on [old: record, doc: record, changed: list<string>]: nothing -> list<string> {
+	$changed | where {|f|
 		let now = ($doc.flags | get $f)
 		(default-of $now) == true and (default-of ($old.flags | get -o $f)) != true and not (fully-off $now)
-	})
+	}
+}
+
+# Every flag `flag` waits for, through `after` of `after` (the spec's `spec_flags`), not counting itself unless it is in a cycle.
+def after-reach [spec_flags: record, flag: string]: nothing -> list<string> {
+	mut seen = []
+	mut todo = ($spec_flags | get -o $flag | default {} | get -o after | default [])
+	while ($todo | is-not-empty) {
+		let p = ($todo | first)
+		$todo = ($todo | skip 1)
+		if $p in $seen { continue }
+		$seen = ($seen | append $p)
+		$todo = ($todo | append ($spec_flags | get -o $p | default {} | get -o after | default []))
+	}
+	$seen
+}
+
+# The prerequisites (PRONTO-416): a flag whose spec says `after: [<flags>]` goes from off to on only while each of those is
+# on live (a bool default that is true and not fully off, in the live object `old`; a flag the live object lacks is off). Asked
+# of the flips `turning-on` names, a dry run too, and refuses with nothing written, naming each flag and what it waits for.
+# A spec error is refused first, each with its own message: an `after` naming a flag the spec lacks or the flag itself, one
+# naming a data flag (a string or a number, which is never on), and a cycle through `after` (a flag waiting, however far, for
+# itself). --untested does not waive any of it. `spec_flags` is the spec's flags, read once by the push.
+def prerequisite-check [spec_flags: record, old: record, doc: record, changed: list<string>] {
+	let turning = (turning-on $old $doc $changed)
 	if ($turning | is-empty) { return }
-	let spec_flags = (cue-of $app flags | default {})
 	let waits = ($turning | each {|f| {flag: $f, after: ($spec_flags | get -o $f | default {} | get -o after | default [])} } | where {|w| $w.after | is-not-empty })
 	let unknown = ($waits | each {|w| $w.after | where {|p| $p == $w.flag or ($spec_flags | get -o $p) == null } | each {|p| $"($w.flag) after ($p)" } } | flatten)
 	if ($unknown | is-not-empty) { error make {msg: $"flags: ($unknown | str join ', '): `after` names a flag that is not another flag of the spec; nothing was written"} }
+	let data = ($waits | each {|w| $w.after | where {|p| ($spec_flags | get $p | get default | describe) != "bool" } | each {|p| $"($w.flag) after ($p)" } } | flatten)
+	if ($data | is-not-empty) { error make {msg: $"flags: ($data | str join ', '): `after` names a data flag \(a string or a number\), which is never on: it can only name bool flags; nothing was written"} }
+	let cyclic = ($waits | where {|w| $w.flag in (after-reach $spec_flags $w.flag) } | get flag)
+	if ($cyclic | is-not-empty) { error make {msg: $"flags: ($cyclic | str join ', ') waits, through `after`, for itself: a cycle no push can turn on; break it in the spec; nothing was written"} }
 	let blocked = ($waits | each {|w|
 		let off = ($w.after | where {|p| let d = ($old.flags | get -o $p); $d == null or (default-of $d) != true or (fully-off $d) })
 		{flag: $w.flag, off: $off}
@@ -953,13 +978,9 @@ def prerequisite-check [app: path, old: record, doc: record, changed: list<strin
 # answers for cases alone and never stands in for this: the production check is what a flip is for, and a waiver is the
 # owner's to give, not the operator's flag to type. Refuses with nothing written; else the waiver notes for the journal.
 # A dry run calls it too, so it never reports a push the real run refuses.
-def production-check [app: path, old: record, doc: record, changed: list<string>]: nothing -> list<string> {
-	let asked = ($changed | where {|f|
-		let now = ($doc.flags | get $f)
-		(default-of $now) == true and (default-of ($old.flags | get -o $f)) != true and not (fully-off $now)
-	} | each {|f| cases-of $app $f } | where {|c| $c.production | is-empty })
+def production-check [app: path, spec_flags: record, old: record, doc: record, changed: list<string>]: nothing -> list<string> {
+	let asked = (turning-on $old $doc $changed | each {|f| cases-of $app $f } | where {|c| $c.production | is-empty })
 	if ($asked | is-empty) { return [] }
-	let spec_flags = (cue-of $app flags | default {})
 	let waivers = ($asked | each {|c| {flag: $c.flag, why: ($spec_flags | get -o $c.flag | default {} | get -o liveWaived | default "")} })
 	let unchecked = ($waivers | where why == "" | get flag)
 	if ($unchecked | is-not-empty) {
@@ -993,8 +1014,9 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		# The production check is asked of a dry run too.
 		let dm = (merge-live $at $app (cue-of $app flagd.document) $flip $drop $sync)
 		push-guard $dm.old $dm.doc $flip $sync $drop ($dm.dropped | get flag) $several
-		prerequisite-check $app $dm.old $dm.doc (changed-flags $dm.old $dm.doc)
-		production-check $app $dm.old $dm.doc (changed-flags $dm.old $dm.doc) | ignore
+		let sf = (cue-of $app flags | default {})
+		prerequisite-check $sf $dm.old $dm.doc (changed-flags $dm.old $dm.doc)
+		production-check $app $sf $dm.old $dm.doc (changed-flags $dm.old $dm.doc) | ignore
 		# The watch's refusals too: a bad --watch, or a reader that cannot be run.
 		let dg = (guard-of $at $watch)
 		if $dg != null { guard-check $app $dg (cases-wrap $at) }
@@ -1034,8 +1056,9 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		error make {msg: $"a push changes ($bare | str join ', '), which has no cases: name the flag in a scenario's `flags` \(tests/scenarios/*.cue\) or a unit case's \(tests/unit/*.cue\); `pronto-flags cases` lists them; or push with --untested \"<why>\""}
 	}
 	let live = ($all | where {|c| $c.production | is-not-empty })
-	prerequisite-check $app $old $doc $changed
-	let waived = (production-check $app $old $doc $changed)
+	let sf = (cue-of $app flags | default {})
+	prerequisite-check $sf $old $doc $changed
+	let waived = (production-check $app $sf $old $doc $changed)
 	let cmds = (cue-of $app flagsCases | default {})
 	if ($live | is-not-empty) and (($at.site | default "" | is-empty) or ($cmds.live? | default "" | is-empty)) {
 		error make {msg: $"($live | get flag | str join ', ') has production cases: say flagsLive.url and flagsCases.live, which run them on production after the flip"}
