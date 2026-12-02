@@ -141,22 +141,31 @@ export def check-release-refusals [facts: record] {
 # --- 5. secrets ---
 
 # The key file of a job that cannot read the login Keychain (a cd runner's launchd job: a fresh security session where it is locked,
-# PRONTO-2540): PRONTO_CD_AGE_KEY_FILE, else ~/.config/pronto/cd-sops-age.key. null when there is none. It must be a regular file (not a
-# link), owned by the user running the engine, with no access for anyone else (mode rw------- or r--------); anything else is refused,
-# naming the file and the problem, never its content.
+# PRONTO-2540): the file PRONTO_CD_AGE_KEY_FILE names, and only when that is set (there is no default path, so another account's job
+# cannot plant one that blocks a Keychain release). null when unset. It must be a regular file (not a link), owned by the user running
+# the engine, mode rw------- or r--------, with no ACL, in a directory that user owns and that neither group nor others can write (a
+# writable directory lets a rename swap the file between this check and the read). Anything else is refused, naming the file and the
+# problem, never its content.
 def age-key-file []: nothing -> any {
-	let f = ($env.PRONTO_CD_AGE_KEY_FILE? | default ($env.HOME | path join ".config" "pronto" "cd-sops-age.key"))
-	if not ($f | path exists) and not (($f | path type) == "symlink") { return null }
+	let f = ($env.PRONTO_CD_AGE_KEY_FILE? | default "")
+	if ($f | is-empty) { return null }
+	let me = (^id -un | str trim)
+	if not ($f | path exists) and not (($f | path type) == "symlink") { error make {msg: $"PRONTO_CD_AGE_KEY_FILE names ($f), which does not exist"} }
 	let st = (ls --long --directory --full-paths $f | first)
 	if $st.type != "file" { error make {msg: $"the age key file ($f) is a ($st.type), not a regular file"} }
-	if $st.user != (^id -un | str trim) { error make {msg: $"the age key file ($f) is owned by ($st.user), not by this user"} }
+	if $st.user != $me { error make {msg: $"the age key file ($f) is owned by ($st.user), not by this user"} }
 	if $st.mode not-in ["rw-------", "r--------"] { error make {msg: $"the age key file ($f) has mode ($st.mode); only its owner may read it \(chmod 600\)"} }
+	let dir = ($f | path dirname)
+	let dst = (ls --long --directory --full-paths $dir | first)
+	if $dst.user != $me { error make {msg: $"the age key file's folder ($dir) is owned by ($dst.user), not by this user"} }
+	if (($dst.mode | split chars | get 4) == "w") or (($dst.mode | split chars | get 7) == "w") { error make {msg: $"the age key file's folder ($dir) is writable by its group or others"} }
+	if (^ls -led $f | lines | length) > 1 { error make {msg: $"the age key file ($f) has an ACL"} }
 	let key = (open --raw $f | str trim)
 	if not ($key =~ '(?m)^AGE-SECRET-KEY-') { error make {msg: $"the age key file ($f) holds no age secret key"} }
 	$key
 }
 
-# The age key SOPS decrypts with: the environment's, else the cd key file's, else the Mac's Keychain. The value only ever goes into the
+# The age key SOPS decrypts with: the environment's, else the cd key file's (when PRONTO_CD_AGE_KEY_FILE names one), else the Mac's Keychain. The value only ever goes into the
 # environment of the one `sops` that decrypts (decrypt-secrets), never of the engine itself or anything else it runs.
 def age-key []: nothing -> string {
 	if ($env.SOPS_AGE_KEY? | is-not-empty) { return $env.SOPS_AGE_KEY }

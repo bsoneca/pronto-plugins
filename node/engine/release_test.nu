@@ -641,6 +641,26 @@ def test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private [] {
 	let linked = (do $run $link)
 	assert ($linked.exit_code != 0)
 	assert (has $linked.stderr "not a regular file") $linked.stderr
+	# a folder others can write is refused: a rename there could swap the file between the check and the read
+	^chmod 777 $w.dir
+	let open_dir = (do $run $key)
+	^chmod 755 $w.dir
+	assert ($open_dir.exit_code != 0)
+	assert (has $open_dir.stderr "writable by its group or others") $open_dir.stderr
+	# an ACL on the file is refused
+	^chmod +a "everyone allow read" $key
+	let acl = (do $run $key)
+	^chmod -N $key
+	assert ($acl.exit_code != 0)
+	assert (has $acl.stderr "has an ACL") $acl.stderr
+	# no default path: with the variable unset, a file at the old default is ignored (the Keychain is asked)
+	let home = ($w.dir | path join home)
+	mkdir ($home | path join .config pronto)
+	$fake | save -f ($home | path join .config pronto cd-sops-age.key)
+	^chmod 600 ($home | path join .config pronto cd-sops-age.key)
+	let path = ([($w.dir | path join bin)] ++ $env.PATH | str join (char esep))
+	let nodefault = (with-env {PATH: $path, HOME: $home, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: ""} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete })
+	assert (not ((open --raw ($w.dir | path join sops.key) | str trim) == $fake and $nodefault.exit_code == 0)) "a key at the old default path was read"
 	"not a key\n" | save -f $key
 	let bad = (do $run $key)
 	assert ($bad.exit_code != 0)
