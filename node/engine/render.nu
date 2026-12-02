@@ -144,7 +144,8 @@ export def release-providers [dir: string]: nothing -> any {
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
-export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}]: nothing -> record {
+# `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
+export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}]: nothing -> record {
 	let runtime = (runtime-services $compose)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
@@ -165,7 +166,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
-		auth: ($oidc | reject secretValues)
+		auth: ($oidc | reject secretValues | merge $auth_door)
 	} | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 

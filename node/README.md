@@ -176,7 +176,12 @@ After the preview's primary is up and before the schema Jobs, the engine reads t
 
 A release's `origin` (`Node.origin`, `https://<host>` unless set; an `http` one is refused) is what its services' `ORIGIN` says: a
 preview with a host of its own (`hosts.<preview>`, routed by the node's cloudflared, which terminates TLS) has an https origin, which a
-passkey is bound to.
+passkey is bound to. The rc reached through a port-forward at `https://localhost:<port>` (release-cron's kill rehearsal) has the
+page origin `https://localhost:<port>`, so it sets `Node.auth: {origin: "https://localhost:*", rpId: "localhost"}`, mecha's auth dev door,
+which the auth Deployment gets as `WEBAUTHN_ORIGIN` and `WEBAUTHN_RP_ID`. The schema allows those two values and only on `preview: "rc"`;
+production, any other preview and a tenant's release are refused (the schema, and again `auth-door` in release.nu, which takes only those two keys).
+With the door on, caddy's `PRONTO_UPSTREAM_AUTH` is the auth Service (`auth:9999`) in place of Dapr's sidecar (`localhost:3500`), because Dapr's service invocation rewrites `Host` to the app's own address and auth reads the door's origin from it; caddy keeps the `Host` the page sent. With the door on, the rc signs in only through the port-forward: on `rc.bonkchess.com` itself passkeys fail, POSTs get 403 and Google sends a
+localhost redirect, so release-cron's `google` probe of the public rc would still pass while sign-in there is off.
 
 Not done yet, refused with a message: the airlock, `TRUSTED_JWKS`. A tenant's release is below.
 

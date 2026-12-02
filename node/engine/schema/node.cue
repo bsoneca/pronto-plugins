@@ -894,9 +894,21 @@ import (
 	// The auth settings that win over the ones the engine derives from the app's compose and program (render.nu's release-data), before
 	// the issuers' clients are registered: for an app whose sign-in broker is not the one its compose names (Bonk's id.bonkchess.com).
 	// Only OIDC_* keys, and no *_CLIENT_SECRET (a secret goes to its own Secret, never into a manifest); an *_ISSUER or *_INTERNAL is an https origin with no path (a tenant's are held to #TenantIssuers besides, in tenant.nu).
-	auth?: oidc: {
-		[=~"^OIDC_[A-Z0-9_]+$" & !~"_CLIENT_SECRET$"]: string
-		[=~"^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
+	auth?: {
+		oidc?: {
+			[=~"^OIDC_[A-Z0-9_]+$" & !~"_CLIENT_SECRET$"]: string
+			[=~"^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$"]: =~"^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$"
+		}
+		// The dev door (PRONTO-2503): a passkey is bound to the page's origin, so the rc reached through a port-forward at
+		// https://localhost:<port> (release-cron's kill rehearsal) needs the auth service's own dev door, mecha's `WEBAUTHN_ORIGIN=https://localhost:*`
+		// with `WEBAUTHN_RP_ID=localhost`, which it answers at the Host the forward names. They become the auth Deployment's WEBAUTHN_ORIGIN and
+		// WEBAUTHN_RP_ID (upstream's release.auth.origin and rpId), and only these two values, and only on the rc: production, or any other preview,
+		// never takes localhost as its origin.
+		origin?: "https://localhost:*"
+		rpId?:   "localhost"
+	}
+	if auth != _|_ if auth.origin != _|_ || auth.rpId != _|_ {
+		_devDoorIsTheRcsAlone: true & (preview == "rc")
 	}
 	// A tenant's images are under its namespace's own path of the registry (`<registry>/<namespace>/<app>-<service>`), which the
 	// image check below then holds every one of its images to.
@@ -2255,8 +2267,17 @@ import (
 					containers: [for c in in.spec.template.spec.containers {
 						for k, v in c if k != "resources" && k != "env" {(k): v}
 						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v}]
+						// The dev door (Node.auth.origin, PRONTO-2503): auth reads the origin from the request's Host, and Dapr's service invocation rewrites it to the app's own
+						// address (127.0.0.1:9999; measured on daprd 1.16.1), which the door refuses. So caddy dials the auth Service itself, without the sidecar, which leaves the
+						// Host the page sent (caddy's reverse_proxy keeps it). Upstream's caddy sets every PRONTO_UPSTREAM_* to the sidecar (localhost:3500), the Caddyfile's own
+						// default for auth being the Service: the door replaces that one variable, and nothing else of the container, where it renders the door itself.
+						let door = len([if release.auth != _|_ if release.auth.origin != _|_ {true}]) > 0
+						let direct = door && c.name == "caddy" && c.env != _|_
 						if c.env != _|_ || len(added) > 0 {
-							env: list.Concat([[if c.env != _|_ for e in c.env {e}], added])
+							env: list.Concat([[if c.env != _|_ for e in c.env {
+								if direct && e.name == "PRONTO_UPSTREAM_AUTH" {{name: e.name, value: "auth:9999"}}
+								if !(direct && e.name == "PRONTO_UPSTREAM_AUTH") {e}
+							}], added])
 						}
 						let given = release.containerResources[c.name]
 						if given == _|_ {if c.resources != _|_ {resources: c.resources}}

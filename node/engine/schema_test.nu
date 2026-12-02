@@ -26,6 +26,7 @@ def main [] {
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
 	test_auth_oidc_is_oidc_settings_at_https_issuers
+	test_auth_dev_door_is_the_rcs_alone
 	test_raw_migrations_need_the_initdb_anchor
 	test_a_tenants_initdb_filters_the_roles_migration_to_exactly_the_superuser_statements
 	test_a_tenants_timeout_step_fails_closed
@@ -132,6 +133,14 @@ def test_auth_oidc_is_oidc_settings_at_https_issuers [] {
 	for e in [authHttpIssuer authIssuerPath authForeignKey authClientSecret authBareHttpIssuer] {
 		let r = (refused $e)
 		assert ($r | str contains "auth.oidc") $"($e): ($r)"
+	}
+}
+
+def test_auth_dev_door_is_the_rcs_alone [] {
+	print "test Node.auth.origin and rpId are the dev door and refused outside the rc (PRONTO-2503)..."
+	for c in [[authDoorProduction "_devDoorIsTheRcsAlone"] [authDoorRpIdProduction "_devDoorIsTheRcsAlone"] [authDoorPreviewOther "_devDoorIsTheRcsAlone"] [authDoorForeignOrigin "auth.origin"] [authDoorForeignRpId "auth.rpId"]] {
+		let r = (refused $c.0)
+		assert ($r | str contains $c.1) $"($c.0) is not refused for ($c.1): ($r)"
 	}
 }
 

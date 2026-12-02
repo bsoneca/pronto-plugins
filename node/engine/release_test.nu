@@ -363,6 +363,9 @@ def main [] {
 	test_release_data_renders_on_the_older_runtimes_schema
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
+	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
+	test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar
+	test_the_dev_door_is_held_again_in_trusted_code
 	test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace
 	test_each_hook_renews_the_lease
 	test_a_secret_nobody_provides_is_refused_before_anything_is_built
@@ -4665,6 +4668,110 @@ def test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_regist
 	assert equal ($won.App.auth.oidc | reject OIDC_GOOGLE_ISSUER OIDC_LEGACY_COOKIE) ($base.App.auth.oidc | reject -o OIDC_GOOGLE_ISSUER OIDC_LEGACY_COOKIE) "the other settings are the derived ones"
 	assert equal ($won | reject App.auth) ($base | reject App.auth) "nothing else of the data moves"
 	rm -rf $w.dir
+}
+
+def test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings [] {
+	print "test Node.auth's origin and rpId reach the release data and render as the auth Deployment's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID, and without them the data is as it was (PRONTO-2503)..."
+	let w = (sandbox)
+	let data = {|override: string|
+		let r = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir)} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file -c (script $w $"(inputs $w) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' ($override)| to json --raw") } | complete
+		})
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let base = (do $data "")
+	let door = {origin: "https://localhost:*", rpId: "localhost"}
+	let won = (do $data $"--auth-door ($door | to nuon) ")
+	assert equal ($won.App.auth | select origin rpId) $door "the door is in the data"
+	assert equal ($won.App.auth | reject origin rpId) $base.App.auth "the rest of auth is as it was"
+	assert equal ($won | reject App.auth) ($base | reject App.auth) "nothing else of the data moves"
+	assert ("origin" not-in ($base.App.auth | columns)) "no door without the flag"
+	assert ("rpId" not-in ($base.App.auth | columns)) "no door without the flag"
+	# rendered by upstream's own k8s.cue: the auth container's two settings are the door's, and without it they are upstream's own
+	let envs = {|override: string|
+		let r = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir)} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) '' ($override)\); render objects $app_info.cue_path $data '' | where kind == 'Deployment' | each {|d| $d.spec.template.spec.containers | each {|c| $c.env? | default [] | where name in ['WEBAUTHN_ORIGIN' 'WEBAUTHN_RP_ID'] | each {|e| {name: $e.name, value: $e.value}} } } | flatten | flatten | to json --raw") } | complete
+		})
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let on = (do $envs $"--auth-door ($door | to nuon) ")
+	let off = (do $envs "")
+	assert equal ($on | where name == "WEBAUTHN_ORIGIN" | get value) ["https://localhost:*"] "the auth Deployment's origin is the door's"
+	assert equal ($on | where name == "WEBAUTHN_RP_ID" | get value) ["localhost"] "and its rpId"
+	assert (($off | where name == "WEBAUTHN_ORIGIN" | get value | first) != "https://localhost:*") "without the door the origin is upstream's own"
+	assert (($off | where name == "WEBAUTHN_RP_ID" | get value | first) != "localhost") "and so is the rpId"
+	rm -rf $w.dir
+}
+
+def test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar [] {
+	print "test with the dev door the rc's caddy dials the auth Service itself (Dapr rewrites Host, PRONTO-2503), without it every render keeps the sidecar, and nothing else of the render moves..."
+	let w = (sandbox)
+	let cue = ($w.app | path join release.cue)
+	let plain = (open --raw $cue)
+	let objs = {|preview: string, override: string|
+		let r = (with-env {PATH: ([($w.dir | path join bin)] | append $env.PATH), FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir)} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file -c (script $w $"(inputs $w --preview $preview) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) '' ($override)\); render objects $app_info.cue_path $data '($preview)' | to json --raw") } | complete
+		})
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let caddy_auth = {|objects| $objects | where kind == "Deployment" | each {|d| $d.spec.template.spec.containers | where name == "caddy" | each {|c| $c.env | where name == "PRONTO_UPSTREAM_AUTH" | get value } } | flatten | flatten }
+	let off_rc = (do $objs "rc" "")
+	let off_prod = (do $objs "" "")
+	assert equal (do $caddy_auth $off_rc) ["localhost:3500"] "the rc without the door dials the sidecar"
+	assert equal (do $caddy_auth $off_prod) ["localhost:3500"] "production dials the sidecar"
+	$"($plain)\nNode: auth: {origin: \"https://localhost:*\", rpId: \"localhost\"}\n" | save -f $cue
+	let door = {origin: "https://localhost:*", rpId: "localhost"}
+	let on_rc = (do $objs "rc" $"--auth-door ($door | to nuon) ")
+	assert equal (do $caddy_auth $on_rc) ["auth:9999"] "with the door the rc's caddy dials the auth Service"
+	# nothing else moves: the same render but for caddy's one variable and the auth container's two WEBAUTHN settings (the door itself)
+	let fix_env = {|c|
+		$c | update env {|cc|
+			$cc.env? | default [] | where {|e| $e.name not-in ["WEBAUTHN_ORIGIN" "WEBAUTHN_RP_ID"] } | each {|e|
+				if $c.name == "caddy" and $e.name == "PRONTO_UPSTREAM_AUTH" { $e | update value "localhost:3500" } else { $e }
+			}
+		}
+	}
+	let same = {|objects|
+		$objects | each {|o|
+			if $o.kind == "Deployment" { $o | update spec.template.spec.containers {|d| $d.spec.template.spec.containers | each {|c| do $fix_env $c } } } else { $o }
+		}
+	}
+	assert equal (do $same $on_rc) (do $same $off_rc) "only caddy's PRONTO_UPSTREAM_AUTH and the auth container's WEBAUTHN settings differ"
+	rm -rf $w.dir
+}
+
+def test_the_dev_door_is_held_again_in_trusted_code [] {
+	print "test auth-door takes only origin and rpId, and refuses them for a tenant, off the rc, or with any other value (a tenant's Node may skip the schema, PRONTO-2503)..."
+	let door = {origin: "https://localhost:*", rpId: "localhost"}
+	let run = {|node: record, tenant: bool|
+		let r = (do { ^$nu.current-exe --no-config-file -c $"use ($release_nu) auth-door; auth-door ($node | to nuon) ($tenant) | to json --raw" } | complete)
+		$r
+	}
+	let ok = (do $run {preview: "rc", auth: ($door | insert oidcSecrets ["OIDC_X_CLIENT_SECRET"] | insert secretValues {a: "b"} | insert oidc {A: "b"})} false)
+	assert equal $ok.exit_code 0 $ok.stderr
+	assert equal ($ok.stdout | from json) $door "only the door is taken"
+	let none = (do $run {preview: "", auth: {oidc: {A: "b"}, oidcSecrets: ["X"]}} false)
+	assert equal ($none.stdout | from json) {} "no door, and nothing else of auth is forwarded"
+	let none2 = (do $run {preview: ""} false)
+	assert equal ($none2.stdout | from json) {} "no auth at all"
+	let tenant = (do $run {preview: "rc", auth: {origin: "https://localhost:*"}} true)
+	assert ($tenant.exit_code != 0) "a tenant's origin was not refused"
+	assert ($tenant.stderr | str contains "a tenant's release names Node.auth.origin or rpId") $tenant.stderr
+	let tenant_rp = (do $run {preview: "", auth: {rpId: "localhost"}} true)
+	assert ($tenant_rp.exit_code != 0) "a tenant's rpId was not refused"
+	let prod = (do $run {preview: "", auth: $door} false)
+	assert ($prod.exit_code != 0) "production's door was not refused"
+	assert ($prod.stderr | str contains "the dev door is the rc's alone") $prod.stderr
+	let other = (do $run {preview: "flip", auth: $door} false)
+	assert ($other.exit_code != 0) "another preview's door was not refused"
+	for bad in [{origin: "https://rc.bonkchess.com", rpId: "localhost"} {origin: "https://localhost:*", rpId: "rc.bonkchess.com"} {origin: "https://localhost:*"} {rpId: "localhost"}] {
+		let r = (do $run {preview: "rc", auth: $bad} false)
+		assert ($r.exit_code != 0) $"($bad | to nuon) was not refused"
+		assert ($r.stderr | str contains "the dev door's alone") $r.stderr
+	}
 }
 
 def test_a_secret_the_render_makes_is_not_asked_of_a_fresh_namespace [] {

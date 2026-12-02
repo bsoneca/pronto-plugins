@@ -116,6 +116,11 @@ authIssuerPath:         schema.#Release & _base & {auth: oidc: OIDC_GOOGLE_INTER
 authClientSecret:       schema.#Release & _base & {auth: oidc: OIDC_G_CLIENT_SECRET: "x"} // a secret is never a setting
 authBareHttpIssuer:     schema.#Release & _base & {auth: oidc: OIDC_ISSUER: "http://id.example.com"} // the bare name is an issuer too
 authForeignKey:         schema.#Release & _base & {auth: oidc: PATH: "/tmp"} // only OIDC_* settings
+authDoorProduction:     schema.#Release & _base & {auth: {origin: "https://localhost:*", rpId: "localhost"}} // production never takes the dev door (PRONTO-2503)
+authDoorRpIdProduction: schema.#Release & _base & {auth: rpId: "localhost"}
+authDoorPreviewOther:   schema.#Release & _base & {preview: "pr-7", hosts: "pr-7": "pr-7.app.example.com", auth: origin: "https://localhost:*"} // and no preview but the rc
+authDoorForeignOrigin:  schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", auth: origin: "https://evil.example"} // the one origin is the dev door's
+authDoorForeignRpId:    schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", auth: rpId: "app.example.com"}
 metricsExportUnknown:   schema.#Release & _base & {metricsExport: {project: "my-project", provider: "projects/1/locations/global/workloadIdentityPools/p/providers/q", serviceAccount: "m@p.iam.gserviceaccount.com", key: "x"}}
 
 // A tenant's release (PRONTO-740 S2): the one a namespace's publisher makes, in the namespace its provisioner made. What it may not
