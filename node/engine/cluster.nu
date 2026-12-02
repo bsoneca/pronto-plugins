@@ -104,6 +104,7 @@ def name-of [o: record]: nothing -> string {
 export def check-part [part: record, app: string] {
 	if ($part.objects | is-empty) { error make {msg: "cluster part: it has no objects"} }
 	# the label and the manager are the app's own, whatever the Node says (schema/node.cue #ClusterPart): another's would adopt that app's objects, or a chart's, and retire them
+	# every --field-manager=pronto-* the engine uses must be listed here (and in schema/node.cue #ClusterPart)
 	if $app in [release sops runtime oidc] { error make {msg: $"cluster part: pronto-($app) is the engine's own field manager; an app of that name cannot hold a cluster part"} }
 	if ($part.label? | default {}) != {key: "pronto.dev/cluster-part", value: $app} { error make {msg: $"cluster part: the label is pronto.dev/cluster-part=($app), not ($part.label? | default {} | to nuon)"} }
 	if ($part.manager? | default "") != $"pronto-($app)" { error make {msg: $"cluster part: the manager is pronto-($app), not ($part.manager? | default '')"} }
@@ -137,8 +138,14 @@ export def check-part [part: record, app: string] {
 		if ($r.name? | default "") not-in $roles { error make {msg: $"cluster part: (name-of $o) binds ($r.name? | default ''), not a ClusterRole of the part"} }
 		for s in ($o.subjects? | default []) {
 			let key = $"($s.kind? | default '')/($s.name? | default '')"
+			let sa_group = ($s.kind? | default "") == "Group" and (($s.name? | default "") =~ '^system:serviceaccounts(:.*)?$')
+			let kube_sa = ($s.kind? | default "") == "ServiceAccount" and (($s.namespace? | default "") | str starts-with "kube-")
+			if $sa_group or $kube_sa { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), a group of ServiceAccounts or a ServiceAccount of a system namespace"} }
 			if $key in [Group/system:authenticated Group/system:unauthenticated User/system:anonymous] { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), which is everyone"} }
 		}
+	}
+	for o in ($part.objects | where kind == ClusterRole) {
+		if ($o.aggregationRule? | default null) != null or ($o.metadata.labels? | default {} | columns | any {|c| $c | str starts-with "rbac.authorization.k8s.io/aggregate-to-" }) { error make {msg: $"cluster part: (name-of $o) aggregates into another ClusterRole, by an aggregationRule or an aggregate-to label"} }
 	}
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }

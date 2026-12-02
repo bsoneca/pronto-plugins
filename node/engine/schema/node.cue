@@ -1021,6 +1021,7 @@ import (
 // `manager`. A foreign object (a name the cluster holds without the label, and not first adopted through `manager`) stops the release before any write.
 #ClusterPart: {
 	// not a name the engine's own field managers carry (pronto-release, -sops, -runtime, -oidc): an app of that name would adopt the objects those applies made, as its own
+	// every --field-manager=pronto-* the engine uses must be listed here (and in cluster.nu's check-part)
 	_app: string & !="release" & !="sops" & !="runtime" & !="oidc"
 	// Both come from the app, never a choice of the Node: a key or a manager of another's would adopt that app's objects (or a chart's) as this part's, and retire
 	// them. cluster.nu holds them to the same two values again.
@@ -1064,10 +1065,16 @@ import (
 	if kind == "Namespace" {
 		metadata: name: !~"^kube-"
 	}
+	// a ClusterRole that aggregates into (or from) another would widen that one's rights: an aggregate-to label or an aggregationRule is never the part's
+	if kind == "ClusterRole" {
+		aggregationRule?: _|_
+		metadata: labels: {[=~"^rbac\\.authorization\\.k8s\\.io/aggregate-to-"]: _|_}
+	}
 	if kind == "ClusterRoleBinding" {
 		roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: string}
 		// never everyone: the groups every caller (or no caller) belongs to, and the anonymous user, are not the part's to bind a right to
-		subjects?: [...({kind: "ServiceAccount", ...} | {kind: "User", name: !="system:anonymous", ...} | {kind: "Group", name: !="system:authenticated" & !="system:unauthenticated", ...})]
+		// (and not the groups of every ServiceAccount, nor a ServiceAccount of a system namespace)
+		subjects?: [...({kind: "ServiceAccount", namespace: string & !~"^kube-", ...} | {kind: "User", name: !="system:anonymous", ...} | {kind: "Group", name: !="system:authenticated" & !="system:unauthenticated" & !~"^system:serviceaccounts(:.*)?$", ...})]
 	}
 	// A token Secret only: the controller fills it, and the engine creates it once and never writes it again (a value of its own would be overwritten, or leaked)
 	if kind == "Secret" {
