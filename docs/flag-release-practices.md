@@ -119,7 +119,7 @@ without cases unless `--untested`, and `rollback` restores any version without r
 | Guardrails over a watch window, rollback on breach | Done by PRONTO-413 (`flagsLive.guardrails`, a watch window after each stage and the flip). Was: only the production scenarios, for seconds | The app wires the readers (prod-watch, probe, dashboard SQL) |
 | One flag per push | A habit: push writes whatever the spec says | PRONTO-415: refuse a push where two flags' values move; `show` prints the per-flag diff |
 | Prerequisites | Written in notes (save_progress_ask after keep_guest and google_adopts_guest) | PRONTO-416: `after: [...]` in flags_spec, enforced by push |
-| Before/after marks | The flags journal and version metadata | PRONTO-417: dashboard annotations and each guardrail's reading in the report |
+| Before/after marks | Done by PRONTO-417: `flagsLive.annotate` marks each write on the dashboards, with each guardrail's reading; the journal and version metadata | The app wires the command (Grafana's annotations API) |
 | A written procedure | AGENTS.md's flag rules and this repo's README | PRONTO-414: the [`pronto-flip` skill](../skills/pronto-flip/SKILL.md), the release engineer's checklist |
 | Every app can flip | Studio lacks `flagsCases.live`; Prontoweeper has no `flagsLive` | PRONTO-418 |
 | Kill switch without a deploy | `pronto-flags rollback`, no cases | None |

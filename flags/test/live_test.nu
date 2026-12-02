@@ -288,6 +288,63 @@ check ((newest 1).metadata.cases == "watching" and (newest 0).metadata.cases == 
 check ((open --raw $"($dir)/journal.jsonl" | lines | last | from json | get reading) | str contains "rev=10/10") "watch: the journal holds the reading"
 off-again
 
+# A mark on the dashboards (PRONTO-417): each write is annotated with the flag, the stage and the guardrails' readings; a failing
+# mark warns and the push stands; no flagsLive.annotate marks nothing.
+wspec true
+("\nflagsLive: annotate: \"echo \\\"$FLAG|$STAGE|$CASES|$VERSION|$TEXT\\\" >> annotations.log\"\n") | save --append $"($app)/flags_spec.cue"
+wreaders
+rm -f $"($app)/annotations.log"
+let na = (object | length)
+let wa = (livex [push $app --sync premium] $wenv)
+let marks = (open --raw $"($app)/annotations.log" | lines)
+check ($wa.exit_code == 0 and (object | length) == $na + 3 and ($marks | length) == 3) $"annotate: one mark for each write of the push: ($marks | length)"
+check (($marks | first | str starts-with "premium|all|running|") and ($marks | last | str starts-with "premium|all|passed|") and ($marks | last | str contains "errs=1/1") and ($marks | last | str contains "probe=0/0")) "annotate: the flag, the stage, the version and the verdict's readings"
+check ($wa.stdout | str contains "flags: annotated: flag premium") "annotate: the push says each mark"
+off-again
+wspec true
+"\nflagsLive: annotate: \"echo boom >&2; exit 3\"\n" | save --append $"($app)/flags_spec.cue"
+wreaders
+let nf = (object | length)
+let wf = (livex [push $app --sync premium] $wenv)
+check ($wf.exit_code == 0 and (object | length) == $nf + 3 and ($wf.stderr | str contains "flagsLive.annotate failed, the write stands: exit 3: boom")) "annotate: a mark that fails warns and the push stands"
+off-again
+wspec true
+rm -f $"($app)/annotations.log"
+wreaders
+let wnone = (livex [push $app --sync premium] $wenv)
+check ($wnone.exit_code == 0 and not ($"($app)/annotations.log" | path exists) and not ($wnone.stdout | str contains "annotat") and not ($wnone.stderr | str contains "annotat")) "annotate: an app that names none is marked nowhere, and the push says nothing of it"
+off-again
+
+# A breach restore is marked rolled-back with its reading; a rollback is marked rollback; a hung mark is killed at the deadline.
+def aspec [cmd: string] {
+	wspec true
+	$"\nflagsLive: annotate: ($cmd | to json -r)\n" | save --append $"($app)/flags_spec.cue"
+	wreaders
+	rm -f $"($app)/annotations.log"
+}
+let alog = 'echo "$FLAG|$STAGE|$CASES|$WHEN|$TEXT" >> annotations.log'
+aspec $alog
+"3" | save -f $"($app)/errs.badfrom"
+let wab = (livex [push $app --sync premium] $wenv)
+let abm = (open --raw $"($app)/annotations.log" | lines)
+check ($wab.exit_code != 0 and ($abm | last | str starts-with "premium|rolled-back|failed|") and ($abm | last | str contains "errs=50/1")) $"annotate: a breach restore is marked rolled-back with its reading: ($abm | last)"
+check (($abm | last | split row "|" | get 3) == (open --raw $"($dir)/journal.jsonl" | lines | last | from json | get at)) "annotate: WHEN is the journal line's at"
+rm -f $"($app)/annotations.log"
+let war = (livex [rollback $app])
+check ($war.exit_code == 0 and (open --raw $"($app)/annotations.log" | lines | last | str starts-with "premium|rollback|") and ((open --raw $"($app)/annotations.log" | lines | length) == 1)) "annotate: a rollback is marked rollback, one line"
+aspec '(sleep 5; echo late >> annotations.log) & sleep 47 | cat; echo late >> annotations.log'
+let t0 = (date now)
+let wto = (livex [push $app --sync premium] ($wenv | merge {FLAGS_ANNOTATE_SEC: "1"}))
+check ($wto.exit_code == 0 and ($wto.stderr | str contains "annotate timed out") and ($wto.stderr | str contains "the write stands") and ((date now) - $t0) < 15sec) "annotate: a hung command is killed at the deadline, warns, and the push goes on"
+sleep 5sec
+check (not ($"($app)/annotations.log" | path exists)) "annotate: a killed command wrote nothing, its children with it"
+check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 47") } | length) == 0) "annotate: no orphaned child of a killed command is left"
+aspec 'true'
+livex [push $app --sync premium] ($wenv | merge {FLAGS_ANNOTATE_SEC: "31"}) | ignore
+sleep 1sec
+check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 31") } | length) == 0) "annotate: a fast annotate leaves no watchdog sleep behind"
+off-again
+
 # A breach after the first sample: the version before the push is written again, the reading its reason.
 wspec true
 wreaders
@@ -1009,7 +1066,10 @@ let ssh_before = (open --raw $"($sent).args" | lines | length)
 full-spec false "light"
 "flagsLive: mirrors: [{kubeconfig: \"/run/kc.yaml\", namespace: \"game\", configMap: \"game-flags\"}]\n" | save -a $"($app)/flags_spec.cue"
 "flags: viakc: {default: false, local: true}\n" | save -a $"($app)/flags_spec.cue"
+"flagsLive: annotate: \"echo marked >> annotations.log\"\n" | save -a $"($app)/flags_spec.cue"
+rm -f $"($app)/annotations.log"
 let kcp = (livex [push $app --untested "kc"] {PATH: ([$bin] | append $env.PATH)})
+check ($kcp.exit_code == 0 and ($kcp.stderr | str contains "flagsLive.annotate runs the app's command beside a kubeconfig mirror's credential") and not ($"($app)/annotations.log" | path exists)) "annotate: a kubeconfig mirror's push warns and runs no command"
 let kcm = (open --raw $kcsent | from json)
 check ($kcp.exit_code == 0 and $kcm.kind == "ConfigMap" and $kcm.metadata == {name: "game-flags", namespace: "game"} and ("viakc" in ($kcm.data."flags.json" | from json | get flags | columns))) "kubeconfig mirror: a push applies the ConfigMap, holding the flags pushed"
 check ((open --raw $"($kcsent).args" | str trim | lines | last) == "--kubeconfig /run/kc.yaml apply -f -" and (open --raw $"($sent).args" | lines | length) == $ssh_before) "kubeconfig mirror: applied by kubectl on the file's identity, nothing over ssh"

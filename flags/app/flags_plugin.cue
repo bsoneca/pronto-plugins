@@ -384,6 +384,12 @@ flagsLive?: {
 	//   sql:    one business metric from the dashboard's SQL, higher is better; a breach is value < baseline * minRatio and more
 	//           than `floor` below it.
 	guardrails: [...#Guardrail]
+	// A mark for the business dashboards on every write of the flags (PRONTO-417): the app's sh command, run in its folder
+	// after each write (a flip, each stage, a watch's verdict, a restore, a rollback), with env FLAG, STAGE, VERSION, FROM, CASES,
+	// READING (each guardrail's reading, where the write has one), NOTE (first line), WHEN (the journal line's `at`, UTC) and TEXT (a line saying all of it). It
+	// posts TEXT as an annotation where the dashboards read it (Grafana's POST /api/annotations, tagged FLAG). A mark that
+	// fails or runs past 30 s (FLAGS_ANNOTATE_SEC) is killed, warns and never fails or holds the push. Not run beside a kubeconfig mirror's credential.
+	annotate?: string & !=""
 	watch:       *"30m" | =~"^[1-9][0-9]*[smh]$"
 	watchMax:    *"2h" | =~"^[1-9][0-9]*[smh]$"
 	sample:      *"5m" | =~"^[1-9][0-9]*[smh]$"
