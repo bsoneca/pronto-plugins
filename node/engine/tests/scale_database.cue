@@ -22,6 +22,24 @@ _tuned: {
 	cluster:    [for o in _m.objects if o.kind == "Cluster" {o}][0]
 	crud:       [for o in _m.objects if o.kind == "Deployment" && o.metadata.name == "app-crud" {o}][0]
 }
+// _tuned with a ticker whose environment is envFrom alone (a ConfigMap's keys, unknown at render time).
+_tunedEnvFrom: {
+	release: {...}
+	_m: schema.#Manifests & {
+		"release": schema.#Release & _base & {hosts: rc: "rc.example.com"} & release
+		upstream: [for o in (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects {
+			if o.metadata.name != "app-ticker" {o}
+			if o.metadata.name == "app-ticker" {
+				for k, v in o if k != "spec" {(k): v}
+				spec: {
+					for k, v in o.spec if k != "template" {(k): v}
+					template: spec: containers: [{name: "ticker", image: o.spec.template.spec.containers[0].image, envFrom: [{configMapRef: name: "ticker-env"}]}]
+				}
+			}
+		}]
+	}
+	violations: _m.violations
+}
 _tunedPreview: {
 	release: {...}
 	_m: schema.#Manifests & {
@@ -145,14 +163,24 @@ cases: {
 	}
 	"componentEnv appends to a container's own variables in upstream's order, and gives a container with none one": {
 		_r:   (_tuned & {release: componentEnv: {electric: {CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN: "true", ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME: "true"}, crud: CRUD_X: "1"}})
-		_env: {for o in _r.objects if o.kind == "Deployment" {(o.metadata.name): [for c in o.spec.template.spec.containers if c.env != _|_ for e in c.env {"\(e.name)=\(e.value)"}]}}
-		_got: {violations: _r.violations, electric: _env["app-electric"], crud: _env["app-crud"], caddy: _env["app-caddy"]}
+		_env: {for o in _r.objects if o.kind == "Deployment" {(o.metadata.name): [for c in o.spec.template.spec.containers if c.env != _|_ for e in c.env {[if e.value != _|_ {"\(e.name)=\(e.value)"}, e.name][0]}]}}
+		_got: {violations: _r.violations, electric: _env["app-electric"], crud: _env["app-crud"], caddy: _env["app-caddy"], kept: _r.crud.spec.template.spec.containers[0].env[0]}
 		_want: {
 			violations: []
 			electric:   ["ELECTRIC_PORT=3000", "CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN=true", "ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME=true"]
-			crud:       ["CRUD_X=1"]
+			crud:       ["CRUD_SECRET", "CRUD_X=1"]
 			caddy:      ["PRONTO_DOOR_BIND=0.0.0.0"]
+			kept:       {name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}
 		}
+	}
+	"an empty componentEnv for a container with no env adds none": {
+		_r:    (_tuned & {release: componentEnv: ticker: {}})
+		_got:  {violations: _r.violations, env: [for o in _r.objects if o.metadata.name == "app-ticker" {o.spec.template.spec.containers[0].env != _|_}][0]}
+		_want: {violations: [], env: false}
+	}
+	"componentEnv naming a container whose environment is envFrom is refused": {
+		_got:  (_tunedEnvFrom & {release: componentEnv: ticker: X: "1"}).violations
+		_want: ["componentEnv names ticker, whose environment comes from envFrom: its names cannot be checked"]
 	}
 	"componentEnv naming no container is refused": {
 		_got:  (_tuned & {release: componentEnv: nope: X: "1"}).violations

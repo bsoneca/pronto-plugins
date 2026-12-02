@@ -929,7 +929,7 @@ import (
 	// (crud, auth, electric, caddy, render): literal values, appended after upstream's. A variable the
 	// container already sets is refused, never replaced; a service of the release's own states its
 	// environment in services.<n>.env.
-	componentEnv: {[=~"^[a-z][-a-z0-9]*$"]: {[=~"^[A-Z_][A-Z0-9_]*$"]: string}}
+	componentEnv: {[=~"^[a-z][-a-z0-9]*$"]: {[=~"^[A-Z_][A-Z0-9_]*$" & !~"^(PORT|SERVICE_JWT|OTEL_DENO|OTEL_SERVICE_NAME|OTEL_EXPORTER_OTLP_ENDPOINT)$"]: string}}
 	// `backup` is complete as it stands: the Secret of its keys is named for the release
 	database?: #Database & {backup?: _name: name}
 	tenant?:   #Tenant
@@ -1244,6 +1244,9 @@ import (
 		}],
 		[for n, _ in release.componentEnv if release.services[n] == _|_ if len([for o in _pre if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name == n {c}]) == 0 {
 			"componentEnv names \(n), which is no container of upstream's Deployments"
+		}],
+		[for n, _ in release.componentEnv for o in _pre if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name == n if c.envFrom != _|_ {
+			"componentEnv names \(n), whose environment comes from envFrom: its names cannot be checked"
 		}],
 		[for n, vars in release.componentEnv for o in _pre if o.kind == "Deployment" for c in o.spec.template.spec.containers if c.name == n if c.env != _|_ for e in c.env if vars[e.name] != _|_ {
 			"componentEnv.\(n) names \(e.name), which \(o.metadata.name) already sets: componentEnv adds variables, never replaces one"
@@ -2251,9 +2254,9 @@ import (
 					for k, v in in.spec.template.spec if k != "containers" {(k): v}
 					containers: [for c in in.spec.template.spec.containers {
 						for k, v in c if k != "resources" && k != "env" {(k): v}
-						let added = release.componentEnv[c.name]
-						if c.env != _|_ || added != _|_ {
-							env: list.Concat([[if c.env != _|_ for e in c.env {e}], [if added != _|_ for k, v in added {name: k, value: v}]])
+						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v}]
+						if c.env != _|_ || len(added) > 0 {
+							env: list.Concat([[if c.env != _|_ for e in c.env {e}], added])
 						}
 						let given = release.containerResources[c.name]
 						if given == _|_ {if c.resources != _|_ {resources: c.resources}}
