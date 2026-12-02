@@ -658,39 +658,56 @@ export const db_exec_done = "pronto-db-exec-done"
 # kubectl's own exit.
 export const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; sleep 2; exit \"$s\""
 
-# The same shell for a dump: the command's output is gzipped and base64'd in the pod before it crosses kubectl exec, with the
-# command's own status kept (the pipe would hide it). Bonk's rc copy read a 23.8 MB pgroll dump through one exec stream (this Mac,
-# an ssh tunnel, the apiserver, the kubelet) and it came back short three times in a row, then the stream itself died ("read
-# message: unexpected EOF", 2026-12-02, node load 20 to 26); 2.9 MB of base64 is a tenth of that stream, and gzip's own CRC and
-# length say whether all of it arrived, which a closing line cannot (a cut in the middle of the stream leaves the line off, but
-# a damaged stream would not). The loss is the stream's, so what crosses it is made small, and checked.
-export const db_exec_pack_script = "exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; sleep 2; exit \"$s\""
+# The same shell for a dump, with two changes. The command's output is gzipped and base64'd in the pod before it crosses kubectl
+# exec (the command's own status kept: a pipe would hide it), and the shell does not exit after its closing line: it waits for
+# its stdin to end, which the client closes only after it has read that line (db_dump_client). The loss the comment above
+# describes is of what the client has not read when the remote process exits (Bonk's rc copy, a 23.8 MB pgroll dump: 21.3 and
+# 21.1 MB arrived, then the stream died, release-cron 2026-12-02 13:21 BRT, while the 13:41 run read all of it). With the exit
+# held until the client has the last line there is nothing unread to lose, so no sleep and no guess at how long to wait. The
+# gzip is kept for what it adds: a tenth of the bytes (2.8 MB for 23.8), and a CRC and length that say a stream was damaged
+# as well as cut.
+export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
 
-# A dump in a database pod's postgres container: pg_dump's output, as db-exec reads it, but packed in the pod (db_exec_pack_script)
-# and unpacked here. An output that lacks the closing line, is not base64, or is not a whole gzip stream (gzip checks its CRC and
-# length) is a short one: read again up to three times, then refused. Nothing is written by a dump, so reading again is safe.
+# The client side of a dump, a POSIX sh script (`sh -c <script> sh <namespace> <pod> <remote script> <command>...`): kubectl exec
+# writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or 10
+# minutes have passed (then the remote reads EOF, exits, and what arrived is judged as any short read is). Prints what arrived,
+# kubectl's stderr on its own, and exits with kubectl's status.
+const db_dump_client = "out=$(mktemp) || exit 1; err=$(mktemp) || exit 1; fin=$out.fin; ns=$1; pod=$2; script=$3; shift 3; { n=0; while [ ! -e \"$fin\" ] && [ $n -lt 3000 ] && ! tail -c 64 \"$out\" | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" >\"$out\" 2>\"$err\"; echo $? >\"$fin\"; }; rc=$(cat \"$fin\"); cat \"$out\"; cat \"$err\" >&2; rm -f \"$out\" \"$err\" \"$fin\"; exit \"$rc\""
+
+# A dump in a database pod's postgres container: pg_dump's output, as db-exec reads it, packed in the pod (db_exec_pack_script)
+# and unpacked here. An output without the closing line is a short one; one with it whose payload is not base64 or not a whole
+# gzip stream (gzip checks its CRC and length) is a damaged one. Either is read again, up to three times, then refused saying
+# which. Nothing is written by a dump, so reading again is safe.
 def --wrapped db-dump [namespace: string, pod: string, ...args: string]: nothing -> string {
 	let name = ($args | first 1 | str join ' ')
-	mut got = 0
+	mut why = ""
 	mut out = ""
 	mut whole = false
 	for attempt in 1..3 {
-		let r = (^kubectl exec -n $namespace $pod -c postgres -- sh -c $db_exec_pack_script sh ...$args | complete)
+		let r = (^sh -c $db_dump_client sh $namespace $pod $db_exec_pack_script ...$args | complete)
 		if $r.exit_code != 0 { error make {msg: $"($name) in ($pod) failed: ($r.stderr | str trim)"} }
-		$got = ($r.stdout | str length -b)
+		let bytes = ($r.stdout | str length -b)
 		let done = $"\n($db_exec_done) 0\n"
-		if ($r.stdout | str ends-with $done) {
+		if not ($r.stdout | str ends-with $done) {
+			$why = $"it gave a short output \(($bytes) bytes, no closing line\)"
+		} else {
 			let packed = ($r.stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
-			let plain = (try { $packed | decode base64 | ^gzip -dc | complete } catch { {exit_code: 1, stdout: ""} })
-			if $plain.exit_code == 0 {
-				$out = $plain.stdout
-				$whole = true
-				break
+			let raw = (try { $packed | decode base64 } catch { null })
+			if $raw == null {
+				$why = $"its output was damaged \(($bytes) bytes, not base64\)"
+			} else {
+				let plain = ($raw | ^gzip -dc | complete)
+				if $plain.exit_code == 0 {
+					$out = $plain.stdout
+					$whole = true
+					break
+				}
+				$why = $"its output was damaged \(($bytes) bytes, gzip refused it: ($plain.stderr | str trim)\)"
 			}
 		}
-		if $attempt < 3 { print -e $"node: (stamp) ($name) in ($pod) gave a short output \(($got) bytes, not a whole gzip stream\): reading it again" }
+		if $attempt < 3 { print -e $"node: (stamp) ($name) in ($pod): ($why): reading it again" }
 	}
-	if not $whole { error make {msg: $"($name) in ($pod) gave a short output three times \(the last was ($got) bytes, not a whole gzip stream\): kubectl exec lost the end of it"} }
+	if not $whole { error make {msg: $"($name) in ($pod) was read three times and not whole \(the last: ($why)\): kubectl exec lost or damaged it"} }
 	$out
 }
 
