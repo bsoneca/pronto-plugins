@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -524,7 +524,13 @@ if verb == "rollout":
     sys.exit(0)
 
 if verb == "exec":
-    cmd = " ".join(args[args.index("--") + 1:]) if "--" in args else ""
+    rest = args[args.index("--") + 1:] if "--" in args else []
+    # a read in a database pod runs under the engine's remote shell (`sh -c <script> sh <command>...`): the command is what follows, and its output is followed
+    # by the shell's closing line, as the real one prints it, unless exec_short (a count, read down one a call) makes the call lose its end as kubectl exec does
+    wrapped = rest[:2] == ["sh", "-c"] and len(rest) > 3 and "pronto-db-exec-done" in rest[2]
+    if wrapped:
+        rest = rest[4:]
+    cmd = " ".join(rest)
     # psql and pg_dump in a database pod: logged with the namespace they ran in and the SQL they were given
     ro = "env PGOPTIONS=-c default_transaction_read_only=on "
     read_only = cmd.startswith(ro)
@@ -554,6 +560,17 @@ if verb == "exec":
             print("1")
         elif "CREATE ROLE" in stdin or "pg_roles" in stdin:
             print("DO $x$ BEGIN CREATE ROLE analytics_reader NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $x$;")
+        if "\\echo " in stdin and "BEGIN;" in stdin and not exists("stdin_cut"):
+            # psql prints what an \echo says when it reaches it: a stream cut before it (stdin_cut) never does
+            for line in stdin.splitlines():
+                if line.startswith("\\echo "):
+                    print(line[len("\\echo "):])
+        if wrapped:
+            left = int(read("exec_short", "0") or 0)
+            if left > 0:
+                open(d + "/exec_short", "w").write(str(left - 1))
+            else:
+                sys.stdout.write("\npronto-db-exec-done 0\n")
         sys.exit(0)
     if "find " in cmd and "-maxdepth 0" in cmd and exists("no_repositories"):
         fail("find: '/var/lib/registry/docker/registry/v2/repositories': No such file or directory")

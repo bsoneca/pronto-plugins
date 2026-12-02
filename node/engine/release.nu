@@ -644,8 +644,46 @@ export def check-schema-source [app: string, node: record, from: string] {
 	if ($primary | is-empty) { error make {msg: $"the database cluster ($app)-db in ($from) names no primary to read the schema from"} }
 }
 
-# psql or pg_dump in a database pod's postgres container, `$in` on its stdin; its output, or an error naming the call.
+# What the remote shell of a database call prints after the command's own output: `<done> 0` on a line of its own.
+# `kubectl exec` drops the tail of a call's stdout, with exit 0, when the process exits while the client is still reading:
+# the apiserver and kubelet close the stream with output unsent (2026-12-01, a pg_dump of 23.8 MB: 18 to 23 MB arrived, 6 reads
+# in 6 with a client that pauses between reads, over both protocols, from this Mac and from the node; a client reading at full
+# speed lost nothing). Bonk's rc copy took it on its whole pgroll dump: the cut fell in the last row, the next statement of the
+# copy became that row's tail, and psql refused the JSON. What is lost is the end, so an output that does not end in this line
+# is a short one.
+const db_exec_done = "pronto-db-exec-done"
+
+# The remote shell's script: the command ("$@"), then its marker and its status. The status is kept for kubectl's own exit.
+const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; exit \"$s\""
+
+# psql or pg_dump in a database pod's postgres container, `$in` on its stdin; its output, or an error naming the call. A call that
+# reads: its output must end in the remote shell's `db_exec_done` line (which is removed), and a short one is read again, up to
+# three times, then refused. Calls that write go through db-write.
 def --wrapped db-exec [namespace: string, pod: string, ...args: string]: any -> string {
+	let input = $in
+	let name = ($args | first 1 | str join ' ')
+	let done = $"\n($db_exec_done) 0\n"
+	mut got = 0
+	mut out = ""
+	mut whole = false
+	for attempt in 1..3 {
+		let r = ($input | ^kubectl exec -i -n $namespace $pod -c postgres -- sh -c $db_exec_script sh ...$args | complete)
+		if $r.exit_code != 0 { error make {msg: $"($name) in ($pod) failed: ($r.stderr | str trim)"} }
+		if ($r.stdout | str ends-with $done) {
+			$out = ($r.stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
+			$whole = true
+			break
+		}
+		$got = ($r.stdout | str length)
+		if $attempt < 3 { print -e $"node: (stamp) ($name) in ($pod) gave a short output \(($got) characters, no closing line\): reading it again" }
+	}
+	if not $whole { error make {msg: $"($name) in ($pod) gave a short output three times \(the last ended after ($got) characters without the remote shell's closing line\): kubectl exec lost the end of it"} }
+	$out
+}
+
+# psql in a database pod's postgres container, `$in` on its stdin: a write, run once. Its output is not checked (a write's is
+# a notice or none); the caller's stdin says whether it all arrived (see copy-schema).
+def --wrapped db-write [namespace: string, pod: string, ...args: string]: any -> string {
 	let input = $in
 	let r = ($input | ^kubectl exec -i -n $namespace $pod -c postgres -- ...$args | complete)
 	if $r.exit_code != 0 { error make {msg: $"($args | first 1 | str join ' ') in ($pod) failed: ($r.stderr | str trim)"} }
@@ -659,6 +697,14 @@ const live_roles_sql = "WITH r AS (SELECT oid, rolname, rolcanlogin, rolinherit,
 
 # What a read of the live database runs as: a session that cannot write, whatever the SQL says.
 const read_only = ["env" "PGOPTIONS=-c default_transaction_read_only=on"]
+
+# What psql prints once the copy is committed (see copy-schema).
+const copy_committed = "pronto-schema-copy-committed"
+
+# The `pgroll` schema's backup tables (`migrations_before_cleanup`, `migrations_before_cleanup_20261104`: what a pgroll cleanup
+# kept of its migrations, read by nothing, and 98% of Bonk's dump: 1.15 GB of 1.18) are created in the preview, empty. The
+# schema dump has them; the rows are not copied.
+const pgroll_backup_tables = "pgroll.*_before_cleanup*"
 
 # The `pgroll` schema's rows as a mark (how many, and what they say): equal before and after the dumps, or the live schema
 # moved between them and the two copies would disagree.
@@ -683,7 +729,7 @@ def carry-comment [from: string, source: record, ns: string, pod: string, db: st
 	let sql = (live-comment-sql $from ($source.status.currentPrimary) $live_db $db)
 	if ($sql | is-empty) { return }
 	print $"node: (stamp) giving ($ns)'s database the comment of ($from)'s"
-	$sql | db-exec $ns $pod psql -U postgres -d $db -Xq -v ON_ERROR_STOP=1 -f - | ignore
+	$sql | db-write $ns $pod psql -U postgres -d $db -Xq -v ON_ERROR_STOP=1 -f - | ignore
 }
 
 # The preview database starts as the live one's schema without its rows: its roles, a `pg_dump --schema-only` (owners and
@@ -720,13 +766,17 @@ export def copy-schema [app: string, from: string, ns: string] {
 	let mark = if $has_pgroll { $pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim } else { "" }
 	let roles = ($live_roles_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f -)
 	let schema = (null | db-exec $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --schema-only --no-publications --no-subscriptions)
-	let pgroll = if $has_pgroll { null | db-exec $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --data-only --schema=pgroll } else { "" }
+	let pgroll = if $has_pgroll { null | db-exec $from $live_pod pg_dump -U postgres -d $live_db --lock-wait-timeout=10s --data-only --schema=pgroll ($"--exclude-table=($pgroll_backup_tables)") } else { "" }
 	if $has_pgroll and ($pgroll_mark_sql | db-exec $from $live_pod ...$read_only psql -U postgres -d $live_db -XAtq -f - | str trim) != $mark {
 		error make {msg: $"the migrations of ($from) changed while its schema was being read: nothing was copied, release again"}
 	}
 	let commenting = (live-comment-sql $from $live_pod $live_db $db)
 	let marking = $"($commenting)ALTER DATABASE \"($db | str replace --all '"' '""')\" SET pronto.schema_from = '($from)';"
-	[$roles $schema $pgroll $marking] | str join "\n" | db-exec $ns $pod psql -U postgres -d $db -Xq --single-transaction -v ON_ERROR_STOP=1 -f - | ignore
+	# BEGIN and COMMIT are in the stream, not `--single-transaction`'s (which commits at the end of the input, so a stream
+	# cut at a statement would commit what arrived): a cut stream never reaches COMMIT, and psql's own `\echo` after it is what
+	# tells this release the copy was committed.
+	let copied = ([$"BEGIN;" $roles $schema $pgroll $marking "COMMIT;" $"\\echo ($copy_committed)" ""] | str join "\n" | db-write $ns $pod psql -U postgres -d $db -Xq -v ON_ERROR_STOP=1 -f -)
+	if not ($copied | lines | any {|l| $l == $copy_committed }) { error make {msg: $"the copy of the schema of ($from) into ($ns)/($pod) was not confirmed: psql did not reach the end of what it was sent \(nothing is committed unless it did\)"} }
 	kubectl-ok annotate $cluster -n $ns --overwrite $"pronto.dev/schema-from=($from)"
 }
 
