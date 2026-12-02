@@ -680,7 +680,7 @@ exit 36
 '# | str trim --left | save -f ($d | path join bin security)
 	^chmod +x ($d | path join bin security)
 	let path = ([($d | path join bin)] ++ $env.PATH | str join (char esep))
-	let r = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: ($d | path join none)} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns" } | complete })
+	let r = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: ""} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns" } | complete })
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "security exit 36") $r.stderr
 	assert (has $r.stderr "User interaction is not allowed") $r.stderr
