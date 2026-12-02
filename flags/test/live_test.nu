@@ -302,11 +302,11 @@ check (($marks | first | str starts-with "premium|all|running|") and ($marks | l
 check ($wa.stdout | str contains "flags: annotated: flag premium") "annotate: the push says each mark"
 off-again
 wspec true
-"\nflagsLive: annotate: \"exit 3\"\n" | save --append $"($app)/flags_spec.cue"
+"\nflagsLive: annotate: \"echo boom >&2; exit 3\"\n" | save --append $"($app)/flags_spec.cue"
 wreaders
 let nf = (object | length)
 let wf = (livex [push $app --sync premium] $wenv)
-check ($wf.exit_code == 0 and (object | length) == $nf + 3 and ($wf.stderr | str contains "flagsLive.annotate failed, the write stands")) "annotate: a mark that fails warns and the push stands"
+check ($wf.exit_code == 0 and (object | length) == $nf + 3 and ($wf.stderr | str contains "flagsLive.annotate failed, the write stands: exit 3: boom")) "annotate: a mark that fails warns and the push stands"
 off-again
 wspec true
 rm -f $"($app)/annotations.log"
@@ -340,9 +340,9 @@ sleep 5sec
 check (not ($"($app)/annotations.log" | path exists)) "annotate: a killed command wrote nothing, its children with it"
 check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 47") } | length) == 0) "annotate: no orphaned child of a killed command is left"
 aspec 'true'
-livex [push $app --sync premium] $wenv | ignore
+livex [push $app --sync premium] ($wenv | merge {FLAGS_ANNOTATE_SEC: "31"}) | ignore
 sleep 1sec
-check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 30") } | length) == 0) "annotate: a fast annotate leaves no watchdog sleep behind"
+check ((^ps -axo ppid=,command= | lines | where {|l| ($l | str trim | str starts-with "1 ") and ($l | str contains "sleep 31") } | length) == 0) "annotate: a fast annotate leaves no watchdog sleep behind"
 off-again
 
 # A breach after the first sample: the version before the push is written again, the reading its reason.
