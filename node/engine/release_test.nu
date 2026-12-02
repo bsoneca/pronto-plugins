@@ -46,6 +46,7 @@ def sandbox [--fixture: string = "aprende"]: nothing -> record {
 #!/bin/sh
 d="$(dirname "$0")/.."
 echo "$*" >> "$d/sops.log"
+echo "${SOPS_AGE_KEY:-}" > "$d/sops.key"
 case "$*" in
   "-d "*) cat "$d/sops.yaml" ;;
   *) echo "sops: unexpected $*" >&2; exit 1 ;;
@@ -258,6 +259,7 @@ def main [] {
 	test_backups_need_their_secret
 	test_sops_secrets_go_to_the_namespace_of_the_preview
 	test_an_unreadable_age_key_says_why_security_refused
+	test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private
 	test_a_preview_decrypts_only_its_own_sops_file
 	test_a_preview_without_its_own_sops_file_decrypts_nothing
 	test_a_preview_refuses_a_sops_file_that_is_not_its_own
@@ -609,6 +611,43 @@ def test_sops_secrets_go_to_the_namespace_of_the_preview [] {
 	rm -rf $w.dir
 }
 
+def test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private [] {
+	print "test a cd job's age key file is read for sops only, and refused unless a regular file only its owner can read (PRONTO-2540)..."
+	let w = (sandbox)
+	"apiVersion: v1\nkind: Secret\nmetadata:\n  name: a\n" | save -f ($w.dir | path join sops.yaml)
+	# built here, not written out: the fake is no credential, and nothing in this file looks like one
+	let fake = ("AGE-SECRET-KEY-1" + "FAKEFAKEFAKE")
+	let key = ($w.dir | path join cd.key)
+	let run = {|file|
+		let path = ([($w.dir | path join bin)] ++ $env.PATH | str join (char esep))
+		with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: $file} {
+			do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete
+		}
+	}
+	$fake | save -f $key
+	^chmod 600 $key
+	let ok = (do $run $key)
+	assert equal $ok.exit_code 0 $ok.stderr
+	assert equal (open --raw ($w.dir | path join sops.key) | str trim) $fake "sops did not get the file's key"
+	assert (not (has $ok.stdout $fake)) "the key reached the engine's output"
+	^chmod 644 $key
+	let loose = (do $run $key)
+	assert ($loose.exit_code != 0)
+	assert (has $loose.stderr "mode rw-r--r--") $loose.stderr
+	assert (not (has $loose.stderr $fake)) "the key leaked into the error"
+	^chmod 600 $key
+	let link = ($w.dir | path join link.key)
+	^ln -s $key $link
+	let linked = (do $run $link)
+	assert ($linked.exit_code != 0)
+	assert (has $linked.stderr "not a regular file") $linked.stderr
+	"not a key\n" | save -f $key
+	let bad = (do $run $key)
+	assert ($bad.exit_code != 0)
+	assert (has $bad.stderr "holds no age secret key") $bad.stderr
+	rm -rf $w.dir
+}
+
 def test_an_unreadable_age_key_says_why_security_refused [] {
 	print "test a Keychain item security cannot read names its exit code and stderr, never its stdout (the key)..."
 	let d = (mktemp -d -t node-agekey.XXXXXX | str trim)
@@ -621,7 +660,7 @@ exit 36
 '# | str trim --left | save -f ($d | path join bin security)
 	^chmod +x ($d | path join bin security)
 	let path = ([($d | path join bin)] ++ $env.PATH | str join (char esep))
-	let r = (with-env {PATH: $path, SOPS_AGE_KEY: ""} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns" } | complete })
+	let r = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: ($d | path join none)} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns" } | complete })
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "security exit 36") $r.stderr
 	assert (has $r.stderr "User interaction is not allowed") $r.stderr

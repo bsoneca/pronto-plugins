@@ -140,9 +140,28 @@ export def check-release-refusals [facts: record] {
 
 # --- 5. secrets ---
 
-# The age key SOPS decrypts with: the environment's, else the Mac's Keychain.
+# The key file of a job that cannot read the login Keychain (a cd runner's launchd job: a fresh security session where it is locked,
+# PRONTO-2540): PRONTO_CD_AGE_KEY_FILE, else ~/.config/pronto/cd-sops-age.key. null when there is none. It must be a regular file (not a
+# link), owned by the user running the engine, with no access for anyone else (mode rw------- or r--------); anything else is refused,
+# naming the file and the problem, never its content.
+def age-key-file []: nothing -> any {
+	let f = ($env.PRONTO_CD_AGE_KEY_FILE? | default ($env.HOME | path join ".config" "pronto" "cd-sops-age.key"))
+	if not ($f | path exists) and not (($f | path type) == "symlink") { return null }
+	let st = (ls --long --directory --full-paths $f | first)
+	if $st.type != "file" { error make {msg: $"the age key file ($f) is a ($st.type), not a regular file"} }
+	if $st.user != (^id -un | str trim) { error make {msg: $"the age key file ($f) is owned by ($st.user), not by this user"} }
+	if $st.mode not-in ["rw-------", "r--------"] { error make {msg: $"the age key file ($f) has mode ($st.mode); only its owner may read it \(chmod 600\)"} }
+	let key = (open --raw $f | str trim)
+	if not ($key =~ '(?m)^AGE-SECRET-KEY-') { error make {msg: $"the age key file ($f) holds no age secret key"} }
+	$key
+}
+
+# The age key SOPS decrypts with: the environment's, else the cd key file's, else the Mac's Keychain. The value only ever goes into the
+# environment of the one `sops` that decrypts (decrypt-secrets), never of the engine itself or anything else it runs.
 def age-key []: nothing -> string {
 	if ($env.SOPS_AGE_KEY? | is-not-empty) { return $env.SOPS_AGE_KEY }
+	let file_key = (age-key-file)
+	if $file_key != null { return $file_key }
 	let key = (do { ^security find-generic-password -s pronto-sops-age -w } | complete)
 	# `security`'s own words (its stderr and exit code, never its stdout: that is the key) say why: no item (44), or an item this process
 	# cannot read, as in a launchd job started with SessionCreate (36 or 128, "User interaction is not allowed").
