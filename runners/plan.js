@@ -134,19 +134,26 @@ export const gatedByBusy = (step) => busyGated.includes(step.do);
  * A uid for each account to create, chosen once, in order, from `from` up and never one in `usedUids` or
  * `usedGids` (the account's group takes the same number): so no two accounts of a list printed or run share one.
  */
-export function allocateUids(accounts, usedUids, usedGids = [], from = 510) {
+export function allocateUids(accounts, usedUids, usedGids = [], from = 510, own = {}) {
   const taken = new Set([...usedUids, ...usedGids]);
   const out = {};
   let uid = from;
+  // An account the machine already has (`own`: login to its uid, as dscl lists them) keeps its uid, which must be the pinned one if it has one: a later apply must not
+  // refuse an account for holding the uid pinned for it. Its uid stays taken for every other account.
+  for (const a of accounts) {
+    if (own[a.login] === undefined) continue;
+    if (a.uid !== undefined && a.uid !== own[a.login]) throw new Error(`${a.login}: the machine's account has uid ${own[a.login]}, not the pinned ${a.uid}`);
+    out[a.login] = own[a.login];
+  }
   // A pinned uid is the account's own: refused when the machine already has it, and never given to another account.
   for (const a of accounts) {
-    if (a.uid === undefined) continue;
+    if (a.uid === undefined || out[a.login] !== undefined) continue;
     if (taken.has(a.uid)) throw new Error(`${a.login}: uid ${a.uid} is taken on this machine`);
     out[a.login] = a.uid;
     taken.add(a.uid);
   }
   for (const a of accounts) {
-    if (a.uid !== undefined) continue;
+    if (a.uid !== undefined || out[a.login] !== undefined) continue;
     while (taken.has(uid)) uid++;
     out[a.login] = uid;
     taken.add(uid);

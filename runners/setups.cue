@@ -50,12 +50,15 @@ setups: "bsoneca-mac": {
 	// bisect kept six cd runs queued).
 	// pronto-release runs as pronto-cd-1 (PRONTO-2540) and releases Bonk Chess and Studio, one after the other (a release-cron app's state lives in its runner's
 	// account: cd.cue's `runner`). Only cd.yml at main, on the events that start a release, runs on it (the job-started hook, root's). It has its own slot
-	// pool and reads the Mac's own (bruno's: uid 501) for holds; bruno-side readers may set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1 (uid 521).
+	// pool and reads the Mac's own (bruno's: uid 501) for holds; bruno-side readers may set STACK_HOLD_POOL to /Library/pronto-pools/pronto-cd-1 (uid 521).
 	hostRunners: "pronto-release": {
 		repo: "pronto", user: "pronto-cd-1"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
 		env: {
-			STACK_POOL:             "/tmp/pronto-stacks-pronto-cd-1"
+			// A folder root made (owner steps: root:wheel /Library/pronto-pools, then one owned by the account), not one in sticky /tmp that bruno could pre-create.
+			STACK_POOL: "/Library/pronto-pools/pronto-cd-1"
+			// /usr/bin/git is an xcrun shim into whichever Xcode is selected, and /Applications is writable by the admin group bruno is in: the Command Line Tools are root's.
+			DEVELOPER_DIR: "/Library/Developer/CommandLineTools"
 			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
 			STACK_HOLD_UID:         "501"
 			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"
@@ -75,6 +78,7 @@ setups: "bsoneca-mac": {
 		repo: "pronto", user: "pronto-cd-plan"
 		// `push` too: cd.yml's plan and mirror jobs run on it for a push to main.
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["push", "workflow_run", "schedule", "workflow_dispatch"]}]
+		env: DEVELOPER_DIR: "/Library/Developer/CommandLineTools"
 	}
 	// The pull-request gate's runners (a gate workflow's jobs): three, so up to three gates run at
 	// once and a fourth waits in GitHub's queue, the only one (queue-research-2026-11-07 s.4).

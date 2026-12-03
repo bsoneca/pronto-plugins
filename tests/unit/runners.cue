@@ -199,6 +199,8 @@ cases: {
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b"}], [510], [511, 512]], expect: {a: 513, b: 514}, why: "a gid the machine has is not taken either"},
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b", uid: 521}, {login: "c"}], [510]], expect: {a: 511, b: 521, c: 512}, why: "a pinned uid is kept, and the others never take it"},
 		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}], [510, 521]], throws: "a: uid 521 is taken on this machine", why: "a pinned uid the machine has is refused, not moved"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}, {login: "b"}], [510, 521], [], 510, {a: 521}], expect: {a: 521, b: 511}, why: "H3: a later apply: the account that holds its pinned uid is kept, not refused, and nobody else takes it"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}], [510, 530], [], 510, {a: 530}], throws: "a: the machine's account has uid 530, not the pinned 521", why: "an existing account with another uid than the pinned one is an error, not a silent move"},
 		{call: "runners.allocateUids", args: [_rnAcc.accounts, [510]]},
 		{keep: "uids"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "account", {uids: "$uids", stage: "/s"}]},
@@ -921,6 +923,13 @@ cases: {
 		]}
 	}
 
+	"the hooks start privileged, with the system's PATH, an environment cleared of what bash reads, and tools by absolute path (the generated header, whole)": {suite: "runners", steps: [
+		for h in [_rnTrusted, _rnPrHook] for t in ["#!/bin/bash -p\n", "\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV BASHOPTS PS4 IFS\nunset SHELLOPTS 2>/dev/null || true", "[ \"$(/usr/bin/id -un)\" = \"$want\" ]"] {
+			{call: "probe.includes", args: [h, t], expect: true}
+		},
+		{call: "probe.includes", args: [_rnTrusted, "p=$(PATH=\"$jobpath\" command -v \"$t\")"], expect: true, why: "the tools are resolved on the job's PATH, which the hook itself no longer runs on"},
+		{call: "probe.includes", args: [_rnTrusted, "/bin/ls -lnL \"$p\" | /usr/bin/awk"], expect: true},
+	]}
 	"the admits hook names the tool it did not find": {suite: "runners", steps: [
 		{call: "probe.runHook", args: [_rnTrusted, _rnRefused["a tool that is not found"]]},
 		{get: "said", matches: "refuses: nosuchtool not found$"},
@@ -986,6 +995,7 @@ _rnRefused: {
 	"a tag": _rnOk & {env: {GITHUB_WORKFLOW_REF: "acme/shop/.github/workflows/automerge.yml@refs/tags/v1", GITHUB_EVENT_NAME: "workflow_run"}}
 	"no workflow at all": _rnOk & {env: {}}
 	"the wrong account": _rnOk & {user: "someone-else", env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
+	"the wrong account, though a fake id on the job's PATH says the right one": _rnOk & {user: "someone-else", bin: id: "echo someone-else", env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"a home that is not mode 700": _rnOk & {homeMode: 0o755, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"tools that are not root's": _rnOk & {sub: {"rootuid=0": "rootuid=999999"}, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"a tool that is not found": _rnOk & {sub: {"gh git jq": "gh git jq nosuchtool"}, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}

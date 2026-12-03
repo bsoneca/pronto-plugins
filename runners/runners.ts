@@ -326,7 +326,13 @@ if (plan.host) {
     };
     // A free uid for each account to create, chosen once, here: what is printed and what is run agree.
     const numbers = async (kind: string, key: string) => (await must("dscl", [".", "-list", kind, key])).split("\n").map((l: string) => Number(l.trim().split(/\s+/).pop()));
-    const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID")) : {};
+    // An account a previous apply made keeps its uid (own): a pinned uid is refused only when someone else holds it.
+    const own: Record<string, number> = {};
+    for (const l of (await must("dscl", [".", "-list", "/Users", "UniqueID"])).split("\n")) {
+      const [login, id] = l.trim().split(/\s+/);
+      if (login && plan.accounts?.some((a: { login: string }) => a.login === login)) own[login] = Number(id);
+    }
+    const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID"), 510, own) : {};
     const commands = async (name: string, step: string) => stepCommands(plan, name, step, { uids, stage: await stage(name) });
     // Where sudo needs a password the apply stops before anything runs, with the whole sequence, in order.
     const asRoot = todo.filter(needsSudo);

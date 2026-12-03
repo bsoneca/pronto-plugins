@@ -228,12 +228,17 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 						owner: "root:wheel"
 						mode:  "755"
 						text:  strings.Join([
-							"#!/bin/bash",
+							"#!/bin/bash -p",
 							"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.",
+							"# Privileged mode (-p) reads no BASH_ENV or ENV file; the PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against).",
+							"jobpath=$PATH",
+							"PATH=/usr/bin:/bin",
+							"unset BASH_ENV ENV BASHOPTS PS4 IFS",
+							"unset SHELLOPTS 2>/dev/null || true # readonly when the runner starts the hook with -o pipefail",
 							"set -u",
 							"want='\(_want)'",
 							"fail() { echo \"runner \(name) refuses: $*\" >&2; exit 1; }",
-							"[ \"$(id -un)\" = \"$want\" ] || fail \"wrong account\"",
+							"[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"",
 							if _role == "pr" {_probe},
 							if _role != "pr" {_admits},
 							"exit 0",
@@ -251,14 +256,14 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					for a in r.admits for e in a.events {"  \"\(_repo)/\(a.workflow)@\(a.ref)|\(e)\") ;;"},
 					"  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;",
 					"esac",
-					"[ \"$(ls -ld \"$HOME\" | cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
+					"[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
 					if r.user != "" {
 						strings.Join([
 							"rootuid=0",
 							"for t in \(strings.Join(setup.trustedTools, " "))",
 							"do",
-							"  p=$(command -v \"$t\") || fail \"$t not found\"",
-							"  [ \"$(ls -lnL \"$p\" | awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"",
+							"  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"",
+							"  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"",
 							"done",
 						], "\n")
 					},
@@ -269,13 +274,13 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				_others: [for l, a in setup.accounts if l != r.user {a.home}]
 				_protected: list.Concat([setup.protectedPaths, [P.setup.hookRoot]])
 				_probe: strings.Join([
-					"for g in $(id -Gn); do",
+					"for g in $(/usr/bin/id -Gn); do",
 					"  case \"$g\" in",
 					"    \(strings.Join(setup.forbiddenGroups, "|"))) fail \"in group $g\";;",
 					"  esac",
 					"done",
-					for h in _others {"ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
-					"security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",
+					for h in _others {"/bin/ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
+					"/usr/bin/security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",
 					"for f in \"$HOME/.config/gh/hosts.yml\" \"$HOME/.config/gcloud/credentials.db\" \"$HOME/.git-credentials\" \"$HOME/.codex/auth.json\" \"$HOME/.codex\" \"$HOME\"/.ssh/id_*; do",
 					"  [ -e \"$f\" ] && fail \"$f exists\"",
 					"done",

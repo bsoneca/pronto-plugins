@@ -54,6 +54,8 @@ export const runHook = (script, { user, env = {}, homeMode = 0o700, bin = {}, fi
   try {
     const me = out('id', ['-un']);
     let text = user === undefined ? script : script.replace(/^want='[^']*'$/m, `want='${user === '@me' ? me : user}'`);
+    // The hook names its tools by absolute path and sets its own PATH: the harness points that PATH at the scratch fakes (ahead of /usr/bin:/bin) and `security` (macOS only) at a fake.
+    text = text.replace(/^PATH=\/usr\/bin:\/bin$/m, `PATH=${dir}/bin:/usr/bin:/bin`).replaceAll('/usr/bin/security', 'security');
     for (const [from, to] of Object.entries(sub)) text = text.replaceAll(from, to.replaceAll('@tmp', dir).replaceAll('@uid', out('id', ['-u'])).replaceAll('@group', out('id', ['-Gn']).split(/\s+/)[0]));
     Deno.mkdirSync(`${dir}/home`);
     Deno.mkdirSync(`${dir}/bin`);
