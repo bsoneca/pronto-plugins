@@ -301,6 +301,7 @@ def main [] {
 	test_preflight_refuses_a_pin_nobody_validated
 	test_preflight_needs_its_tools
 	test_a_database_that_never_comes_up_gets_its_old_image_back
+	test_an_old_database_pod_still_stopping_is_not_put_back_over
 	test_a_database_of_standbys_is_waited_for_whole
 	test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar
 	test_a_service_secret_must_be_in_the_sops_file_or_the_namespace
@@ -1449,6 +1450,22 @@ def test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file [] {
 	assert (has $dir.stderr "which is not a regular file") $"exit ($dir.exit_code) stdout ($dir.stdout) stderr ($dir.stderr)"
 	let clash = (do $ask '{x: {seed: {cm: "flags/a.json"}}, y: {seed: {cm: "flags/b.json"}}}')
 	assert (has $clash.stderr "seed the ConfigMap cm from more than one file") $clash.stderr
+	rm -rf $w.dir
+}
+
+def test_an_old_database_pod_still_stopping_is_not_put_back_over [] {
+	print "test an old database pod that is still stopping fails the wait without putting the old image back..."
+	let w = (sandbox)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"" | save -f ($w.state | path join old_pod_stopping)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "is still stopping 30 s after its grace ended") $r.stderr
+	assert (has $r.stderr "the old database pod is still stopping: the image stays") $r.stderr
+	let patch = (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" })
+	assert equal ($patch | length) 0 "the image was patched back while the operator was restarting the pod"
 	rm -rf $w.dir
 }
 

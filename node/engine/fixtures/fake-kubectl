@@ -5,7 +5,7 @@
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
 # bumps it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
-# bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, buildkit_down and
+# bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
@@ -428,6 +428,11 @@ if verb == "get":
         sel = opt("-l") or ""
         if "cnpg.io/podRole=instance" in sel:
             image = read("cluster_image", "none")
+            # old_pod_stopping: the database's one instance pod has been Terminating for 100 s of a 1 s grace (CloudNativePG restarting a single instance in place)
+            if exists("old_pod_stopping"):
+                import datetime
+                gone = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": gone, "deletionGracePeriodSeconds": 1}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
             n = int(read("cluster_instances_ready", read("cluster_instances", "1")))
             out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
         if "cnpg.io/instanceRole=primary" in sel:
