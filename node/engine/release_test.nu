@@ -52,6 +52,13 @@ case "$*" in
   *) echo "sops: unexpected $*" >&2; exit 1 ;;
 esac
 '# | str trim --left | save -f ($d | path join bin sops)
+	# No test of a sandbox reaches the real Keychain: its `security` finds no item.
+	r#'
+#!/bin/sh
+echo "security: item not found" >&2
+exit 44
+'# | str trim --left | save -f ($d | path join bin security)
+	^chmod +x ($d | path join bin security)
 	# nc answers once the fake ssh has started.
 	r#'
 #!/bin/sh
@@ -653,14 +660,27 @@ def test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private [] {
 	^chmod -N $key
 	assert ($acl.exit_code != 0)
 	assert (has $acl.stderr "has an ACL") $acl.stderr
-	# no default path: with the variable unset, a file at the old default is ignored (the Keychain is asked)
+	# no default path: with the variable unset (hidden, not empty), a file at the old default is ignored and the Keychain is asked (the sandbox's
+	# `security` answers 44)
 	let home = ($w.dir | path join home)
 	mkdir ($home | path join .config pronto)
 	$fake | save -f ($home | path join .config pronto cd-sops-age.key)
 	^chmod 600 ($home | path join .config pronto cd-sops-age.key)
 	let path = ([($w.dir | path join bin)] ++ $env.PATH | str join (char esep))
-	let nodefault = (with-env {PATH: $path, HOME: $home, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: ""} { do { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete })
-	assert (not ((open --raw ($w.dir | path join sops.key) | str trim) == $fake and $nodefault.exit_code == 0)) "a key at the old default path was read"
+	let nodefault = (with-env {PATH: $path, HOME: $home, SOPS_AGE_KEY: ""} { do { hide-env -i PRONTO_CD_AGE_KEY_FILE; ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete })
+	assert ($nodefault.exit_code != 0)
+	assert (has $nodefault.stderr "security exit 44") $nodefault.stderr
+	assert (not (has $nodefault.stderr $fake)) "the key leaked into the error"
+	# a folder with an ACL is refused
+	^chmod +a "everyone allow list" $w.dir
+	let dir_acl = (do $run $key)
+	^chmod -N $w.dir
+	assert ($dir_acl.exit_code != 0)
+	assert (has $dir_acl.stderr "folder") $dir_acl.stderr
+	assert (has $dir_acl.stderr "has an ACL") $dir_acl.stderr
+	# a relative path is made absolute before the checks: from the key's own folder it reads like the absolute one
+	let rel = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: "cd.key"} { do { cd $w.dir; ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete })
+	assert equal $rel.exit_code 0 $rel.stderr
 	"not a key\n" | save -f $key
 	let bad = (do $run $key)
 	assert ($bad.exit_code != 0)

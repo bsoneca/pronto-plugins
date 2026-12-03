@@ -147,8 +147,10 @@ export def check-release-refusals [facts: record] {
 # writable directory lets a rename swap the file between this check and the read). Anything else is refused, naming the file and the
 # problem, never its content.
 def age-key-file []: nothing -> any {
-	let f = ($env.PRONTO_CD_AGE_KEY_FILE? | default "")
-	if ($f | is-empty) { return null }
+	let named = ($env.PRONTO_CD_AGE_KEY_FILE? | default "")
+	if ($named | is-empty) { return null }
+	# a relative path is made absolute first (its folder is then the one checked), without following a link in it
+	let f = ($named | path expand --no-symlink)
 	let me = (^id -un | str trim)
 	if not ($f | path exists) and not (($f | path type) == "symlink") { error make {msg: $"PRONTO_CD_AGE_KEY_FILE names ($f), which does not exist"} }
 	let st = (ls --long --directory --full-paths $f | first)
@@ -159,7 +161,9 @@ def age-key-file []: nothing -> any {
 	let dst = (ls --long --directory --full-paths $dir | first)
 	if $dst.user != $me { error make {msg: $"the age key file's folder ($dir) is owned by ($dst.user), not by this user"} }
 	if (($dst.mode | split chars | get 4) == "w") or (($dst.mode | split chars | get 7) == "w") { error make {msg: $"the age key file's folder ($dir) is writable by its group or others"} }
+	# An ACL shows as an extra line of BSD `ls -led` (macOS: the cd runners are Macs; GNU ls has no -e, so elsewhere this refuses the file).
 	if (^ls -led $f | lines | length) > 1 { error make {msg: $"the age key file ($f) has an ACL"} }
+	if (^ls -led $dir | lines | length) > 1 { error make {msg: $"the age key file's folder ($dir) has an ACL"} }
 	let key = (open --raw $f | str trim)
 	if not ($key =~ '(?m)^AGE-SECRET-KEY-') { error make {msg: $"the age key file ($f) holds no age secret key"} }
 	$key
