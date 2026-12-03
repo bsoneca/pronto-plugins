@@ -1106,18 +1106,19 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# A tenant's render has no Namespace: its provisioner made it.
 		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
 		dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
+		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
+		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
+		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
+		# longer matches it. A first release has no record.
+		invalidate-verified $ns
 		# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
 		# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
 		# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
 		# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
 		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
 		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
-		# 4b. the app's cluster part: after the server's word on the render and before the first write that changes what serves (the record below, step 5 on)
+		# 4b. the app's cluster part: after the server's word on the render and the invalidated record, before step 5
 		if $clustered { cluster apply-cluster-part $node.clusterPart $app | ignore; if $ns_lease != "" { nslease renew $ns $ns_lease } }
-		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
-		# trusts, is invalidated before the first write that can change it, so a release that fails halfway can never leave an old
-		# commit marked verified over new images. A first release has no record.
-		invalidate-verified $ns
 		# 5. secrets
 		apply-secrets $secrets
 		let oidc = (render oidc-secrets $compose $app_info.dir)

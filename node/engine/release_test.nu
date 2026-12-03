@@ -655,7 +655,7 @@ def cluster-part-for [app: string]: nothing -> record {
 }
 
 def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
-	print "test a Node.clusterPart is applied after the server's dry run of the render and before the first write that changes what serves; --check only asks the server (PRONTO-734)..."
+	print "test a Node.clusterPart is applied after the server's dry run of the render, and only after the verified record is invalidated; --check only asks the server (PRONTO-734)..."
 	let part = (cluster-part-for aprende)
 	let w = (sandbox)
 	let r = (in-world $w -c (script $w $"(inputs $w) let node = \($node | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
@@ -667,7 +667,7 @@ def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
 	let invalidated = (at $log '^patch configmap pronto-release')
 	let secrets = (at $log '^apply -f - <- Secret')
 	assert ($dry >= 0 and $dry < $policy) $"the part comes after the render's dry run: ($log | to nuon)"
-	assert (($invalidated < 0) or $policy < $invalidated) $"the part comes before the record is invalidated: ($log | to nuon)"
+	assert ($invalidated >= 0 and $invalidated < $policy) $"the record is invalidated before the part changes the cluster, so a release that stops at 4b leaves no record claiming the old cluster: ($log | to nuon)"
 	assert (($secrets < 0) or $policy < $secrets) "the part comes before step 5"
 	rm -rf $w.dir
 	# a check asks the server about the part's writes and writes none
