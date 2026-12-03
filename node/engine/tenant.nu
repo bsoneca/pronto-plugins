@@ -1016,6 +1016,8 @@ export def lease-rights [ns: string]: nothing -> bool {
 export def check-namespace [node: record] {
 	let ns = $node.namespace
 	if not (can-i create deployments.apps -n $ns) { error make {msg: $"this KUBECONFIG may not release into ($ns): a tenant's release runs as the namespace's publisher"} }
+	# every write of a release is a server-side apply, which is a PATCH (PRONTO-2624): a Role that only creates and updates cannot release
+	if not (can-i patch deployments.apps -n $ns) { error make {msg: $"this KUBECONFIG may not patch deployments in ($ns): a release applies server-side as pronto-release, which needs create and patch"} }
 	if (can-i create namespaces) { error make {msg: "this KUBECONFIG may create namespaces, so it is an operator's: release without --tenant"} }
 	let r = (^kubectl get configmap pronto-release -n $ns --ignore-not-found -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"reading the record of ($ns) failed: ($r.stderr | str trim)"} }
