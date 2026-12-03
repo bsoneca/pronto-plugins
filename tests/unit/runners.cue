@@ -924,7 +924,7 @@ cases: {
 	}
 
 	"the hooks start privileged, with the system's PATH, an environment cleared of what bash reads, and tools by absolute path (the generated header, whole)": {suite: "runners", steps: [
-		for h in [_rnTrusted, _rnPrHook] for t in ["#!/bin/bash -p\n", "\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV BASHOPTS PS4 IFS\nunset SHELLOPTS 2>/dev/null || true", "[ \"$(/usr/bin/id -un)\" = \"$want\" ]"] {
+		for h in [_rnTrusted, _rnPrHook] for t in ["#!/bin/bash -p\n", "\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true", "[ \"$(/usr/bin/id -un)\" = \"$want\" ]"] {
 			{call: "probe.includes", args: [h, t], expect: true}
 		},
 		{call: "probe.includes", args: [_rnTrusted, "p=$(PATH=\"$jobpath\" command -v \"$t\")"], expect: true, why: "the tools are resolved on the job's PATH, which the hook itself no longer runs on"},
