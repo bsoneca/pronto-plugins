@@ -332,7 +332,9 @@ def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
 	let bound = (frozen ', externalSecretsAccount: "system:serviceaccount:x:y"')
 	assert ($bound.0.spec.matchConditions | where name == not-external-secrets | first | get expression | str contains "system:serviceaccount:x:y")
 	assert ($p.spec.failurePolicy == "Ignore") "Ignore while the binding is Warn"
-	assert equal (frozen ', failurePolicy: "Fail"' | first | get spec.failurePolicy) "Fail"
+	assert equal (frozen ', actions: ["Deny", "Audit"]' | first | get spec.failurePolicy) "Fail" "Deny brings Fail"
+	let ignoring = (cue-in export --out json -e $"\(#GeneratedFrozen & {name: \"x\", actions: [\"Deny\"], failurePolicy: \"Ignore\"}).objects" node.cue)
+	assert ($ignoring.exit_code != 0) "Deny with failurePolicy Ignore does not export"
 	assert (balanced ($p.spec.validations.0.expression) | is-empty) "balanced"
 }
 
@@ -765,7 +767,7 @@ def test_the_api_server [context: string] {
 	}
 	if $has_cnpg { make-legacy-cluster $context $tenant_ns }
 	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects")
-	let objects = ($objects | append (schema $"\(#GeneratedFrozen & {name: \"($policy_prefix)\", actions: [\"Deny\"], failurePolicy: \"Fail\"}).objects"))
+	let objects = ($objects | append (schema $"\(#GeneratedFrozen & {name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects"))
 	let applied = (kubectl-in $context ({apiVersion: v1, kind: List, items: $objects} | to json) apply --server-side --force-conflicts --field-manager admission-test -f -)
 	assert equal $applied.exit_code 0 $applied.stderr
 	# a policy and its binding take a moment to be served: ask for a refusal until it comes

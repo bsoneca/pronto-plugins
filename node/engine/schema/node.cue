@@ -667,7 +667,7 @@ import (
 // external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03, the `studio` namespace itself).
 // Cluster-wide, not tenant-only: it names no namespace, because what it matches (an UPDATE of an ExternalSecret that already has a generatorRef) is the same in a tenant's namespace and in
 // an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
-// subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, for an app's cluster part to apply.
+// subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, applied once per node, with the node.
 #GeneratedFrozen: {
 	name: *"pronto" | (string & !="")
 	// Warn and Audit first: the CEL has not run against a busy cluster, and a wrong rule would block external-secrets' writes on every app. Deny is the later step, one change here
@@ -677,6 +677,9 @@ import (
 	externalSecretsAccount: *"system:serviceaccount:external-secrets:external-secrets" | string
 	// Ignore while the binding is Warn: whether an evaluation error under Fail denies despite Warn is unproven (PRONTO-2635). Deny is paired with Fail, set when it is wired.
 	failurePolicy:          *"Ignore" | "Fail"
+	if list.Contains(actions, "Deny") {
+		failurePolicy: "Fail"
+	}
 	_prefix:                name
 	_policy: {
 		metadata: name: "\(_prefix)-engine-generated-frozen"
