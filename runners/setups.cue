@@ -9,7 +9,7 @@ setups: "bsoneca-mac": {
 	// The accounts runners may run as (README, "On a Mac"): the applier's own, and cd's two (below). A runner moves by naming an account as its
 	// `user`, and a `pr` account's runner is probed on every job against what this Mac keeps out of its reach.
 	accounts: bruno: {role: "owner", existing: true, group: "staff"}
-	// cd's release runner for Bonk Chess and Studio (PRONTO-2540): one trusted account, its uid pinned (a runner never shares an account:
+	// cd's release runner for Studio (PRONTO-2540; Bonk Chess follows once its kill rehearsal and analytics step run over the tunnel, PRONTO-2611): one trusted account, its uid pinned (a runner never shares an account:
 	// _hostUsersOnce). It holds the SOPS age key (PRONTO_CD_AGE_KEY_FILE, a file in its own 700 home, read by the node engine for sops alone) and
 	// runs only cd.yml at main (the runner's `admits`), on root's PATH. The runners that run pull requests' code (bruno's) cannot read its home;
 	// bruno's own node ssh key and kubeconfig, and the key in its login Keychain, are still readable by them (PRONTO-2544, PRONTO-2556).
@@ -48,8 +48,8 @@ setups: "bsoneca-mac": {
 	// per app at a time is cd.yml's concurrency group, not a runner count. Never plan, mirror or
 	// bisect work here: a long job there held every release behind it (2026-11-07: a 1 h 40 min
 	// bisect kept six cd runs queued).
-	// pronto-release runs as pronto-cd-1 (PRONTO-2540) and releases Bonk Chess and Studio, one after the other (a release-cron app's state lives in its runner's
-	// account: cd.cue's `runner`). Only cd.yml at main, on the events that start a release, runs on it (the job-started hook, root's). It has its own slot
+	// pronto-release runs as pronto-cd-1 (PRONTO-2540) and releases Studio (a release-cron app's state lives in its runner's
+	// account: cd.cue's `runner`; Bonk Chess is `held` in its cd.cue and released by bruno's session until PRONTO-2611). Only cd.yml at main, on the events that start a release, runs on it (the job-started hook, root's). It has its own slot
 	// pool and reads the Mac's own (bruno's: uid 501) for holds; bruno-side readers may set STACK_HOLD_POOL to /Library/pronto-pools/pronto-cd-1 (uid 521).
 	hostRunners: "pronto-release": {
 		repo: "pronto", user: "pronto-cd-1"
