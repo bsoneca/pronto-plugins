@@ -15,6 +15,9 @@ setups: "bsoneca-mac": {
 	// read their homes.
 	accounts: "pronto-cd-1": {role: "trusted", uid: 521}
 	accounts: "pronto-cd-2": {role: "trusted", uid: 522}
+	// cd's planner (its plan, mirror and release-plan jobs): what it outputs decides which runner, environment, directory, commit and
+	// command a release job gets, so it is as trusted as they are, never bruno's (no key; it reads only the folders state.sh names).
+	accounts: "pronto-cd-plan": {role: "trusted", uid: 523}
 	// What a trusted account's jobs may run: gh, pinned (versions.gh: added with the first trusted account's
 	// runner), git and jq the system's own (/usr/bin), none of them Homebrew's, which bruno can write.
 	trustedTools: ["gh", "git", "jq"]
@@ -49,7 +52,8 @@ setups: "bsoneca-mac": {
 	// Each runs as an account of its own (PRONTO-2540) and its own label: an app's release-cron state lives in its runner's account, so cd.cue
 	// names the runner an app releases on (`runner`: Bonk Chess pronto-release, the rest pronto-release-2). Only cd.yml at main, on the
 	// events that start a release, runs on them (the job-started hook, root's). Each has its own slot pool and reads the Mac's own
-	// (bruno's: uid 501) for holds; bruno's gate-side readers set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1, uid 521, to see Bonk Chess's release.
+	// (bruno's: uid 501) for holds. slot.ts reads one foreign pool, so the holds are not two-way yet (PRONTO-2552): bruno-side readers may
+	// set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1 (uid 521), which shows Bonk Chess's release; the two cd pools do not see each other.
 	hostRunners: "pronto-release": {
 		repo: "pronto", user: "pronto-cd-1"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
@@ -74,7 +78,11 @@ setups: "bsoneca-mac": {
 	// queue behind ci on pronto-mac, nor behind a release on pronto-release (the user, 2026-11-07:
 	// "cd must not compete with ci. They must use different queues."). One runner is enough: each
 	// takes under a minute. Replaces pronto-cd, same job, a name that says what it plans.
-	hostRunners: "pronto-plan": repo: "pronto"
+	hostRunners: "pronto-plan": {
+		repo: "pronto", user: "pronto-cd-plan"
+		// `push` too: cd.yml's plan and mirror jobs run on it for a push to main.
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["push", "workflow_run", "schedule", "workflow_dispatch"]}]
+	}
 	// The pull-request gate's runners (a gate workflow's jobs): three, so up to three gates run at
 	// once and a fourth waits in GitHub's queue, the only one (queue-research-2026-11-07 s.4).
 	hostRunners: "pronto-gate-1": {repo: "pronto", labels: ["pronto-gate"]}
