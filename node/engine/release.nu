@@ -78,14 +78,93 @@ def as-list [objects: list]: nothing -> string {
 	{apiVersion: "v1", kind: "List", items: $objects} | to json
 }
 
-# The objects applied. With `adopt` server-side and forced, as pronto-release, so the release takes the fields of an
-# object another manager (the old fork's engine, a hand's apply) set; without it a plain client-side apply.
-def apply-objects [objects: list, --adopt] {
-	if $adopt {
-		as-list $objects | kubectl-ok apply --server-side --force-conflicts --field-manager=pronto-release -f -
-	} else {
-		as-list $objects | kubectl-ok apply -f -
+# The objects applied, always server-side and forced as pronto-release (PRONTO-2624): one field manager for every object, so a release never
+# flips an object between client-side and server-side apply, and takes the fields of one another manager (the old fork's engine, a hand's apply) set.
+# `--adopt` is about a namespace's ownership alone (check-ownership), never about how objects are written.
+def apply-objects [objects: list] {
+	as-list $objects | kubectl-ok apply --server-side --force-conflicts --field-manager=pronto-release -f -
+}
+
+# A generator-backed ExternalSecret (a dataFrom entry that draws a generator) or a Password generator: what the external-secrets controller draws a
+# password from. Applied again with a different label, annotation or manager, ESO 0.10.5 draws a new password (PRONTO-2624, the 2026-12-03 sign-in outage),
+# so these are created once and never sent again.
+def generator-backed [o: record]: nothing -> bool {
+	match ($o.kind? | default "") {
+		"Password" => true
+		"ExternalSecret" => ($o | get -o spec.dataFrom | default [] | any {|e| ($e | get -o sourceRef.generatorRef) != null })
+		_ => false
 	}
+}
+
+def generated-resource [o: record]: nothing -> string {
+	if $o.kind == "Password" { "password.generators.external-secrets.io" } else { "externalsecret.external-secrets.io" }
+}
+
+# The objects split by what the node holds (PRONTO-2624): `rest` is applied as ever; of the generator-backed ones, `fresh` are missing on the node
+# (created) and `held` exist there (`live` is the node's object): never applied, never dry-run applied. A tenant's publisher reads and creates them in its namespace.
+export def split-generated [objects: list, namespace: string, --no-namespace]: nothing -> record {
+	let generated = ($objects | where {|o| generator-backed $o })
+	let rest = ($objects | where {|o| not (generator-backed $o) })
+	mut fresh = []
+	mut held = []
+	for o in $generated {
+		let ns = ($o.metadata.namespace? | default $namespace)
+		let live = if not $no_namespace {
+			let r = (^kubectl get (generated-resource $o) $o.metadata.name -n $ns --ignore-not-found -o json | complete)
+			if $r.exit_code != 0 { error make {msg: $"reading ($o.kind)/($o.metadata.name) in ($ns) failed, so the release cannot tell whether it exists: ($r.stderr | str trim)"} }
+			if ($r.stdout | str trim | is-empty) { null } else { $r.stdout | from json }
+		} else { null }
+		if $live == null { $fresh = ($fresh | append $o) } else { $held = ($held | append {object: $o, live: $live}) }
+	}
+	# Passwords first: the ExternalSecret that draws one is created after it
+	{rest: $rest, fresh: ($fresh | sort-by {|o| if $o.kind == "Password" { 0 } else { 1 } }), held: $held}
+}
+
+# Whether everything `want` (the render) says, `have` (the node's object) says too: the node adds defaults the render never names, so extra keys there are no drift.
+def holds [want: any, have: any]: nothing -> bool {
+	let t = ($want | describe | split row "<" | first)
+	match $t {
+		"record" => { if ($have | describe | split row "<" | first) != "record" { return false }; $want | columns | all {|k| ($have | get -o $k) != null and (holds ($want | get $k) ($have | get $k)) } }
+		"list" | "table" => { if not (($have | describe | split row "<" | first) in ["list" "table"]) or ($have | length) != ($want | length) { return false }; $want | zip $have | all {|p| holds $p.0 $p.1 } }
+		_ => ($want == $have)
+	}
+}
+
+# Where a held object's render differs from the node's, said and never applied. Compared here, never asked of the server: nothing that
+# names a held object is sent to it at all, not even as a dry run.
+def held-drift [held: record]: nothing -> list<string> {
+	let o = $held.object
+	[{p: "spec", w: ($o.spec? | default {}), h: ($held.live.spec? | default {})}
+	 {p: "metadata.labels", w: ($o.metadata.labels? | default {}), h: ($held.live.metadata?.labels? | default {})}
+	 {p: "metadata.annotations", w: ($o.metadata.annotations? | default {}), h: ($held.live.metadata?.annotations? | default {})}]
+	| where {|c| not (holds $c.w $c.h) } | get p
+}
+
+def report-held [held: list, namespace: string] {
+	for h in $held {
+		let o = $h.object
+		let drift = (held-drift $h)
+		if ($drift | is-empty) {
+			print $"node: (stamp) ($o.kind)/($o.metadata.name) exists: created once, not applied"
+		} else {
+			print $"node: (stamp) ($o.kind)/($o.metadata.name) exists and the render differs in ($drift | str join ', '): created once, not applied; delete it to draw it again"
+		}
+	}
+}
+
+# Creates what the node lacks, as pronto-release.
+def create-fresh [objects: list, --dry] {
+	if ($objects | is-empty) { return }
+	let flags = if $dry { ["--dry-run=server"] } else { [] }
+	print $"node: (stamp) creating ($objects | each {|o| $'($o.kind)/($o.metadata.name)' } | str join ', ')(if $dry { ' (server dry run)' } else { '' })"
+	as-list $objects | kubectl-ok create --field-manager=pronto-release ...$flags -f -
+}
+
+# The rendered objects of a release's step 6: what is held is left alone, what is missing is created (first, as upstream's render orders them), the rest applied.
+def apply-rendered [objects: list, namespace: string] {
+	let s = (split-generated $objects $namespace)
+	create-fresh $s.fresh
+	apply-objects $s.rest
 }
 
 def of-kind [objects: list, kind: string]: nothing -> list { $objects | where kind == $kind }
@@ -246,22 +325,81 @@ def namespace-split [objects: list]: nothing -> record {
 
 # A server dry run of the objects, which stops the release on a rejection. Where the namespace does not
 # exist yet (a first release), they are asked in `default`: admission reads the objects, not where they go.
-export def dry-run [objects: list, namespace: string, --adopt, --tenant] {
+export def dry-run [objects: list, namespace: string, --tenant] {
 	# Absent is a successful, empty answer; a failed read (denied, API down) stops here, it is not "asked in default". A tenant's
 	# publisher cannot read a namespace: its namespace is its provisioner's, and exists.
 	let ns_read = if $tenant { {exit_code: 0, stdout: $namespace, stderr: ""} } else { ^kubectl get namespace $namespace --ignore-not-found -o name | complete }
 	if $ns_read.exit_code != 0 { error make {msg: $"reading namespace ($namespace) failed, so the server dry run cannot tell where to ask: ($ns_read.stderr | str trim)"} }
 	let there = ($ns_read.stdout | str trim | is-not-empty)
-	let items = if $there { $objects } else { $objects | each {|o| if $o.kind == "Namespace" { $o } else { $o | upsert metadata.namespace "default" } } }
+	# What the node holds is neither applied nor dry-run applied (PRONTO-2624): its drift is read and said, the missing are asked as creates
+	let s = (split-generated $objects $namespace --no-namespace=(not $there))
+	report-held $s.held $namespace
+	let items = if $there { $s.rest } else { $s.rest | each {|o| if $o.kind == "Namespace" { $o } else { $o | upsert metadata.namespace "default" } } }
+	let fresh = if $there { $s.fresh } else { $s.fresh | each {|o| $o | upsert metadata.namespace "default" } }
 	if not $there { print $"node: (stamp) namespace ($namespace) does not exist yet: the server dry run asks the objects in default" }
 	# A Job a release left holds its template immutably: the new one is asked under a name of its own, created, not applied.
 	let jobs = ($items | where kind == Job | each {|j| $j | upsert metadata.name $"($j.metadata.name)-dryrun" })
-	if $adopt {
-		as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
-	} else {
-		as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server -f -
-	}
+	as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
+	create-fresh $fresh --dry
 	if ($jobs | is-not-empty) { as-list $jobs | kubectl-ok create --dry-run=server -f - }
+}
+
+# --- secret hashes (PRONTO-2624) ---
+
+# The Secrets a Deployment's pods read, by env, envFrom or volume (init containers too), sorted.
+export def read-secrets [d: record]: nothing -> list<string> {
+	let spec = ($d | get -o spec.template.spec | default {})
+	let cs = (($spec.containers? | default []) | append ($spec.initContainers? | default []))
+	let envs = ($cs | each {|c| ($c.env? | default []) | each {|e| $e | get -o valueFrom.secretKeyRef.name } } | flatten)
+	let from = ($cs | each {|c| ($c.envFrom? | default []) | each {|e| $e | get -o secretRef.name } } | flatten)
+	let vols = (($spec.volumes? | default []) | each {|v| [($v | get -o secret.secretName)] | append (($v | get -o projected.sources | default []) | each {|p| $p | get -o secret.name }) } | flatten)
+	$envs | append $from | append $vols | where {|n| $n != null } | uniq | sort
+}
+
+# The Deployments with `pronto.dev/secrets` on their pod template: the digest of the Secrets they read, so a Secret that changed rolls the pods that read
+# it and no other (a Secret changed under a pod never restarts it by itself). `digests` is each Secret's name and the digest of what it holds.
+export def stamp-secret-hashes [deployments: list, digests: record]: nothing -> list {
+	$deployments | each {|d|
+		let names = (read-secrets $d)
+		if ($names | is-empty) { $d } else {
+			let hash = ($names | each {|n| $"($n)=($digests | get -o $n | default 'unknown')" } | str join "\n" | hash sha256)
+			let ann = ($d | get -o spec.template.metadata.annotations | default {} | upsert "pronto.dev/secrets" $hash)
+			$d | upsert spec.template.metadata.annotations $ann
+		}
+	}
+}
+
+def data-digest [o: record]: nothing -> string {
+	{data: ($o.data? | default {}), stringData: ($o.stringData? | default {})} | to json --raw | hash sha256
+}
+
+# The digest of each Secret the Deployments read. A Secret the release writes (the SOPS file's, the engine's own, a Secret object of the render) by its
+# data; one an ExternalSecret owns by what the controller says it synced (status.syncedResourceVersion and refreshTime), read once the ExternalSecret is
+# Ready, which is waited for first (no sleep: kubectl's own wait, to the deadline); any other by the Secret's resourceVersion, or `unreadable` with a warning.
+export def secret-digests [namespace: string, deployments: list, objects: list, written: list, wait: int]: nothing -> record {
+	let names = ($deployments | each {|d| read-secrets $d } | flatten | uniq | sort)
+	let own = ($written | append ($objects | where kind == Secret) | reduce --fold {} {|o, acc| $acc | upsert $o.metadata.name (data-digest $o) })
+	let owned = ($objects | where kind == ExternalSecret | each {|o| {es: $o.metadata.name, secret: ($o | get -o spec.target.name | default $o.metadata.name)} })
+	mut out = {}
+	for n in $names {
+		if $n in ($own | columns) { $out = ($out | upsert $n ($own | get $n)); continue }
+		let es = ($owned | where secret == $n)
+		if ($es | is-not-empty) {
+			let e = ($es | first).es
+			kubectl-ok wait $"externalsecret.external-secrets.io/($e)" -n $namespace --for=condition=Ready $"--timeout=($wait)s"
+			let st = (kubectl-json get externalsecret.external-secrets.io $e -n $namespace | get -o status | default {})
+			$out = ($out | upsert $n ({v: ($st.syncedResourceVersion? | default ""), t: ($st.refreshTime? | default "")} | to json --raw | hash sha256))
+			continue
+		}
+		let r = (^kubectl get secret $n -n $namespace -o json | complete)
+		if $r.exit_code != 0 {
+			print -e $"node: (stamp) warning: the Secret ($n) cannot be read, so a change to it will not roll the pods that read it: ($r.stderr | str trim)"
+			$out = ($out | upsert $n "unreadable")
+		} else {
+			$out = ($out | upsert $n ($r.stdout | from json | get -o metadata.resourceVersion | default "" | hash sha256))
+		}
+	}
+	$out
 }
 
 # Waits for the database's primary to run the image the release names and be ready: the cluster's
@@ -590,12 +728,12 @@ export def record-release [app_dir: string, node: record, pushed: record, --tena
 	let pin_dir = if ($pin | is-not-empty) { $pin | path dirname } else { "" }
 	let engine = if ($pin | is-not-empty) and ($pin_dir | path type) == "dir" and ($pin | path type) == "file" { (open --raw $pin | str trim) | if $in =~ '^[0-9a-f]{40}$' { $in } else { "" } } else { "" }
 	let images = ($pushed | items {|svc, p| [$svc $"($p.tag)@($p.digest)"] } | into record)
-	{
+	apply-objects [{
 		apiVersion: "v1", kind: "ConfigMap"
 		metadata: {name: "pronto-release", namespace: $node.namespace}
 		# a tenant's release says which app it is (`app`): the namespace's one app, which the next release of it checks (tenant.nu check-namespace)
 		data: ({sha: $sha, verified: "", pruned: "", prune_error: "", pin: (runtime version), enginePin: $engine, images: ($images | to json --raw), at: (date now | format date "%Y-%m-%dT%H:%M:%S%z")} | merge (if $tenant { {app: $node.name} } else { {} }))
-	} | to json | kubectl-ok apply -f -
+	}]
 }
 
 # `verified` emptied in the namespace's record before a release changes what serves; an absent record needs none.
@@ -1109,7 +1247,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
-		dry-run $objects $ns --adopt=$adopt --tenant=$tenant
+		dry-run $objects $ns --tenant=$tenant
 		# 4b, as a check: the same reads and refusals, every write a server dry run
 		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
 		print $"node: (stamp) check passed: nothing was written"
@@ -1131,7 +1269,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if not $leasing { print $"node: (stamp) the publisher may not hold the pronto-release Lease of ($ns): releasing without the per-namespace lock" }
 	let seconds = (nslease duration-for $node.waits $node.quiesce.seconds)
 	let first = if $leasing { nslease acquire $ns --seconds $seconds --fresh-ok=(not $tenant) } else { "" }
-	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace --adopt=$adopt; nslease acquire $ns --seconds $seconds } else { $first }
+	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace; nslease acquire $ns --seconds $seconds } else { $first }
 	try {
 		# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
 		# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
@@ -1147,8 +1285,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		if $ns_lease != "" { nslease renew $ns $ns_lease }
 		let before = (rollback revisions ($deployments | get metadata.name) $ns)
 		# A tenant's render has no Namespace: its provisioner made it.
-		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
-		dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
+		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace }
+		dry-run $parts.rest $ns --tenant=$tenant
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
 		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
@@ -1172,7 +1310,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
-			apply-objects ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) --adopt=$adopt
+			apply-rendered ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) $ns
 			# 8. the database, on its image
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
@@ -1210,7 +1348,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
 			# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
 			let rolled = ($deployments | each {|d| if $d.metadata.name == $"($app)-crud" { runtime fresh-schema-runtime ($d | to json) | from yaml } else { $d } })
-			apply-objects $rolled --adopt=$adopt
+			# 11b. what each Deployment reads is stamped on its pod template, so a changed Secret rolls the pods that read it
+			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
+			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
+			let stamped = (stamp-secret-hashes $rolled $digests)
+			apply-objects $stamped
 			ensure-replicas $quiesced $ns
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
