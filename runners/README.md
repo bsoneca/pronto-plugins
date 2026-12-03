@@ -81,6 +81,10 @@ deno run -A runners/runners.ts bsoneca-mac status   # releases and pods
 deno run -A runners/runners.ts bsoneca-mac remove   # the scale sets (the VM, controller and BuildKit stay)
 ```
 
+`deno run -A runners/runners.ts bsoneca-mac apply --committed` applies the plan committed in `runners/rendered/bsoneca-mac.json` instead of rendering one with the machine's own cue, mise and
+nu: the file is the plan of one applier (`-t user=bruno -t home=/Users/bruno`), ci checks it is current (the export is normalized with `jq -S -f runners/rendered/normalize.jq`, since cue's field order differs between its versions: regenerate it the same way), and an owner who runs it from a root-owned clone at a known commit can then check what was installed
+against that same file (pronto's `tools/cd/verify-cd-accounts.sh`). Any other user or home refuses. It starts only with `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (it refuses any other), runs every program by absolute path (`GH` names gh), and every command it runs as root is `/usr/bin/sudo -n /usr/bin/env -i PATH=<system> <absolute tool> …`; start it under `/usr/bin/env -i`. `GH` must be exactly `/Library/pronto-tools/gh`, whose digest is the plan's pinned gh and whose folders are root's; and it does not run `config.sh` of a runner folder the applier owns (the registration of a runner without an account, the removal of an old registration): a runner without an account is registered by an apply without `--committed`, in a terminal window that has never run sudo (it renders with the machine's own tools and cached binaries, and asks for no password: refuse any prompt), never in the one that ran the committed apply.
+
 `apply` can be run again at any time and changes only what differs. Every step is a
 `helm upgrade --install` or a `kubectl apply`. A scale set the setup no longer names is uninstalled.
 On its first run, `apply` stops after BuildKit because the secret is missing, and prints what to
@@ -174,6 +178,8 @@ jobs:
     anything outside /usr/lib and /System (`otool -L`), then renamed onto its place; the state check compares
     the installed file to the pin. git and jq are the system's (/usr/bin), never Homebrew's, whose libraries
     the applier can write. Which tools are trusted is data in the setup.
+  - an account's `uid` can be pinned (`accounts.<login>.uid`, 510 to 999) when something must name it before it exists, such as
+    another account's `STACK_HOLD_UID`; `apply` keeps it, or refuses when the machine already has that uid or gid.
   - every file root installs (hook, plist, gh) is checked against the sha256 the plan renders before it is
     installed, installed beside its place, checked there and renamed onto it; a registration or removal
     token goes in on stdin, never in an argument: not an account's, nor the applier's own runners'.

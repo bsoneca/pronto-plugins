@@ -1,0 +1,1367 @@
+{
+  "accounts": [
+    {
+      "group": "pronto-cd-1",
+      "hidden": true,
+      "home": "/Users/pronto-cd-1",
+      "login": "pronto-cd-1",
+      "mode": "700",
+      "password": false,
+      "role": "trusted",
+      "uid": 521
+    },
+    {
+      "group": "pronto-cd-plan",
+      "hidden": true,
+      "home": "/Users/pronto-cd-plan",
+      "login": "pronto-cd-plan",
+      "mode": "700",
+      "password": false,
+      "role": "trusted",
+      "uid": 523
+    }
+  ],
+  "env": {
+    "PRONTO_AMD64": "cloud-build"
+  },
+  "files": [
+    {
+      "mode": "644",
+      "owner": "root:wheel",
+      "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-plan.plist",
+      "runner": "pronto-plan",
+      "what": "the LaunchDaemon"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan",
+      "runner": "pronto-plan",
+      "what": "the daemon's logs (launchd makes the files)"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-plan",
+      "runner": "pronto-plan",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-plan/job-started.sh",
+      "runner": "pronto-plan",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd-plan",
+      "path": "/Library/pronto-runners/pronto-plan/runner",
+      "runner": "pronto-plan",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd-plan:pronto-cd-plan",
+      "path": "/Library/pronto-runners/pronto-plan/runner/_diag",
+      "runner": "pronto-plan",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd-plan:pronto-cd-plan",
+      "path": "/Library/pronto-runners/pronto-plan/runner/_work",
+      "runner": "pronto-plan",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/usr/local/pronto-cd-plan/bin",
+      "runner": "pronto-plan",
+      "what": "the trusted PATH: gh, git, jq; gh pinned (versions.gh), the rest the system's"
+    },
+    {
+      "mode": "644",
+      "owner": "root:wheel",
+      "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-release.plist",
+      "runner": "pronto-release",
+      "what": "the LaunchDaemon"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release",
+      "runner": "pronto-release",
+      "what": "the daemon's logs (launchd makes the files)"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-release",
+      "runner": "pronto-release",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-release/job-started.sh",
+      "runner": "pronto-release",
+      "what": "the job-started hook"
+    },
+    {
+      "mode": "750",
+      "owner": "root:pronto-cd-1",
+      "path": "/Library/pronto-runners/pronto-release/runner",
+      "runner": "pronto-release",
+      "what": "the runner's folder, readable by its account's group alone"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd-1:pronto-cd-1",
+      "path": "/Library/pronto-runners/pronto-release/runner/_diag",
+      "runner": "pronto-release",
+      "what": "the runner's logs"
+    },
+    {
+      "mode": "700",
+      "owner": "pronto-cd-1:pronto-cd-1",
+      "path": "/Library/pronto-runners/pronto-release/runner/_work",
+      "runner": "pronto-release",
+      "what": "the jobs' checkouts"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/usr/local/pronto-cd-1/bin",
+      "runner": "pronto-release",
+      "what": "the trusted PATH: gh, git, jq; gh pinned (versions.gh), the rest the system's"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-release-2",
+      "runner": "pronto-release-2",
+      "what": "the hook's folder"
+    },
+    {
+      "mode": "755",
+      "owner": "root:wheel",
+      "path": "/Library/pronto-runners/pronto-release-2/job-started.sh",
+      "runner": "pronto-release-2",
+      "what": "the job-started hook"
+    }
+  ],
+  "home": "/Users/bruno",
+  "host": {
+    "ci-light-1": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/ci-light-1",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "ci-light"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.ci-light-1",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.ci-light-1.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.ci-light-1",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/ci-light-1/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-1/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-1/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/ci-light-1"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "ci-light-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/ci-light-2",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "ci-light"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.ci-light-2",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.ci-light-2.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.ci-light-2",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/ci-light-2/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-2/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-2/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/ci-light-2"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "ci-light-3": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/ci-light-3",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "ci-light"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.ci-light-3",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.ci-light-3.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.ci-light-3",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/ci-light-3/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-3/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.ci-light-3/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/ci-light-3"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-bulk-1": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-bulk-1",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-bulk"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-bulk-1",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-bulk-1.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-bulk-1",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-bulk-1/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-1/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-1/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-bulk-1"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-bulk-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-bulk-2",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-bulk"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-bulk-2",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-bulk-2.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-bulk-2",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-bulk-2/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-2/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-2/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-bulk-2"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-bulk-3": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-bulk-3",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-bulk"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-bulk-3",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-bulk-3.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-bulk-3",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-bulk-3/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-3/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-bulk-3/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-bulk-3"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-gate-1": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-gate-1",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-gate"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-gate-1",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-gate-1.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-gate-1",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-gate-1/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-1/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-1/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-gate-1"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-gate-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-gate-2",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-gate"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-gate-2",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-gate-2.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-gate-2",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-gate-2/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-2/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-2/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-gate-2"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-gate-3": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-gate-3",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-gate"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-gate-3",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-gate-3.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-gate-3",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-gate-3/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-3/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-gate-3/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-gate-3"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-mac": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-mac",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-mac"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-mac",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-mac.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-mac",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-mac/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-mac"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-mac-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-mac-2",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-mac"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-mac-2",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-mac-2.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-mac-2",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-mac-2/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac-2/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac-2/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-mac-2"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-mac-3": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-mac-3",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "labels": [
+        "pronto-mac"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-mac-3",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-mac-3.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-mac-3",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-mac-3/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac-3/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-mac-3/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-mac-3"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    },
+    "pronto-plan": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Library/pronto-runners/pronto-plan/runner",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-plan",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-plan/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:wheel",
+          "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-plan.plist",
+          "what": "the LaunchDaemon"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan",
+          "what": "the daemon's logs (launchd makes the files)"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd-plan",
+          "path": "/Library/pronto-runners/pronto-plan/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd-plan:pronto-cd-plan",
+          "path": "/Library/pronto-runners/pronto-plan/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd-plan:pronto-cd-plan",
+          "path": "/Library/pronto-runners/pronto-plan/runner/_diag",
+          "what": "the runner's logs"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/usr/local/pronto-cd-plan/bin",
+          "what": "the trusted PATH: gh, git, jq; gh pinned (versions.gh), the rest the system's"
+        }
+      ],
+      "group": "pronto-cd-plan",
+      "home": "/Users/pronto-cd-plan",
+      "hook": {
+        "mode": "755",
+        "owner": "root:wheel",
+        "path": "/Library/pronto-runners/pronto-plan/job-started.sh",
+        "sha256": "d8096d3db7128755ec53b32734b919df32829f5021da131682755cc3ec0b4b26",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd-plan'\nfail() { echo \"runner pronto-plan refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|push\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;\nesac\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-plan"
+      ],
+      "path": "/usr/local/pronto-cd-plan/bin:/usr/bin:/bin",
+      "previous": {
+        "dir": "/Users/bruno/actions-runners/pronto-plan",
+        "service": {
+          "label": "actions.runner.bsoneca-pronto.pronto-plan",
+          "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-plan.plist"
+        }
+      },
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-plan",
+        "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-plan.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED": "/Library/pronto-runners/pronto-plan/job-started.sh",
+            "ACTIONS_RUNNER_SVC": "1",
+            "DEVELOPER_DIR": "/Library/Developer/CommandLineTools",
+            "HOME": "/Users/pronto-cd-plan",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "GroupName": "pronto-cd-plan",
+          "Label": "actions.runner.bsoneca-pronto.pronto-plan",
+          "Nice": 10,
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Library/pronto-runners/pronto-plan/runner/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "StandardErrorPath": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan/stderr.log",
+          "StandardOutPath": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan/stdout.log",
+          "UserName": "pronto-cd-plan",
+          "WorkingDirectory": "/Library/pronto-runners/pronto-plan/runner"
+        },
+        "sha256": "b35202dbacffa6458954f9c7517bb6e04c1282aa733a8d1d1acbd7672f515d9c",
+        "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>actions.runner.bsoneca-pronto.pronto-plan</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/Library/pronto-runners/pronto-plan/runner/bin/runsvc.sh</string>\n\t</array>\n\t<key>WorkingDirectory</key><string>/Library/pronto-runners/pronto-plan/runner</string>\n\t<key>RunAtLoad</key><true/>\n\t<key>StandardOutPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan/stdout.log</string>\n\t<key>StandardErrorPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-plan/stderr.log</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>ACTIONS_RUNNER_SVC</key><string>1</string>\n\t\t<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/Library/pronto-runners/pronto-plan/job-started.sh</string>\n\t\t<key>HOME</key><string>/Users/pronto-cd-plan</string>\n\t\t<key>PRONTO_AMD64</key><string>cloud-build</string>\n\t\t<key>DEVELOPER_DIR</key><string>/Library/Developer/CommandLineTools</string>\n\t</dict>\n\t<key>UserName</key><string>pronto-cd-plan</string>\n\t<key>GroupName</key><string>pronto-cd-plan</string>\n\t<key>Nice</key><integer>10</integer>\n</dict>\n</plist>\n"
+      },
+      "tools": {
+        "dir": "/usr/local/pronto-cd-plan/bin",
+        "gh": {
+          "binary": "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff",
+          "member": "gh_2.106.0_macOS_arm64/bin/gh",
+          "sha256": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd-plan",
+      "work": "_work"
+    },
+    "pronto-release": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Library/pronto-runners/pronto-release/runner",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-release",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-release/job-started.sh",
+          "what": "the job-started hook"
+        },
+        {
+          "mode": "644",
+          "owner": "root:wheel",
+          "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-release.plist",
+          "what": "the LaunchDaemon"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release",
+          "what": "the daemon's logs (launchd makes the files)"
+        },
+        {
+          "mode": "750",
+          "owner": "root:pronto-cd-1",
+          "path": "/Library/pronto-runners/pronto-release/runner",
+          "what": "the runner's folder, readable by its account's group alone"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd-1:pronto-cd-1",
+          "path": "/Library/pronto-runners/pronto-release/runner/_work",
+          "what": "the jobs' checkouts"
+        },
+        {
+          "mode": "700",
+          "owner": "pronto-cd-1:pronto-cd-1",
+          "path": "/Library/pronto-runners/pronto-release/runner/_diag",
+          "what": "the runner's logs"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/usr/local/pronto-cd-1/bin",
+          "what": "the trusted PATH: gh, git, jq; gh pinned (versions.gh), the rest the system's"
+        }
+      ],
+      "group": "pronto-cd-1",
+      "home": "/Users/pronto-cd-1",
+      "hook": {
+        "mode": "755",
+        "owner": "root:wheel",
+        "path": "/Library/pronto-runners/pronto-release/job-started.sh",
+        "sha256": "cf7ed49dbc9db70262b1bae32906c26c35e04714aed5d230bc223dd9ef139696",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='pronto-cd-1'\nfail() { echo \"runner pronto-release refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;\nesac\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nrootuid=0\nfor t in gh git jq\ndo\n  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"\n  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"\ndone\nexit 0\n"
+      },
+      "labels": [
+        "pronto-release"
+      ],
+      "path": "/usr/local/pronto-cd-1/bin:/usr/bin:/bin",
+      "previous": {
+        "dir": "/Users/bruno/actions-runners/pronto-release",
+        "service": {
+          "label": "actions.runner.bsoneca-pronto.pronto-release",
+          "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-release.plist"
+        }
+      },
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-release",
+        "path": "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-release.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED": "/Library/pronto-runners/pronto-release/job-started.sh",
+            "ACTIONS_RUNNER_SVC": "1",
+            "DEVELOPER_DIR": "/Library/Developer/CommandLineTools",
+            "HOME": "/Users/pronto-cd-1",
+            "PRONTO_AMD64": "cloud-build",
+            "PRONTO_CD_AGE_KEY_FILE": "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key",
+            "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+            "STACK_HOLD_UID": "501",
+            "STACK_POOL": "/Library/pronto-pools/pronto-cd-1"
+          },
+          "GroupName": "pronto-cd-1",
+          "Label": "actions.runner.bsoneca-pronto.pronto-release",
+          "Nice": 10,
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Library/pronto-runners/pronto-release/runner/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "StandardErrorPath": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stderr.log",
+          "StandardOutPath": "/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stdout.log",
+          "UserName": "pronto-cd-1",
+          "WorkingDirectory": "/Library/pronto-runners/pronto-release/runner"
+        },
+        "sha256": "3b8116bf677ff02100de4648450def268fc1b7f30dfd5fc719d95c441963d6d1",
+        "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>actions.runner.bsoneca-pronto.pronto-release</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/Library/pronto-runners/pronto-release/runner/bin/runsvc.sh</string>\n\t</array>\n\t<key>WorkingDirectory</key><string>/Library/pronto-runners/pronto-release/runner</string>\n\t<key>RunAtLoad</key><true/>\n\t<key>StandardOutPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stdout.log</string>\n\t<key>StandardErrorPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stderr.log</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>ACTIONS_RUNNER_SVC</key><string>1</string>\n\t\t<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/Library/pronto-runners/pronto-release/job-started.sh</string>\n\t\t<key>HOME</key><string>/Users/pronto-cd-1</string>\n\t\t<key>PRONTO_AMD64</key><string>cloud-build</string>\n\t\t<key>STACK_POOL</key><string>/Library/pronto-pools/pronto-cd-1</string>\n\t\t<key>DEVELOPER_DIR</key><string>/Library/Developer/CommandLineTools</string>\n\t\t<key>STACK_HOLD_POOL</key><string>/tmp/pronto-stacks</string>\n\t\t<key>STACK_HOLD_UID</key><string>501</string>\n\t\t<key>PRONTO_CD_AGE_KEY_FILE</key><string>/Users/pronto-cd-1/.config/pronto/cd-sops-age.key</string>\n\t</dict>\n\t<key>UserName</key><string>pronto-cd-1</string>\n\t<key>GroupName</key><string>pronto-cd-1</string>\n\t<key>Nice</key><integer>10</integer>\n</dict>\n</plist>\n"
+      },
+      "tools": {
+        "dir": "/usr/local/pronto-cd-1/bin",
+        "gh": {
+          "binary": "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff",
+          "member": "gh_2.106.0_macOS_arm64/bin/gh",
+          "sha256": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "user": "pronto-cd-1",
+      "work": "_work"
+    },
+    "pronto-release-2": {
+      "api": "repos/bsoneca/pronto/actions/runners",
+      "dir": "/Users/bruno/actions-runners/pronto-release-2",
+      "download": {
+        "sha256": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
+        "url": "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-osx-arm64-2.338.2.tar.gz"
+      },
+      "files": [
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-release-2",
+          "what": "the hook's folder"
+        },
+        {
+          "mode": "755",
+          "owner": "root:wheel",
+          "path": "/Library/pronto-runners/pronto-release-2/job-started.sh",
+          "what": "the job-started hook"
+        }
+      ],
+      "hook": {
+        "mode": "755",
+        "owner": "root:wheel",
+        "path": "/Library/pronto-runners/pronto-release-2/job-started.sh",
+        "sha256": "97ecb2ce133559a30558c6b606fc945def1d1b2eeb6c36e1e70513d18f9abcc1",
+        "text": "#!/bin/bash -p\n# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.\n# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the\n# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail\nset -u\nwant='bruno'\nfail() { echo \"runner pronto-release-2 refuses: $*\" >&2; exit 1; }\n[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"\ncase \"${GITHUB_EVENT_NAME:-}\" in pull_request*) fail \"event $GITHUB_EVENT_NAME\";; esac\ncase \"${GITHUB_WORKFLOW_REF:-}|${GITHUB_EVENT_NAME:-}\" in\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_run\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|schedule\") ;;\n  \"bsoneca/pronto/.github/workflows/cd.yml@refs/heads/main|workflow_dispatch\") ;;\n  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;\nesac\n[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"\nexit 0\n"
+      },
+      "labels": [
+        "pronto-release-2"
+      ],
+      "path": "/Users/bruno/.deno/bin:/Users/bruno/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+      "service": {
+        "label": "actions.runner.bsoneca-pronto.pronto-release-2",
+        "path": "/Users/bruno/Library/LaunchAgents/actions.runner.bsoneca-pronto.pronto-release-2.plist",
+        "plist": {
+          "EnvironmentVariables": {
+            "ACTIONS_RUNNER_HOOK_JOB_STARTED": "/Library/pronto-runners/pronto-release-2/job-started.sh",
+            "ACTIONS_RUNNER_SVC": "1",
+            "PRONTO_AMD64": "cloud-build"
+          },
+          "Label": "actions.runner.bsoneca-pronto.pronto-release-2",
+          "Nice": 10,
+          "ProcessType": "Interactive",
+          "ProgramArguments": [
+            "/bin/bash",
+            "/Users/bruno/actions-runners/pronto-release-2/bin/runsvc.sh"
+          ],
+          "RunAtLoad": true,
+          "SessionCreate": true,
+          "StandardErrorPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-release-2/stderr.log",
+          "StandardOutPath": "/Users/bruno/Library/Logs/actions.runner.bsoneca-pronto.pronto-release-2/stdout.log",
+          "WorkingDirectory": "/Users/bruno/actions-runners/pronto-release-2"
+        }
+      },
+      "url": "https://github.com/bsoneca/pronto",
+      "work": "_work"
+    }
+  },
+  "runsOn": [
+    "self-hosted",
+    "macOS",
+    "ARM64"
+  ],
+  "service": "launchd",
+  "setup": {
+    "accounts": {
+      "bruno": {
+        "existing": true,
+        "group": "staff",
+        "home": "/Users/bruno",
+        "role": "owner"
+      },
+      "pronto-cd-1": {
+        "existing": false,
+        "group": "pronto-cd-1",
+        "home": "/Users/pronto-cd-1",
+        "role": "trusted",
+        "uid": 521
+      },
+      "pronto-cd-plan": {
+        "existing": false,
+        "group": "pronto-cd-plan",
+        "home": "/Users/pronto-cd-plan",
+        "role": "trusted",
+        "uid": 523
+      }
+    },
+    "amd64": "cloud-build",
+    "buildkit": {
+      "cache": 60,
+      "emulate": [],
+      "keep": 40
+    },
+    "cluster": {
+      "host": {
+        "arch": "arm64",
+        "os": "macos"
+      }
+    },
+    "forbiddenGroups": [
+      "admin",
+      "studio"
+    ],
+    "github": {
+      "kind": "user",
+      "owner": "bsoneca"
+    },
+    "hookRoot": "/Library/pronto-runners",
+    "hostRunners": {
+      "ci-light-1": {
+        "admits": [],
+        "dir": "actions-runners/ci-light-1",
+        "env": {},
+        "labels": [
+          "ci-light"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "ci-light-2": {
+        "admits": [],
+        "dir": "actions-runners/ci-light-2",
+        "env": {},
+        "labels": [
+          "ci-light"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "ci-light-3": {
+        "admits": [],
+        "dir": "actions-runners/ci-light-3",
+        "env": {},
+        "labels": [
+          "ci-light"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-bulk-1": {
+        "admits": [],
+        "dir": "actions-runners/pronto-bulk-1",
+        "env": {},
+        "labels": [
+          "pronto-bulk"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-bulk-2": {
+        "admits": [],
+        "dir": "actions-runners/pronto-bulk-2",
+        "env": {},
+        "labels": [
+          "pronto-bulk"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-bulk-3": {
+        "admits": [],
+        "dir": "actions-runners/pronto-bulk-3",
+        "env": {},
+        "labels": [
+          "pronto-bulk"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-gate-1": {
+        "admits": [],
+        "dir": "actions-runners/pronto-gate-1",
+        "env": {},
+        "labels": [
+          "pronto-gate"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-gate-2": {
+        "admits": [],
+        "dir": "actions-runners/pronto-gate-2",
+        "env": {},
+        "labels": [
+          "pronto-gate"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-gate-3": {
+        "admits": [],
+        "dir": "actions-runners/pronto-gate-3",
+        "env": {},
+        "labels": [
+          "pronto-gate"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-mac": {
+        "admits": [],
+        "dir": "actions-runners/pronto-mac",
+        "env": {},
+        "labels": [
+          "pronto-mac"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-mac-2": {
+        "admits": [],
+        "dir": "actions-runners/pronto-mac-2",
+        "env": {},
+        "labels": [
+          "pronto-mac"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-mac-3": {
+        "admits": [],
+        "dir": "actions-runners/pronto-mac-3",
+        "env": {},
+        "labels": [
+          "pronto-mac"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      },
+      "pronto-plan": {
+        "admits": [
+          {
+            "events": [
+              "push",
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "dir": "actions-runners/pronto-plan",
+        "env": {
+          "DEVELOPER_DIR": "/Library/Developer/CommandLineTools"
+        },
+        "labels": [
+          "pronto-plan"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/local/pronto-cd-plan/bin",
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "user": "pronto-cd-plan",
+        "work": "_work"
+      },
+      "pronto-release": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "dir": "actions-runners/pronto-release",
+        "env": {
+          "DEVELOPER_DIR": "/Library/Developer/CommandLineTools",
+          "PRONTO_CD_AGE_KEY_FILE": "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key",
+          "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+          "STACK_HOLD_UID": "501",
+          "STACK_POOL": "/Library/pronto-pools/pronto-cd-1"
+        },
+        "labels": [
+          "pronto-release"
+        ],
+        "nice": 10,
+        "path": [
+          "/usr/local/pronto-cd-1/bin",
+          "/usr/bin",
+          "/bin"
+        ],
+        "repo": "pronto",
+        "user": "pronto-cd-1",
+        "work": "_work"
+      },
+      "pronto-release-2": {
+        "admits": [
+          {
+            "events": [
+              "workflow_run",
+              "schedule",
+              "workflow_dispatch"
+            ],
+            "ref": "refs/heads/main",
+            "workflow": ".github/workflows/cd.yml"
+          }
+        ],
+        "dir": "actions-runners/pronto-release-2",
+        "env": {},
+        "labels": [
+          "pronto-release-2"
+        ],
+        "nice": 10,
+        "path": [
+          "~/.deno/bin",
+          "~/.local/bin",
+          "/opt/homebrew/bin",
+          "/opt/homebrew/sbin",
+          "/usr/local/bin",
+          "/usr/bin",
+          "/bin",
+          "/usr/sbin",
+          "/sbin"
+        ],
+        "repo": "pronto",
+        "user": "",
+        "work": "_work"
+      }
+    },
+    "hostService": "launchd",
+    "name": "bsoneca-mac",
+    "prEnv": {
+      "MISE_SHARED_INSTALL_DIRS": "/Users/Shared/pronto/mise/installs",
+      "STACK_HOLD_POOL": "/tmp/pronto-stacks",
+      "STACK_HOLD_UID": "501",
+      "STACK_POOL": "/tmp/pronto-stacks-{user}"
+    },
+    "protectedPaths": [
+      "/opt/homebrew/bin",
+      "/Users/Shared/pronto/mise",
+      "/Library/LaunchDaemons"
+    ],
+    "scaleSets": {},
+    "secret": {
+      "kind": "pat",
+      "name": "gha-token"
+    },
+    "tokenPatterns": [
+      "*TOKEN*",
+      "*SECRET*",
+      "*PASSWORD*",
+      "*PASSWD*",
+      "*API_KEY*",
+      "*_KEY",
+      "*CREDENTIAL*",
+      "*_PAT"
+    ],
+    "trustedTools": [
+      "gh",
+      "git",
+      "jq"
+    ],
+    "versions": {
+      "binfmt": "tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0",
+      "buildkit": "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe",
+      "charts": "0.15.1",
+      "gh": {
+        "osx-arm64": {
+          "binary": "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff",
+          "member": "gh_2.106.0_macOS_arm64/bin/gh",
+          "sha256": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
+        }
+      },
+      "hostRunner": {
+        "sha256": {
+          "linux-arm64": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
+          "linux-x64": "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+          "osx-arm64": "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388"
+        },
+        "version": "2.338.2"
+      },
+      "runnerImage": "ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba5196974ff43fe15b4cbba29b694b35cbc32a1166b232"
+    }
+  },
+  "user": "bruno"
+}

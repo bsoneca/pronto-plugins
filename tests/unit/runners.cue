@@ -91,17 +91,30 @@ cases: {
 
 	// A runner without a `user` is today's. The plans of the real setups (setups.cue) carry no account
 	// field, their agents are under the applier's ~/Library/LaunchAgents, and none creates an account.
-	"a runner without a user has no account, hook or previous in its plan": {suite: "runners", steps: [for n, h in _rnReal.host {
+	"a runner without a user has no account, hook or previous in its plan": {suite: "runners", steps: [for n, h in _rnReal.host if h.user == _|_ if h.hook == _|_ {
 		{call: "probe.lacksKeys", args: [h, ["user", "home", "previous", "hook", "tools", "files"]], expect: true}
 	}]}
-	"a runner without a user is a LaunchAgent of the applier's, with no hook in its environment": {suite: "runners", steps: [for n, h in _rnReal.host {
+	"a runner without a user is a LaunchAgent of the applier's, with no hook in its environment": {suite: "runners", steps: [for n, h in _rnReal.host if h.user == _|_ if h.hook == _|_ {
 		{call: "probe.includes", args: [h.service.path, "/Users/check/Library/LaunchAgents/"], expect: true}
-	}, for n, h in _rnReal.host {
+	}, for n, h in _rnReal.host if h.user == _|_ if h.hook == _|_ {
 		{call: "probe.lacksKeys", args: [h.service.plist.EnvironmentVariables, ["ACTIONS_RUNNER_HOOK_JOB_STARTED"]], expect: true}
 	}]}
-	"no runner of the real setups creates an account or hands a file to root": {suite: "runners", steps: [for n, p in {a: rn.plans["bsoneca-mac"], b: rn.plans["bsoneca-mac-studio-apps"]} {
-		{call: "probe.lacksKeys", args: [p, ["accounts", "files"]], expect: true}
-	}]}
+	"aprende's release runner is the applier's own LaunchAgent behind the cd.yml-at-main hook, with no account and no age key (PRONTO-2540)": {suite: "runners", steps: [
+		{call: "probe.includes", args: [_rnReal.host["pronto-release-2"].service.path, "/Users/check/Library/LaunchAgents/"], expect: true},
+		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-release-2"], ["user", "home"]], expect: true},
+		{call: "probe.includes", args: [_rnReal.host["pronto-release-2"].hook.text, "cd.yml@refs/heads/main|workflow_run"], expect: true},
+	]}
+	"only cd's runners have accounts in the real setups: the planner and the release runner, each admitting cd.yml at main and nothing else (PRONTO-2540)": {suite: "runners", steps: [
+		{call: "probe.lacksKeys", args: [rn.plans["bsoneca-mac-studio-apps"], ["accounts", "files"]], expect: true},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-plan"]},
+		{value: [for a in rn.plans["bsoneca-mac"].accounts {a.login + ":" + a.role}], expect: ["pronto-cd-1:trusted", "pronto-cd-plan:trusted"]},
+		{value: _rnReal.host["pronto-release"].path, expect: "/usr/local/pronto-cd-1/bin:/usr/bin:/bin"},
+		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE, expect: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"},
+		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables, ["PRONTO_CD_AGE_KEY_FILE"]], expect: true},
+		{value: _rnReal.host["pronto-plan"].path, expect: "/usr/local/pronto-cd-plan/bin:/usr/bin:/bin"},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
+		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true]},
+	]}
 	"the real setup names the applier's own account, so the probe keeps a pr account out of it": {suite: "runners", steps: [
 		{value: rn.plans["bsoneca-mac"].setup.accounts.bruno},
 		{keep: "bruno"},
@@ -184,19 +197,23 @@ cases: {
 	"an account's uids are chosen once, in order, never twice and never one the machine has": {suite: "runners", steps: [
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b"}, {login: "c"}], [510, 512]], expect: {a: 511, b: 513, c: 514}},
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b"}], [510], [511, 512]], expect: {a: 513, b: 514}, why: "a gid the machine has is not taken either"},
+		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b", uid: 521}, {login: "c"}], [510]], expect: {a: 511, b: 521, c: 512}, why: "a pinned uid is kept, and the others never take it"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}], [510, 521]], throws: "a: uid 521 is taken on this machine", why: "a pinned uid the machine has is refused, not moved"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}, {login: "b"}], [510, 521], [], 510, {a: 521}], expect: {a: 521, b: 511}, why: "H3: a later apply: the account that holds its pinned uid is kept, not refused, and nobody else takes it"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}], [510, 530], [], 510, {a: 530}], throws: "a: the machine's account has uid 530, not the pinned 521", why: "an existing account with another uid than the pinned one is an error, not a silent move"},
 		{call: "runners.allocateUids", args: [_rnAcc.accounts, [510]]},
 		{keep: "uids"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "account", {uids: "$uids", stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "pr"},
-		{get: "3", expect: "sudo dscl . -create /Groups/ci-pr PrimaryGroupID 511"},
+		{get: "3", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/dscl . -create /Groups/ci-pr PrimaryGroupID 511"},
 		{use: "pr"},
-		{get: "8", expect: "sudo dscl . -create /Users/ci-pr UniqueID 511"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/dscl . -create /Users/ci-pr UniqueID 511"},
 		{use: "pr"},
-		{get: "9", expect: "sudo dscl . -create /Users/ci-pr PrimaryGroupID 511"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/dscl . -create /Users/ci-pr PrimaryGroupID 511"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-trusted", "account", {uids: "$uids", stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
-		{get: "8", expect: "sudo dscl . -create /Users/ci-trusted UniqueID 512"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/dscl . -create /Users/ci-trusted UniqueID 512"},
 	]}
 
 	// What an account's steps do, the commands plan.js builds, run (with sudo -n) or printed as they are.
@@ -212,7 +229,7 @@ cases: {
 		{use: "reg"},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "regsh"},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true", why: "its daemon is out again right before it registers"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true", why: "its daemon is out again right before it registers"},
 		{use: "regsh"},
 		{get: "1", matches: "kill -KILL -1.* ci-pr$", why: "the account is checked quiet again"},
 		{use: "regsh"},
@@ -220,10 +237,10 @@ cases: {
 		{use: "regsh"},
 		{get: "3", matches: "launchctl print \"user/\\$u\"[\\s\\S]* ci-pr$"},
 		{use: "regsh"},
-		{get: "4", matches: "^printf '%s\\\\n' \"\\$t\" \\| sudo -u ci-pr -H env PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'cd \"\\$0\" && IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && exec \\./config\\.sh \"\\$@\"' '/Library/Application Support/pronto-runners/shop-pr/runner' --unattended .* --disableupdate$"},
+		{get: "4", matches: "^printf '%s\\\\n' \"\\$t\" \\| /usr/bin/sudo -n -u ci-pr -H /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'cd \"\\$0\" && IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && exec \\./config\\.sh \"\\$@\"' '/Library/Application Support/pronto-runners/shop-pr/runner' --unattended .* --disableupdate$"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "unregister-as", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true", why: "and before it unregisters"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true", why: "and before it unregisters"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "unregister-as", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{get: "1", matches: "kill -KILL -1.* ci-pr$"},
@@ -238,60 +255,60 @@ cases: {
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "lock", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "lock"},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
 		{use: "lock"},
-		{get: "1", expect: "sudo crontab -u ci-pr -r || true"},
+		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/crontab -u ci-pr -r || true"},
 		{use: "lock"},
 		{get: "7", matches: "launchctl print \"user/\\$u\"[\\s\\S]* ci-pr$", why: "quiesce is 8 commands, all before any chown"},
 		{use: "lock"},
-		{get: "8", expect: "sudo chown -h root:wheel '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/chown -h root:wheel '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "lock"},
-		{get: "9", expect: "sudo chmod 700 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/chmod 700 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "lock"},
 		{get: "10", matches: "holds a mount point[\\s\\S]*more than one link[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' _work$", why: "mounts, names and hard links are looked at before a chown could reach through one"},
 		{use: "lock"},
-		{get: "11", expect: "sudo chmod -N '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "no ACL survives the lock"},
+		{get: "11", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/chmod -N '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "no ACL survives the lock"},
 		{use: "lock"},
-		{get: "12", expect: "sudo chflags -h 0 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "12", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/chflags -h 0 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "lock"},
-		{get: "13", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 '(' -path '/Library/Application Support/pronto-runners/shop-pr/runner/_work' -o -path '/Library/Application Support/pronto-runners/shop-pr/runner/_diag' ')' -prune -o -exec chmod -h -N '{}' +"},
+		{get: "13", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 '(' -path '/Library/Application Support/pronto-runners/shop-pr/runner/_work' -o -path '/Library/Application Support/pronto-runners/shop-pr/runner/_diag' ')' -prune -o -exec chmod -h -N '{}' +"},
 		{use: "lock"},
-		{get: "14", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 '(' -path '/Library/Application Support/pronto-runners/shop-pr/runner/_work' -o -path '/Library/Application Support/pronto-runners/shop-pr/runner/_diag' ')' -prune -o -exec chflags -h 0 '{}' +"},
+		{get: "14", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 '(' -path '/Library/Application Support/pronto-runners/shop-pr/runner/_work' -o -path '/Library/Application Support/pronto-runners/shop-pr/runner/_diag' ')' -prune -o -exec chflags -h 0 '{}' +"},
 		{use: "lock"},
 		{get: "15", matches: "still has an ACL[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' _work$", why: "and none is left"},
 		{use: "lock"},
-		{get: "16", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R root:wheel '{}' +"},
+		{get: "16", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R root:wheel '{}' +"},
 		{use: "lock"},
-		{get: "17", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chmod -R go-rwx,ug-s '{}' +"},
+		{get: "17", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chmod -R go-rwx,ug-s '{}' +"},
 		{use: "lock"},
-		{get: "18", matches: "^sudo /bin/sh -c 'for d in .* rm -f .*_work' '.*_diag'$"},
+		{get: "18", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'for d in .* rm -f .*_work' '.*_diag'$"},
 		{use: "lock"},
-		{get: "19", matches: "^sudo /bin/sh -c 'r=\\$0; w=\\$1; m=\\$2[\\s\\S]*mtree[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' _work '/Library/Application Support/pronto-runners/shop-pr/tree\\.mtree'$"},
+		{get: "19", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'r=\\$0; w=\\$1; m=\\$2[\\s\\S]*mtree[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' _work '/Library/Application Support/pronto-runners/shop-pr/tree\\.mtree'$"},
 		{use: "lock"},
-		{get: "20", matches: "^sudo /bin/sh -c 'umask 077 && cd \"\\$0\" && rm -f \\.path && printf \"%s.n\" \"\\$1\" > \\.path' '/Library/Application Support/pronto-runners/shop-pr/runner' /Users/ci-pr/\\.deno/bin:\\S+$", why: "root writes .path itself"},
+		{get: "20", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'umask 077 && cd \"\\$0\" && rm -f \\.path && printf \"%s.n\" \"\\$1\" > \\.path' '/Library/Application Support/pronto-runners/shop-pr/runner' /Users/ci-pr/\\.deno/bin:\\S+$", why: "root writes .path itself"},
 		{use: "lock"},
-		{get: "21", matches: "^sudo /bin/sh -c 'cd \"\\$0\"[\\s\\S]*\\.env[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' /Users/ci-pr/\\.deno/bin:\\S+$"},
+		{get: "21", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'cd \"\\$0\"[\\s\\S]*\\.env[\\s\\S]* '/Library/Application Support/pronto-runners/shop-pr/runner' /Users/ci-pr/\\.deno/bin:\\S+$"},
 		{use: "lock"},
-		{get: "22", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R root:ci-pr '{}' +", why: "the group gets nothing before CLEAN has passed"},
+		{get: "22", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R root:ci-pr '{}' +", why: "the group gets nothing before CLEAN has passed"},
 		{use: "lock"},
-		{get: "23", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chmod -R g+rX '{}' +"},
+		{get: "23", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chmod -R g+rX '{}' +"},
 		{use: "lock"},
-		{get: "24", matches: "^sudo /bin/sh -c 'u=\\$0; g=\\$1;.*mkdir -m 700 \"\\$d\".*chown -h \"\\$u:\\$g\" \"\\$d\".*' ci-pr ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner/_work' '/Library/Application Support/pronto-runners/shop-pr/runner/_diag'$", why: "_work and _diag are made by root with a plain mkdir while the folder is root's 700, then chowned"},
+		{get: "24", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'u=\\$0; g=\\$1;.*mkdir -m 700 \"\\$d\".*chown -h \"\\$u:\\$g\" \"\\$d\".*' ci-pr ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner/_work' '/Library/Application Support/pronto-runners/shop-pr/runner/_diag'$", why: "_work and _diag are made by root with a plain mkdir while the folder is root's 700, then chowned"},
 		{use: "lock"},
-		{get: "25", expect: "sudo chmod 750 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "25", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/chmod 750 '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "lock"},
-		{get: "26", expect: "sudo chown -h root:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "the folder's final chown is last"},
-		{call: "probe.includes", args: ["$lock", "sudo chown -h ci-pr:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'"], expect: false, why: "the folder is never the account's in a lock"},
-		{call: "probe.includes", args: ["$lock", "sudo chmod -R g+rX,go-w,o-rwx '{}' +"], expect: false},
-		{call: "probe.includes", args: ["$lock", "sudo -u ci-pr -H mkdir -p -m 700 '/Library/Application Support/pronto-runners/shop-pr/runner/_work' '/Library/Application Support/pronto-runners/shop-pr/runner/_diag'"], expect: false},
+		{get: "26", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/chown -h root:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "the folder's final chown is last"},
+		{call: "probe.includes", args: ["$lock", "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/chown -h ci-pr:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'"], expect: false, why: "the folder is never the account's in a lock"},
+		{call: "probe.includes", args: ["$lock", "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/chmod -R g+rX,go-w,o-rwx '{}' +"], expect: false},
+		{call: "probe.includes", args: ["$lock", "/usr/bin/sudo -n -u ci-pr -H mkdir -p -m 700 '/Library/Application Support/pronto-runners/shop-pr/runner/_work' '/Library/Application Support/pronto-runners/shop-pr/runner/_diag'"], expect: false},
 	]}
 	"unlocking quiesces the account, then chowns what is in the folder by name and the folder last, never into _work or _diag": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "unlock", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "unlock"},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
 		{use: "unlock"},
-		{get: "1", expect: "sudo crontab -u ci-pr -r || true"},
+		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/crontab -u ci-pr -r || true"},
 		{use: "unlock"},
 		{get: "5", matches: "kill -KILL -1.* ci-pr$"},
 		{use: "unlock"},
@@ -299,21 +316,21 @@ cases: {
 		{use: "unlock"},
 		{get: "8", matches: "holds a mount point", why: "mounts, names and hard links are looked at after the quiesce and before any chown"},
 		{use: "unlock"},
-		{get: "9", expect: "sudo chmod -N '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/chmod -N '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "unlock"},
 		{get: "13", matches: "still has an ACL"},
 		{use: "unlock"},
-		{get: "14", expect: "sudo find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R ci-pr:ci-pr '{}' +", why: "the first chown comes after the quiesce, and is the subtree's"},
+		{get: "14", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/find '/Library/Application Support/pronto-runners/shop-pr/runner' -mindepth 1 -maxdepth 1 '!' -name _work '!' -name _diag -exec chown -h -R ci-pr:ci-pr '{}' +", why: "the first chown comes after the quiesce, and is the subtree's"},
 		{use: "unlock"},
-		{get: "15", expect: "sudo chown -h ci-pr:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "the folder last"},
+		{get: "15", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/sbin/chown -h ci-pr:ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'", why: "the folder last"},
 	]}
 	"quiesce boots out the account's user and gui domains and proves them empty, kills its processes until none is left, and the daemon must be out of launchd": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "lock", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "text"},
-		{get: "2", matches: "^sudo /bin/sh -c 'launchctl bootout \"\\$1/\\$\\(id -u \"\\$0\"\\)\"' ci-pr user \\|\\| true$"},
+		{get: "2", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'launchctl bootout \"\\$1/\\$\\(id -u \"\\$0\"\\)\"' ci-pr user \\|\\| true$"},
 		{use: "text"},
-		{get: "3", matches: "^sudo /bin/sh -c 'launchctl bootout \"\\$1/\\$\\(id -u \"\\$0\"\\)\"' ci-pr gui \\|\\| true$"},
+		{get: "3", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'launchctl bootout \"\\$1/\\$\\(id -u \"\\$0\"\\)\"' ci-pr gui \\|\\| true$"},
 		{use: "text"},
 		{get: "4", matches: "/usr/lib/cron/jobs.* -user \"\\$0\" .* ci-pr$", why: "the account's at jobs are removed"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "lock", {}]},
@@ -596,13 +613,13 @@ cases: {
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "inst"},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
 		{use: "inst"},
 		{get: "5", matches: "kill -KILL -1"},
 		{use: "inst"},
 		{get: "7", matches: "launchctl print \"user/\\$u\""},
 		{use: "inst"},
-		{get: "8", matches: "^sudo install -d -m 755 -o root -g wheel"},
+		{get: "8", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel"},
 	]}
 	"the lock makes a symlinked _work again and root writes .path itself over whatever is there": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "lock", {}]},
@@ -649,7 +666,7 @@ cases: {
 	"the tree is the tarball's, recorded by root from the checked bytes as an mtree: an edited tarball, or one with a link into _work, records nothing": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
-		{get: "11", matches: "^sudo /bin/sh -c 'set -e; t=\\$\\(mktemp\\); m=\\$\\(mktemp -d\\);[\\s\\S]*/usr/sbin/mtree -c -k type,sha256digest,link[\\s\\S]* [0-9a-f]{64} /s/runner\\.tar\\.gz '/Library/Application Support/pronto-runners/shop-pr/tree\\.mtree' _work$"},
+		{get: "11", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'set -e; t=\\$\\(mktemp\\); m=\\$\\(mktemp -d\\);[\\s\\S]*/usr/sbin/mtree -c -k type,sha256digest,link[\\s\\S]* [0-9a-f]{64} /s/runner\\.tar\\.gz '/Library/Application Support/pronto-runners/shop-pr/tree\\.mtree' _work$"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {get: "argv"}},
 		{get: "11"},
@@ -699,13 +716,13 @@ cases: {
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-trusted", "tools", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "tools"},
-		{get: "0", expect: "sudo install -d -m 755 -o root -g wheel /usr/local/ci-trusted /usr/local/ci-trusted/bin"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel /usr/local/ci-trusted /usr/local/ci-trusted/bin"},
 		{use: "tools"},
 		{get: "1", matches: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb /s/gh$"},
 		{use: "tools"},
-		{get: "2", expect: "sudo install -m 755 -o root -g wheel /s/gh /usr/local/ci-trusted/bin/gh.new"},
+		{get: "2", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 755 -o root -g wheel /s/gh /usr/local/ci-trusted/bin/gh.new"},
 		{use: "tools"},
-		{get: "5", expect: "sudo mv -f /usr/local/ci-trusted/bin/gh.new /usr/local/ci-trusted/bin/gh"},
+		{get: "5", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /usr/local/ci-trusted/bin/gh.new /usr/local/ci-trusted/bin/gh"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-trusted", "tools", {stage: "/s"}]},
 		{map: {get: "argv"}},
 		{keep: "argv"},
@@ -753,25 +770,25 @@ cases: {
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "daemon", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "daemon"},
-		{get: "1", expect: "sudo install -d -m 755 -o root -g wheel /Library/Logs/pronto-runners/actions.runner.acme-shop.shop-pr"},
+		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel /Library/Logs/pronto-runners/actions.runner.acme-shop.shop-pr"},
 		{use: "daemon"},
-		{get: "3", matches: "^sudo install -m 644 -o root -g wheel /s/plist /Library/LaunchDaemons/actions\\.runner\\.acme-shop\\.shop-pr\\.plist\\.new$"},
+		{get: "3", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -m 644 -o root -g wheel /s/plist /Library/LaunchDaemons/actions\\.runner\\.acme-shop\\.shop-pr\\.plist\\.new$"},
 		{use: "daemon"},
-		{get: "5", expect: "sudo mv -f /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist.new /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
+		{get: "5", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/mv -f /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist.new /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
 		{use: "daemon"},
-		{get: "6", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
+		{get: "6", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-pr || true"},
 		{use: "daemon"},
-		{get: "7", expect: "sudo launchctl bootstrap system /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
+		{get: "7", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootstrap system /Library/LaunchDaemons/actions.runner.acme-shop.shop-pr.plist"},
 	]}
 	"an account's tarball is copied to a root-only file, checked there, and only then extracted as the account": {suite: "runners", steps: [
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "install"},
-		{get: "8", expect: "sudo install -d -m 755 -o root -g wheel '/Library/Application Support/pronto-runners/shop-pr'"},
+		{get: "8", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 755 -o root -g wheel '/Library/Application Support/pronto-runners/shop-pr'"},
 		{use: "install"},
-		{get: "9", expect: "sudo install -d -m 750 -o ci-pr -g ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'"},
+		{get: "9", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/install -d -m 750 -o ci-pr -g ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'"},
 		{use: "install"},
-		{get: "10", matches: "^sudo /bin/sh -c 'set -e; t=\\$\\(mktemp\\);.*tar xzf - -C \"\\$3\" < \"\\$t\"' [0-9a-f]{64} /s/runner\\.tar\\.gz ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'$"},
+		{get: "10", matches: "^/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'set -e; t=\\$\\(mktemp\\);.*tar xzf - -C \"\\$3\" < \"\\$t\"' [0-9a-f]{64} /s/runner\\.tar\\.gz ci-pr '/Library/Application Support/pronto-runners/shop-pr/runner'$"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "install-as", {stage: "/s"}]},
 		{map: {get: "argv"}},
 		{get: "10"},
@@ -809,9 +826,9 @@ cases: {
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-own", "remove-daemon", {}]},
 		{map: {call: "runners.shell", args: ["$"]}},
 		{keep: "rm"},
-		{get: "0", expect: "sudo launchctl bootout system/actions.runner.acme-shop.shop-own || true"},
+		{get: "0", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/launchctl bootout system/actions.runner.acme-shop.shop-own || true"},
 		{use: "rm"},
-		{get: "1", expect: "sudo rm -f /Library/LaunchDaemons/actions.runner.acme-shop.shop-own.plist"},
+		{get: "1", expect: "/usr/bin/sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/rm -f /Library/LaunchDaemons/actions.runner.acme-shop.shop-own.plist"},
 	]}
 
 	// The order of an apply, by what it finds.
@@ -906,6 +923,13 @@ cases: {
 		]}
 	}
 
+	"the hooks start privileged, with the system's PATH, an environment cleared of what bash reads, and tools by absolute path (the generated header, whole)": {suite: "runners", steps: [
+		for h in [_rnTrusted, _rnPrHook] for t in ["#!/bin/bash -p\n", "\njobpath=$PATH\nPATH=/usr/bin:/bin\nunset BASH_ENV ENV PS4 IFS\nunset BASHOPTS SHELLOPTS 2>/dev/null || true", "[ \"$(/usr/bin/id -un)\" = \"$want\" ]"] {
+			{call: "probe.includes", args: [h, t], expect: true}
+		},
+		{call: "probe.includes", args: [_rnTrusted, "p=$(PATH=\"$jobpath\" command -v \"$t\")"], expect: true, why: "the tools are resolved on the job's PATH, which the hook itself no longer runs on"},
+		{call: "probe.includes", args: [_rnTrusted, "/bin/ls -lnL \"$p\" | /usr/bin/awk"], expect: true},
+	]}
 	"the admits hook names the tool it did not find": {suite: "runners", steps: [
 		{call: "probe.runHook", args: [_rnTrusted, _rnRefused["a tool that is not found"]]},
 		{get: "said", matches: "refuses: nosuchtool not found$"},
@@ -971,6 +995,7 @@ _rnRefused: {
 	"a tag": _rnOk & {env: {GITHUB_WORKFLOW_REF: "acme/shop/.github/workflows/automerge.yml@refs/tags/v1", GITHUB_EVENT_NAME: "workflow_run"}}
 	"no workflow at all": _rnOk & {env: {}}
 	"the wrong account": _rnOk & {user: "someone-else", env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
+	"the wrong account, though a fake id on the job's PATH says the right one": _rnOk & {user: "someone-else", bin: id: "echo someone-else", env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"a home that is not mode 700": _rnOk & {homeMode: 0o755, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"tools that are not root's": _rnOk & {sub: {"rootuid=0": "rootuid=999999"}, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}
 	"a tool that is not found": _rnOk & {sub: {"gh git jq": "gh git jq nosuchtool"}, env: _rnAutomerge & {GITHUB_EVENT_NAME: "workflow_run"}}

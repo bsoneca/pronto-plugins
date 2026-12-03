@@ -1,4 +1,13 @@
 {
+ "049163c580a048e935c9f1e1": {
+  "code": 1,
+  "said": "evil extra\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
  "0597321414103e648194f5fa": {
   "code": 0,
   "said": "",
@@ -9,6 +18,25 @@
   "then": []
  },
  "06af051ef1b9d5b28d5bb0b6": {
+  "code": 0,
+  "said": "/set type=file\n.               type=dir\n\nbin             type=dir\n    x           \\\n                sha256digest=2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\n..\n\n\nexternals       type=dir\n\nnode20          type=dir\n\nbin             type=dir\n    npm         type=link link=../lib/npm-cli.js\n..\n\n..\n\n..\n\n..",
+  "kept": [
+   true,
+   false,
+   false
+  ],
+  "then": []
+ },
+ "0b93fd3d9331776593bf4410": {
+  "code": 1,
+  "said": "@tmp/runner/externals/w -> ../_diag/x reaches _work or _diag",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "0cfc8c76cd3824accda4f434": {
   "code": 0,
   "said": "/set type=file\n.               type=dir\n\nbin             type=dir\n    x           \\\n                sha256digest=2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881\n..\n\n\nexternals       type=dir\n\nnode20          type=dir\n\nbin             type=dir\n    npm         type=link link=../lib/npm-cli.js\n..\n\n..\n\n..\n\n..",
   "kept": [
@@ -61,6 +89,15 @@
   "kept": [
    true,
    false
+  ],
+  "then": []
+ },
+ "1ee47b67d89fda1d92c68197": {
+  "code": 1,
+  "said": "@tmp/runner/.credentials is not a plain file",
+  "kept": [
+   true,
+   true
   ],
   "then": []
  },
@@ -141,12 +178,33 @@
   ],
   "then": []
  },
+ "3ab9fd1120746d2613ebbab2": {
+  "code": 1,
+  "said": "externals/node20/bin/npm changed\n\tlink_ref expected ../lib/npm-cli.js found ../../../../../etc\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
  "3bb9eabe1393afc59e9690ca": {
   "code": 1,
   "said": "externals/node20/bin/npm changed\n\tlink_ref expected ../lib/npm-cli.js found ../../../../../etc\nthe folder is not the runner tarball's",
   "kept": [
    true,
    true
+  ],
+  "then": []
+ },
+ "3ea74cde3437c44db88384ec": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   true,
+   false,
+   false,
+   false
   ],
   "then": []
  },
@@ -196,6 +254,15 @@
   ],
   "then": []
  },
+ "47a770fde89206391adefc44": {
+  "code": 1,
+  "said": "@tmp/runner/bin/x\n@tmp/runner/bin/y has more than one link",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
  "4e7536cb498d3536612e9df1": {
   "code": 1,
   "said": "@tmp/runner/.path is not a plain file",
@@ -205,9 +272,54 @@
   ],
   "then": []
  },
+ "4e7e09ea10bd98ab139d714e": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "4fa0582d88b11f3f4afb2291": {
+  "code": 1,
+  "said": "@tmp/runner/externals/w -> ../_work/x reaches _work or _diag",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
  "506262fad2fa8132619c13fd": {
   "code": 0,
   "said": "",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "5799dba4f8127cebe286728c": {
+  "code": 1,
+  "said": "bin/x changed\n\tSHA-256 expected 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 found a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "585d6b421096d4effa38e01c": {
+  "code": 1,
+  "said": "bin/extra extra\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "59d820b604261e9a380e1776": {
+  "code": 1,
+  "said": "@tmp/runner/.path is not a plain file",
   "kept": [
    true,
    true
@@ -241,11 +353,30 @@
   ],
   "then": []
  },
+ "693327260bcfa40286e5df18": {
+  "code": 1,
+  "said": "./externals missing\n./externals/node20 missing\n./externals/node20/bin missing\n./externals/node20/bin/npm missing\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
  "6977c1c2dc1b7faa06f81605": {
   "code": 0,
   "said": "",
   "kept": [
    true,
+   false
+  ],
+  "then": []
+ },
+ "6ce7a989ff248dd8b1d728dc": {
+  "code": 1,
+  "said": "@tmp/w -> ../_work/x reaches _work or _diag",
+  "kept": [
+   true,
+   false,
    false
   ],
   "then": []
@@ -259,9 +390,28 @@
   ],
   "then": []
  },
+ "703c91ce246d0b1eb55107d1": {
+  "code": 1,
+  "said": "shasum: WARNING: 1 computed checksum did NOT match",
+  "kept": [
+   true,
+   false,
+   false
+  ],
+  "then": []
+ },
  "708167f9962dbb011cbf005b": {
   "code": 1,
   "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "734527ab17d313a3d024ff0f": {
+  "code": 1,
+  "said": "a tab or a newline in a name or a link: @tmp/runner/nt",
   "kept": [
    true,
    false
@@ -272,6 +422,18 @@
   "code": 1,
   "said": "@tmp/runner/.credentials is not a plain file",
   "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "7e533ebdcbf0beec1d293471": {
+  "code": 1,
+  "said": "@tmp/runner still has an ACL",
+  "kept": [
+   true,
+   false,
+   false,
    true,
    true
   ],
@@ -298,6 +460,15 @@
   ],
   "then": []
  },
+ "901b1d055f072567c2212f64": {
+  "code": 1,
+  "said": "bin/y extra\nthe folder is not the runner tarball's",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
  "9028971c0f27a77a56339381": {
   "code": 1,
   "said": "bin/x changed\n\tSHA-256 expected 2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881 found a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa\nthe folder is not the runner tarball's",
@@ -316,6 +487,51 @@
   ],
   "then": []
  },
+ "9822213bce999c5c50d9ac39": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "986ba34eccfa1ff82f783a3a": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "9b4c2dac1bef4bc926901eef": {
+  "code": 1,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "9f42f8e33324c69584b88717": {
+  "code": 1,
+  "said": "@tmp/tree.mtree: no mtree of the runner tarball",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "a135fae9597367a01bdcf8b9": {
+  "code": 1,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
  "a586696ec78d2afe4654549e": {
   "code": 1,
   "said": "@tmp/runner/externals/w -> ../_work/x reaches _work or _diag",
@@ -324,6 +540,43 @@
    false
   ],
   "then": []
+ },
+ "a8c443e849498f1132c39069": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   false,
+   false,
+   true,
+   true
+  ],
+  "then": [
+   {
+    "code": 0,
+    "said": ""
+   },
+   {
+    "code": 0,
+    "said": ""
+   },
+   {
+    "code": 0,
+    "said": ""
+   },
+   {
+    "code": 0,
+    "said": ""
+   },
+   {
+    "code": 0,
+    "said": "0: group:everyone allow read"
+   },
+   {
+    "code": 0,
+    "said": "l"
+   }
+  ]
  },
  "a9a96b8dc1e13f77b7288d35": {
   "code": 1,
@@ -346,6 +599,52 @@
   ],
   "then": []
  },
+ "b2e51a59e607bd060acb9968": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "b9560de75093200636baf49d": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   true,
+   true,
+   false,
+   false,
+   true,
+   true
+  ],
+  "then": [
+   {
+    "code": 0,
+    "said": "0: group:everyone allow read\n 0: group:everyone allow read"
+   }
+  ]
+ },
+ "c1f00dfbcb98909162847b86": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "ca7b124b2a4f85fa97cd93d2": {
+  "code": 1,
+  "said": "@tmp/runner/bin/q\n@tmp/runner/bin/p has more than one link",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
  "cb4a8bb387bd29774ba3f64c": {
   "code": 1,
   "said": "a tab or a newline in a name or a link: @tmp/runner/n\nl",
@@ -364,11 +663,95 @@
   ],
   "then": []
  },
+ "d0a489b7b88667edc444a0f2": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   true
+  ],
+  "then": []
+ },
+ "d84780b41a0860d3bea6a973": {
+  "code": 1,
+  "said": "a tab or a newline in a name or a link: @tmp/runner/a\tb\n@tmp/runner/a\tb/x",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "db38df520abd58c97e82eba2": {
+  "code": 1,
+  "said": "@tmp/runner still has an ACL",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "e6f5a6d2f42e2e5b95cd09b7": {
+  "code": 0,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "ee405784dc1d160fda653fd9": {
+  "code": 1,
+  "said": "@tmp/runner holds a mount point",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "eea8cb85d577df1dd09a17d5": {
+  "code": 1,
+  "said": "@tmp/runner is a mount point",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
  "f09ec221f60aa411e09a8a7f": {
   "code": 1,
   "said": "@tmp/runner/externals/w -> ../_diag/x reaches _work or _diag",
   "kept": [
    true,
+   false
+  ],
+  "then": []
+ },
+ "f1a53089a112548fd19816e5": {
+  "code": 1,
+  "said": "a tab or a newline in a name or a link: @tmp/runner/n\nl",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "f2f44f4da26200bfad6e7b81": {
+  "code": 1,
+  "said": "",
+  "kept": [
+   true,
+   false
+  ],
+  "then": []
+ },
+ "fa0f813bc887c3d611bb9ad9": {
+  "code": 1,
+  "said": "",
+  "kept": [
+   true,
+   false,
+   false,
+   false,
    false
   ],
   "then": []

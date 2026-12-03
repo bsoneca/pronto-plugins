@@ -134,16 +134,31 @@ export const gatedByBusy = (step) => busyGated.includes(step.do);
  * A uid for each account to create, chosen once, in order, from `from` up and never one in `usedUids` or
  * `usedGids` (the account's group takes the same number): so no two accounts of a list printed or run share one.
  */
-export function allocateUids(accounts, usedUids, usedGids = [], from = 510) {
+export function allocateUids(accounts, usedUids, usedGids = [], from = 510, own = {}) {
   const taken = new Set([...usedUids, ...usedGids]);
   const out = {};
   let uid = from;
+  // An account the machine already has (`own`: login to its uid, as dscl lists them) keeps its uid, which must be the pinned one if it has one: a later apply must not
+  // refuse an account for holding the uid pinned for it. Its uid stays taken for every other account.
   for (const a of accounts) {
+    if (own[a.login] === undefined) continue;
+    if (a.uid !== undefined && a.uid !== own[a.login]) throw new Error(`${a.login}: the machine's account has uid ${own[a.login]}, not the pinned ${a.uid}`);
+    out[a.login] = own[a.login];
+  }
+  // A pinned uid is the account's own: refused when the machine already has it, and never given to another account.
+  for (const a of accounts) {
+    if (a.uid === undefined || out[a.login] !== undefined) continue;
+    if (taken.has(a.uid)) throw new Error(`${a.login}: uid ${a.uid} is taken on this machine`);
+    out[a.login] = a.uid;
+    taken.add(a.uid);
+  }
+  for (const a of accounts) {
+    if (a.uid !== undefined || out[a.login] !== undefined) continue;
     while (taken.has(uid)) uid++;
     out[a.login] = uid;
     taken.add(uid);
   }
-  return out;
+  return Object.fromEntries(accounts.map((a) => [a.login, out[a.login]]));
 }
 
 /**
@@ -323,10 +338,25 @@ const CONFIG_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
  * installed beside its place, checked there, and only then renamed onto it (an atomic rename in a folder of
  * root's): a staged copy edited since fails the command, and a file is never half in place.
  */
+export const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+const SUDO = '/usr/bin/sudo';
+const ENV = '/usr/bin/env';
+/** The system's own copy of each tool root runs (an unknown bare name is a mistake, not a lookup). */
+const TOOLS = {
+  install: '/usr/bin/install', mv: '/bin/mv', chown: '/usr/sbin/chown', chmod: '/bin/chmod', find: '/usr/bin/find', dscl: '/usr/bin/dscl', launchctl: '/bin/launchctl',
+  crontab: '/usr/bin/crontab', rm: '/bin/rm', chflags: '/usr/bin/chflags', env: ENV, sh: '/bin/sh',
+};
+export const absoluteTool = (t) => {
+  if (t.startsWith('/')) return t;
+  if (!TOOLS[t]) throw new Error(`no absolute path for the root tool ${t}`);
+  return TOOLS[t];
+};
 export function stepCommands(plan, name, step, ctx) {
   const r = plan.host[name];
-  const root = (...argv) => ({ argv: ['sudo', '-n', ...argv] });
-  const as = (...argv) => ({ argv: ['sudo', '-n', '-u', r.user, '-H', ...argv] });
+  // Everything that runs as root names its sudo, its env and its tool by absolute path, under a cleared environment with the system's PATH: a `sudo`, `shasum` or `install` in a
+  // folder the applier (and so a pull request's job) can write must not decide what root runs. Inside the scripts, bare tool names resolve on that PATH alone.
+  const root = (tool, ...argv) => ({ argv: [SUDO, '-n', ENV, '-i', `PATH=${SYSTEM_PATH}`, absoluteTool(tool), ...argv] });
+  const as = (...argv) => ({ argv: [SUDO, '-n', '-u', r.user, '-H', ...argv.map((a, i) => (i === 0 ? absoluteTool(a) : a))] });
   const dirOf = (p) => p.replace(/\/[^/]*$/, '');
   const sh = (dir, script, ...argv) => as('env', `PATH=${CONFIG_PATH}`, '/bin/sh', '-c', `cd "$0" && ${script}`, dir, ...argv);
   const bootout = () => ({ ...root('launchctl', 'bootout', `system/${r.service.label}`), tolerate: true });
@@ -479,7 +509,7 @@ const quote = (a) => /^[A-Za-z0-9_./:=@%+,-]+$/.test(a) ? a : `'${a.replace(/'/g
 
 /** A command as a person types it: quoted, `sudo -n` as `sudo`, its token on stdin from `"$t"` (set by tokenHelp), its stdin from `cat`. */
 export function shell(cmd) {
-  const argv = cmd.argv[0] === 'sudo' && cmd.argv[1] === '-n' ? ['sudo', ...cmd.argv.slice(2)] : cmd.argv;
+  const argv = cmd.argv;
   const feed = cmd.token ? "printf '%s\\n' \"$t\" | " : cmd.stdin ? `cat ${quote(cmd.stdin)} | ` : '';
   return `${feed}${argv.map(quote).join(' ')}${cmd.tolerate ? ' || true' : ''}`;
 }

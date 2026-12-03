@@ -29,7 +29,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	// The person's login, which a systemd unit runs as (a launchd agent is theirs already).
 	user: *"" | =~"^[a-z_][a-z0-9_.-]*$"
 	// The accounts the apply creates, and the root-owned files it writes (a runner with a `user`).
-	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool}]
+	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool, uid?: int}]
 	files?: [...{path: string, owner: string, mode: string, what: string, runner: string}]
 	// Where the setup's amd64 images build (schema.cue's amd64), as every runner's jobs read it.
 	env: PRONTO_AMD64: setup.amd64
@@ -168,7 +168,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 
 		// What the apply creates for the setup's accounts, and the files that are root's, with their
 		// owner and mode (only a setup that has accounts and runners that use them has either).
-		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false}]
+		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false, if a.uid != _|_ {uid: a.uid}}]
 		if len(_accounts) > 0 {accounts: _accounts}
 		_files: [for n, r in setup.hostRunners if r.user != "" || len(r.admits) > 0 for f in host[n].files {f & {runner: n}}]
 		if len(_files) > 0 {files: _files}
@@ -228,12 +228,18 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 						owner: "root:wheel"
 						mode:  "755"
 						text:  strings.Join([
-							"#!/bin/bash",
+							"#!/bin/bash -p",
 							"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.",
+							"# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the",
+							"# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.",
+							"jobpath=$PATH",
+							"PATH=/usr/bin:/bin",
+							"unset BASH_ENV ENV PS4 IFS",
+							"unset BASHOPTS SHELLOPTS 2>/dev/null || true # readonly under some bashes, and SHELLOPTS when the runner starts the hook with -o pipefail",
 							"set -u",
 							"want='\(_want)'",
 							"fail() { echo \"runner \(name) refuses: $*\" >&2; exit 1; }",
-							"[ \"$(id -un)\" = \"$want\" ] || fail \"wrong account\"",
+							"[ \"$(/usr/bin/id -un)\" = \"$want\" ] || fail \"wrong account\"",
 							if _role == "pr" {_probe},
 							if _role != "pr" {_admits},
 							"exit 0",
@@ -251,14 +257,14 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 					for a in r.admits for e in a.events {"  \"\(_repo)/\(a.workflow)@\(a.ref)|\(e)\") ;;"},
 					"  *) fail \"${GITHUB_WORKFLOW_REF:-} (${GITHUB_EVENT_NAME:-})\";;",
 					"esac",
-					"[ \"$(ls -ld \"$HOME\" | cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
+					"[ \"$(/bin/ls -ld \"$HOME\" | /usr/bin/cut -c1-10)\" = \"drwx------\" ] || fail \"home is not mode 700\"",
 					if r.user != "" {
 						strings.Join([
 							"rootuid=0",
 							"for t in \(strings.Join(setup.trustedTools, " "))",
 							"do",
-							"  p=$(command -v \"$t\") || fail \"$t not found\"",
-							"  [ \"$(ls -lnL \"$p\" | awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"",
+							"  p=$(PATH=\"$jobpath\" command -v \"$t\") || fail \"$t not found\"",
+							"  [ \"$(/bin/ls -lnL \"$p\" | /usr/bin/awk '{print $3}')\" = \"$rootuid\" ] || fail \"$t is not root's: $p\"",
 							"done",
 						], "\n")
 					},
@@ -269,13 +275,13 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 				_others: [for l, a in setup.accounts if l != r.user {a.home}]
 				_protected: list.Concat([setup.protectedPaths, [P.setup.hookRoot]])
 				_probe: strings.Join([
-					"for g in $(id -Gn); do",
+					"for g in $(/usr/bin/id -Gn); do",
 					"  case \"$g\" in",
 					"    \(strings.Join(setup.forbiddenGroups, "|"))) fail \"in group $g\";;",
 					"  esac",
 					"done",
-					for h in _others {"ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
-					"security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",
+					for h in _others {"/bin/ls \"\(h)\" >/dev/null 2>&1 && fail \"can list \(h)\""},
+					"/usr/bin/security find-generic-password -s gh:github.com >/dev/null 2>&1 && fail \"the keychain holds gh:github.com\"",
 					"for f in \"$HOME/.config/gh/hosts.yml\" \"$HOME/.config/gcloud/credentials.db\" \"$HOME/.git-credentials\" \"$HOME/.codex/auth.json\" \"$HOME/.codex\" \"$HOME\"/.ssh/id_*; do",
 					"  [ -e \"$f\" ] && fail \"$f exists\"",
 					"done",

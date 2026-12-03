@@ -48,12 +48,22 @@ export const bashSyntax = (script) => {
  * `sub`, text of the script replaced by other (@tmp the scratch folder, @uid the user's id, @group one of
  * their groups): how a case points the script's paths at what it made.
  */
+/** How many leading words of a plan command are the hardened root wrapper (`/usr/bin/sudo -n /usr/bin/env -i PATH=…`), run here without it: 0 when there is none. */
+const rootPrefix = (argv) => (argv[0] === '/usr/bin/sudo' && argv[1] === '-n' && argv[2] === '/usr/bin/env' && argv[3] === '-i' ? 5 : 0);
+/** A plan command as the harness runs it: without the root wrapper, its tool by bare name, so a stand-in `chown` or `find` on the scratch PATH is the one found. */
+const bare = (argv) => {
+  const n = rootPrefix(argv);
+  const rest = argv.slice(n);
+  return n > 0 ? [rest[0].replace(/^.*\//, ''), ...rest.slice(1)] : rest;
+};
 export const runHook = (script, { user, env = {}, homeMode = 0o700, bin = {}, files = {}, sub = {} } = {}) => {
   const dir = Deno.makeTempDirSync();
   const out = (c, args) => new TextDecoder().decode(new Deno.Command(c, { args, stdout: 'piped' }).outputSync().stdout).trim();
   try {
     const me = out('id', ['-un']);
     let text = user === undefined ? script : script.replace(/^want='[^']*'$/m, `want='${user === '@me' ? me : user}'`);
+    // The hook names its tools by absolute path and sets its own PATH: the harness points that PATH at the scratch fakes (ahead of /usr/bin:/bin) and `security` (macOS only) at a fake.
+    text = text.replace(/^PATH=\/usr\/bin:\/bin$/m, `PATH=${dir}/bin:/usr/bin:/bin`).replaceAll('/usr/bin/security', 'security');
     for (const [from, to] of Object.entries(sub)) text = text.replaceAll(from, to.replaceAll('@tmp', dir).replaceAll('@uid', out('id', ['-u'])).replaceAll('@group', out('id', ['-Gn']).split(/\s+/)[0]));
     Deno.mkdirSync(`${dir}/home`);
     Deno.mkdirSync(`${dir}/bin`);
@@ -81,7 +91,7 @@ export const verifies = (argv, content) => {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/staged`, content);
-    const args = argv.slice(argv[0] === 'sudo' ? 2 : 0).map((a) => (a.startsWith('/s/') ? `${dir}/staged` : a));
+    const args = bare(argv).map((a) => (a.startsWith('/s/') ? `${dir}/staged` : a));
     return new Deno.Command(args[0], { args: args.slice(1), stdout: 'null', stderr: 'null' }).outputSync().code;
   } finally {
     Deno.removeSync(dir, { recursive: true });
@@ -139,7 +149,7 @@ export const runCommand = (argv, opts = {}) => {
     }
     const to = (v) => v.replaceAll('@tmp', dir);
     const one = (cmd) => {
-      const args = cmd.slice(cmd[0] === 'sudo' ? 2 : 0).map((a) => (a in replace ? to(replace[a]) : a));
+      const args = bare(cmd).map((a) => (a in replace ? to(replace[a]) : a));
       const o = new Deno.Command(args[0], { args: args.slice(1), clearEnv: true, env: { PATH: `${dir}/bin:/usr/bin:/bin` }, stdout: 'null', stderr: 'piped' }).outputSync();
       return { code: o.code, said: new TextDecoder().decode(o.stderr).trim() };
     };

@@ -9,15 +9,35 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 const [setup, verb = "status"] = Deno.args;
 if (!setup) throw new Error("name the setup (setups.cue): runners.ts <setup> [apply|status|remove]");
 
+// With --committed the apply is the owner's, run from a root-owned clone: every program it starts is the system's, by absolute path, and the PATH it was started with must be exactly the
+// system's (a `sudo`, `gh` or `curl` in a folder the applier's pull-request jobs can write must not be found). `gh` is the one program outside the system: GH names it.
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+const committed = Deno.args.includes("--committed");
+if (committed && Deno.env.get("PATH") !== SYSTEM_PATH) throw new Error(`--committed runs only with PATH=${SYSTEM_PATH} (it is ${Deno.env.get("PATH")}): start it under /usr/bin/env -i, as docs/secrets.md says`);
+const SYSTEM_TOOLS: Record<string, string> = {
+  sudo: "/usr/bin/sudo", curl: "/usr/bin/curl", sh: "/bin/sh", tar: "/usr/bin/tar", dscl: "/usr/bin/dscl", plutil: "/usr/bin/plutil", launchctl: "/bin/launchctl", id: "/usr/bin/id",
+  true: "/usr/bin/true", env: "/usr/bin/env", pgrep: "/usr/bin/pgrep", crontab: "/usr/bin/crontab", ls: "/bin/ls", cat: "/bin/cat", stat: "/usr/bin/stat", shasum: "/usr/bin/shasum",
+};
+const program = (cmd: string): string => {
+  if (!committed || cmd.startsWith("/")) return cmd;
+  if (cmd === "gh") {
+    const gh = Deno.env.get("GH");
+    if (!gh || !gh.startsWith("/")) throw new Error("--committed needs GH, the absolute path of gh");
+    return gh;
+  }
+  const abs = SYSTEM_TOOLS[cmd];
+  if (!abs) throw new Error(`--committed: no absolute path for ${cmd}`);
+  return abs;
+};
 const run = async (cmd: string, args: readonly string[], input?: string | Uint8Array) => {
-  const p = new Deno.Command(cmd, { args: [...args], cwd: root, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
+  const p = new Deno.Command(program(cmd), { args: [...args], cwd: root, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
   if (input !== undefined) {
     const w = p.stdin.getWriter();
     await w.write(typeof input === "string" ? new TextEncoder().encode(input) : input);
@@ -36,7 +56,29 @@ const say = (s: string) => console.log(`runners: ${s}`);
 // The repository's own cue, through its saytw.
 const home = Deno.env.get("HOME") ?? "";
 const user = Deno.env.get("USER") ?? (await run("id", ["-un"])).out;
-const plan = JSON.parse(await must("./saytw", ["--script", "tools.nu", "cue", "export", "./runners/export", "-t", `setup=${setup}`, "-t", `home=${home}`, "-t", `user=${user}`, "-e", "plan", "--out", "json"]));
+// `--committed`: the plan is the one committed in runners/rendered/<setup>.json (read from the repository the apply runs from, which an owner makes a root-owned clone at a
+// known commit) and not one rendered by the machine's own cue, mise and nu, which the person who applies can change. The file is the plan of one applier (the user and home it was
+// exported with, `-t user=bruno -t home=/Users/bruno`): any other refuses. ci keeps it current, and verification of what was installed compares against the same file.
+const plan = Deno.args.includes("--committed")
+  ? (() => {
+    const p = JSON.parse(Deno.readTextFileSync(new URL(`./rendered/${setup}.json`, import.meta.url)));
+    if (p.home !== home || p.user !== user) throw new Error(`runners/rendered/${setup}.json is the plan of ${p.user} at ${p.home}, not of ${user} at ${home}: apply without --committed, or commit the plan for this applier`);
+    return p;
+  })()
+  : JSON.parse(await must("./saytw", ["--script", "tools.nu", "cue", "export", "./runners/export", "-t", `setup=${setup}`, "-t", `home=${home}`, "-t", `user=${user}`, "-e", "plan", "--out", "json"]));
+if (committed) {
+  // `gh` here fetches registration tokens on a terminal that may hold the owner's sudo ticket: it must be the root-owned one the runbook installed (/Library/pronto-tools/gh, its digest the plan's
+  // pinned gh, every folder above it root's and not writable by group or others), never one in a folder a pull request's job can write.
+  const gh = Deno.env.get("GH");
+  if (gh !== "/Library/pronto-tools/gh") throw new Error(`--committed runs only with GH=/Library/pronto-tools/gh (it is ${gh}): docs/secrets.md installs it`);
+  for (let q = gh; q !== "/"; q = q.replace(/\/[^/]*$/, "") || "/") {
+    const st = Deno.lstatSync(q);
+    if (st.uid !== 0 || (st.mode! & 0o022) !== 0) throw new Error(`--committed: ${q} is not root's or is writable by group or others`);
+  }
+  const pinned = Object.values(plan.host ?? {}).map((h) => (h as { tools?: { gh?: { binary?: string } } }).tools?.gh?.binary).find((b) => b);
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", Deno.readFileSync(gh)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (!pinned || digest !== pinned) throw new Error(`--committed: ${gh} is not the gh the plan pins (${digest})`);
+}
 const kubectl = (...args: string[]) => ["kubectl", ["--context", plan.context, ...args]] as const;
 const helm = (...args: string[]) => ["helm", ["--kube-context", plan.context, ...args]] as const;
 const chart = (name: string) => `${plan.charts.repo}/${name}`;
@@ -145,7 +187,8 @@ const systemd = (): Service => {
 // commands to run (below); its steps' commands are plan.js's, run here or printed there.
 const daemon = (): Service => {
   const sudo = async (args: string[]) => {
-    const o = await run("sudo", ["-n", ...args]);
+    // root's tool by absolute path under a cleared environment (plan.js's absoluteTool is the same table)
+    const o = await run("/usr/bin/sudo", ["-n", "/usr/bin/env", "-i", `PATH=${SYSTEM_PATH}`, absoluteTool(args[0]), ...args.slice(1)]);
     if (!o.ok) throw new Error(`sudo ${args.join(" ")}: ${o.err || o.out}`);
   };
   const loaded = async (label: string) => (await run("launchctl", ["print", `system/${label}`])).ok;
@@ -190,7 +233,7 @@ if (plan.host) {
   const daemons = daemon();
   // A runner's service: the system's daemon when it has an account, else the applier's agent (or unit).
   const svcOf = (r: HostRunner) => r.user ? daemons : agents;
-  const sudoOk = async () => (await run("sudo", ["-n", "true"])).ok;
+  const sudoOk = async () => (await run("sudo", ["-n", "/usr/bin/true"])).ok;
   // As an account, with sudo -n: its folder is closed to the applier.
   const asUserRead = async (r: HostRunner, p: string) => {
     const o = await run("sudo", ["-n", "-u", r.user!, "-H", "cat", p]);
@@ -301,7 +344,7 @@ if (plan.host) {
       if (todo.some((s) => s.name === name && s.do === "install-as")) {
         if (!tarballs[r.download.url]) {
           const tgz = `${stageRoot}/runner-${Object.keys(tarballs).length}.tar.gz`;
-          await must("curl", ["-fsSL", "-o", tgz, r.download.url]);
+          await must("curl", ["-q", "-fsSL", "-o", tgz, r.download.url]);
           if ((await sha256(tgz)) !== r.download.sha256) throw new Error(`${name}: ${r.download.url} is not the sha256 the setup pins`);
           tarballs[r.download.url] = tgz;
         }
@@ -313,7 +356,7 @@ if (plan.host) {
         const gh = r.tools.gh;
         if (!ghs[gh.url]) {
           const asset = `${stageRoot}/gh-${Object.keys(ghs).length}.asset`;
-          await must("curl", ["-fsSL", "-o", asset, gh.url]);
+          await must("curl", ["-q", "-fsSL", "-o", asset, gh.url]);
           if ((await sha256(asset)) !== gh.sha256) throw new Error(`${name}: ${gh.url} is not the sha256 the setup pins`);
           const out = `${asset}.bin`;
           await must("sh", ["-c", gh.url.endsWith(".zip") ? 'unzip -p "$0" "$1" > "$2"' : 'tar xzOf "$0" "$1" > "$2"', asset, gh.member, out]);
@@ -326,7 +369,13 @@ if (plan.host) {
     };
     // A free uid for each account to create, chosen once, here: what is printed and what is run agree.
     const numbers = async (kind: string, key: string) => (await must("dscl", [".", "-list", kind, key])).split("\n").map((l: string) => Number(l.trim().split(/\s+/).pop()));
-    const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID")) : {};
+    // An account a previous apply made keeps its uid (own): a pinned uid is refused only when someone else holds it.
+    const own: Record<string, number> = {};
+    for (const l of (await must("dscl", [".", "-list", "/Users", "UniqueID"])).split("\n")) {
+      const [login, id] = l.trim().split(/\s+/);
+      if (login && plan.accounts?.some((a: { login: string }) => a.login === login)) own[login] = Number(id);
+    }
+    const uids = plan.accounts ? allocateUids(plan.accounts, await numbers("/Users", "UniqueID"), await numbers("/Groups", "PrimaryGroupID"), 510, own) : {};
     const commands = async (name: string, step: string) => stepCommands(plan, name, step, { uids, stage: await stage(name) });
     // Where sudo needs a password the apply stops before anything runs, with the whole sequence, in order.
     const asRoot = todo.filter(needsSudo);
@@ -365,13 +414,14 @@ if (plan.host) {
           say(`${step.name}: actions/runner into ${r.dir}`);
           Deno.mkdirSync(r.dir, { recursive: true });
           const tgz = `${r.dir}/runner.tar.gz`;
-          await must("curl", ["-fsSL", "-o", tgz, r.download.url]);
+          await must("curl", ["-q", "-fsSL", "-o", tgz, r.download.url]);
           if ((await sha256(tgz)) !== r.download.sha256) throw new Error(`${step.name}: ${r.download.url} is not the sha256 the setup pins`);
           await must("tar", ["xzf", tgz, "-C", r.dir]);
           Deno.removeSync(tgz);
           break;
         }
         case "unregister": {
+          if (committed) { say(`${step.name}: config.sh of a runner folder the applier owns is not run under --committed: after /usr/bin/sudo -k, apply without --committed registers it (docs/secrets.md)`); break; }
           say(`${step.name}: registered otherwise than the plan says; unregistering first`);
           await agents.stop(r.service);
           const t = await token(r.api, "remove");
@@ -379,6 +429,7 @@ if (plan.host) {
           break;
         }
         case "register": {
+          if (committed) { say(`${step.name}: config.sh of a runner folder the applier owns is not run under --committed: after /usr/bin/sudo -k, apply without --committed registers it (docs/secrets.md)`); break; }
           const t = await token(r.api, "registration");
           if (!t) {
             say(`${step.name}: gh could not fetch a registration token.`);
@@ -417,6 +468,8 @@ if (plan.host) {
           const old = r.previous!;
           say(`${step.name}: unregistering from ${old.dir} (kept), the agent unloaded`);
           await agents.remove(old.service);
+          // The old registration is the applier's own folder's config.sh, which is not run under --committed: the account's register-as replaces it (--replace) under the same name.
+          if (committed) break;
           const t = await token(r.api, "remove");
           if (!t || !(await config(r, ["remove"], t, old.dir)).success) throw new Error(`${step.name}: config.sh remove failed in ${old.dir}; remove it under the repository's Settings, Actions, Runners and apply again`);
           break;
