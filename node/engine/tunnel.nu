@@ -68,7 +68,7 @@ export def with-tunnel [api: record, build: record, body: closure]: nothing -> a
 		try { do $body ($ports | insert pid $t.pid) } catch {|e|
 			if (alive $t.pid) { error make $e.raw }
 			let said = (try { open --raw $t.log | str trim } catch { "" })
-			error make {msg: $"the ssh tunnel to ($api.ssh) died while the release was using it \(ssh said: (if ($said | is-empty) { 'nothing' } else { $said })\); the release's own error was: ($e.msg)"}
+			error make {msg: $"the ssh tunnel to ($api.ssh) died while it was in use \(ssh said: (if ($said | is-empty) { 'nothing' } else { $said })\); the release's own error was: ($e.msg)"}
 		}
 	} finally {
 		close-tunnel $t

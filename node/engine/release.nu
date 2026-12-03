@@ -1394,7 +1394,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 # A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
 # lease left behind blocks every other release's registry maintenance for an hour, so it is deleted over a tunnel of its own
 # (one login, as the release's). A failure for any other reason is `why`, as it was; answers null once the lease is gone.
-def release-lease-after-tunnel-death [node: record, fwd: record, lease: string, why: string]: nothing -> any {
+export def release-lease-after-tunnel-death [node: record, fwd: record, lease: string, why: string]: nothing -> any {
 	if (tunnel alive $fwd.pid) { return $why }
 	try {
 		tunnel with-tunnel $node.api $node.build {|again|
