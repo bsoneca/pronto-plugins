@@ -230,7 +230,8 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 						text:  strings.Join([
 							"#!/bin/bash -p",
 							"# Generated from the setup (pronto-plugins runners/host.cue), root:wheel 755: do not edit.",
-							"# Privileged mode (-p) reads no BASH_ENV or ENV file; the PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against).",
+							"# The PATH is the system's, kept apart from the job's own (jobpath, which the tool check resolves against). BASH_ENV is not a way in: the runner's environment is root's (its plist), and the",
+							"# runner starts this as `bash -e -o pipefail <script>`, so the -p on the shebang line is not what applies; the lines below only keep what follows from inheriting it.",
 							"jobpath=$PATH",
 							"PATH=/usr/bin:/bin",
 							"unset BASH_ENV ENV BASHOPTS PS4 IFS",
