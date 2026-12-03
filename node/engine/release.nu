@@ -663,48 +663,68 @@ export const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec
 # The same shell for a dump, with two changes. The command's output is gzipped and base64'd in the pod before it crosses kubectl
 # exec (the command's own status kept: a pipe would hide it), and the shell does not exit after its closing line: it waits for
 # its stdin to end, which the client closes only after it has read that line (db_dump_client). The loss the comment above
-# describes is of what the client has not read when the remote process exits (Bonk's rc copy, a 23.8 MB pgroll dump: 21.3 and
-# 21.1 MB arrived, then the stream died, release-cron 2026-12-02 13:21 BRT, while the 13:41 run read all of it). With the exit
-# held until the client has the last line there is nothing unread to lose, so no sleep and no guess at how long to wait. The
-# gzip is kept for what it adds: a tenth of the bytes (2.8 MB for 23.8), and a CRC and length that say a stream was damaged
-# as well as cut.
+# describes is of what the client has not read when the remote process exits; with the exit held until the client has the last
+# line there is nothing unread to lose, so no sleep and no guess at how long to wait. The gzip is kept for what it adds: a
+# tenth of the bytes, and a CRC and length that say a stream was damaged as well as cut.
 export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
 
 # The client side of a dump, a POSIX sh script (`sh -c <script> sh <namespace> <pod> <remote script> <command>...`): kubectl exec
-# writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or 10
-# minutes have passed (then the remote reads EOF, exits, and what arrived is judged as any short read is). Prints what arrived,
-# kubectl's stderr on its own, and exits with kubectl's status.
-const db_dump_client = "out=$(mktemp) || exit 1; err=$(mktemp) || exit 1; fin=$out.fin; ns=$1; pod=$2; script=$3; shift 3; { n=0; while [ ! -e \"$fin\" ] && [ $n -lt 3000 ] && ! tail -c 64 \"$out\" | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" >\"$out\" 2>\"$err\"; echo $? >\"$fin\"; }; rc=$(cat \"$fin\"); cat \"$out\"; cat \"$err\" >&2; rm -f \"$out\" \"$err\" \"$fin\"; exit \"$rc\""
+# writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or the
+# directory is gone, or 10 minutes have passed (then the remote reads EOF, exits, and what arrived is judged as any short read
+# is). Prints what arrived, kubectl's stderr on its own, and exits with kubectl's status. The output, the error and the status
+# live in one private directory (mktemp -d under TMPDIR: nothing in it exists before kubectl runs, so no other account can plant a link
+# there), removed on every exit, and on HUP, INT and TERM, so a cancelled release leaves no dump on the runner.
+export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; shift 3; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt 3000 ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" >\"$out\" 2>\"$err\"; { echo $? >\"$fin\"; } 2>/dev/null; } & wait $!; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
+
+# What an external command printed, as text: `complete` hands back binary for output that is not UTF-8, which the transport's
+# own noise can be. Bytes that are not text read as nothing.
+def text-of []: any -> string {
+	let v = $in
+	if ($v | describe) == "binary" { try { $v | decode utf-8 } catch { "" } } else { $v }
+}
 
 # A dump in a database pod's postgres container: pg_dump's output, as db-exec reads it, packed in the pod (db_exec_pack_script)
 # and unpacked here. An output without the closing line is a short one; one with it whose payload is not base64 or not a whole
 # gzip stream (gzip checks its CRC and length) is a damaged one. Either is read again, up to three times, then refused saying
 # which. Nothing is written by a dump, so reading again is safe.
-def --wrapped db-dump [namespace: string, pod: string, ...args: string]: nothing -> string {
+export def --wrapped db-dump [namespace: string, pod: string, ...args: string]: nothing -> string {
 	let name = ($args | first 1 | str join ' ')
 	mut why = ""
 	mut out = ""
 	mut whole = false
 	for attempt in 1..3 {
 		let r = (^sh -c $db_dump_client sh $namespace $pod $db_exec_pack_script ...$args | complete)
-		if $r.exit_code != 0 { error make {msg: $"($name) in ($pod) failed: ($r.stderr | str trim)"} }
 		let bytes = ($r.stdout | str length -b)
+		let stdout = ($r.stdout | text-of)
+		let stderr = ($r.stderr | text-of | str trim)
 		let done = $"\n($db_exec_done) 0\n"
-		if not ($r.stdout | str ends-with $done) {
-			$why = $"it gave a short output \(($bytes) bytes, no closing line\)"
+		if $r.exit_code != 0 or not ($stdout | str ends-with $done) {
+			# A closing line with a status other than 0 is the command's own failure: not read again. No closing line is a
+			# lost transfer (kubectl's exit says how), read again.
+			let closing = ($stdout | parse --regex ('\n' + $db_exec_done + ' (?<status>[0-9]+)\n$'))
+			if ($closing | is-not-empty) and ($closing.0.status != "0") {
+				error make {msg: $"($name) in ($pod) failed with status ($closing.0.status): ($stderr)"}
+			}
+			$why = $"it gave a short output \(($bytes) bytes, no closing line, kubectl exited ($r.exit_code): ($stderr)\)"
 		} else {
-			let packed = ($r.stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
+			let packed = ($stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
 			let raw = (try { $packed | decode base64 } catch { null })
 			if $raw == null {
 				$why = $"its output was damaged \(($bytes) bytes, not base64\)"
 			} else {
 				let plain = ($raw | ^gzip -dc | complete)
 				if $plain.exit_code == 0 {
-					$out = $plain.stdout
+					# pg_dump's output is text; bytes that are not UTF-8 are refused, not handed on as another type
+					$out = (if ($plain.stdout | describe) == "binary" {
+						let text = (try { $plain.stdout | decode utf-8 } catch { null })
+						# decode may replace bad bytes: only text that encodes back to the same bytes is taken
+						if $text == null or ($text | encode utf-8) != $plain.stdout { error make {msg: $"($name) in ($pod) gave output that is not valid UTF-8"} }
+						$text
+					} else { $plain.stdout })
 					$whole = true
 					break
 				}
-				$why = $"its output was damaged \(($bytes) bytes, gzip refused it: ($plain.stderr | str trim)\)"
+				$why = $"its output was damaged \(($bytes) bytes, gzip refused it: ($plain.stderr | text-of | str trim)\)"
 			}
 		}
 		if $attempt < 3 { print -e $"node: (stamp) ($name) in ($pod): ($why): reading it again" }

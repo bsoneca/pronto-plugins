@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [db_exec_script db_exec_pack_script db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -354,6 +354,8 @@ def main [] {
 	test_a_database_read_that_lost_its_end_is_read_again_and_refused_when_it_keeps_losing_it
 	test_a_dump_that_arrives_damaged_is_read_again_and_refused_saying_how
 	test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line
+	test_the_dump_client_keeps_its_files_in_a_private_directory_and_removes_it_when_cancelled
+	test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not
 	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
 	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
 	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
@@ -2908,6 +2910,72 @@ def test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line [] {
 	let missing = ("" | ^env PATH=/nonexistent /bin/sh -c $db_exec_pack_script sh echo hi | complete)
 	assert equal $missing.exit_code 127
 	assert (not ($missing.stdout | str contains $db_exec_done))
+}
+
+def test_the_dump_client_keeps_its_files_in_a_private_directory_and_removes_it_when_cancelled [] {
+	print "test the dump client holds its output, error and status in one private directory (none of them a name another account could create), removes it on exit, and removes it when cancelled..."
+	let fake = (mktemp -d)
+	let tmp = (mktemp -d)
+	# a kubectl that holds the call, then runs the remote script here, as `kubectl exec -i -n NS POD -c postgres -- sh -c SCRIPT sh ARGS...` does in the pod
+	"#!/bin/sh\nsleep 3\nshift 8\nexec \"$@\"\n" | save -f $"($fake)/kubectl"
+	^chmod +x $"($fake)/kubectl"
+	let driver = 'export TMPDIR="$1" PATH="$2:$PATH"; client=$3; remote=$4
+sh -c "$client" sh ns pod "$remote" echo hi >/dev/null 2>&1 &
+p=$!
+sleep 1
+echo "during $(ls -A "$TMPDIR" | wc -l | tr -d " ") $(ls -ld "$TMPDIR"/* | cut -c1-10)"
+kill -TERM $p
+wait $p
+echo "cancelled $?"
+sleep 1
+echo "after $(ls -A "$TMPDIR" | wc -l | tr -d " ")"
+sh -c "$client" sh ns pod "$remote" echo hi >/dev/null 2>&1
+echo "finished $?"
+echo "end $(ls -A "$TMPDIR" | wc -l | tr -d " ")"'
+	let r = (^sh -c $driver sh $tmp $fake $db_dump_client $db_exec_pack_script | complete)
+	rm -rf $fake $tmp
+	assert equal $r.exit_code 0 $r.stderr
+	let lines = ($r.stdout | lines)
+	assert equal ($lines | get 0) "during 1 drwx------" "one entry in the temporary directory while it runs, a directory only its owner can enter"
+	assert equal ($lines | get 1) "cancelled 143" "TERM ends the client through its cleanup"
+	assert equal ($lines | get 2) "after 0" "a cancelled dump leaves nothing on disk"
+	assert equal ($lines | get 3) "finished 0"
+	assert equal ($lines | get 4) "end 0" "a finished dump leaves nothing on disk"
+}
+
+def test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not [] {
+	print "test a dump whose kubectl exec exits nonzero without a closing line is read again, and one whose command failed (a closing line with its status) is refused at once..."
+	let run = {|switch, count|
+		let w = (sandbox)
+		mkdir ($w.state | path join namespaces)
+		"{}" | save -f ($w.state | path join namespaces aprende)
+		$count | into string | save -f ($w.state | path join $switch)
+		let r = (in-world $w -c (script $w $"(inputs $w --preview rc) release-app $app_info $node $meta $compose $facts [] (pushed-json) --schema-from aprende"))
+		let dumps = (db-calls $w | where {|c| $c.cmd | str starts-with "pg_dump " } | length)
+		rm -rf $w.dir
+		{r: $r, dumps: $dumps}
+	}
+	# the connection drops twice mid-dump (kubectl exits 1): read again twice, the copy whole (4 dumps where a whole read makes 2)
+	let twice = (do $run exec_drop_dump 2)
+	assert equal $twice.r.exit_code 0 $"($twice.r.stdout)\n($twice.r.stderr)"
+	assert (has $twice.r.stderr "no closing line, kubectl exited 1") $twice.r.stderr
+	assert equal $twice.dumps 4
+	# it always drops: three reads, then refused, saying kubectl's own error
+	let always = (do $run exec_drop_dump 100)
+	assert ($always.r.exit_code != 0)
+	assert (has $always.r.stderr "was read three times and not whole") $always.r.stderr
+	assert (has $always.r.stderr "connection lost") $always.r.stderr
+	assert equal $always.dumps 3
+	# pg_dump itself fails (a closing line with status 1): refused on the first read, never read again
+	let failed = (do $run dump_fail 100)
+	assert ($failed.r.exit_code != 0)
+	assert (has $failed.r.stderr "failed with status 1") $failed.r.stderr
+	assert equal $failed.dumps 1
+	# a dump whose bytes are not UTF-8 is refused saying so (not handed on as binary under a string's name), and not read again
+	let binary = (do $run dump_binary 100)
+	assert ($binary.r.exit_code != 0)
+	assert (has $binary.r.stderr "not valid UTF-8") $binary.r.stderr
+	assert equal $binary.dumps 1
 }
 
 def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {
