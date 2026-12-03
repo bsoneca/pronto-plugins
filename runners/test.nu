@@ -24,7 +24,8 @@ def hook-says [workflow_ref: string, event: string] {
 	let dir = mktemp --directory
 	let text = (^cue export ./runners -e 'plans["check-accounts"].host["shop-trusted"].hook.text' --out text | complete)
 	if $text.exit_code != 0 { error make {msg: $"runners/test.nu: cannot render the hook: ($text.stderr)"} }
-	$text.stdout | save $"($dir)/job-started.sh"
+	# The hook names its tools by absolute path and sets its own PATH: here its `id` is the stub (as tests/unit/probes.js does for the unit cases), found on a PATH that starts at the scratch folder.
+	$text.stdout | str replace --all "/usr/bin/id" "id" | str replace "\nPATH=/usr/bin:/bin\n" $"\nPATH=($dir)/bin:/usr/bin:/bin\n" | save $"($dir)/job-started.sh"
 	mkdir $"($dir)/bin" $"($dir)/home"
 	^chmod 700 $"($dir)/home"
 	"#!/bin/sh\necho ci-trusted\n" | save $"($dir)/bin/id"
