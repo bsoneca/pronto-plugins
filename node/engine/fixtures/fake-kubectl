@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -577,16 +577,19 @@ if verb == "exec":
             import base64, gzip
             body = sys.stdout.getvalue()
             sys.stdout = real_stdout
-            blob = base64.b64encode(gzip.compress(body.encode())).decode()
+            raw_body = body.encode() + (b"\xff\xfe" if exists("dump_binary") and cmd.startswith("pg_dump ") else b"")
+            blob = base64.b64encode(gzip.compress(raw_body)).decode()
         if wrapped:
             # exec_short (a count, read down a call at a time) cuts any call's end; exec_short_dump only a pg_dump's, exec_short_write only a write's (a stdin with an \\echo)
             lost = False
-            for f in ("exec_short", "exec_short_dump", "exec_short_write"):
-                applies = f == "exec_short" or (f == "exec_short_dump" and cmd.startswith("pg_dump ")) or (f == "exec_short_write" and "\\echo " in stdin)
+            dropped = False
+            for f in ("exec_short", "exec_short_dump", "exec_short_write", "exec_drop_dump"):
+                applies = f == "exec_short" or ((f == "exec_short_dump" or f == "exec_drop_dump") and cmd.startswith("pg_dump ")) or (f == "exec_short_write" and "\\echo " in stdin)
                 left = int(read(f, "0") or 0) if applies else 0
                 if left > 0:
                     open(d + "/" + f, "w").write(str(left - 1))
                     lost = True
+                    dropped = f == "exec_drop_dump"
                     break
             for f in ("pack_flip", "pack_cut", "pack_text"):
                 if packed and not lost and int(read(f, "0") or 0) > 0:
@@ -605,6 +608,15 @@ if verb == "exec":
             if packed:
                 # a lost end takes the tail of the stream with it: the gzip stream is cut, as kubectl exec cuts it
                 sys.stdout.write(blob[:len(blob) // 2] if lost else blob)
+            if dropped:
+                # the connection dropped mid-stream: kubectl exec exits 1 with its own error, no closing line
+                sys.stdout.flush()
+                fail("error: connection lost")
+            if packed and not lost and cmd.startswith("pg_dump ") and exists("dump_fail"):
+                # pg_dump itself failed: the remote shell prints its closing line with that status and exits with it
+                sys.stdout.write("\npronto-db-exec-done 1\n")
+                sys.stdout.flush()
+                fail("pg_dump: error: query failed")
             if not lost:
                 sys.stdout.write("\npronto-db-exec-done 0\n")
             if holds_stdin and not lost:
