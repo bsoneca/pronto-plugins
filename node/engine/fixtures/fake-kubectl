@@ -317,7 +317,9 @@ if verb == "apply":
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
                 if "parameters" in o["spec"].get("postgresql", {}):
+                    open(d + "/cluster_params_before", "w").write(read("cluster_params"))
                     open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
+                open(d + "/cluster_applied", "w").write("")
                 open(d + "/cluster_instances", "w").write(str(o["spec"].get("instances", 1)))
             if kind == "Cluster" and o.get("_yaml"):
                 m = __import__("re").search(r"(?m)^  imageName:\s*(\S+)", o["_raw"])
@@ -344,13 +346,28 @@ if verb == "port-forward":
     time.sleep(60)
     stop()
 
-# an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails the read;
-# its loaded configuration is the Cluster's parameters as last applied (cluster_params)
+# an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
+# `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,
+# keep its restart pending, or keep it on the configuration it had before. Its loaded configuration is the Cluster's parameters as last applied (cluster_params)
 if verb == "get" and args[1:2] == ["--raw"] and args[2].endswith("/proxy/pg/status"):
     if exists("status_fail"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
     import hashlib
-    out({"pendingRestart": exists("pending_restart"), "loadedConfigurationHash": hashlib.sha256(read("cluster_params").encode()).hexdigest()})
+    pod = args[2].split("/pods/https:")[1].split(":")[0]
+    def spend(what):
+        # <what>/<pod>: a count of the reads after a real apply of the Cluster that still answer so; each read spends one
+        if not exists("cluster_applied") or not exists(what + "/" + pod):
+            return False
+        n = int(read(what + "/" + pod, "0"))
+        if n <= 0:
+            return False
+        open(d + "/" + what + "/" + pod, "w").write(str(n - 1))
+        return True
+    if spend("unreadable"):
+        fail("Error from server (ServiceUnavailable): the instance manager of " + pod + " is restarting")
+    pending = exists("pending_restart") or spend("pending")
+    params = read("cluster_params_before") if spend("stale") else read("cluster_params")
+    out({"pendingRestart": pending, "loadedConfigurationHash": "" if exists("empty_hash") else hashlib.sha256(params.encode()).hexdigest()})
 
 if verb == "get":
     what = args[1]
@@ -516,7 +533,9 @@ if verb == "get":
             cluster["spec"]["postgresql"] = {"parameters": json.loads(read("cluster_params"))}
         n = int(read("cluster_instances", "1"))
         cluster["spec"]["instances"] = n
-        cluster["status"].update({"phase": read("cluster_phase", "Cluster in healthy state"), "readyInstances": int(read("cluster_instances_ready", str(n))), "instanceNames": ["db-%d" % i for i in range(1, n + 1)]})
+        # instance_names_after: the instances' names once the Cluster was applied (a pod replaced under a new name)
+        names = read("instance_names_after").split() if exists("cluster_applied") and exists("instance_names_after") else ["db-%d" % i for i in range(1, n + 1)]
+        cluster["status"].update({"phase": read("cluster_phase", "Cluster in healthy state"), "readyInstances": int(read("cluster_instances_ready", str(n))), "instanceNames": names})
         if exists("pg_major/" + (ns or "")):
             cluster["status"]["pgDataImageInfo"] = {"majorVersion": int(read("pg_major/" + ns).strip())}
         if exists("no_cluster/" + (ns or "")):

@@ -274,7 +274,16 @@ def main [] {
 	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
 	test_a_database_changing_image_and_parameters_gets_two_applies_in_order
 	test_a_database_changing_only_its_image_gets_one_apply
-	test_a_database_whose_parameters_never_settle_keeps_its_image
+	test_a_database_whose_restart_stays_pending_keeps_its_image
+	test_a_database_on_its_old_configuration_keeps_its_image
+	test_a_database_not_healthy_keeps_its_image
+	test_a_database_short_of_ready_instances_keeps_its_image
+	test_a_database_settles_past_a_pending_restart_and_an_unreadable_status
+	test_a_database_instance_under_a_new_name_is_on_the_new_configuration
+	test_a_database_whose_configuration_cannot_be_read_is_not_touched
+	test_a_tenant_two_step_database_needs_the_pod_proxy
+	test_a_tenant_may_not_ask_for_door_egress
+	test_a_release_patches_a_recreate_strategy_before_its_apply
 	test_a_failed_rollout_undoes_only_the_changed_deployments
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
@@ -558,6 +567,7 @@ def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply []
 
 # Each apply that carried the database Cluster, in order: whether it was a server dry run, and the image it named.
 def cluster-applies [w: record]: nothing -> list {
+	if not ($w.state | path join all_objects.jsonl | path exists) { return [] }
 	let calls = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json } | where {|c| ($c.objects | is-not-empty) })
 	let sent = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json })
 	$calls | zip $sent | where {|p| ($p.0.args | first) == "apply" and ($p.1 | any {|o| $o.kind? == "Cluster" }) } | each {|p|
@@ -574,13 +584,44 @@ def seed-cluster-params [w: record, change: closure] {
 	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
 }
 
+# A world whose database changes both its image and its parameters: the node's Cluster runs an older image, with max_wal_senders other than the render's.
+def two-step-world [--instances: int = 1]: nothing -> record {
+	let w = (sandbox)
+	if $instances > 1 { $"\nNode: database: instances: ($instances)\n" | save --append ($w.app | path join release.cue) }
+	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	$w
+}
+
+def release-of [w: record, --waits: int = 0, ...extra: string]: nothing -> record {
+	let release = $"release-app $app_info $node $meta $compose $facts [] (pushed-json ...$extra)"
+	let body = if $waits > 0 { with-node $w $"upsert waits.primary ($waits) | upsert waits.standbys ($waits)" $release } else { $"(inputs $w) ($release)" }
+	in-world $w -c (script $w $body)
+}
+
+def status-reads [w: record]: nothing -> int { calls $w | where {|l| $l | str contains "/proxy/pg/status" } | length }
+
+# Per pod counts (unreadable, pending, stale) that the fake spends one a read, after the Cluster's first real apply.
+def seed-pod [w: record, what: string, pod: string, n: int] {
+	mkdir ($w.state | path join $what)
+	$"($n)" | save -f ($w.state | path join $what $pod)
+}
+
+# A configuration step that never settles: the release fails at its deadline naming `says`, with only the live-image apply made.
+def assert-never-settles [w: record, says: string] {
+	let r = (release-of $w --waits 1)
+	assert ($r.exit_code != 0) $"($says): the release passed"
+	assert (has $r.stderr "did not settle on its new parameters within 2 s") $r.stderr
+	assert (has $r.stderr $says) $r.stderr
+	assert (has $r.stderr "The new parameters are applied and stay; the database image was not changed") $r.stderr
+	assert equal (cluster-applies $w | where not dry | get image) ["reg/aprende-database:17@sha256:old"] $says
+}
+
 # brawl-chess-db, 2026-12-03: CloudNativePG refuses a new image and new parameters in one change (switchover), so the parameters go first, on the
 # live image, and the image only once every instance runs them.
 def test_a_database_changing_image_and_parameters_gets_two_applies_in_order [] {
 	print "test a database whose image and parameters both change is applied twice, parameters first on the live image, then the image..."
-	let w = (sandbox)
-	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
-	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	let w = (two-step-world)
 	# the namespace exists, the release's, so the check reads the node's Cluster
 	{"pronto.dev/release": "aprende"} | to json | save -f ($w.state | path join namespaces aprende)
 	# a check asks the first step, on the live image, and says the second
@@ -589,14 +630,14 @@ def test_a_database_changing_image_and_parameters_gets_two_applies_in_order [] {
 	assert equal (cluster-applies $w | get image) ["reg/aprende-database:17@sha256:old"]
 	assert (has $c.stdout "a second apply of its image") $c.stdout
 	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
-	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	let r = (release-of $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let real = (cluster-applies $w | where not dry)
 	assert equal ($real | length) 2 ($real | to nuon)
 	assert equal $real.0.image "reg/aprende-database:17@sha256:old"
 	assert ($real.1.image != "reg/aprende-database:17@sha256:old") ($real | to nuon)
-	# the wait read every instance's own status between the two
-	assert ((calls $w) | any {|l| $l | str contains "/proxy/pg/status" }) "the wait reads the instances' status"
+	# one read before any write, then two settled reads in a row
+	assert ((status-reads $w) >= 3) $"status read (status-reads $w) times"
 	assert (has $r.stdout "its parameters are in effect; now its image") $r.stdout
 	rm -rf $w.dir
 }
@@ -606,28 +647,132 @@ def test_a_database_changing_only_its_image_gets_one_apply [] {
 	let w = (sandbox)
 	seed-cluster-params $w {|p| $p }
 	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
-	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	let r = (release-of $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let real = (cluster-applies $w | where not dry)
 	assert equal ($real | length) 1 ($real | to nuon)
 	assert ($real.0.image != "reg/aprende-database:17@sha256:old")
-	assert (not ((calls $w) | any {|l| $l | str contains "/proxy/pg/status" })) "no configuration wait"
+	assert equal (status-reads $w) 0 "no configuration wait"
 	rm -rf $w.dir
 }
 
-def test_a_database_whose_parameters_never_settle_keeps_its_image [] {
-	print "test a configuration step that never settles fails the release before the image is applied, naming what it waited on..."
+def test_a_database_whose_restart_stays_pending_keeps_its_image [] {
+	print "test a configuration step whose restart stays pending fails before the image is applied, naming it..."
+	let w = (two-step-world)
+	seed-pod $w pending db-1 1000
+	assert-never-settles $w "db-1 pending a restart"
+	rm -rf $w.dir
+}
+
+def test_a_database_on_its_old_configuration_keeps_its_image [] {
+	print "test a configuration step whose instance keeps its old configuration fails before the image is applied, naming it..."
+	let w = (two-step-world)
+	seed-pod $w stale db-1 1000
+	assert-never-settles $w "db-1 still on its old configuration"
+	rm -rf $w.dir
+}
+
+def test_a_database_not_healthy_keeps_its_image [] {
+	print "test a configuration step whose Cluster never reports healthy fails before the image is applied, naming the phase..."
+	let w = (two-step-world)
+	"Applying configuration" | save -f ($w.state | path join cluster_phase)
+	assert-never-settles $w "phase 'Applying configuration'"
+	rm -rf $w.dir
+}
+
+def test_a_database_short_of_ready_instances_keeps_its_image [] {
+	print "test a configuration step with fewer ready instances than the Cluster's fails before the image is applied, naming the count..."
+	let w = (two-step-world --instances 3)
+	"2" | save -f ($w.state | path join cluster_instances_ready)
+	assert-never-settles $w "2 of 3 instances ready"
+	rm -rf $w.dir
+}
+
+def test_a_database_settles_past_a_pending_restart_and_an_unreadable_status [] {
+	print "test a configuration step waits through a pending restart and a status that cannot be read for a while, then applies the image..."
+	let w = (two-step-world)
+	seed-pod $w unreadable db-1 2
+	seed-pod $w pending db-1 1
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (cluster-applies $w | where not dry | length) 2
+	# one read before, two unreadable, one pending, two settled
+	assert ((status-reads $w) >= 6) $"status read (status-reads $w) times"
+	rm -rf $w.dir
+}
+
+def test_a_database_instance_under_a_new_name_is_on_the_new_configuration [] {
+	print "test an instance the configuration step replaced under a new name counts as on the new configuration..."
+	let w = (two-step-world)
+	"db-4" | save -f ($w.state | path join instance_names_after)
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (cluster-applies $w | where not dry | length) 2
+	rm -rf $w.dir
+}
+
+def test_a_database_whose_configuration_cannot_be_read_is_not_touched [] {
+	print "test an unreadable instance status, or one with no configuration hash, stops a two-step release before anything is written..."
+	for row in [{file: status_fail, says: "reading the status of db-1 (cluster/aprende-db) failed, so the database's configuration change cannot be waited for: Error from server (ServiceUnavailable)"} {file: empty_hash, says: "this CloudNativePG reports no loadedConfigurationHash"}] {
+		let w = (two-step-world)
+		"" | save -f ($w.state | path join $row.file)
+		let r = (release-of $w)
+		assert ($r.exit_code != 0) $row.file
+		assert (has $r.stderr $row.says) $r.stderr
+		assert equal (writes $w) [] $row.file
+		assert equal (cluster-applies $w | where not dry) [] $row.file
+		rm -rf $w.dir
+	}
+}
+
+def test_a_tenant_two_step_database_needs_the_pod_proxy [] {
+	print "test a tenant's database whose image and parameters both change is refused, in a check too, when its publisher may not get pods/proxy..."
+	let w = (tenant-world)
+	{x: "1"} | to json --raw | save -f ($w.state | path join cluster_params)
+	"reg/game-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"get pods --subresource=proxy" | save -f ($w.state | path join auth_deny)
+	for flags in [[] [--check]] {
+		let r = (tenant-release $w ...$flags)
+		assert ($r.exit_code != 0) $"($flags) was not refused"
+		assert (has $r.stderr "which this publisher may not get in") $r.stderr
+		assert equal (writes $w) [] ($flags | to nuon)
+	}
+	rm -rf $w.dir
+}
+
+def test_a_tenant_may_not_ask_for_door_egress [] {
+	print "test a tenant's release that sets Node.doorEgress is refused, not ignored..."
+	let w = (tenant-world)
+	"\nNode: doorEgress: true\n" | save --append ($w.app | path join release.cue)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "doorEgress was not refused"
+	assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
+	assert equal (writes $w) []
+	rm -rf $w.dir
+}
+
+# The real release of a Recreate Deployment that still carries an older rollingUpdate: the patch, not a dry run, before its apply, and the field gone.
+def test_a_release_patches_a_recreate_strategy_before_its_apply [] {
+	print "test a release patches an older rollingUpdate off a Recreate Deployment before it applies it..."
 	let w = (sandbox)
-	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
-	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
-	"" | save -f ($w.state | path join pending_restart)
-	let r = (in-world $w -c (script $w (with-node $w "upsert waits.primary 1 | upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
-	assert ($r.exit_code != 0)
-	assert (has $r.stderr "did not settle on its new parameters within 2 s") $r.stderr
-	assert (has $r.stderr "db-1 pending a restart") $r.stderr
-	assert (has $r.stderr "the database image was not changed") $r.stderr
-	let real = (cluster-applies $w | where not dry)
-	assert equal ($real | get image) ["reg/aprende-database:17@sha256:old"]
+	with-services $w
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | first)
+	mkdir ($w.state | path join rolling)
+	"" | save -f ($w.state | path join rolling $name)
+	"1" | save -f ($w.state | path join revision $name)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+	let r = (release-of $w flagd notifier rclone-s3 imgproxy)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w | enumerate)
+	let patch = ($log | where {|e| ($e.item | str starts-with $"patch deployment ($name)") and ($e.item | str contains "--type=json") and not ($e.item | str contains "--dry-run") })
+	let apply = ($log | where {|e| ($e.item | str starts-with "apply ") and not ($e.item | str contains "--dry-run") and ($e.item | str contains $"Deployment/($name)") })
+	assert ($patch | is-not-empty) "the release patched the strategy"
+	assert ($apply | is-not-empty) "the release applied the Deployment"
+	assert (($patch | first | get index) < ($apply | first | get index)) "the patch comes before the Deployment's apply"
+	assert (not ($w.state | path join rolling $name | path exists)) "the rollingUpdate is gone"
 	rm -rf $w.dir
 }
 
