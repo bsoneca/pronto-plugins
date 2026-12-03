@@ -142,6 +142,10 @@ export def check-part [part: record, app: string] {
 			let kube_sa = ($s.kind? | default "") == "ServiceAccount" and (($s.namespace? | default "") | str starts-with "kube-")
 			if $sa_group or $kube_sa { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), a group of ServiceAccounts or a ServiceAccount of a system namespace"} }
 			if $key in [Group/system:authenticated Group/system:unauthenticated User/system:anonymous] { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), which is everyone"} }
+			# a User named system:serviceaccount:<ns>:<name> is that ServiceAccount (RBAC matches a User by username), and every Group named system:* is the system's: the allow-list of those is empty
+			let sa_user = ($s.kind? | default "") == "User" and (($s.name? | default "") | str starts-with "system:serviceaccount:")
+			let system_group = ($s.kind? | default "") == "Group" and (($s.name? | default "") | str starts-with "system:")
+			if $sa_user or $system_group { error make {msg: $"cluster part: (name-of $o) binds a right to ($key), a ServiceAccount by username or a group of the system"} }
 		}
 	}
 	for o in ($part.objects | where kind == ClusterRole) {

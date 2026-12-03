@@ -369,6 +369,8 @@ def test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app [part
 		[binding-kube-sa ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update subjects [{kind: "ServiceAccount", name: "default", namespace: "kube-system"}] } else { $o } })) "system namespace"]
 		[role-aggregate-label ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRole { $o | update metadata.labels ($o.metadata.labels | insert "rbac.authorization.k8s.io/aggregate-to-admin" "true") } else { $o } })) "aggregates into"]
 		[role-aggregation-rule ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRole { $o | insert aggregationRule {clusterRoleSelectors: [{matchLabels: {a: "b"}}]} } else { $o } })) "aggregates into"]
+		[binding-user-sa ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update subjects [{kind: "User", name: "system:serviceaccount:kube-system:default", apiGroup: "rbac.authorization.k8s.io"}] } else { $o } })) "a ServiceAccount by username"]
+		[binding-group-nodes ($part | update objects ($part.objects | each {|o| if $o.kind == ClusterRoleBinding { $o | update subjects [{kind: "Group", name: "system:nodes", apiGroup: "rbac.authorization.k8s.io"}] } else { $o } })) "group of the system"]
 	]
 	# an app named for one of the engine's own field managers adopts the objects those applies made
 	for a in [release sops runtime oidc] {

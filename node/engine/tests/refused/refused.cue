@@ -256,5 +256,7 @@ clusterPartBindingServiceAccountsNs: schema.#Release & _base & {clusterPart: obj
 clusterPartBindingKubeSA: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "ServiceAccount", name: "default", namespace: "kube-system"}]}]}
 clusterPartRoleAggregateLabel: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "r", labels: "rbac.authorization.k8s.io/aggregate-to-admin": "true"}}]}
 clusterPartRoleAggregationRule: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: name: "r", aggregationRule: clusterRoleSelectors: [{matchLabels: a: "b"}]}]}
+clusterPartBindingUserSA: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "User", name: "system:serviceaccount:kube-system:default", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingGroupNodes: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:nodes", apiGroup: "rbac.authorization.k8s.io"}]}]}
 clusterPartKubeNamespace: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "Namespace", metadata: name: "kube-system"}]}
 clusterPartKubeNamespacedObject: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "x", namespace: "kube-system"}}]}

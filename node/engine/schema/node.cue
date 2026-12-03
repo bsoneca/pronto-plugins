@@ -1073,8 +1073,9 @@ import (
 	if kind == "ClusterRoleBinding" {
 		roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: string}
 		// never everyone: the groups every caller (or no caller) belongs to, and the anonymous user, are not the part's to bind a right to
+		// (a User named system:serviceaccount:<ns>:<name> is that ServiceAccount, and every Group named system:* is the system's, none the part's: the allow-list of those is empty)
 		// (and not the groups of every ServiceAccount, nor a ServiceAccount of a system namespace)
-		subjects?: [...({kind: "ServiceAccount", namespace: string & !~"^kube-", ...} | {kind: "User", name: !="system:anonymous", ...} | {kind: "Group", name: !="system:authenticated" & !="system:unauthenticated" & !~"^system:serviceaccounts(:.*)?$", ...})]
+		subjects?: [...({kind: "ServiceAccount", namespace: string & !~"^kube-", ...} | {kind: "User", name: !="system:anonymous" & !~"^system:serviceaccount:", ...} | {kind: "Group", name: !~"^system:", ...})]
 	}
 	// A token Secret only: the controller fills it, and the engine creates it once and never writes it again (a value of its own would be overwritten, or leaked)
 	if kind == "Secret" {
