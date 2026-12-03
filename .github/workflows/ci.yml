@@ -98,8 +98,9 @@ jobs:
           sayt --script tools.nu cue vet -c -t setup=check-org ./runners/export
           sayt --script tools.nu cue vet -c -t setup=check-linux -t user=check ./runners/export
           sayt --script tools.nu cue vet -c -t setup=check-accounts -t user=check ./runners/export
-          # runners/rendered.json is what the owner's verification compares the installed hooks and daemons with: generated, so it must be current
-          sayt --script tools.nu cue export -t setup=bsoneca-mac ./runners/export -e rendered --out json | diff - runners/rendered.json
+          # runners/rendered/bsoneca-mac.json is the whole plan of the Mac's applier (`-t user=bruno -t home=/Users/bruno`): what `runners.ts bsoneca-mac apply --committed` applies and what the owner's verification
+          # compares the install with, from a root-owned clone. Generated, so it must be current.
+          sayt --script tools.nu cue export -t setup=bsoneca-mac -t user=bruno -t home=/Users/bruno ./runners/export -e plan --out json | diff - runners/rendered/bsoneca-mac.json
           sayt --script tools.nu nu runners/test.nu
           sayt --script tools.nu cue vet -c ./unity
           sayt --script tools.nu cue vet -c ./assetlinks

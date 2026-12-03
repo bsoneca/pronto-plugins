@@ -36,7 +36,16 @@ const say = (s: string) => console.log(`runners: ${s}`);
 // The repository's own cue, through its saytw.
 const home = Deno.env.get("HOME") ?? "";
 const user = Deno.env.get("USER") ?? (await run("id", ["-un"])).out;
-const plan = JSON.parse(await must("./saytw", ["--script", "tools.nu", "cue", "export", "./runners/export", "-t", `setup=${setup}`, "-t", `home=${home}`, "-t", `user=${user}`, "-e", "plan", "--out", "json"]));
+// `--committed`: the plan is the one committed in runners/rendered/<setup>.json (read from the repository the apply runs from, which an owner makes a root-owned clone at a
+// known commit) and not one rendered by the machine's own cue, mise and nu, which the person who applies can change. The file is the plan of one applier (the user and home it was
+// exported with, `-t user=bruno -t home=/Users/bruno`): any other refuses. ci keeps it current, and verification of what was installed compares against the same file.
+const plan = Deno.args.includes("--committed")
+  ? (() => {
+    const p = JSON.parse(Deno.readTextFileSync(new URL(`./rendered/${setup}.json`, import.meta.url)));
+    if (p.home !== home || p.user !== user) throw new Error(`runners/rendered/${setup}.json is the plan of ${p.user} at ${p.home}, not of ${user} at ${home}: apply without --committed, or commit the plan for this applier`);
+    return p;
+  })()
+  : JSON.parse(await must("./saytw", ["--script", "tools.nu", "cue", "export", "./runners/export", "-t", `setup=${setup}`, "-t", `home=${home}`, "-t", `user=${user}`, "-e", "plan", "--out", "json"]));
 const kubectl = (...args: string[]) => ["kubectl", ["--context", plan.context, ...args]] as const;
 const helm = (...args: string[]) => ["helm", ["--kube-context", plan.context, ...args]] as const;
 const chart = (name: string) => `${plan.charts.repo}/${name}`;

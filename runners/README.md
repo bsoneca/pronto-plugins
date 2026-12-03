@@ -81,6 +81,10 @@ deno run -A runners/runners.ts bsoneca-mac status   # releases and pods
 deno run -A runners/runners.ts bsoneca-mac remove   # the scale sets (the VM, controller and BuildKit stay)
 ```
 
+`deno run -A runners/runners.ts bsoneca-mac apply --committed` applies the plan committed in `runners/rendered/bsoneca-mac.json` instead of rendering one with the machine's own cue, mise and
+nu: the file is the plan of one applier (`-t user=bruno -t home=/Users/bruno`), ci checks it is current, and an owner who runs it from a root-owned clone at a known commit can then check what was installed
+against that same file (pronto's `tools/cd/verify-cd-accounts.sh`). Any other user or home refuses.
+
 `apply` can be run again at any time and changes only what differs. Every step is a
 `helm upgrade --install` or a `kubectl apply`. A scale set the setup no longer names is uninstalled.
 On its first run, `apply` stops after BuildKit because the secret is missing, and prints what to
