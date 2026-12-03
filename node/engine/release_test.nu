@@ -654,12 +654,14 @@ def test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private [] {
 	^chmod 755 $w.dir
 	assert ($open_dir.exit_code != 0)
 	assert (has $open_dir.stderr "writable by its group or others") $open_dir.stderr
-	# an ACL on the file is refused
-	^chmod +a "everyone allow read" $key
-	let acl = (do $run $key)
-	^chmod -N $key
-	assert ($acl.exit_code != 0)
-	assert (has $acl.stderr "has an ACL") $acl.stderr
+	# an ACL on the file is refused (BSD ACLs: macOS only, where the cd runners are; Linux's chmod has no +a)
+	if $nu.os-info.name == "macos" {
+		^chmod +a "everyone allow read" $key
+		let acl = (do $run $key)
+		^chmod -N $key
+		assert ($acl.exit_code != 0)
+		assert (has $acl.stderr "has an ACL") $acl.stderr
+	}
 	# no default path: with the variable unset (hidden, not empty), a file at the old default is ignored and the Keychain is asked (the sandbox's
 	# `security` answers 44)
 	let home = ($w.dir | path join home)
@@ -671,13 +673,15 @@ def test_the_cd_age_key_file_reaches_sops_alone_and_only_when_private [] {
 	assert ($nodefault.exit_code != 0)
 	assert (has $nodefault.stderr "security exit 44") $nodefault.stderr
 	assert (not (has $nodefault.stderr $fake)) "the key leaked into the error"
-	# a folder with an ACL is refused
-	^chmod +a "everyone allow list" $w.dir
-	let dir_acl = (do $run $key)
-	^chmod -N $w.dir
-	assert ($dir_acl.exit_code != 0)
-	assert (has $dir_acl.stderr "folder") $dir_acl.stderr
-	assert (has $dir_acl.stderr "has an ACL") $dir_acl.stderr
+	# a folder with an ACL is refused (macOS only, as above)
+	if $nu.os-info.name == "macos" {
+		^chmod +a "everyone allow list" $w.dir
+		let dir_acl = (do $run $key)
+		^chmod -N $w.dir
+		assert ($dir_acl.exit_code != 0)
+		assert (has $dir_acl.stderr "folder") $dir_acl.stderr
+		assert (has $dir_acl.stderr "has an ACL") $dir_acl.stderr
+	}
 	# a relative path is made absolute before the checks: from the key's own folder it reads like the absolute one
 	let rel = (with-env {PATH: $path, SOPS_AGE_KEY: "", PRONTO_CD_AGE_KEY_FILE: "cd.key"} { do { cd $w.dir; ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join release.nu) [decrypt-secrets]; decrypt-secrets 'x.enc.yaml' ns | length" } | complete })
 	assert equal $rel.exit_code 0 $rel.stderr

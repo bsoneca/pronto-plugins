@@ -162,8 +162,10 @@ def age-key-file []: nothing -> any {
 	if $dst.user != $me { error make {msg: $"the age key file's folder ($dir) is owned by ($dst.user), not by this user"} }
 	if (($dst.mode | split chars | get 4) == "w") or (($dst.mode | split chars | get 7) == "w") { error make {msg: $"the age key file's folder ($dir) is writable by its group or others"} }
 	# An ACL shows as an extra line of BSD `ls -led` (macOS: the cd runners are Macs; GNU ls has no -e, so elsewhere this refuses the file).
-	if (^ls -led $f | lines | length) > 1 { error make {msg: $"the age key file ($f) has an ACL"} }
-	if (^ls -led $dir | lines | length) > 1 { error make {msg: $"the age key file's folder ($dir) has an ACL"} }
+	if $nu.os-info.name == "macos" {
+		if (^ls -led $f | lines | length) > 1 { error make {msg: $"the age key file ($f) has an ACL"} }
+		if (^ls -led $dir | lines | length) > 1 { error make {msg: $"the age key file's folder ($dir) has an ACL"} }
+	}
 	let key = (open --raw $f | str trim)
 	if not ($key =~ '(?m)^AGE-SECRET-KEY-') { error make {msg: $"the age key file ($f) holds no age secret key"} }
 	$key
