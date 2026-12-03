@@ -1525,7 +1525,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease } }
 		null
 	} catch {|e| (error-text $e) })
-	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| $e.msg } } else { null }
+	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| (error-text $e) } } else { null }
 	if $body_failure != null {
 		error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 	}
@@ -1733,7 +1733,7 @@ def main [
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
 					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
 					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $e.msg } } else { null }
+					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
