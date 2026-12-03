@@ -99,15 +99,18 @@ cases: {
 	}, for n, h in _rnReal.host if h.user == _|_ {
 		{call: "probe.lacksKeys", args: [h.service.plist.EnvironmentVariables, ["ACTIONS_RUNNER_HOOK_JOB_STARTED"]], expect: true}
 	}]}
-	"only cd's runners have accounts in the real setups: the planner and the two release runners, each admitting cd.yml at main and nothing else (PRONTO-2540)": {suite: "runners", steps: [
+	"only cd's runners have accounts in the real setups: the planner and the three release runners, each admitting cd.yml at main and nothing else (PRONTO-2540)": {suite: "runners", steps: [
 		{call: "probe.lacksKeys", args: [rn.plans["bsoneca-mac-studio-apps"], ["accounts", "files"]], expect: true},
-		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-release-2", "pronto-plan"]},
-		{value: [for a in rn.plans["bsoneca-mac"].accounts {a.login + ":" + a.role}], expect: ["pronto-cd-1:trusted", "pronto-cd-2:trusted", "pronto-cd-plan:trusted"]},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-release-3", "pronto-release-2", "pronto-plan"]},
+		{value: [for a in rn.plans["bsoneca-mac"].accounts {a.login + ":" + a.role}], expect: ["pronto-cd-1:trusted", "pronto-cd-2:trusted", "pronto-cd-3:trusted", "pronto-cd-plan:trusted"]},
 		{value: _rnReal.host["pronto-release"].path, expect: "/usr/local/pronto-cd-1/bin:/usr/bin:/bin"},
 		{value: _rnReal.host["pronto-release-2"].path, expect: "/usr/local/pronto-cd-2/bin:/usr/bin:/bin"},
+		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE, expect: "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"},
+		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-release"].service.plist.EnvironmentVariables, ["PRONTO_CD_AGE_KEY_FILE"]], expect: true},
+		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-release-3"].service.plist.EnvironmentVariables, ["PRONTO_CD_AGE_KEY_FILE"]], expect: true},
 		{value: _rnReal.host["pronto-plan"].path, expect: "/usr/local/pronto-cd-plan/bin:/usr/bin:/bin"},
 		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
-		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true, true]},
+		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true, true, true]},
 	]}
 	"the real setup names the applier's own account, so the probe keeps a pr account out of it": {suite: "runners", steps: [
 		{value: rn.plans["bsoneca-mac"].setup.accounts.bruno},
