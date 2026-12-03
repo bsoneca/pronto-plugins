@@ -672,9 +672,11 @@ import (
 	name: *"pronto" | (string & !="")
 	// Warn and Audit first: the CEL has not run against a busy cluster, and a wrong rule would block external-secrets' writes on every app. Deny is the later step, one change here
 	// (`["Deny", "Audit"]`), once the audit log shows no false refusal over a full cycle of releases.
-	actions: [...("Warn" | "Audit" | "Deny")] & [_, ...] | *["Warn", "Audit"]
+	// Kubernetes refuses a binding that asks for Deny and Warn together, so the list is of Warn and Audit or of Deny and Audit.
+	actions: ([...("Warn" | "Audit")] | [...("Deny" | "Audit")]) & [_, ...] | *["Warn", "Audit"]
 	externalSecretsAccount: *"system:serviceaccount:external-secrets:external-secrets" | string
-	failurePolicy:          *"Fail" | "Ignore"
+	// Ignore while the binding is Warn: whether an evaluation error under Fail denies despite Warn is unproven (PRONTO-2635). Deny is paired with Fail, set when it is wired.
+	failurePolicy:          *"Ignore" | "Fail"
 	_prefix:                name
 	_policy: {
 		metadata: name: "\(_prefix)-engine-generated-frozen"
@@ -683,7 +685,7 @@ import (
 			matchConstraints: resourceRules: [{apiGroups: ["external-secrets.io"], apiVersions: ["*"], operations: ["UPDATE"], resources: ["externalsecrets"]}]
 			matchConditions: [
 				{name: "not-external-secrets", expression: "request.userInfo.username != '\(externalSecretsAccount)'"},
-				{name: "generator-backed", expression: "has(oldObject.spec.dataFrom) && oldObject.spec.dataFrom.exists(d, has(d.sourceRef) && has(d.sourceRef.generatorRef))"},
+				{name: "generator-backed", expression: "has(oldObject.spec) && has(oldObject.spec.dataFrom) && oldObject.spec.dataFrom.exists(d, has(d.sourceRef) && has(d.sourceRef.generatorRef))"},
 			]
 			validations: [{
 				expression: "dyn(has(object.metadata.labels) ? object.metadata.labels : {}) == dyn(has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && dyn(has(object.metadata.annotations) ? object.metadata.annotations : {}) == dyn(has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && object.spec == oldObject.spec"

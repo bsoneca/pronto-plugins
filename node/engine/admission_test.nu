@@ -319,10 +319,6 @@ def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
 	# cluster-wide: no namespace selector on the policy or the binding, so it reaches a tenant's namespace and one labelled pronto.dev/release alike
 	for o in $objects { assert (($o.spec.matchConstraints? | default {} | get namespaceSelector? | default null) == null) "the policy selects no namespace" }
 	assert (($b.spec.matchResources? | default null) == null) "the binding selects no namespace"
-	let release_ns = {metadata: {labels: {"pronto.dev/release": "studio"}}}
-	let tenant_ns = {metadata: {labels: {($label): "true"}}}
-	let plain_ns = {metadata: {labels: {}}}
-	for ns in [$release_ns $tenant_ns $plain_ns] { assert (selects $b $ns) $"the binding selects ($ns.metadata.labels | to json -r)" }
 	assert equal $p.spec.matchConstraints.resourceRules [{apiGroups: [external-secrets.io], apiVersions: ["*"], operations: [UPDATE], resources: [externalsecrets]}] "only UPDATE of the resource itself: a DELETE rotates on purpose and externalsecrets/status is the controller's"
 	assert equal ($p.spec.matchConditions | get name) [not-external-secrets generator-backed]
 	let eso = ($p.spec.matchConditions | where name == not-external-secrets | first | get expression)
@@ -335,15 +331,9 @@ def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
 	for part in ["metadata.labels" "metadata.annotations" "object.spec == oldObject.spec"] { assert ($rule | str contains $part) $part }
 	let bound = (frozen ', externalSecretsAccount: "system:serviceaccount:x:y"')
 	assert ($bound.0.spec.matchConditions | where name == not-external-secrets | first | get expression | str contains "system:serviceaccount:x:y")
-	assert ($p.spec.failurePolicy == "Fail")
+	assert ($p.spec.failurePolicy == "Ignore") "Ignore while the binding is Warn"
+	assert equal (frozen ', failurePolicy: "Fail"' | first | get spec.failurePolicy) "Fail"
 	assert (balanced ($p.spec.validations.0.expression) | is-empty) "balanced"
-}
-
-# What a binding with no matchResources, or one with a namespaceSelector, matches: a namespace of these labels. (Only the absence of a selector is built here: it matches all.)
-def selects [binding: record, ns: record]: nothing -> bool {
-	let sel = ($binding.spec.matchResources?.namespaceSelector? | default null)
-	if $sel == null { return true }
-	$sel.matchExpressions | all {|e| $e.key in ($ns.metadata.labels | columns) }
 }
 
 def test_a_workload_reads_no_guarded_secret_and_a_statefulset_has_no_claim_template [] {
@@ -728,10 +718,10 @@ def frozen-cases [context: string, ns: string]: nothing -> list<string> {
 	let eso = "system:serviceaccount:external-secrets:external-secrets"
 	let probes = [
 		[what patch subresource as wanted];
-		["a changed annotation" {metadata: {annotations: {a: "2"}}} "" "" "externalsecrets"]
-		["a changed label" {metadata: {labels: {a: "2"}}} "" "" "externalsecrets"]
-		["a changed spec" {spec: {refreshInterval: "5m"}} "" "" "externalsecrets"]
-		["an added annotation" {metadata: {annotations: {b: "1"}}} "" "" "externalsecrets"]
+		["a changed annotation" {metadata: {annotations: {a: "2"}}} "" "" "generated-frozen"]
+		["a changed label" {metadata: {labels: {a: "2"}}} "" "" "generated-frozen"]
+		["a changed spec" {spec: {refreshInterval: "5m"}} "" "" "generated-frozen"]
+		["an added annotation" {metadata: {annotations: {b: "1"}}} "" "" "generated-frozen"]
 		["a status update" {status: {refreshTime: "2026-12-03T00:00:00Z"}} "status" "" ""]
 		["the controller's own spec write" {spec: {refreshInterval: "5m"}} "" $eso ""]
 		["the controller's own status write" {status: {refreshTime: "2026-12-03T00:00:00Z"}} "status" $eso ""]
@@ -747,7 +737,7 @@ def frozen-cases [context: string, ns: string]: nothing -> list<string> {
 	if $gone.exit_code != 0 { $failed = ($failed | append $"a DELETE of the frozen ExternalSecret was refused: ($gone.stderr | str trim)") }
 	let plain = {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: "not-generated", namespace: $ns}, spec: {target: {name: "not-generated"}}}
 	let made2 = (kubectl-in $context ($plain | to json) apply -f -)
-	if $made2.exit_code == 0 {
+	if $made2.exit_code != 0 { $failed = ($failed | append $"the ExternalSecret with no generator was not made: ($made2.stderr | str trim)") } else {
 		let got = (verdict (^kubectl --context $context patch externalsecret not-generated -n $ns --type merge -p '{"spec":{"refreshInterval":"5m"}}' --dry-run=server | complete))
 		if $got == "generated-frozen" { $failed = ($failed | append "an ExternalSecret with no generator was frozen") }
 		^kubectl --context $context delete externalsecret not-generated -n $ns | complete | ignore
@@ -775,7 +765,7 @@ def test_the_api_server [context: string] {
 	}
 	if $has_cnpg { make-legacy-cluster $context $tenant_ns }
 	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects")
-	let objects = ($objects | append (schema $"\(#GeneratedFrozen & {name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects"))
+	let objects = ($objects | append (schema $"\(#GeneratedFrozen & {name: \"($policy_prefix)\", actions: [\"Deny\"], failurePolicy: \"Fail\"}).objects"))
 	let applied = (kubectl-in $context ({apiVersion: v1, kind: List, items: $objects} | to json) apply --server-side --force-conflicts --field-manager admission-test -f -)
 	assert equal $applied.exit_code 0 $applied.stderr
 	# a policy and its binding take a moment to be served: ask for a refusal until it comes
