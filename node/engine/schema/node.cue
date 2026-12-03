@@ -669,8 +669,10 @@ import (
 // an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
 // subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, for an app's cluster part to apply.
 #GeneratedFrozen: {
-	name:    *"pronto" | (string & !="")
-	actions: [...("Warn" | "Audit" | "Deny")] & [_, ...] | *["Deny", "Audit"]
+	name: *"pronto" | (string & !="")
+	// Warn and Audit first: the CEL has not run against a busy cluster, and a wrong rule would block external-secrets' writes on every app. Deny is the later step, one change here
+	// (`["Deny", "Audit"]`), once the audit log shows no false refusal over a full cycle of releases.
+	actions: [...("Warn" | "Audit" | "Deny")] & [_, ...] | *["Warn", "Audit"]
 	externalSecretsAccount: *"system:serviceaccount:external-secrets:external-secrets" | string
 	failurePolicy:          *"Fail" | "Ignore"
 	_prefix:                name

@@ -314,7 +314,8 @@ def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
 	let b = ($objects | last)
 	assert equal $p.metadata.name "x-engine-generated-frozen"
 	assert equal $b.spec.policyName $p.metadata.name
-	assert equal $b.spec.validationActions [Deny Audit]
+	assert equal $b.spec.validationActions [Warn Audit] "Warn and Audit until the audit log shows no false refusal"
+	assert equal (frozen ', actions: ["Deny", "Audit"]' | last | get spec.validationActions) [Deny Audit]
 	# cluster-wide: no namespace selector on the policy or the binding, so it reaches a tenant's namespace and one labelled pronto.dev/release alike
 	for o in $objects { assert (($o.spec.matchConstraints? | default {} | get namespaceSelector? | default null) == null) "the policy selects no namespace" }
 	assert (($b.spec.matchResources? | default null) == null) "the binding selects no namespace"
