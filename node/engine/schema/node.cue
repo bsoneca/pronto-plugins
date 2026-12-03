@@ -981,6 +981,11 @@ import (
 	// itself, or a tenant's release, is refused. The engine never prunes: a release that first replaces a name lists the live upstream objects in `retire`.
 	// A render that has an object of the app's own beside upstream's of a name not listed here is still refused (`violations`).
 	replaces: *[] | list.UniqueItems() & [..."ticker" | "rclone-s3" | "imgproxy"]
+	// The app's cluster part (PRONTO-734): the cluster-scoped objects the app's tenants need (rights, admission policies), which an app's own
+	// objects may never be (#ClusterScoped), applied by the engine at step 4b (cluster.nu) through this operator-only channel. Only the live
+	// release applies it: a preview or a tenant's release refuses it. Absent, step 4b does nothing.
+	clusterPart?: #ClusterPart & {_app: name}
+	_clusterPartIsTheLiveReleasesAlone: true & [if clusterPart != _|_ {preview == "" && !_publisher}, true][0]
 	hooks: {
 		// Commands run after copy-schema and before the schema Jobs (and after `quiesce` has stopped its writers).
 		beforeJobs: *[] | [...[...string]]
@@ -996,6 +1001,90 @@ import (
 		when?: [string, ...string]
 		seconds: *90 | int & >0
 	}
+}
+
+// --- the cluster part (PRONTO-734) ---
+
+// What an app's cluster part may hold, with the apiVersion of each, whether it lives in a namespace, and its plural (the resource of kubectl and of the
+// API path). cluster.nu holds the objects to this table again before it reads the cluster, so no kind outside it is ever written at step 4b.
+#ClusterPartKinds: {
+	Namespace:                        {apiVersion: "v1", namespaced: false, plural: "namespaces"}
+	ServiceAccount:                   {apiVersion: "v1", namespaced: true, plural: "serviceaccounts"}
+	Secret:                           {apiVersion: "v1", namespaced: true, plural: "secrets"}
+	ClusterRole:                      {apiVersion: "rbac.authorization.k8s.io/v1", namespaced: false, plural: "clusterroles"}
+	ClusterRoleBinding:               {apiVersion: "rbac.authorization.k8s.io/v1", namespaced: false, plural: "clusterrolebindings"}
+	ValidatingAdmissionPolicy:        {apiVersion: "admissionregistration.k8s.io/v1", namespaced: false, plural: "validatingadmissionpolicies"}
+	ValidatingAdmissionPolicyBinding: {apiVersion: "admissionregistration.k8s.io/v1", namespaced: false, plural: "validatingadmissionpolicybindings"}
+}
+
+// An app's cluster part: `objects`, each labelled with `label` (what makes it the part's own, and what retiring one that left the spec goes by), applied by
+// `manager`. A foreign object (a name the cluster holds without the label, and not first adopted through `manager`) stops the release before any write.
+#ClusterPart: {
+	// not a name the engine's own field managers carry (pronto-release, -sops, -runtime, -oidc): an app of that name would adopt the objects those applies made, as its own
+	// every --field-manager=pronto-* the engine uses must be listed here (and in cluster.nu's check-part)
+	_app: string & !="release" & !="sops" & !="runtime" & !="oidc"
+	// Both come from the app, never a choice of the Node: a key or a manager of another's would adopt that app's objects (or a chart's) as this part's, and retire
+	// them. cluster.nu holds them to the same two values again.
+	label: {key: "pronto.dev/cluster-part", value: _app & =~"^[a-z0-9]([-a-z0-9_.]{0,61}[a-z0-9])?$"}
+	// The field manager of the part's server-side applies. The objects an earlier hand's or release's apply made under this name (operation Apply) are adopted
+	// once, as the part's own.
+	manager: "pronto-\(_app)"
+	objects: [_, ...] & [...#ClusterPartObject & {metadata: labels: (label.key): label.value}]
+	// one object of a kind and name (in its namespace) once
+	_keys: list.UniqueItems() & [for o in objects {"\(o.kind)/\(o.metadata.namespace | *"") \(o.metadata.name)"}]
+	// A token Secret names a ServiceAccount of the part in its own namespace, and a ClusterRoleBinding a ClusterRole of the part: a reference that leaves the part would
+	// bind a right, or mint a token, for something the part does not own. (An undefined field here is the refusal.)
+	_accounts: {for o in objects if o.kind == "ServiceAccount" {"\(o.metadata.namespace)/\(o.metadata.name)": true}}
+	_roles: {for o in objects if o.kind == "ClusterRole" {(o.metadata.name): true}}
+	_tokenAccounts: [for o in objects if o.kind == "Secret" {_accounts["\(o.metadata.namespace)/\(o.metadata.annotations["kubernetes.io/service-account.name"])"]}]
+	_bindingRoles: [for o in objects if o.kind == "ClusterRoleBinding" {_roles[o.roleRef.name]}]
+	// Removing the part from the Node, or an object from it, retires nothing but the labelled policies, bindings, ClusterRoleBindings and ClusterRoles: a Namespace, a
+	// ServiceAccount or a token Secret it made stays until someone deletes it by hand, and so do its rights if the whole part is dropped (no part, no step 4b).
+}
+
+#ClusterPartObject: {
+	apiVersion: string
+	kind:       or([for k, _ in #ClusterPartKinds {k}])
+	apiVersion: #ClusterPartKinds[kind].apiVersion
+	metadata: {
+		name:       =~"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$"
+		namespace?: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" & !~"^kube-"
+		labels: {[string]: string}
+		annotations?: {[string]: string}
+		// an owner or a finalizer would tie a cluster-wide object to something the part does not control
+		ownerReferences?: _|_
+		finalizers?:      _|_
+	}
+	if #ClusterPartKinds[kind].namespaced {
+		metadata: namespace: string
+	}
+	if !#ClusterPartKinds[kind].namespaced {
+		metadata: namespace?: _|_
+	}
+	// the system's namespaces are never the part's
+	if kind == "Namespace" {
+		metadata: name: !~"^kube-"
+	}
+	// a ClusterRole that aggregates into (or from) another would widen that one's rights: an aggregate-to label or an aggregationRule is never the part's
+	if kind == "ClusterRole" {
+		aggregationRule?: _|_
+		metadata: labels: {[=~"^rbac\\.authorization\\.k8s\\.io/aggregate-to-"]: _|_}
+	}
+	if kind == "ClusterRoleBinding" {
+		roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: string}
+		// never everyone: the groups every caller (or no caller) belongs to, and the anonymous user, are not the part's to bind a right to
+		// (a User named system:serviceaccount:<ns>:<name> is that ServiceAccount, and every Group named system:* is the system's, none the part's: the allow-list of those is empty)
+		// (and not the groups of every ServiceAccount, nor a ServiceAccount of a system namespace)
+		subjects?: [...({kind: "ServiceAccount", namespace: string & !~"^kube-", ...} | {kind: "User", name: !="system:anonymous" & !~"^system:serviceaccount:", ...} | {kind: "Group", name: !~"^system:", ...})]
+	}
+	// A token Secret only: the controller fills it, and the engine creates it once and never writes it again (a value of its own would be overwritten, or leaked)
+	if kind == "Secret" {
+		type: "kubernetes.io/service-account-token"
+		metadata: annotations: "kubernetes.io/service-account.name": string
+		data?:       _|_
+		stringData?: _|_
+	}
+	...
 }
 
 // #Manifests: what the engine applies. `upstream` is upstream's own render of the app; `objects`

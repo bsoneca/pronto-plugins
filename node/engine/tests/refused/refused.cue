@@ -207,3 +207,56 @@ replayHyphen:     schema.#Release & _base & {replays: ["680_my-flags.sql"]}
 replayDot:        schema.#Release & _base & {replays: ["680_a.b.sql"]}
 // A shared prefix: the collation and byte orders of 680_a and 680_b could differ once a name like 680_a_b joins them.
 replaySharedPrefix: schema.#Release & _base & {replays: ["680_a.sql", "680_b.sql"]}
+
+// An app's cluster part (PRONTO-734): only the kinds of #ClusterPartKinds, objects of a namespace or of none as their kind is, a token Secret that
+// carries no data, a label nobody else's, no owner or finalizer, a name once, and never a preview's or a tenant's.
+_cpObject: {apiVersion: "v1", kind: "Namespace", metadata: name: "studio-system"}
+_cp: {objects: [_cpObject]}
+clusterPartOk: schema.#Release & _base & {clusterPart: _cp}
+clusterPartKindOutside: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "apiextensions.k8s.io/v1", kind: "CustomResourceDefinition", metadata: name: "widgets.acme.io"}]}}
+clusterPartPod: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Pod", metadata: {name: "p", namespace: "x"}}]}}
+clusterPartWrongAPI: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v2", kind: "Namespace", metadata: name: "x"}]}}
+clusterPartNamespacedWithout: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: name: "x"}]}}
+clusterPartClusterScopedInNamespace: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "x", namespace: "y"}}]}}
+clusterPartSecretOpaque: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "x", namespace: "y", annotations: "kubernetes.io/service-account.name": "z"}}]}}
+clusterPartSecretData: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token", data: token: "eA==", metadata: {name: "x", namespace: "y", annotations: "kubernetes.io/service-account.name": "z"}}]}}
+clusterPartOwner: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", ownerReferences: [{kind: "Node", name: "n"}]}}]}}
+clusterPartFinalizer: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", finalizers: ["x/y"]}}]}}
+clusterPartForeignLabel: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", labels: "pronto.dev/cluster-part": "other"}}]}}
+clusterPartDuplicate: schema.#Release & _base & {clusterPart: {objects: [_cpObject, _cpObject]}}
+clusterPartEmpty: schema.#Release & _base & {clusterPart: {objects: []}}
+clusterPartPreview: schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", clusterPart: _cp}
+clusterPartTenant: schema.#Release & _base & {tenant: {namespace: "t-1", host: "t1.example.com"}, clusterPart: _cp}
+
+// the label's key and the manager are the app's (a key or manager of another's would adopt and retire that app's objects), and a reference never leaves the part
+_cpSA: {apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "b", namespace: "sys"}}
+_cpToken: {apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token", metadata: {name: "t", namespace: "sys", annotations: "kubernetes.io/service-account.name": "b"}}
+_cpRole: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: name: "r"}
+_cpBinding: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "r"}}
+clusterPartRefsOk: schema.#Release & _base & {clusterPart: objects: [_cpSA, _cpToken, _cpRole, _cpBinding]}
+clusterPartOtherKey: schema.#Release & _base & {clusterPart: {label: key: "app.kubernetes.io/name", objects: [_cpObject]}}
+clusterPartOtherManager: schema.#Release & _base & {clusterPart: {manager: "pronto-other", objects: [_cpObject]}}
+clusterPartTokenNoAccount: schema.#Release & _base & {clusterPart: objects: [_cpToken]}
+clusterPartTokenOtherNamespace: schema.#Release & _base & {clusterPart: objects: [_cpSA, {apiVersion: "v1", kind: "Secret", type: "kubernetes.io/service-account-token", metadata: {name: "t", namespace: "elsewhere", annotations: "kubernetes.io/service-account.name": "b"}}]}
+clusterPartBindingRoleOutside: schema.#Release & _base & {clusterPart: objects: [_cpBinding]}
+clusterPartBindingClusterAdmin: schema.#Release & _base & {clusterPart: objects: [_cpRole, {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "cluster-admin"}}]}
+clusterPartBindingWrongRoleKind: schema.#Release & _base & {clusterPart: objects: [_cpRole, {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "r"}}]}
+// no name in the base: a name of _base would be refused on the conflict, not on the reserved-name rule
+_cpRel: {context: "contabo2", api: ssh: "deploy@node.example"}
+clusterPartAppNamedRelease: schema.#Release & _cpRel & {name: "release", hosts: production: "release.example.com", clusterPart: _cp}
+clusterPartAppNamedSops: schema.#Release & _cpRel & {name: "sops", hosts: production: "sops.example.com", clusterPart: _cp}
+clusterPartAppNamedRuntime: schema.#Release & _cpRel & {name: "runtime", hosts: production: "runtime.example.com", clusterPart: _cp}
+clusterPartAppNamedOidc: schema.#Release & _cpRel & {name: "oidc", hosts: production: "oidc.example.com", clusterPart: _cp}
+_cpBindTo: {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRoleBinding", metadata: name: "rb", roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "r"}, subjects: [...]}
+clusterPartBindingAuthenticated: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:authenticated", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingUnauthenticated: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:unauthenticated", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingAnonymous: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "User", name: "system:anonymous", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingServiceAccounts: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:serviceaccounts", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingServiceAccountsNs: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:serviceaccounts:kube-system", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingKubeSA: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "ServiceAccount", name: "default", namespace: "kube-system"}]}]}
+clusterPartRoleAggregateLabel: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "r", labels: "rbac.authorization.k8s.io/aggregate-to-admin": "true"}}]}
+clusterPartRoleAggregationRule: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: name: "r", aggregationRule: clusterRoleSelectors: [{matchLabels: a: "b"}]}]}
+clusterPartBindingUserSA: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "User", name: "system:serviceaccount:kube-system:default", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartBindingGroupNodes: schema.#Release & _base & {clusterPart: objects: [_cpRole, _cpBindTo & {subjects: [{kind: "Group", name: "system:nodes", apiGroup: "rbac.authorization.k8s.io"}]}]}
+clusterPartKubeNamespace: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "Namespace", metadata: name: "kube-system"}]}
+clusterPartKubeNamespacedObject: schema.#Release & _base & {clusterPart: objects: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "x", namespace: "kube-system"}}]}
