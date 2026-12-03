@@ -3,7 +3,7 @@
 //   deno run -A release-cron/release-cron.ts <app> run         one run now (what launchd runs)
 //   deno run -A release-cron/release-cron.ts <app> install     the run's worktree and the scheduler's job (releaseCron.scheduler: launchd, systemd or actions)
 //   deno run -A release-cron/release-cron.ts <app> uninstall   the scheduler's job gone (the worktree kept)
-//   deno run -A release-cron/release-cron.ts <app> pause|resume  runs skip while paused
+//   deno run -A release-cron/release-cron.ts <app> pause|resume  runs skip while paused (and, where the repository has .github/cd/publish-driver.sh or RELEASE_CRON_PUBLISH, tell the other drivers)
 //   deno run -A release-cron/release-cron.ts <app> status      the job, the pause, the last runs
 //   deno run -A release-cron/release-cron.ts <app> report      every release measured, the newest's phases against those before
 //   deno run -A release-cron/release-cron.ts <app> bisect [--dry|--no-notify]  the commit that broke the last failed run (a failed run starts it as it ends)
@@ -85,8 +85,28 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
 // the PATH still finds the app's tools through it.
 const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.8.11/mise`;
 
-if (verb === "pause") { Deno.writeTextFileSync(`${state}/paused`, local(Date.now()) + "\n"); console.log(`${app}: paused; runs skip until \`resume\``); Deno.exit(0); }
-if (verb === "resume") { Deno.removeSync(`${state}/paused`); console.log(`${app}: resumed`); Deno.exit(0); }
+// pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH, else .github/cd/publish-driver.sh at the repository's root, run with the app's
+// name (pronto's: it copies the pause, the lease and `last` to where the cd accounts read them). The verb succeeds only when the publisher does: a publisher that fails undoes the verb, so a
+// pause is never confirmed that the other drivers cannot see, and a resume is never confirmed that they still see paused.
+const publisher = () => {
+  const f = Deno.env.get("RELEASE_CRON_PUBLISH") ?? `${top}/.github/cd/publish-driver.sh`;
+  return exists(f) ? f : null;
+};
+if (verb === "pause" || verb === "resume") {
+  const file = `${state}/paused`, before = exists(file) ? Deno.readTextFileSync(file) : null;
+  if (verb === "pause") Deno.writeTextFileSync(file, local(Date.now()) + "\n"); else { try { Deno.removeSync(file); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }
+  const p = publisher();
+  if (p) {
+    const r = sh(p, [app], undefined, Deno.env.toObject());
+    if (!r.ok) {
+      if (before === null) { try { Deno.removeSync(file); } catch { /* gone */ } } else Deno.writeTextFileSync(file, before);
+      console.error(`${app}: ${verb} undone: ${p} could not publish it to the other drivers: ${r.err || r.out}`);
+      Deno.exit(1);
+    }
+  }
+  console.log(verb === "pause" ? `${app}: paused${p ? " (published)" : ""}; runs skip until \`resume\`` : `${app}: resumed${p ? " (published)" : ""}`);
+  Deno.exit(0);
+}
 if (verb === "status") {
   const job = exists(`${units}.timer`) ? sh("systemctl", ["--user", "is-enabled", `${label}.timer`]) : sh("launchctl", ["print", `gui/${uid}/${label}`]);
   console.log(`job ${label}: ${job.ok ? "installed" : "not installed"}${exists(`${state}/paused`) ? ", paused" : ""}`);

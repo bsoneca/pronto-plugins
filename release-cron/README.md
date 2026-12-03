@@ -356,3 +356,9 @@ deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow
 ## Lock and older drivers
 
 The lock is made to hold beside the driver from before #433 (which takes it with `mkdir`, then writes `lock/pid`), with no rollout order: the new driver's symlink fails on anything already at the lock path and the old driver's `mkdir` fails on the symlink. A directory with no pid, or a directory or file whose holder is dead, that an old driver left (its crash) is never recovered by the new driver: an old driver may have read the dead holder and be about to write its pid through whatever stands there. It stops the new driver with an error naming the path; stop every old launcher of the app, then remove it by hand. Only a lock the new protocol made (a symlink) is recovered automatically.
+
+## pause and resume with another driver
+
+`pause` and `resume` write and remove the app's `paused` file. When the repository has a publisher, `RELEASE_CRON_PUBLISH` or else `.github/cd/publish-driver.sh` at its root, they then run it with the app's name
+(pronto's copies the pause, the lease and `last` to where the cd accounts read them, docs/secrets.md of pronto), and succeed only when it does: a publisher that fails undoes the verb and the verb fails, so a pause is
+never confirmed that another driver cannot see. With no publisher they are as before. `release-cron/pause_test.sh` checks it.
