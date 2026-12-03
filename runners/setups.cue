@@ -6,13 +6,26 @@ package runners
 setups: "bsoneca-mac": {
 	cluster: host: {}
 	github: {owner: "bsoneca", kind: "user"}
-	// The accounts runners may run as (README, "On a Mac"). Only the applier's own so far, so no runner
-	// has an account yet: a runner moves by naming one as its `user`, and a `pr` account's runner is
-	// probed on every job against what this Mac keeps out of its reach.
+	// The accounts runners may run as (README, "On a Mac"): the applier's own, and cd's two release accounts (below). A runner moves by
+	// naming an account as its `user`, and a `pr` account's runner is probed on every job against what this Mac keeps out of its reach.
 	accounts: bruno: {role: "owner", existing: true, group: "staff"}
+	// cd's release runners (PRONTO-2540): one trusted account each (two runners never share one: _hostUsersOnce), uids pinned so each can
+	// name the other's pool. They hold the SOPS age key (PRONTO_CD_AGE_KEY_FILE, a file in the account's own 700 home, read by the node
+	// engine for sops alone) and run only cd.yml at main (the runners' `admits`), on root's PATH; nothing running pull requests' code can
+	// read their homes.
+	accounts: "pronto-cd-1": {role: "trusted", uid: 521}
+	accounts: "pronto-cd-2": {role: "trusted", uid: 522}
 	// What a trusted account's jobs may run: gh, pinned (versions.gh: added with the first trusted account's
 	// runner), git and jq the system's own (/usr/bin), none of them Homebrew's, which bruno can write.
 	trustedTools: ["gh", "git", "jq"]
+	// The gh a trusted account's PATH holds (github.com/cli/cli v2.106.0, 2026-12-03): the release asset's sha256 is the one in the release's
+	// own gh_2.106.0_checksums.txt (checked), `binary` the sha256 of bin/gh inside it (otool -L: system libraries only).
+	versions: gh: "osx-arm64": {
+		url:    "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
+		sha256: "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6"
+		member: "gh_2.106.0_macOS_arm64/bin/gh"
+		binary: "0a46446a5eb024301670cde2fc78025e5489849809bc3597234a9a01b08e18ff"
+	}
 	forbiddenGroups: ["admin", "studio"]
 	protectedPaths: ["/opt/homebrew/bin", "/Users/Shared/pronto/mise", "/Library/LaunchDaemons"]
 	// A pr account's runner has a slot pool of its own and reads the applier's holds (pronto's
@@ -33,8 +46,30 @@ setups: "bsoneca-mac": {
 	// per app at a time is cd.yml's concurrency group, not a runner count. Never plan, mirror or
 	// bisect work here: a long job there held every release behind it (2026-11-07: a 1 h 40 min
 	// bisect kept six cd runs queued).
-	hostRunners: "pronto-release": repo: "pronto"
-	hostRunners: "pronto-release-2": {repo: "pronto", labels: ["pronto-release"]}
+	// Each runs as an account of its own (PRONTO-2540) and its own label: an app's release-cron state lives in its runner's account, so cd.cue
+	// names the runner an app releases on (`runner`: Bonk Chess pronto-release, the rest pronto-release-2). Only cd.yml at main, on the
+	// events that start a release, runs on them (the job-started hook, root's). Each has its own slot pool and reads the Mac's own
+	// (bruno's: uid 501) for holds; bruno's gate-side readers set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1, uid 521, to see Bonk Chess's release.
+	hostRunners: "pronto-release": {
+		repo: "pronto", user: "pronto-cd-1"
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
+		env: {
+			STACK_POOL:             "/tmp/pronto-stacks-pronto-cd-1"
+			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
+			STACK_HOLD_UID:         "501"
+			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"
+		}
+	}
+	hostRunners: "pronto-release-2": {
+		repo: "pronto", user: "pronto-cd-2", labels: ["pronto-release-2"]
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
+		env: {
+			STACK_POOL:             "/tmp/pronto-stacks-pronto-cd-2"
+			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
+			STACK_HOLD_UID:         "501"
+			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"
+		}
+	}
 	// cd's jobs of seconds (cd.yml's plan, mirror and release-plan, the 10-min tick's): they never
 	// queue behind ci on pronto-mac, nor behind a release on pronto-release (the user, 2026-11-07:
 	// "cd must not compete with ci. They must use different queues."). One runner is enough: each

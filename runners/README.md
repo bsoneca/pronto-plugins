@@ -174,6 +174,8 @@ jobs:
     anything outside /usr/lib and /System (`otool -L`), then renamed onto its place; the state check compares
     the installed file to the pin. git and jq are the system's (/usr/bin), never Homebrew's, whose libraries
     the applier can write. Which tools are trusted is data in the setup.
+  - an account's `uid` can be pinned (`accounts.<login>.uid`, 510 to 999) when something must name it before it exists, such as
+    another account's `STACK_HOLD_UID`; `apply` keeps it, or refuses when the machine already has that uid or gid.
   - every file root installs (hook, plist, gh) is checked against the sha256 the plan renders before it is
     installed, installed beside its place, checked there and renamed onto it; a registration or removal
     token goes in on stdin, never in an argument: not an account's, nor the applier's own runners'.

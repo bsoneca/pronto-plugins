@@ -91,17 +91,23 @@ cases: {
 
 	// A runner without a `user` is today's. The plans of the real setups (setups.cue) carry no account
 	// field, their agents are under the applier's ~/Library/LaunchAgents, and none creates an account.
-	"a runner without a user has no account, hook or previous in its plan": {suite: "runners", steps: [for n, h in _rnReal.host {
+	"a runner without a user has no account, hook or previous in its plan": {suite: "runners", steps: [for n, h in _rnReal.host if h.user == _|_ {
 		{call: "probe.lacksKeys", args: [h, ["user", "home", "previous", "hook", "tools", "files"]], expect: true}
 	}]}
-	"a runner without a user is a LaunchAgent of the applier's, with no hook in its environment": {suite: "runners", steps: [for n, h in _rnReal.host {
+	"a runner without a user is a LaunchAgent of the applier's, with no hook in its environment": {suite: "runners", steps: [for n, h in _rnReal.host if h.user == _|_ {
 		{call: "probe.includes", args: [h.service.path, "/Users/check/Library/LaunchAgents/"], expect: true}
-	}, for n, h in _rnReal.host {
+	}, for n, h in _rnReal.host if h.user == _|_ {
 		{call: "probe.lacksKeys", args: [h.service.plist.EnvironmentVariables, ["ACTIONS_RUNNER_HOOK_JOB_STARTED"]], expect: true}
 	}]}
-	"no runner of the real setups creates an account or hands a file to root": {suite: "runners", steps: [for n, p in {a: rn.plans["bsoneca-mac"], b: rn.plans["bsoneca-mac-studio-apps"]} {
-		{call: "probe.lacksKeys", args: [p, ["accounts", "files"]], expect: true}
-	}]}
+	"only cd's two release runners have accounts in the real setups, each admitting cd.yml at main and nothing else (PRONTO-2540)": {suite: "runners", steps: [
+		{call: "probe.lacksKeys", args: [rn.plans["bsoneca-mac-studio-apps"], ["accounts", "files"]], expect: true},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-release-2"]},
+		{value: [for a in rn.plans["bsoneca-mac"].accounts {a.login + ":" + a.role}], expect: ["pronto-cd-1:trusted", "pronto-cd-2:trusted"]},
+		{value: _rnReal.host["pronto-release"].path, expect: "/usr/local/pronto-cd-1/bin:/usr/bin:/bin"},
+		{value: _rnReal.host["pronto-release-2"].path, expect: "/usr/local/pronto-cd-2/bin:/usr/bin:/bin"},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
+		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true]},
+	]}
 	"the real setup names the applier's own account, so the probe keeps a pr account out of it": {suite: "runners", steps: [
 		{value: rn.plans["bsoneca-mac"].setup.accounts.bruno},
 		{keep: "bruno"},
@@ -184,6 +190,8 @@ cases: {
 	"an account's uids are chosen once, in order, never twice and never one the machine has": {suite: "runners", steps: [
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b"}, {login: "c"}], [510, 512]], expect: {a: 511, b: 513, c: 514}},
 		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b"}], [510], [511, 512]], expect: {a: 513, b: 514}, why: "a gid the machine has is not taken either"},
+		{call: "runners.allocateUids", args: [[{login: "a"}, {login: "b", uid: 521}, {login: "c"}], [510]], expect: {a: 511, b: 521, c: 512}, why: "a pinned uid is kept, and the others never take it"},
+		{call: "runners.allocateUids", args: [[{login: "a", uid: 521}], [510, 521]], throws: "a: uid 521 is taken on this machine", why: "a pinned uid the machine has is refused, not moved"},
 		{call: "runners.allocateUids", args: [_rnAcc.accounts, [510]]},
 		{keep: "uids"},
 		{call: "runners.stepCommands", args: [_rnAcc, "shop-pr", "account", {uids: "$uids", stage: "/s"}]},

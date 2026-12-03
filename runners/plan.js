@@ -138,12 +138,20 @@ export function allocateUids(accounts, usedUids, usedGids = [], from = 510) {
   const taken = new Set([...usedUids, ...usedGids]);
   const out = {};
   let uid = from;
+  // A pinned uid is the account's own: refused when the machine already has it, and never given to another account.
   for (const a of accounts) {
+    if (a.uid === undefined) continue;
+    if (taken.has(a.uid)) throw new Error(`${a.login}: uid ${a.uid} is taken on this machine`);
+    out[a.login] = a.uid;
+    taken.add(a.uid);
+  }
+  for (const a of accounts) {
+    if (a.uid !== undefined) continue;
     while (taken.has(uid)) uid++;
     out[a.login] = uid;
     taken.add(uid);
   }
-  return out;
+  return Object.fromEntries(accounts.map((a) => [a.login, out[a.login]]));
 }
 
 /**

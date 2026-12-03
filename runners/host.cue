@@ -29,7 +29,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 	// The person's login, which a systemd unit runs as (a launchd agent is theirs already).
 	user: *"" | =~"^[a-z_][a-z0-9_.-]*$"
 	// The accounts the apply creates, and the root-owned files it writes (a runner with a `user`).
-	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool}]
+	accounts?: [...{login: string, role: string, home: string, mode: string, hidden: bool, group: string, password: bool, uid?: int}]
 	files?: [...{path: string, owner: string, mode: string, what: string, runner: string}]
 	// Where the setup's amd64 images build (schema.cue's amd64), as every runner's jobs read it.
 	env: PRONTO_AMD64: setup.amd64
@@ -168,7 +168,7 @@ plans: {for name, s in setups {(name): #Plan & {setup: s}}}
 
 		// What the apply creates for the setup's accounts, and the files that are root's, with their
 		// owner and mode (only a setup that has accounts and runners that use them has either).
-		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false}]
+		_accounts: [for l, a in setup.accounts if !a.existing {login: l, role: a.role, home: a.home, mode: "700", hidden: true, group: a.group, password: false, if a.uid != _|_ {uid: a.uid}}]
 		if len(_accounts) > 0 {accounts: _accounts}
 		_files: [for n, r in setup.hostRunners if r.user != "" || len(r.admits) > 0 for f in host[n].files {f & {runner: n}}]
 		if len(_files) > 0 {files: _files}

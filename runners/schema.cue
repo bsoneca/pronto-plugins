@@ -60,6 +60,9 @@ setups: [Name=string]: #Setup & {name: Name}
 		// can; an owner account keeps the group it has.
 		group:    *Login | #Login
 		existing: *false | bool
+		// Pins its uid (and gid, which is the same number), for what must name it before the account exists: another
+		// account's STACK_HOLD_UID. Unpinned, `apply` takes the first free one from 510.
+		uid?: int & >=510 & <1000
 		if role == "owner" {existing: true}
 		if existing {role: "owner"}
 		if !existing {group: Login}
