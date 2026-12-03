@@ -6,17 +6,14 @@ package runners
 setups: "bsoneca-mac": {
 	cluster: host: {}
 	github: {owner: "bsoneca", kind: "user"}
-	// The accounts runners may run as (README, "On a Mac"): the applier's own, and cd's two release accounts (below). A runner moves by
-	// naming an account as its `user`, and a `pr` account's runner is probed on every job against what this Mac keeps out of its reach.
+	// The accounts runners may run as (README, "On a Mac"): the applier's own, and cd's two (below). A runner moves by naming an account as its
+	// `user`, and a `pr` account's runner is probed on every job against what this Mac keeps out of its reach.
 	accounts: bruno: {role: "owner", existing: true, group: "staff"}
-	// cd's release runners (PRONTO-2540): one trusted account each (two runners never share one: _hostUsersOnce), uids pinned so each can
-	// name the other's pool. They hold the SOPS age key (PRONTO_CD_AGE_KEY_FILE, a file in the account's own 700 home, read by the node
-	// engine for sops alone) and run only cd.yml at main (the runners' `admits`), on root's PATH. The runners that run pull requests' code (bruno's)
-	// cannot read these homes; bruno's own node ssh key and kubeconfig, and the key in its login Keychain, are still readable by them (PRONTO-2544, PRONTO-2556).
+	// cd's release runner for Bonk Chess and Studio (PRONTO-2540): one trusted account, its uid pinned (a runner never shares an account:
+	// _hostUsersOnce). It holds the SOPS age key (PRONTO_CD_AGE_KEY_FILE, a file in its own 700 home, read by the node engine for sops alone) and
+	// runs only cd.yml at main (the runner's `admits`), on root's PATH. The runners that run pull requests' code (bruno's) cannot read its home;
+	// bruno's own node ssh key and kubeconfig, and the key in its login Keychain, are still readable by them (PRONTO-2544, PRONTO-2556).
 	accounts: "pronto-cd-1": {role: "trusted", uid: 521}
-	accounts: "pronto-cd-2": {role: "trusted", uid: 522}
-	// aprende's own: its rehearsal and scenarios run third-party code, so it must not run as the account that holds Studio's age key.
-	accounts: "pronto-cd-3": {role: "trusted", uid: 524}
 	// cd's planner (its plan, mirror and release-plan jobs): what it outputs decides which runner, environment, directory, commit and
 	// command a release job gets, so it is as trusted as they are, never bruno's (no key; it reads only the folders state.sh names).
 	accounts: "pronto-cd-plan": {role: "trusted", uid: 523}
@@ -51,11 +48,9 @@ setups: "bsoneca-mac": {
 	// per app at a time is cd.yml's concurrency group, not a runner count. Never plan, mirror or
 	// bisect work here: a long job there held every release behind it (2026-11-07: a 1 h 40 min
 	// bisect kept six cd runs queued).
-	// Each runs as an account of its own (PRONTO-2540) and its own label: an app's release-cron state lives in its runner's account, so cd.cue
-	// names the runner an app releases on (`runner`: Bonk Chess pronto-release, the rest pronto-release-2). Only cd.yml at main, on the
-	// events that start a release, runs on them (the job-started hook, root's). Each has its own slot pool and reads the Mac's own
-	// (bruno's: uid 501) for holds. slot.ts reads one foreign pool, so the holds are not two-way yet (PRONTO-2552): bruno-side readers may
-	// set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1 (uid 521), which shows Bonk Chess's release; the two cd pools do not see each other.
+	// pronto-release runs as pronto-cd-1 (PRONTO-2540) and releases Bonk Chess and Studio, one after the other (a release-cron app's state lives in its runner's
+	// account: cd.cue's `runner`). Only cd.yml at main, on the events that start a release, runs on it (the job-started hook, root's). It has its own slot
+	// pool and reads the Mac's own (bruno's: uid 501) for holds; bruno-side readers may set STACK_HOLD_POOL to /tmp/pronto-stacks-pronto-cd-1 (uid 521).
 	hostRunners: "pronto-release": {
 		repo: "pronto", user: "pronto-cd-1"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
@@ -63,28 +58,14 @@ setups: "bsoneca-mac": {
 			STACK_POOL:             "/tmp/pronto-stacks-pronto-cd-1"
 			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
 			STACK_HOLD_UID:         "501"
+			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"
 		}
 	}
-	// Only pronto-release-2 holds the SOPS age key (Studio's secrets are the only ones a cd release decrypts): Bonk Chess's and aprende's
-	// accounts have none, and aprende's, with no Studio credentials, runs its rehearsal and checks apart from them.
-	hostRunners: "pronto-release-3": {
-		repo: "pronto", user: "pronto-cd-3", labels: ["pronto-release-3"]
-		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
-		env: {
-			STACK_POOL:      "/tmp/pronto-stacks-pronto-cd-3"
-			STACK_HOLD_POOL: "/tmp/pronto-stacks"
-			STACK_HOLD_UID:  "501"
-		}
-	}
+	// aprende's release runner: the applier's own (a LaunchAgent behind the same hook, cd.yml at main only). aprende declares no secrets, so it needs no age key and
+	// runs no account's credentials; its rehearsal runs where it always did, with the node access it always had (PRONTO-2544), until it has an account of its own.
 	hostRunners: "pronto-release-2": {
-		repo: "pronto", user: "pronto-cd-2", labels: ["pronto-release-2"]
+		repo: "pronto", labels: ["pronto-release-2"]
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
-		env: {
-			STACK_POOL:             "/tmp/pronto-stacks-pronto-cd-2"
-			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
-			STACK_HOLD_UID:         "501"
-			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"
-		}
 	}
 	// cd's jobs of seconds (cd.yml's plan, mirror and release-plan, the 10-min tick's): they never
 	// queue behind ci on pronto-mac, nor behind a release on pronto-release (the user, 2026-11-07:
