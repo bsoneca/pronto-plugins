@@ -71,14 +71,16 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
-touch "$d/ssh_started"
 if [ -f "$d/ssh_dies" ]; then
-  # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives
+  # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives.
+  # The trap is set and the markers are gone before ssh_started shows, so the test never kills it before it can answer.
   [ ! -f "$d/ssh_dies_once" ] || rm -f "$d/ssh_dies" "$d/ssh_dies_once"
-  trap 'echo "Timeout, server not responding." >&2; exit 255' TERM
-  sleep 60 & wait
-  exit 0
+  sleep 60 & s=$!
+  trap 'kill $s; echo "Timeout, server not responding." >&2; exit 255' TERM
+  touch "$d/ssh_started"
+  wait
 fi
+touch "$d/ssh_started"
 exec sleep 60
 '# | str trim --left | save -f ($d | path join bin ssh)
 	# docker: compose config, and buildx as a remote builder would answer. A bake writes its metadata file (a
