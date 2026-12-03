@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [error-text db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -294,6 +294,7 @@ def main [] {
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
+	test_a_failed_external_command_is_named_in_the_release_error
 	test_refusals
 	test_retire_is_deleted_as_kind_dot_group
 	test_dry_run_leaves_jobs_an_earlier_release_left_alone
@@ -1188,6 +1189,17 @@ def test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again [] {
 	assert (has $msg "Permission denied (publickey)") $msg
 	assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) 1
 	rm -rf $w.dir
+}
+
+def test_a_failed_external_command_is_named_in_the_release_error [] {
+	print "test a caught external failure keeps the command's name and reason (a command that never started) and its exit code, and a plain error stays as it was..."
+	let missing = (try { ^pronto-no-such-command-xyz arg1; "no error" } catch {|e| error-text $e })
+	assert (has $missing "External command failed") $missing
+	assert (has $missing "pronto-no-such-command-xyz") $missing
+	assert (has $missing "not found") $missing
+	let exited = (try { ^sh -c 'exit 4'; "no error" } catch {|e| error-text $e })
+	assert (has $exited "exited with code 4") $exited
+	assert equal (try { error make {msg: "the release failed"}; "no error" } catch {|e| error-text $e }) "the release failed"
 }
 
 def test_refusals [] {
