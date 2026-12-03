@@ -1236,6 +1236,28 @@ import (
 				egress:      release.tenant.egress
 			}
 		}],
+		// A sign-in broker past the cluster (Node.auth.oidc's ISSUER or INTERNAL, Bonk's id.bonkchess.com): auth fetches its discovery
+		// and keys, but upstream's backends policy gives auth no egress past the cluster, so the fetch is refused and Google's start answers
+		// 500 (the rc's preview, 2026-12-03 18:46 BRT). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
+		// address, under the name of production's live policy (PRONTO-6's, made by hand on 2026-11-09), which this adopts.
+		[if release.auth != _|_ if release.auth.oidc != _|_ if !publisher
+			if len([for k, _ in release.auth.oidc if k =~ "^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$" {k}]) > 0 {
+			apiVersion: "networking.k8s.io/v1"
+			kind:       "NetworkPolicy"
+			metadata: {
+				name:      "\(release.name)-auth-oidc-egress"
+				namespace: release.namespace
+				labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/instance": release.name, "app.kubernetes.io/managed-by": "cue"}
+			}
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "auth", "app.kubernetes.io/name": release.name}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to: [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
+			}
+		}],
 		[if withBackups {
 			apiVersion: "barmancloud.cnpg.io/v1"
 			kind:       "ObjectStore"
