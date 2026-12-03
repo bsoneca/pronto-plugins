@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -71,6 +71,15 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
+if [ -f "$d/ssh_dies" ]; then
+  # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives.
+  # The trap is set and the markers are gone before ssh_started shows, so the test never kills it before it can answer.
+  [ ! -f "$d/ssh_dies_once" ] || rm -f "$d/ssh_dies" "$d/ssh_dies_once"
+  sleep 60 & s=$!
+  trap 'kill $s; echo "Timeout, server not responding." >&2; exit 255' TERM
+  touch "$d/ssh_started"
+  wait
+fi
 touch "$d/ssh_started"
 exec sleep 60
 '# | str trim --left | save -f ($d | path join bin ssh)
@@ -298,6 +307,8 @@ def main [] {
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
+	test_a_tunnel_that_dies_mid_release_is_named
+	test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died
 	test_refusals
 	test_retire_is_deleted_as_kind_dot_group
 	test_dry_run_leaves_jobs_an_earlier_release_left_alone
@@ -1191,6 +1202,73 @@ def test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again [] {
 	})
 	assert (has $msg "Permission denied (publickey)") $msg
 	assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) 1
+	rm -rf $w.dir
+}
+
+def test_a_tunnel_that_dies_mid_release_is_named [] {
+	print "test a body that fails after its ssh died says the tunnel died, with ssh's message and the body's own error..."
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| ^kill $fwd.pid; loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }; error make {msg: "forwarding Ping: no such job"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $msg "the ssh tunnel to deploy@node.example died while it was in use") $msg
+	assert (has $msg "Timeout, server not responding.") $msg
+	assert (has $msg "forwarding Ping: no such job") $msg
+	# a body that fails with its ssh alive keeps its own error as it was
+	rm -f ($w.dir | path join ssh_dies)
+	let alive_msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| error make {msg: "the release failed"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert equal $alive_msg "the release failed"
+	rm -rf $w.dir
+}
+
+def test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died [] {
+	print "test a lease the dead tunnel could not delete is deleted over a second ssh, both failures are said, and a live tunnel's failure is left as it was..."
+	let node = {api: $api, build: ($build | upsert registry {port: 5000, namespace: "registry"}), context: "node"}
+	let lines = {|w| open --raw ($w.dir | path join ssh.log) | lines | length }
+	# the first ssh dies, the second lives: the delete is attempted again over the second
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	"" | save -f ($w.dir | path join ssh_dies_once)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd|
+			^kill $fwd.pid
+			loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }
+			release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused"
+		}
+	})
+	assert equal $out null
+	assert equal (do $lines $w) 2
+	assert ((calls $w) | any {|c| $c | str starts-with "delete lease pronto-release-x" }) "the lease was deleted"
+	rm -rf $w.dir
+	# both fail: the delete over the new tunnel fails too
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	"" | save -f ($w.dir | path join ssh_dies_once)
+	"" | save -f ($w.state | path join lease_delete_fail)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd|
+			^kill $fwd.pid
+			loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }
+			release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused"
+		}
+	})
+	assert (has $out "connection refused; and over a new tunnel: ") $out
+	assert equal (do $lines $w) 2
+	rm -rf $w.dir
+	# a live tunnel: the original message, no second ssh
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd| release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused" }
+	})
+	assert equal $out "connection refused"
+	assert equal (do $lines $w) 1
 	rm -rf $w.dir
 }
 
