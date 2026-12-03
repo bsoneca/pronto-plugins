@@ -367,6 +367,8 @@ def main [] {
 	test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line
 	test_the_dump_client_keeps_its_files_in_a_private_directory_and_removes_it_when_cancelled
 	test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not
+	test_the_dump_client_kills_a_kubectl_that_never_exits_and_passes_its_stdin_on
+	test_every_module_the_engine_uses_is_one_the_host_writes
 	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
 	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
 	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
@@ -736,7 +738,7 @@ def cluster-part-for [app: string]: nothing -> record {
 }
 
 def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
-	print "test a Node.clusterPart is applied after the server's dry run of the render and before the first write that changes what serves; --check only asks the server (PRONTO-734)..."
+	print "test a Node.clusterPart is applied after the server's dry run of the render, and only after the verified record is invalidated; --check only asks the server (PRONTO-734)..."
 	let part = (cluster-part-for aprende)
 	let w = (sandbox)
 	let r = (in-world $w -c (script $w $"(inputs $w) let node = \($node | upsert clusterPart (($part | to nuon))\); release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
@@ -748,7 +750,7 @@ def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
 	let invalidated = (at $log '^patch configmap pronto-release')
 	let secrets = (at $log '^apply -f - <- Secret')
 	assert ($dry >= 0 and $dry < $policy) $"the part comes after the render's dry run: ($log | to nuon)"
-	assert (($invalidated < 0) or $policy < $invalidated) $"the part comes before the record is invalidated: ($log | to nuon)"
+	assert ($invalidated >= 0 and $invalidated < $policy) $"the record is invalidated before the part changes the cluster, so a release that stops at 4b leaves no record claiming the old cluster: ($log | to nuon)"
 	assert (($secrets < 0) or $policy < $secrets) "the part comes before step 5"
 	rm -rf $w.dir
 	# a check asks the server about the part's writes and writes none
@@ -3055,7 +3057,7 @@ def test_the_dump_client_keeps_its_files_in_a_private_directory_and_removes_it_w
 	"#!/bin/sh\nsleep 3\nshift 8\nexec \"$@\"\n" | save -f $"($fake)/kubectl"
 	^chmod +x $"($fake)/kubectl"
 	let driver = 'export TMPDIR="$1" PATH="$2:$PATH"; client=$3; remote=$4
-sh -c "$client" sh ns pod "$remote" echo hi >/dev/null 2>&1 &
+sh -c "$client" sh ns pod "$remote" 3000 150 echo hi >/dev/null 2>&1 &
 p=$!
 sleep 1
 echo "during $(ls -A "$TMPDIR" | wc -l | tr -d " ") $(ls -ld "$TMPDIR"/* | cut -c1-10)"
@@ -3064,7 +3066,7 @@ wait $p
 echo "cancelled $?"
 sleep 1
 echo "after $(ls -A "$TMPDIR" | wc -l | tr -d " ")"
-sh -c "$client" sh ns pod "$remote" echo hi >/dev/null 2>&1
+sh -c "$client" sh ns pod "$remote" 3000 150 echo hi >/dev/null 2>&1
 echo "finished $?"
 echo "end $(ls -A "$TMPDIR" | wc -l | tr -d " ")"'
 	let r = (^sh -c $driver sh $tmp $fake $db_dump_client $db_exec_pack_script | complete)
@@ -3111,6 +3113,66 @@ def test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_no
 	assert ($binary.r.exit_code != 0)
 	assert (has $binary.r.stderr "not valid UTF-8") $binary.r.stderr
 	assert equal $binary.dumps 1
+	# kubectl exits 1 after the whole dump arrived: read again, and said as that, not as a missing closing line
+	let late = (do $run exit_late 1)
+	assert equal $late.r.exit_code 0 $"($late.r.stdout)\n($late.r.stderr)"
+	assert (has $late.r.stderr "kubectl exited 1 after a complete dump") $late.r.stderr
+	assert (not (has $late.r.stderr "no closing line")) $late.r.stderr
+}
+
+# The client's own shell: dash where there is one (the runner's sh may be dash or ash, whose background commands start with /dev/null for
+# stdin unless it is passed on explicitly), else sh.
+def client-shells []: nothing -> list<string> { if ("/bin/dash" | path exists) { ["sh" "/bin/dash"] } else { ["sh"] } }
+
+def test_the_dump_client_kills_a_kubectl_that_never_exits_and_passes_its_stdin_on [] {
+	print "test the dump client (under sh and dash) gives kubectl the waiter's pipe as stdin, kills a kubectl that never exits after the grace period so it returns a short read, and the packing shell keeps an unset status out of the closing line..."
+	let fake = (mktemp -d)
+	let path = $"($fake):($env.PATH | str join ":")"
+	for shell in (client-shells) {
+		# a kubectl that reads its stdin to the end before it answers: with /dev/null as stdin it would answer at once; with the pipe it waits for the waiter to end (1 s here)
+		"#!/bin/sh\ncat >/dev/null\necho ok\n" | save -f $"($fake)/kubectl"
+		^chmod +x $"($fake)/kubectl"
+		let t0 = (date now)
+		let held = (^env $"PATH=($path)" $shell -c $db_dump_client sh ns pod x 5 150 echo hi | complete)
+		assert equal $held.exit_code 0 $"($shell): ($held.stderr)"
+		assert equal ($held.stdout | str trim) "ok"
+		assert ((date now) - $t0 >= 900ms) $"($shell): kubectl read /dev/null instead of the waiter's pipe"
+		# a kubectl that never exits: killed after the waiter's end and the grace, a failed short read, not a wait for ever
+		"#!/bin/sh\nexec sleep 60\n" | save -f $"($fake)/kubectl"
+		let t1 = (date now)
+		let r = (^env $"PATH=($path)" $shell -c $db_dump_client sh ns pod $db_exec_pack_script 5 5 echo hi | complete)
+		assert ((date now) - $t1 < 20sec) $"($shell): the client did not wait for the stalled kubectl"
+		assert ($r.exit_code != 0) "a killed kubectl is a failed one"
+		assert (not ($r.stdout | str contains $db_exec_done)) "no closing line: a short read"
+		# a waiter slowed past its own ticks does not shorten the grace: the grace is counted from the waiter's end (kubectl answers 1 s after it, inside a 3 s grace)
+		"#!/bin/sh\ncat >/dev/null\nsleep 1\necho late\n" | save -f $"($fake)/kubectl"
+		let slow = (^env $"PATH=($path)" $shell -c $db_dump_client sh ns pod x 5 15 echo hi | complete)
+		assert equal $slow.exit_code 0 $"($shell): ($slow.stderr)"
+		assert equal ($slow.stdout | str trim) "late"
+	}
+	rm -rf $fake
+	# a killed subshell leaves no status: the closing line says 255, not nothing
+	let k = ("" | ^(pack-sh) -c $db_exec_pack_script sh sh -c 'kill -9 $PPID' | complete)
+	assert ($k.stdout | str contains $"($db_exec_done) 255") $"($k.stdout)"
+}
+
+# Every `use X.nu` (or `source`) of a module in the engine, in any directory under it, names a file host.cue writes as `node/<path>`, so
+# `pronto-node --engine` writes it: a module it does not write is a parse error in every app's release.
+def test_every_module_the_engine_uses_is_one_the_host_writes [] {
+	print "test every module the engine's files use is a file host.cue writes..."
+	let host = (open --raw ($engine_dir | path join host.cue))
+	let files = (glob $"($engine_dir)/**/*.nu" | where {|f| not ($f | str ends-with "_test.nu") and not ($f | str contains "/tests/") and not ($f | str contains "/fixtures/") })
+	assert (($files | length) > 5) "found the engine's files"
+	let used = ($files | each {|f|
+		let dir = ($f | path dirname)
+		open --raw $f | lines
+		| each {|l| $l | parse --regex '^\s*(?:export\s+)?(?:overlay\s+)?(?:use|source)\s+"?(?:\./)?(?<m>[\w./-]+\.nu)' }
+		| flatten | get -o m
+		| each {|m| $dir | path join $m | path expand --no-symlink | path relative-to $engine_dir }
+	} | flatten | uniq)
+	assert ("cluster.nu" in $used) "the scan saw release.nu's use of cluster.nu"
+	let missing = ($used | where {|m| not ($host | str contains $"\"node/($m)\":") })
+	assert equal $missing [] $"modules used but not written by host.cue: ($missing)"
 }
 
 def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {

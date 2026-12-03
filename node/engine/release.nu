@@ -702,15 +702,19 @@ export const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec
 # describes is of what the client has not read when the remote process exits; with the exit held until the client has the last
 # line there is nothing unread to lose, so no sleep and no guess at how long to wait. The gzip is kept for what it adds: a
 # tenth of the bytes, and a CRC and length that say a stream was damaged as well as cut.
-export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
+export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); s=${s:-255}; printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
 
-# The client side of a dump, a POSIX sh script (`sh -c <script> sh <namespace> <pod> <remote script> <command>...`): kubectl exec
-# writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or the
-# directory is gone, or 10 minutes have passed (then the remote reads EOF, exits, and what arrived is judged as any short read
-# is). Prints what arrived, kubectl's stderr on its own, and exits with kubectl's status. The output, the error and the status
-# live in one private directory (mktemp -d under TMPDIR: nothing in it exists before kubectl runs, so no other account can plant a link
-# there), removed on every exit, and on HUP, INT and TERM, so a cancelled release leaves no dump on the runner.
-export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; shift 3; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt 3000 ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" >\"$out\" 2>\"$err\"; { echo $? >\"$fin\"; } 2>/dev/null; } & wait $!; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
+# The client side of a dump, a POSIX sh script (`sh -c <script> sh <namespace> <pod> <remote script> <ticks> <grace> <command>...`):
+# kubectl exec writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or the
+# directory is gone, or <ticks> sleeps of 0.2 s have passed (then the remote reads EOF, exits, and what arrived is judged as any short
+# read is). The waiter then touches `closed`, and a kubectl that has not exited <grace> sleeps of 0.2 s after that (counted from the
+# waiter's end, so a slow tail and grep in the waiter never shorten it) is killed by its saved pid, with KILL a few ticks after TERM:
+# the stall a closed stdin does not end, so the attempt is a short read too. kubectl keeps the pipe as its stdin through fd 5, since a
+# background command in dash or ash is given /dev/null before an explicit `<&0` applies. Prints what arrived, kubectl's stderr on its
+# own, and exits with kubectl's status. The output, the error and the status live in one private directory (mktemp -d under
+# TMPDIR: nothing in it exists before kubectl runs, so no other account can plant a link there), removed on every exit, and on HUP,
+# INT and TERM, so a cancelled release leaves no dump on the runner.
+export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'p=$(cat \"$d/pid\" 2>/dev/null); [ -e \"$d/fin\" ] || [ -z \"$p\" ] || kill \"$p\" 2>/dev/null; rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; lim=$4; grace=$5; shift 5; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $lim ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; : > \"$d/closed\"; } | { exec 5<&0; kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" <&5 5<&- >\"$out\" 2>\"$err\" & echo $! >\"$d/pid\"; wait $!; { echo $? >\"$fin\"; } 2>/dev/null; } & pipe=$!; ( while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ ! -e \"$d/closed\" ]; do sleep 0.2; done; n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $grace ]; do sleep 0.2; n=$((n+1)); done; [ -d \"$d\" ] && [ ! -e \"$fin\" ] || exit 0; p=$(cat \"$d/pid\" 2>/dev/null); kill \"$p\" 2>/dev/null; n=0; while [ ! -e \"$fin\" ] && kill -0 \"$p\" 2>/dev/null && [ $n -lt 10 ]; do sleep 0.2; n=$((n+1)); done; [ -e \"$fin\" ] || kill -9 \"$p\" 2>/dev/null ) & wait $pipe; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
 
 # What an external command printed, as text: `complete` hands back binary for output that is not UTF-8, which the transport's
 # own noise can be. Bytes that are not text read as nothing.
@@ -729,7 +733,7 @@ export def --wrapped db-dump [namespace: string, pod: string, ...args: string]: 
 	mut out = ""
 	mut whole = false
 	for attempt in 1..3 {
-		let r = (^sh -c $db_dump_client sh $namespace $pod $db_exec_pack_script ...$args | complete)
+		let r = (^sh -c $db_dump_client sh $namespace $pod $db_exec_pack_script 3000 150 ...$args | complete)
 		let bytes = (if ($r.stdout | describe) == "binary" { $r.stdout | bytes length } else { $r.stdout | str length -b })
 		let stdout = ($r.stdout | text-of)
 		let stderr = ($r.stderr | text-of | str trim)
@@ -738,10 +742,17 @@ export def --wrapped db-dump [namespace: string, pod: string, ...args: string]: 
 			# A closing line with a status other than 0 is the command's own failure: not read again. No closing line is a
 			# lost transfer (kubectl's exit says how), read again.
 			let closing = ($stdout | parse --regex ('\n' + $db_exec_done + ' (?<status>[0-9]+)\n$'))
+			if ($closing | is-not-empty) and $closing.0.status == "255" {
+				error make {msg: $"($name) in ($pod) failed: the remote shell was killed before it reported a status: ($stderr)"}
+			}
 			if ($closing | is-not-empty) and ($closing.0.status != "0") {
 				error make {msg: $"($name) in ($pod) failed with status ($closing.0.status): ($stderr)"}
 			}
-			$why = $"it gave a short output \(($bytes) bytes, no closing line, kubectl exited ($r.exit_code): ($stderr)\)"
+			$why = if ($stdout | str ends-with $done) {
+				$"kubectl exited ($r.exit_code) after a complete dump \(($bytes) bytes\): ($stderr)"
+			} else {
+				$"it gave a short output \(($bytes) bytes, no closing line, kubectl exited ($r.exit_code): ($stderr)\)"
+			}
 		} else {
 			let packed = ($stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
 			let raw = (try { $packed | decode base64 } catch { null })
@@ -1124,6 +1135,9 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	try {
 		# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
 		# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
+		# (This and the Namespace apply below come before the invalidation on purpose: neither changes what the record vouches for. The
+		# unquiesce puts back replicas an earlier release scaled down, and the Namespace apply is create-or-adopt of the namespace itself;
+		# the invalidation waits for the server's word on the render, so a render it refuses leaves a record that is still true.)
 		let quiescing = ($node.quiesce.deployments | is-not-empty)
 		if $quiescing and (unquiesce $ns --only $node.quiesce.deployments | is-not-empty) { print $"node: (stamp) put back what an earlier release left quiesced" }
 		# 8b. quiesce.when is asked before the first write (the Namespace, the invalidated record, the secrets, the objects), so `busy` stops the
@@ -1135,18 +1149,19 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# A tenant's render has no Namespace: its provisioner made it.
 		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
 		dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
+		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
+		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
+		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
+		# longer matches it. A first release has no record.
+		invalidate-verified $ns
 		# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
 		# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
 		# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
 		# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
 		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
 		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
-		# 4b. the app's cluster part: after the server's word on the render and before the first write that changes what serves (the record below, step 5 on)
+		# 4b. the app's cluster part: after the server's word on the render and the invalidated record, before step 5
 		if $clustered { cluster apply-cluster-part $node.clusterPart $app | ignore; if $ns_lease != "" { nslease renew $ns $ns_lease } }
-		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
-		# trusts, is invalidated before the first write that can change it, so a release that fails halfway can never leave an old
-		# commit marked verified over new images. A first release has no record.
-		invalidate-verified $ns
 		# 5. secrets
 		apply-secrets $secrets
 		let oidc = (render oidc-secrets $compose $app_info.dir)
