@@ -263,6 +263,9 @@ def main [] {
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
+	test_a_database_changing_image_and_parameters_gets_two_applies_in_order
+	test_a_database_changing_only_its_image_gets_one_apply
+	test_a_database_whose_parameters_never_settle_keeps_its_image
 	test_a_failed_rollout_undoes_only_the_changed_deployments
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
@@ -539,6 +542,81 @@ def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply []
 	let quiet = (in-world $w $release_nu --app $w.app --check)
 	assert equal $quiet.exit_code 0
 	assert (not ((calls $w) | any {|l| $l | str starts-with "patch deployment" })) "nothing to migrate, nothing patched"
+	rm -rf $w.dir
+}
+
+# Each apply that carried the database Cluster, in order: whether it was a server dry run, and the image it named.
+def cluster-applies [w: record]: nothing -> list {
+	let calls = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json } | where {|c| ($c.objects | is-not-empty) })
+	let sent = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json })
+	$calls | zip $sent | where {|p| ($p.0.args | first) == "apply" and ($p.1 | any {|o| $o.kind? == "Cluster" }) } | each {|p|
+		{dry: ($p.0.args | any {|a| $a | str starts-with "--dry-run" }), image: ($p.1 | where kind == Cluster | first | get spec.imageName)}
+	}
+}
+
+# The rendered Cluster's postgresql.parameters, as a check sends them, written as the node's (cluster_params) with `change` applied.
+def seed-cluster-params [w: record, change: closure] {
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let c = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
+	do $change $c.spec.postgresql.parameters | to json --raw | save -f ($w.state | path join cluster_params)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+}
+
+# brawl-chess-db, 2026-12-03: CloudNativePG refuses a new image and new parameters in one change (switchover), so the parameters go first, on the
+# live image, and the image only once every instance runs them.
+def test_a_database_changing_image_and_parameters_gets_two_applies_in_order [] {
+	print "test a database whose image and parameters both change is applied twice, parameters first on the live image, then the image..."
+	let w = (sandbox)
+	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	# the namespace exists, the release's, so the check reads the node's Cluster
+	{"pronto.dev/release": "aprende"} | to json | save -f ($w.state | path join namespaces aprende)
+	# a check asks the first step, on the live image, and says the second
+	let c = (in-world $w $release_nu --app $w.app --check)
+	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
+	assert equal (cluster-applies $w | get image) ["reg/aprende-database:17@sha256:old"]
+	assert (has $c.stdout "a second apply of its image") $c.stdout
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let real = (cluster-applies $w | where not dry)
+	assert equal ($real | length) 2 ($real | to nuon)
+	assert equal $real.0.image "reg/aprende-database:17@sha256:old"
+	assert ($real.1.image != "reg/aprende-database:17@sha256:old") ($real | to nuon)
+	# the wait read every instance's own status between the two
+	assert ((calls $w) | any {|l| $l | str contains "/proxy/pg/status" }) "the wait reads the instances' status"
+	assert (has $r.stdout "its parameters are in effect; now its image") $r.stdout
+	rm -rf $w.dir
+}
+
+def test_a_database_changing_only_its_image_gets_one_apply [] {
+	print "test a database whose parameters are unchanged gets its new image in one apply, with no wait between..."
+	let w = (sandbox)
+	seed-cluster-params $w {|p| $p }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let real = (cluster-applies $w | where not dry)
+	assert equal ($real | length) 1 ($real | to nuon)
+	assert ($real.0.image != "reg/aprende-database:17@sha256:old")
+	assert (not ((calls $w) | any {|l| $l | str contains "/proxy/pg/status" })) "no configuration wait"
+	rm -rf $w.dir
+}
+
+def test_a_database_whose_parameters_never_settle_keeps_its_image [] {
+	print "test a configuration step that never settles fails the release before the image is applied, naming what it waited on..."
+	let w = (sandbox)
+	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join pending_restart)
+	let r = (in-world $w -c (script $w (with-node $w "upsert waits.primary 1 | upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "did not settle on its new parameters within 2 s") $r.stderr
+	assert (has $r.stderr "db-1 pending a restart") $r.stderr
+	assert (has $r.stderr "the database image was not changed") $r.stderr
+	let real = (cluster-applies $w | where not dry)
+	assert equal ($real | get image) ["reg/aprende-database:17@sha256:old"]
 	rm -rf $w.dir
 }
 
@@ -1375,6 +1453,8 @@ def test_a_database_of_standbys_is_waited_for_whole [] {
 	print "test a release of a database with standbys waits for every instance, and fails when one is missing..."
 	let w = (sandbox)
 	"\nNode: database: instances: 3\n" | save --append ($w.app | path join release.cue)
+	# the node's parameters are the render's: only the image changes, in one apply
+	seed-cluster-params $w {|p| $p }
 	"2" | save -f ($w.state | path join cluster_instances_ready)
 	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
 	let body = (with-node $w "upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")

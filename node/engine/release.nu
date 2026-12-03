@@ -371,9 +371,25 @@ export def dry-run [objects: list, namespace: string, --tenant] {
 	# the apply after it in one dry run, and the apply before it is refused for the rollingUpdate the patch removes.
 	let migrating = (recreate-migrations $items $namespace | get name)
 	recreate-strategies $items $namespace --dry
+	# A Cluster applied in two steps (cluster-steps) is asked as its first, on the live image; the second depends on the first having settled, so it is said, not asked.
+	let steps = (cluster-steps ($items | where kind == Cluster | get -o 0) (live-cluster $items $namespace $there))
+	let items = if ($steps | length) > 1 {
+		let c = ($steps | first)
+		print $"node: (stamp) cluster/($c.metadata.name): its parameters first, on its live image ($c.spec.imageName); then, once every instance runs them, a second apply of its image ($steps | last | get spec.imageName)"
+		$items | each {|o| if $o.kind == Cluster { $c } else { $o } }
+	} else { $items }
 	as-list ($items | where kind != Job | where {|o| not ($o.kind == "Deployment" and $o.metadata.name in $migrating) }) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
 	create-fresh $fresh --dry
 	if ($jobs | is-not-empty) { as-list $jobs | kubectl-ok create --dry-run=server -f - }
+}
+
+# The node's database Cluster of the render, or null: none rendered, a namespace that does not exist yet, or none there. A failed read stops the check.
+def live-cluster [items: list, namespace: string, there: bool]: nothing -> any {
+	let c = ($items | where kind == Cluster | get -o 0)
+	if $c == null or not $there { return null }
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($c.metadata.name)" -n $namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($c.metadata.name) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { null } else { $r.stdout | from json }
 }
 
 # --- secret hashes (PRONTO-2624) ---
@@ -458,6 +474,63 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) })
 		if ($ready | length) >= $instances { return }
 		if (date now) > $deadline { error make {msg: $"cluster/($app)-db has ($ready | length) of its ($instances) instances ready on ($image) after ($seconds) s; the primary is up, so the database image stays"} }
+		sleep 3sec
+	}
+}
+
+# The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
+# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", brawl-chess-db, 2026-12-03). When the live
+# Cluster's image differs from the render's and a rendered `postgresql.parameters` value differs from the live one (CloudNativePG fills its own
+# defaults into the live list, so only the render's keys are compared), the render is applied twice: first with the live image, then whole.
+# Otherwise once. No live Cluster (a first release) is one apply.
+export def cluster-steps [rendered: any, live: any]: nothing -> list {
+	if $rendered == null { return [] }
+	if $live == null { return [$rendered] }
+	let live_image = ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_differ = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	if $live_image == null or $live_image == ($rendered | get -o spec.imageName) or not $params_differ { return [$rendered] }
+	[($rendered | upsert spec.imageName $live_image) $rendered]
+}
+
+# One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
+# `pendingRestart` and `loadedConfigurationHash`. A read that fails answers null.
+def instance-status [namespace: string, pod: string]: nothing -> any {
+	let r = (^kubectl get --raw $"/api/v1/namespaces/($namespace)/pods/https:($pod):8000/proxy/pg/status" | complete)
+	if $r.exit_code != 0 { return null }
+	try { $r.stdout | from json } catch { null }
+}
+
+# Each instance's loaded configuration hash, before the Cluster's configuration changes: what the wait after it compares against. A read that
+# fails stops the release, before anything is written.
+export def config-hashes [app: string, namespace: string]: nothing -> record {
+	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
+	($c | get -o status.instanceNames | default []) | reduce --fold {} {|pod, acc|
+		let st = (instance-status $namespace $pod)
+		if $st == null { error make {msg: $"reading the status of ($pod) \(cluster/($app)-db\) failed, so the database's configuration change cannot be waited for"} }
+		$acc | upsert $pod ($st | get -o loadedConfigurationHash | default "")
+	}
+}
+
+# After the configuration step: the Cluster healthy, every instance ready, and each instance on a configuration it had not loaded before (`before`)
+# with no restart pending. Polled to a deadline; the error names what it still waits on, and the image step is never applied after it.
+def wait-cluster-config [app: string, namespace: string, before: record, seconds: int] {
+	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new parameters on every instance"
+	let deadline = ((date now) + ($seconds * 1sec))
+	loop {
+		let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
+		let phase = ($c | get -o status.phase | default "")
+		let want = ($c | get -o spec.instances | default 1)
+		let ready = ($c | get -o status.readyInstances | default 0)
+		let pods = ($c | get -o status.instanceNames | default [])
+		let per_pod = ($pods | each {|pod|
+			let st = (instance-status $namespace $pod)
+			if $st == null { $"($pod)'s status unreadable" } else if ($st | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if ($st | get -o loadedConfigurationHash | default "") == ($before | get -o $pod | default "") { $"($pod) still on its old configuration" } else { null }
+		} | compact)
+		let waiting = ([(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod)
+		if ($waiting | is-empty) { return }
+		if (date now) > $deadline { error make {msg: $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($waiting | str join ', '); the database image was not changed"} }
 		sleep 3sec
 	}
 }
@@ -1294,6 +1367,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let cluster_read = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 	if $cluster_read.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db failed, so its image to put back is unknown: ($cluster_read.stderr | str trim)"} }
 	let previous_image = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json | get -o spec.imageName }
+	# The Cluster's applies (cluster-steps): with two, each instance's configuration hash is read now, before any write, for the wait between them.
+	let live_cluster = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json }
+	let cluster_steps = (cluster-steps (of-kind $objects Cluster | get -o 0) $live_cluster)
+	let config_before = if ($cluster_steps | length) > 1 { config-hashes $app $ns } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1342,7 +1419,19 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
-			apply-rendered ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) $ns
+			let manifests = ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] })
+			if ($cluster_steps | length) > 1 {
+				# 8a. the database's parameters first, on its live image; its image only once every instance runs them (cluster-steps)
+				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
+				apply-rendered ($manifests | where kind != Cluster | append ($cluster_steps | first)) $ns
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys)
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+				print $"node: (stamp) cluster/($app)-db: its parameters are in effect; now its image"
+				apply-objects [($cluster_steps | last)]
+			} else {
+				apply-rendered $manifests $ns
+			}
 			# 8. the database, on its image
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
