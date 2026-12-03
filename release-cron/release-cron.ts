@@ -25,7 +25,7 @@
 // as the run enters its slot, updated at each step and removed when the run ends, on every outcome and
 // on a signal. A file whose pid is gone (kill -0) is stale: readers ignore it and may delete it. A reader
 // (an app's tests/slot.ts) starts no new heavy work while it is live and polls every 30 s.
-// Its state is ~/.cache/pronto/release-cron/<app>/: the worktree (wt), the lock, the pause, the
+// Its state is ~/.cache/pronto/release-cron/<app>/: the lock, the pause, the
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
@@ -43,7 +43,13 @@ const [app, verb = "run"] = Deno.args;
 if (!app) throw new Error("name the app: release-cron.ts <app> [run|install|uninstall|pause|resume|status]");
 const home = Deno.env.get("HOME")!;
 const state = `${home}/.cache/pronto/release-cron/${app}`;
-const wt = `${state}/wt`;
+// The release checkout (and the bisect's) is outside ~/.cache and ~/.local, and its path sorts after the CUE module cache's (~/Library/Caches/cue on a Mac, ~/.cache/cue elsewhere):
+// cue orders the declarations of a package by the files' absolute paths, so a checkout whose path sorts before the module cache's byte-wise (where bayt's package lives:
+// "." before "L") flips the order of compose.<target>.yaml's `secrets:`, and the generate dirtied the tree (2026-11-30 22:24 and 00:17 BRT). A name that starts with a lowercase letter sorts after both.
+// `oldWts` are where the run's checkout used to be (retired by retireWorktree on the first run). The rest of the state stays in `state`.
+const share = `${home}/pronto-release-cron/${app}`;
+const wt = `${share}/wt`;
+const oldWts = [`${state}/wt`, `${home}/.local/share/pronto/release-cron/${app}/wt`];
 const label = `dev.pronto.release-cron.${app}`;
 const agent = `${home}/Library/LaunchAgents/${label}.plist`;
 const units = `${home}/.config/systemd/user/${label}`;
@@ -53,9 +59,38 @@ Deno.mkdirSync(`${state}/runs`, { recursive: true });
 // A command and its output, killed (SIGALRM, which survives exec) past `seconds`: a hung fetch or
 // gcloud must not hold the run, and its lock, forever.
 const sh = (cmd: string, args: string[], cwd?: string, env: Record<string, string> = {}, seconds = 300) => {
-  const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", String(seconds), cmd, ...args], cwd, env, stdout: "piped", stderr: "piped" }).outputSync();
-  return { ok: o.success, code: o.code, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
+  // A spawn that fails (a cwd that is not there reads as a missing binary) is a failed command, never a throw that ends the run.
+  try {
+    const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", String(seconds), cmd, ...args], cwd, env, stdout: "piped", stderr: "piped" }).outputSync();
+    return { ok: o.success, code: o.code, out: decode(o.stdout).trim(), err: decode(o.stderr).trim() };
+  } catch (e) { return { ok: false, code: 127, out: "", err: `${cmd}: could not be run${cwd ? ` in ${cwd}` : ""}: ${e}` }; }
 };
+// A checkout that was registered by whichever repository made it (a runner's clone, this one, another): removed by git through its own repository (its files go with it);
+// else its folder is removed (these paths are release-cron's alone). That repository's registration is pruned right after a removal, never otherwise. Every failure is said.
+// A checkout that holds this script (an installed launchd job or unit points there) is kept this run: `install` again moves the job to `wt`, and the next run retires it.
+function retireWorktree(old: string) {
+  // A link is unlinked, never followed: git must not remove what it points at.
+  let st: Deno.FileInfo;
+  try { st = Deno.lstatSync(old); } catch { return; } // not there
+  if (st.isSymlink) {
+    try { Deno.removeSync(old); console.error(`release-cron: ${old} was a link: unlinked`); } catch (e) { console.error(`release-cron: the link ${old} could not be unlinked (${e}): left alone, never followed`); }
+    return;
+  }
+  if (!exists(old)) return;
+  if (here.startsWith(`${old}/`)) { console.error(`release-cron: ${old} holds this script (an installed job points there): kept; run install again to move the job to ${wt}`); return; }
+  const common = sh("git", ["-C", old, "rev-parse", "--path-format=absolute", "--git-common-dir"], undefined, {}, 30);
+  const repoOf = common.ok && common.out ? common.out : "";
+  let removed = false;
+  if (!repoOf) console.error(`release-cron: ${old} names no repository (${common.err}): its folder is removed`);
+  else {
+    const r = sh("git", ["--git-dir", repoOf, "worktree", "remove", "--force", old], undefined, {}, 120);
+    removed = r.ok;
+    if (!r.ok && exists(old)) console.error(`release-cron: git worktree remove ${old} (in ${repoOf}) failed: ${r.err}; its folder is removed`);
+  }
+  if (exists(old)) { try { Deno.removeSync(old, { recursive: true }); } catch (e) { console.error(`release-cron: the old checkout ${old} could not be removed: ${e}`); return; } }
+  // Pruned only after git itself removed it: a registration whose folder was removed by hand is git's to prune.
+  if (removed) { const p = sh("git", ["--git-dir", repoOf, "worktree", "prune"], undefined, {}, 60); if (!p.ok) console.error(`release-cron: git worktree prune in ${repoOf} failed: ${p.err}`); }
+}
 const must = (cmd: string, args: string[], cwd?: string, env: Record<string, string> = {}, seconds = 300) => {
   const r = sh(cmd, args, cwd, env, seconds);
   if (!r.ok) throw new Error(`${cmd} ${args.join(" ")}${cwd ? ` (in ${cwd})` : ""}: ${r.err || r.out}`);
@@ -235,7 +270,7 @@ const tellNote = (n: Notify, msg: string, note: string, title: string) => {
 
 // --- Bisect: `bisect [--dry] [<run's start>]` names the commit that broke a failed run. ---
 // Apart from the run and its hold on the machine: its own process (started by a failed run as it
-// ends, or by hand), one at a time (bisect/lock), its own checkout (bisect/wt, never the run's wt).
+// ends, or by hand), one at a time (bisect/lock), its own checkout (bisect-wt beside the run's wt, never the run's wt).
 // Each commit between the last run that released and the failed one is read from the records
 // first (rehearsals, releases, and the verdicts of earlier bisects); the failing check is run only
 // on a commit none of them covers, in the middle of what is left, as a plain claim on the machine's
@@ -250,7 +285,7 @@ if (verb === "bisect") {
   const quiet = Deno.args.includes("--no-notify"); // checks run and recorded, nobody told (to try it)
   const only = Deno.args.slice(2).find((a) => !a.startsWith("--"));
   const dir = `${state}/bisect`;
-  const bwt = `${dir}/wt`;
+  const bwt = `${share}/bisect-wt`;
   Deno.mkdirSync(dir, { recursive: true });
   const say = (s: string) => console.log(`bisect: ${s}`);
   const runs = jsonl(`${state}/runs.jsonl`);
@@ -285,6 +320,8 @@ if (verb === "bisect") {
     if (!ok) { say("another bisect took the lock"); Deno.exit(0); }
   }
   const unlock = () => { try { if (Deno.readTextFileSync(`${dir}/lock`) === String(Deno.pid)) Deno.removeSync(`${dir}/lock`); } catch { /* none, or not ours */ } };
+  // The bisect's old checkout (under ~/.cache) is retired once this bisect holds its lock, and never by a dry run.
+  if (!dry) retireWorktree(`${dir}/wt`);
   // The run's lock holder. The run that started this bisect (RELEASE_CRON_BISECT_BY, its pid) lets it go
   // as it ends; any other live holder is a run this bisect yields to, one by hand's too.
   const runHolder = () => { try { return Number(Deno.readTextFileSync(`${state}/lock/pid`)); } catch { return 0; } };
@@ -330,7 +367,7 @@ if (verb === "bisect") {
       Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why }) + "\n", { append: true });
       unlock(); Deno.exit(0);
     };
-    if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-q", "--detach", bwt, failed.commit]);
+    if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, failed.commit]);
     must("git", ["checkout", "-q", "--detach", "-f", failed.commit], bwt);
     must("git", ["clean", "-ffdq"], bwt);
     sh(mise, ["trust", "-q", `${bwt}/${appRel}/.mise.toml`]);
@@ -393,7 +430,7 @@ if (verb === "bisect") {
   }
   const check = async (sha: string) => {
     const repoWt = exists(`${bwt}/.git`);
-    if (!repoWt) must("git", ["--git-dir", repo, "worktree", "add", "-q", "--detach", bwt, sha]);
+    if (!repoWt) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, sha]);
     must("git", ["checkout", "-q", "--detach", "-f", sha], bwt);
     must("git", ["clean", "-ffdq"], bwt);
     sh(mise, ["trust", "-q", `${bwt}/${appRel}/.mise.toml`]);
@@ -561,9 +598,20 @@ if (verb === "bisect") {
 // The run's worktree, at main: its own checkout, never one a person or a session works in.
 const ref = Deno.env.get("RELEASE_CRON_REF") ?? "origin/main";
 function worktree() {
-  const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], exists(wt) ? wt : here);
+  // The repository of the checkout that is there. A folder with no repository behind its `.git` (gone, or pointing at a repository that is gone) is retired and made again
+  // through this script's own repository; any other failure is thrown, never a reason to delete (install calls this without the run's lock). A folder with no `.git` is retired too.
+  let repo = "";
+  if (exists(`${wt}/.git`)) {
+    const found = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], wt, {}, 30);
+    if (found.ok && found.out) repo = found.out;
+    else if (/not a git repository|invalid gitfile|not a valid/i.test(found.err)) { console.error(`release-cron: ${wt} has no repository behind it (${found.err}): made again`); retireWorktree(wt); }
+    else throw new Error(`git rev-parse in ${wt}: ${found.err || found.out}`);
+  } else if (exists(wt)) { console.error(`release-cron: ${wt} is no checkout (no .git): made again`); retireWorktree(wt); }
+  if (!repo) repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
   { const f = fetchOrigin(repo); if (!f.ok) throw new Error(`git fetch origin: ${f.err || f.out}`); }
-  if (!exists(`${wt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-q", "--detach", wt, ref]);
+  for (const old of oldWts) retireWorktree(old);
+  // -f: the registration of a checkout that was removed (git still lists it as missing) is taken over, not refused.
+  if (!exists(`${wt}/.git`)) { Deno.mkdirSync(share, { recursive: true }); must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", wt, ref]); }
   must("git", ["checkout", "-q", "--detach", "-f", ref], wt);
   // Clean as main is; what git ignores (builds, caches) is kept, as in any checkout.
   must("git", ["clean", "-ffdq"], wt);
@@ -677,7 +725,7 @@ const tellFlaked = () => {
   if (flakedTold || !mutates(dry) || !head) return;
   flakedTold = true;
   try {
-    const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], wt);
+    const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], gitHere());
     const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
     const ledger = `${state}/flaked.jsonl`;
     const merged = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", "-200", head]).split("\n"));
@@ -757,7 +805,7 @@ const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, 
   const [at, gap, failed] = [lastAt, lastGap, lastFailed];
   // After a failed run, main as the remote has it now (git ls-remote, no fetch): moved past the
   // failed commit by a change that concerns what failed (judged), the run starts without the gap.
-  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), wt, {}, 60); return r.ok ? r.out.split(/\s/)[0] || null : null; };
+  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), gitHere(), {}, 60); return r.ok ? r.out.split(/\s/)[0] || null : null; };
   const early = () => { const head = moved(); return !!failed && retry(failed, head) && judged(failed, head!) !== null; };
   // A run a CD job starts for a commit (RELEASE_CRON_NOW=1) has no gap to wait: the commit's push is its schedule.
   if (!Deno.env.get("RELEASE_CRON_NOW") && !Number.isNaN(at) && !due(Date.now(), at, Number.isNaN(gap) ? 60 : gap) && !early()) {
@@ -777,8 +825,8 @@ function judged(failed: string, head: string): string | null {
     if (f === failed && h === head) return v.join(" ") === "-" ? null : v.join(" ");
   } catch { /* not judged yet */ }
   const verdict = (() => {
-    if (!sh("git", remote(["fetch", "-q", "origin", "main"]), wt, {}, 120).ok) return "main's change could not be fetched";
-    const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], wt, {}, 60);
+    if (!sh("git", remote(["fetch", "-q", "origin", "main"]), gitHere(), {}, 120).ok) return "main's change could not be fetched";
+    const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
     if (!diff.ok) return "main's change could not be read";
     const run = jsonl(`${state}/runs.jsonl`).reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
     const text = (() => { try { return run ? Deno.readTextFileSync(`${state}/runs/${run.started}.log`) : ""; } catch { return ""; } })();
@@ -800,11 +848,11 @@ function judged(failed: string, head: string): string | null {
         if (!newest) return null;
         served.push(...newest.served);
       }
-      const listed = sh("git", ["ls-tree", "-r", "--name-only", head, "--", appRel], wt, {}, 60);
+      const listed = sh("git", ["ls-tree", "-r", "--name-only", head, "--", appRel], gitHere(), {}, 60);
       if (!listed.ok) return null;
       const sql: Record<string, string> = {};
       for (const f of listed.out.split("\n").filter((x) => x.endsWith(".sql"))) {
-        const t = sh("git", ["show", `${head}:${f}`], wt, {}, 60);
+        const t = sh("git", ["show", `${head}:${f}`], gitHere(), {}, 60);
         if (t.ok) sql[f] = t.out;
       }
       const t = touched(served);
@@ -1319,4 +1367,6 @@ function cueVersions(): string[] {
     return [...Deno.readDirSync(`${Deno.env.get("HOME")}/.local/share/mise/installs/github-cue-lang-cue`)].map((e) => e.name);
   } catch { return []; }
 }
+// The cwd for git before the run's checkout exists (a new `wt` is made by worktree(), later): a missing cwd reads as a missing binary (`Failed to spawn '/usr/bin/perl'`).
+function gitHere() { return exists(`${wt}/.git`) ? wt : here; }
 function exists(p: string) { try { Deno.statSync(p); return true; } catch { return false; } }
