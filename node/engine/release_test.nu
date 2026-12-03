@@ -262,6 +262,7 @@ def main [] {
 	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
+	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
 	test_a_failed_rollout_undoes_only_the_changed_deployments
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
@@ -506,6 +507,38 @@ def test_check_on_a_missing_namespace_asks_in_default [] {
 	assert (has $r.stdout "does not exist yet")
 	let last = (open --raw ($w.state | path join last_objects.json) | from json)
 	assert (($last | where kind != Namespace | all {|o| $o.metadata.namespace == "default" }))
+	rm -rf $w.dir
+}
+
+# brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
+# forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
+def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
+	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
+	let w = (sandbox)
+	# metrics-export is the Recreate Deployment production carried the older rollingUpdate on
+	with-services $w
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let rec = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | uniq)
+	assert ($rec | is-not-empty) "the fixture renders a Recreate Deployment"
+	let name = ($rec | first)
+	mkdir ($w.state | path join rolling)
+	"" | save -f ($w.state | path join rolling $name)
+	"1" | save -f ($w.state | path join revision $name)
+	rm -f ($w.state | path join calls.jsonl)
+	# a check asks the patch as a server dry run and the strategy stays
+	let c = (in-world $w $release_nu --app $w.app --check)
+	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
+	assert ((calls $w) | any {|l| ($l | str starts-with $"patch deployment ($name)") and ($l | str contains "--type=json") and ($l | str contains "--dry-run=server") }) "the check asks the patch as a dry run"
+	assert (not ((calls $w) | any {|l| ($l | str contains "apply --dry-run=server") and ($l | str contains $"Deployment/($name)") })) "the migrating Deployment is asked as the patch, not the refused apply"
+	assert ($w.state | path join rolling $name | path exists) "a check changes nothing"
+	# a Deployment the render makes Recreate and the node already holds as Recreate is not patched
+	rm -f ($w.state | path join rolling $name)
+	rm -f ($w.state | path join calls.jsonl)
+	let quiet = (in-world $w $release_nu --app $w.app --check)
+	assert equal $quiet.exit_code 0
+	assert (not ((calls $w) | any {|l| $l | str starts-with "patch deployment" })) "nothing to migrate, nothing patched"
 	rm -rf $w.dir
 }
 

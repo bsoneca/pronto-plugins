@@ -83,7 +83,9 @@ def dep_json(name):
     if exists("quiesced/" + name):
         ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
     return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
-            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})}}}
+            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})},
+                     # rolling/<deployment>: an older client-side apply's RollingUpdate strategy, which a forced server-side apply leaves
+                     **({"strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}} if exists("rolling/" + name) else {})}}
 
 # `auth can-i`: yes, but for what auth_deny names (a line of it that the question holds), and `create namespaces`, which only an
 # operator may (auth_operator makes the KUBECONFIG one).
@@ -221,6 +223,14 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
     if not exists("revision/" + name):
         fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
     body = json.loads(opt("-p"))
+    # a JSON patch (--type=json) that replaces the strategy: the Deployment's rollingUpdate goes, unless it is a server dry run
+    if isinstance(body, list):
+        if any(op.get("path") == "/spec/strategy" and op.get("value") == {"type": "Recreate"} for op in body):
+            if "--dry-run=server" not in args and exists("rolling/" + name):
+                os.remove(d + "/rolling/" + name)
+            print(f"deployment.apps/{name} patched")
+            sys.exit(0)
+        fail("Error from server (BadRequest): the fake takes only the strategy's JSON patch")
     if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
         fail("Unable to connect to the server: net/http: TLS handshake timeout")
     os.makedirs(d + "/replicas", exist_ok=True)

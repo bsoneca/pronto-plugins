@@ -82,7 +82,35 @@ def as-list [objects: list]: nothing -> string {
 # flips an object between client-side and server-side apply, and takes the fields of one another manager (the old fork's engine, a hand's apply) set.
 # `--adopt` is about a namespace's ownership alone (check-ownership), never about how objects are written.
 def apply-objects [objects: list] {
+	recreate-strategies $objects
 	as-list $objects | kubectl-ok apply --server-side --force-conflicts --field-manager=pronto-release -f -
+}
+
+# The rendered Deployments whose strategy is Recreate and whose node object still carries `rollingUpdate` (an older apply's, client-side, which a
+# forced server-side apply leaves, as it is not this manager's): the apiserver refuses the apply, "rollingUpdate may not be specified when type is
+# Recreate" (brawl-chess-metrics-export, 2026-12-03). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
+export def recreate-migrations [objects: list, default_namespace: string]: nothing -> list {
+	$objects | where {|o| $o.kind? == "Deployment" and ($o | get -o spec.strategy.type) == "Recreate" } | each {|o|
+		let ns = ($o.metadata.namespace? | default $default_namespace)
+		let r = (^kubectl get deployment $o.metadata.name -n $ns --ignore-not-found -o json | complete)
+		if $r.exit_code != 0 { error make {msg: $"reading deployment/($o.metadata.name) in ($ns) failed: ($r.stderr | str trim)"} }
+		if ($r.stdout | str trim | is-empty) { null } else if (($r.stdout | from json | get -o spec.strategy.rollingUpdate) != null) { {name: $o.metadata.name, namespace: $ns} } else { null }
+	} | compact
+}
+
+# The JSON patch that makes a node Deployment's strategy Recreate alone: one request, so the object is never left with a type and a rollingUpdate
+# that disagree. The pod template is untouched, so nothing rolls.
+export def recreate-patch []: nothing -> string {
+	[{op: "replace", path: "/spec/strategy", value: {type: "Recreate"}}] | to json --raw
+}
+
+# Each migration patched (or, `--dry`, asked of the server), before the objects are applied.
+def recreate-strategies [objects: list, namespace: string = "default", --dry] {
+	let flags = if $dry { ["--dry-run=server"] } else { [] }
+	for m in (recreate-migrations $objects $namespace) {
+		print $"node: (stamp) deployment/($m.name): strategy Recreate without the rollingUpdate an older apply left(if $dry { ' (server dry run)' } else { '' })"
+		kubectl-ok patch deployment $m.name -n $m.namespace --type=json -p (recreate-patch) ...$flags
+	}
 }
 
 # A generator-backed ExternalSecret (a dataFrom entry that draws a generator) or a Password generator: what the external-secrets controller draws a
@@ -339,7 +367,11 @@ export def dry-run [objects: list, namespace: string, --tenant] {
 	if not $there { print $"node: (stamp) namespace ($namespace) does not exist yet: the server dry run asks the objects in default" }
 	# A Job a release left holds its template immutably: the new one is asked under a name of its own, created, not applied.
 	let jobs = ($items | where kind == Job | each {|j| $j | upsert metadata.name $"($j.metadata.name)-dryrun" })
-	as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
+	# A Deployment whose strategy a release migrates first (recreate-strategies) is asked as that patch: the server cannot be asked the patch and
+	# the apply after it in one dry run, and the apply before it is refused for the rollingUpdate the patch removes.
+	let migrating = (recreate-migrations $items $namespace | get name)
+	recreate-strategies $items $namespace --dry
+	as-list ($items | where kind != Job | where {|o| not ($o.kind == "Deployment" and $o.metadata.name in $migrating) }) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
 	create-fresh $fresh --dry
 	if ($jobs | is-not-empty) { as-list $jobs | kubectl-ok create --dry-run=server -f - }
 }
