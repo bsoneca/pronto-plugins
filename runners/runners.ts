@@ -66,6 +66,19 @@ const plan = Deno.args.includes("--committed")
     return p;
   })()
   : JSON.parse(await must("./saytw", ["--script", "tools.nu", "cue", "export", "./runners/export", "-t", `setup=${setup}`, "-t", `home=${home}`, "-t", `user=${user}`, "-e", "plan", "--out", "json"]));
+if (committed) {
+  // `gh` here fetches registration tokens on a terminal that may hold the owner's sudo ticket: it must be the root-owned one the runbook installed (/Library/pronto-tools/gh, its digest the plan's
+  // pinned gh, every folder above it root's and not writable by group or others), never one in a folder a pull request's job can write.
+  const gh = Deno.env.get("GH");
+  if (gh !== "/Library/pronto-tools/gh") throw new Error(`--committed runs only with GH=/Library/pronto-tools/gh (it is ${gh}): docs/secrets.md installs it`);
+  for (let q = gh; q !== "/"; q = q.replace(/\/[^/]*$/, "") || "/") {
+    const st = Deno.lstatSync(q);
+    if (st.uid !== 0 || (st.mode! & 0o022) !== 0) throw new Error(`--committed: ${q} is not root's or is writable by group or others`);
+  }
+  const pinned = Object.values(plan.host ?? {}).map((h) => (h as { tools?: { gh?: { binary?: string } } }).tools?.gh?.binary).find((b) => b);
+  const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", Deno.readFileSync(gh)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  if (!pinned || digest !== pinned) throw new Error(`--committed: ${gh} is not the gh the plan pins (${digest})`);
+}
 const kubectl = (...args: string[]) => ["kubectl", ["--context", plan.context, ...args]] as const;
 const helm = (...args: string[]) => ["helm", ["--kube-context", plan.context, ...args]] as const;
 const chart = (name: string) => `${plan.charts.repo}/${name}`;
@@ -331,7 +344,7 @@ if (plan.host) {
       if (todo.some((s) => s.name === name && s.do === "install-as")) {
         if (!tarballs[r.download.url]) {
           const tgz = `${stageRoot}/runner-${Object.keys(tarballs).length}.tar.gz`;
-          await must("curl", ["-fsSL", "-o", tgz, r.download.url]);
+          await must("curl", ["-q", "-fsSL", "-o", tgz, r.download.url]);
           if ((await sha256(tgz)) !== r.download.sha256) throw new Error(`${name}: ${r.download.url} is not the sha256 the setup pins`);
           tarballs[r.download.url] = tgz;
         }
@@ -343,7 +356,7 @@ if (plan.host) {
         const gh = r.tools.gh;
         if (!ghs[gh.url]) {
           const asset = `${stageRoot}/gh-${Object.keys(ghs).length}.asset`;
-          await must("curl", ["-fsSL", "-o", asset, gh.url]);
+          await must("curl", ["-q", "-fsSL", "-o", asset, gh.url]);
           if ((await sha256(asset)) !== gh.sha256) throw new Error(`${name}: ${gh.url} is not the sha256 the setup pins`);
           const out = `${asset}.bin`;
           await must("sh", ["-c", gh.url.endsWith(".zip") ? 'unzip -p "$0" "$1" > "$2"' : 'tar xzOf "$0" "$1" > "$2"', asset, gh.member, out]);
@@ -401,13 +414,14 @@ if (plan.host) {
           say(`${step.name}: actions/runner into ${r.dir}`);
           Deno.mkdirSync(r.dir, { recursive: true });
           const tgz = `${r.dir}/runner.tar.gz`;
-          await must("curl", ["-fsSL", "-o", tgz, r.download.url]);
+          await must("curl", ["-q", "-fsSL", "-o", tgz, r.download.url]);
           if ((await sha256(tgz)) !== r.download.sha256) throw new Error(`${step.name}: ${r.download.url} is not the sha256 the setup pins`);
           await must("tar", ["xzf", tgz, "-C", r.dir]);
           Deno.removeSync(tgz);
           break;
         }
         case "unregister": {
+          if (committed) { say(`${step.name}: config.sh of a runner folder the applier owns is not run under --committed: after /usr/bin/sudo -k, apply without --committed registers it (docs/secrets.md)`); break; }
           say(`${step.name}: registered otherwise than the plan says; unregistering first`);
           await agents.stop(r.service);
           const t = await token(r.api, "remove");
@@ -415,6 +429,7 @@ if (plan.host) {
           break;
         }
         case "register": {
+          if (committed) { say(`${step.name}: config.sh of a runner folder the applier owns is not run under --committed: after /usr/bin/sudo -k, apply without --committed registers it (docs/secrets.md)`); break; }
           const t = await token(r.api, "registration");
           if (!t) {
             say(`${step.name}: gh could not fetch a registration token.`);
@@ -453,6 +468,8 @@ if (plan.host) {
           const old = r.previous!;
           say(`${step.name}: unregistering from ${old.dir} (kept), the agent unloaded`);
           await agents.remove(old.service);
+          // The old registration is the applier's own folder's config.sh, which is not run under --committed: the account's register-as replaces it (--replace) under the same name.
+          if (committed) break;
           const t = await token(r.api, "remove");
           if (!t || !(await config(r, ["remove"], t, old.dir)).success) throw new Error(`${step.name}: config.sh remove failed in ${old.dir}; remove it under the repository's Settings, Actions, Runners and apply again`);
           break;
