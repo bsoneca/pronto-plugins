@@ -578,6 +578,24 @@ import (
 				}]
 			}
 		},
+		// PRONTO-2624: a generator-backed ExternalSecret (dataFrom[].sourceRef.generatorRef) is frozen once it exists. A re-apply that touches its labels, annotations or spec makes
+		// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03). Only UPDATE is matched,
+		// so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status` subresource pass, and the controller's own writes are left out as the Secrets rule leaves them.
+		{
+			metadata: name: "\(_prefix)-engine-generated-frozen"
+			spec: {
+				failurePolicy: _fp
+				matchConstraints: {namespaceSelector: _selector, resourceRules: [{apiGroups: ["external-secrets.io"], apiVersions: ["*"], operations: ["UPDATE"], resources: ["externalsecrets"]}]}
+				matchConditions: list.Concat([_notJudged, [
+					{name: "not-external-secrets", expression: "request.userInfo.username != '\(externalSecretsAccount)'"},
+					{name: "generator-backed", expression: "has(oldObject.spec.dataFrom) && oldObject.spec.dataFrom.exists(d, has(d.sourceRef) && has(d.sourceRef.generatorRef))"},
+				]])
+				validations: [{
+					expression: "dyn(has(object.metadata.labels) ? object.metadata.labels : {}) == dyn(has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && dyn(has(object.metadata.annotations) ? object.metadata.annotations : {}) == dyn(has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && object.spec == oldObject.spec"
+					message:    "an ExternalSecret that draws from a generator is not changed once it exists: its labels, annotations and spec are frozen, since external-secrets would generate a new password. Delete it to rotate on purpose"
+				}]
+			}
+		},
 		// PRONTO-2147: a tenant's Password generator is upstream's (#TenantExternalSecret): the `-db-postgres` password an ExternalSecret draws from one is generated only while the
 		// generator cannot be made to yield a value the tenant chose (`symbols` with a one-character `symbolCharacters`, a short `length`).
 		{

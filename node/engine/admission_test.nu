@@ -35,6 +35,7 @@ def main [--kind: string = ""] {
 	test_an_externalsecret_takes_no_superuser_secret_as_a_template_source
 	test_an_externalsecret_reads_no_store_and_draws_a_password_generator_alone
 	test_an_externalsecret_writes_its_own_secret_as_its_owner_and_no_guarded_one
+	test_a_generator_backed_externalsecret_is_frozen_once_it_exists
 	test_a_workload_reads_no_guarded_secret_and_a_statefulset_has_no_claim_template
 	test_an_enum_value_is_compared_as_the_engine_compares_it
 	test_a_cluster_is_held_to_the_engines_allow_list
@@ -80,7 +81,7 @@ def test_no_policy_is_named_as_one_of_studios_own [] {
 		assert ($o.metadata.name not-in $studios) $"($o.kind) ($o.metadata.name) is Studio's"
 		assert ($o.metadata.name | str starts-with $"($policy_prefix)-engine-") $o.metadata.name
 	}
-	assert equal ($objects | where kind == "ValidatingAdmissionPolicy" | length) 9
+	assert equal ($objects | where kind == "ValidatingAdmissionPolicy" | length) 10
 }
 
 # Whether a CEL expression's brackets and quotes are balanced: a string literal ends, and every closer has an opener, none is left open. "" when they are, else what is not.
@@ -137,7 +138,7 @@ def test_every_expression_is_balanced [] {
 def test_every_policy_matches_tenant_namespaces_only [] {
 	print "test every policy matches a namespace with the tenant label and no other..."
 	let all = (policies)
-	assert equal ($all | columns | sort) [clusters externalsecrets objects passwords pods secrets services statefulsets templates]
+	assert equal ($all | columns | sort) [clusters externalsecrets generated-frozen objects passwords pods secrets services statefulsets templates]
 	for name in ($all | columns) {
 		let sel = ($all | get $name).spec.matchConstraints.namespaceSelector.matchExpressions
 		assert equal $sel [{key: $label, operator: "Exists"}] $name
@@ -301,6 +302,24 @@ def test_an_externalsecret_writes_its_own_secret_as_its_owner_and_no_guarded_one
 	assert equal ((policies).passwords.spec.matchConstraints.resourceRules) [{apiGroups: [generators.external-secrets.io], apiVersions: ["*"], operations: [CREATE UPDATE], resources: [passwords]}]
 }
 
+def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
+	print "test a generator-backed ExternalSecret is refused an UPDATE of its labels, annotations or spec (PRONTO-2624), and the controller, a delete and the status subresource are not judged..."
+	let p = ((policies).generated-frozen)
+	assert equal $p.spec.matchConstraints.resourceRules [{apiGroups: [external-secrets.io], apiVersions: ["*"], operations: [UPDATE], resources: [externalsecrets]}] "only UPDATE of the resource itself: a DELETE rotates on purpose and externalsecrets/status is the controller's"
+	let conditions = ($p.spec.matchConditions | get name)
+	assert equal $conditions [not-a-controller not-the-operator not-external-secrets generator-backed]
+	let eso = ($p.spec.matchConditions | where name == not-external-secrets | first | get expression)
+	assert ($eso | str contains "system:serviceaccount:external-secrets:external-secrets") "the external-secrets controller's own writes are not judged"
+	let backed = ($p.spec.matchConditions | where name == generator-backed | first | get expression)
+	assert ($backed | str contains "dataFrom") $backed
+	assert ($backed | str contains "sourceRef.generatorRef") $backed
+	assert ($backed | str contains "oldObject") "it is the existing object that is generator-backed"
+	let rule = (one-rule generated-frozen "not changed once it exists")
+	for part in ["metadata.labels" "metadata.annotations" "object.spec == oldObject.spec"] { assert ($rule | str contains $part) $part }
+	let bound = (policies ', externalSecretsAccount: "system:serviceaccount:x:y"')
+	assert ($bound.generated-frozen.spec.matchConditions | where name == not-external-secrets | first | get expression | str contains "system:serviceaccount:x:y")
+}
+
 def test_a_workload_reads_no_guarded_secret_and_a_statefulset_has_no_claim_template [] {
 	print "test a pod reads no Secret of #TenantGuardedSecretSuffixes by env, envFrom, a secret volume or a projected one (init and ephemeral containers too), and a StatefulSet has no volumeClaimTemplates..."
 	for policy in [pods templates] {
@@ -413,7 +432,7 @@ def test_who_is_not_judged_and_what_the_bindings_do [] {
 	let notes = (one-rule clusters "carries no cnpg.io/ annotation")
 	for p in (schema '#TenantRefusedClusterAnnotationPrefixes') { assert ($notes | str contains $"k.startsWith\('($p)'\)") $p }
 	let bindings = (schema '(#TenantAdmission & {label: "x/y"}).objects' | where kind == "ValidatingAdmissionPolicyBinding")
-	assert equal ($bindings | length) 9
+	assert equal ($bindings | length) 10
 	for b in $bindings { assert equal $b.spec.validationActions [Warn Audit] }
 	let deny = (schema '(#TenantAdmission & {label: "x/y", actions: ["Deny", "Audit"]}).objects' | where kind == "ValidatingAdmissionPolicyBinding")
 	for b in $deny { assert equal $b.spec.validationActions [Deny Audit] }
@@ -674,6 +693,43 @@ def verdict [r: record]: nothing -> string {
 	if $r.exit_code == 0 { "" } else if ($r.stderr =~ "ValidatingAdmissionPolicy '([a-z-]+)'") { $r.stderr | parse --regex "ValidatingAdmissionPolicy '(?<p>[a-z-]+)'" | get p | first | str replace $"($policy_prefix)-engine-" "" } else { $"other: ($r.stderr | str trim)" }
 }
 
+# PRONTO-2624: a generator-backed ExternalSecret that exists is refused a change of its labels, annotations or spec; its status, a delete and the controller's own writes pass.
+# The ExternalSecret is made for real (the policy matches UPDATE only) and deleted at the end; every probe is a server-side dry run.
+def frozen-cases [context: string, ns: string]: nothing -> list<string> {
+	let es = {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: "frozen-pw", namespace: $ns, labels: {a: "1"}, annotations: {a: "1"}}, spec: {target: {name: "frozen-pw"}, dataFrom: [{sourceRef: {generatorRef: {apiVersion: "generators.external-secrets.io/v1alpha1", kind: Password, name: "frozen-gen"}}}]}}
+	let made = (kubectl-in $context ($es | to json) apply -f -)
+	if $made.exit_code != 0 { return [$"the frozen ExternalSecret was not made: ($made.stderr | str trim)"] }
+	let eso = "system:serviceaccount:external-secrets:external-secrets"
+	let probes = [
+		[what patch subresource as wanted];
+		["a changed annotation" {metadata: {annotations: {a: "2"}}} "" "" "externalsecrets"]
+		["a changed label" {metadata: {labels: {a: "2"}}} "" "" "externalsecrets"]
+		["a changed spec" {spec: {refreshInterval: "5m"}} "" "" "externalsecrets"]
+		["an added annotation" {metadata: {annotations: {b: "1"}}} "" "" "externalsecrets"]
+		["a status update" {status: {refreshTime: "2026-12-03T00:00:00Z"}} "status" "" ""]
+		["the controller's own spec write" {spec: {refreshInterval: "5m"}} "" $eso ""]
+		["the controller's own status write" {status: {refreshTime: "2026-12-03T00:00:00Z"}} "status" $eso ""]
+		["an update that changes nothing" {metadata: {labels: {a: "1"}}} "" "" ""]
+	]
+	mut failed = []
+	for c in $probes {
+		let args = [patch externalsecret frozen-pw -n $ns --type merge -p ($c.patch | to json -r) --dry-run=server] | append (if $c.subresource != "" { [--subresource $c.subresource] } else { [] }) | append (if $c.as != "" { [--as $c.as] } else { [] })
+		let got = (verdict (^kubectl --context $context ...$args | complete))
+		if $got != $c.wanted { $failed = ($failed | append $"frozen ExternalSecret, ($c.what): wanted '($c.wanted)', got '($got)'") }
+	}
+	let gone = (^kubectl --context $context delete externalsecret frozen-pw -n $ns --dry-run=server | complete)
+	if $gone.exit_code != 0 { $failed = ($failed | append $"a DELETE of the frozen ExternalSecret was refused: ($gone.stderr | str trim)") }
+	let plain = {apiVersion: "external-secrets.io/v1beta1", kind: ExternalSecret, metadata: {name: "not-generated", namespace: $ns}, spec: {target: {name: "not-generated"}}}
+	let made2 = (kubectl-in $context ($plain | to json) apply -f -)
+	if $made2.exit_code == 0 {
+		let got = (verdict (^kubectl --context $context patch externalsecret not-generated -n $ns --type merge -p '{"spec":{"refreshInterval":"5m"}}' --dry-run=server | complete))
+		if $got == "generated-frozen" { $failed = ($failed | append "an ExternalSecret with no generator was frozen") }
+		^kubectl --context $context delete externalsecret not-generated -n $ns | complete | ignore
+	}
+	^kubectl --context $context delete externalsecret frozen-pw -n $ns | complete | ignore
+	$failed
+}
+
 def test_the_api_server [context: string] {
 	guard-cluster $context
 	print $"test the API server of ($context) refuses each bad object by its policy and admits the good ones, a namespace without the tenant label is not judged, and a controller's pod is not either..."
@@ -724,5 +780,6 @@ def test_the_api_server [context: string] {
 	let r = ($bad.obj | to json | ^kubectl --context $context --as system:serviceaccount:kube-system:replicaset-controller apply --dry-run=server -f - | complete)
 	if (verdict $r) != "" { $failed = ($failed | append $"a pod of the ReplicaSet controller was judged: ($r.stderr | str trim)") }
 	if $has_cnpg { $failed = ($failed | append (legacy-cluster-leaves-the-superuser $context $tenant_ns)) }
+	$failed = ($failed | append (frozen-cases $context $tenant_ns))
 	assert equal $failed [] ($failed | str join "\n")
 }
