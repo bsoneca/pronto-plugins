@@ -81,7 +81,7 @@ def test_no_policy_is_named_as_one_of_studios_own [] {
 		assert ($o.metadata.name not-in $studios) $"($o.kind) ($o.metadata.name) is Studio's"
 		assert ($o.metadata.name | str starts-with $"($policy_prefix)-engine-") $o.metadata.name
 	}
-	assert equal ($objects | where kind == "ValidatingAdmissionPolicy" | length) 10
+	assert equal ($objects | where kind == "ValidatingAdmissionPolicy" | length) 9
 }
 
 # Whether a CEL expression's brackets and quotes are balanced: a string literal ends, and every closer has an opener, none is left open. "" when they are, else what is not.
@@ -138,7 +138,7 @@ def test_every_expression_is_balanced [] {
 def test_every_policy_matches_tenant_namespaces_only [] {
 	print "test every policy matches a namespace with the tenant label and no other..."
 	let all = (policies)
-	assert equal ($all | columns | sort) [clusters externalsecrets generated-frozen objects passwords pods secrets services statefulsets templates]
+	assert equal ($all | columns | sort) [clusters externalsecrets objects passwords pods secrets services statefulsets templates]
 	for name in ($all | columns) {
 		let sel = ($all | get $name).spec.matchConstraints.namespaceSelector.matchExpressions
 		assert equal $sel [{key: $label, operator: "Exists"}] $name
@@ -302,22 +302,47 @@ def test_an_externalsecret_writes_its_own_secret_as_its_owner_and_no_guarded_one
 	assert equal ((policies).passwords.spec.matchConstraints.resourceRules) [{apiGroups: [generators.external-secrets.io], apiVersions: ["*"], operations: [CREATE UPDATE], resources: [passwords]}]
 }
 
+def frozen [extra: string = ""]: nothing -> list {
+	schema $"\(#GeneratedFrozen & {name: \"x\"($extra)}).objects"
+}
+
 def test_a_generator_backed_externalsecret_is_frozen_once_it_exists [] {
-	print "test a generator-backed ExternalSecret is refused an UPDATE of its labels, annotations or spec (PRONTO-2624), and the controller, a delete and the status subresource are not judged..."
-	let p = ((policies).generated-frozen)
+	print "test a generator-backed ExternalSecret is refused an UPDATE of its labels, annotations or spec in any namespace (PRONTO-2624), and the controller, a delete and the status subresource are not judged..."
+	let objects = (frozen)
+	assert equal ($objects | get kind) [ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding]
+	let p = ($objects | first)
+	let b = ($objects | last)
+	assert equal $p.metadata.name "x-engine-generated-frozen"
+	assert equal $b.spec.policyName $p.metadata.name
+	assert equal $b.spec.validationActions [Deny Audit]
+	# cluster-wide: no namespace selector on the policy or the binding, so it reaches a tenant's namespace and one labelled pronto.dev/release alike
+	for o in $objects { assert (($o.spec.matchConstraints? | default {} | get namespaceSelector? | default null) == null) "the policy selects no namespace" }
+	assert (($b.spec.matchResources? | default null) == null) "the binding selects no namespace"
+	let release_ns = {metadata: {labels: {"pronto.dev/release": "studio"}}}
+	let tenant_ns = {metadata: {labels: {($label): "true"}}}
+	let plain_ns = {metadata: {labels: {}}}
+	for ns in [$release_ns $tenant_ns $plain_ns] { assert (selects $b $ns) $"the binding selects ($ns.metadata.labels | to json -r)" }
 	assert equal $p.spec.matchConstraints.resourceRules [{apiGroups: [external-secrets.io], apiVersions: ["*"], operations: [UPDATE], resources: [externalsecrets]}] "only UPDATE of the resource itself: a DELETE rotates on purpose and externalsecrets/status is the controller's"
-	let conditions = ($p.spec.matchConditions | get name)
-	assert equal $conditions [not-a-controller not-the-operator not-external-secrets generator-backed]
+	assert equal ($p.spec.matchConditions | get name) [not-external-secrets generator-backed]
 	let eso = ($p.spec.matchConditions | where name == not-external-secrets | first | get expression)
 	assert ($eso | str contains "system:serviceaccount:external-secrets:external-secrets") "the external-secrets controller's own writes are not judged"
 	let backed = ($p.spec.matchConditions | where name == generator-backed | first | get expression)
-	assert ($backed | str contains "dataFrom") $backed
 	assert ($backed | str contains "sourceRef.generatorRef") $backed
 	assert ($backed | str contains "oldObject") "it is the existing object that is generator-backed"
-	let rule = (one-rule generated-frozen "not changed once it exists")
+	assert equal ($p.spec.validations | length) 1
+	let rule = ($p.spec.validations.0.expression)
 	for part in ["metadata.labels" "metadata.annotations" "object.spec == oldObject.spec"] { assert ($rule | str contains $part) $part }
-	let bound = (policies ', externalSecretsAccount: "system:serviceaccount:x:y"')
-	assert ($bound.generated-frozen.spec.matchConditions | where name == not-external-secrets | first | get expression | str contains "system:serviceaccount:x:y")
+	let bound = (frozen ', externalSecretsAccount: "system:serviceaccount:x:y"')
+	assert ($bound.0.spec.matchConditions | where name == not-external-secrets | first | get expression | str contains "system:serviceaccount:x:y")
+	assert ($p.spec.failurePolicy == "Fail")
+	assert (balanced ($p.spec.validations.0.expression) | is-empty) "balanced"
+}
+
+# What a binding with no matchResources, or one with a namespaceSelector, matches: a namespace of these labels. (Only the absence of a selector is built here: it matches all.)
+def selects [binding: record, ns: record]: nothing -> bool {
+	let sel = ($binding.spec.matchResources?.namespaceSelector? | default null)
+	if $sel == null { return true }
+	$sel.matchExpressions | all {|e| $e.key in ($ns.metadata.labels | columns) }
 }
 
 def test_a_workload_reads_no_guarded_secret_and_a_statefulset_has_no_claim_template [] {
@@ -432,7 +457,7 @@ def test_who_is_not_judged_and_what_the_bindings_do [] {
 	let notes = (one-rule clusters "carries no cnpg.io/ annotation")
 	for p in (schema '#TenantRefusedClusterAnnotationPrefixes') { assert ($notes | str contains $"k.startsWith\('($p)'\)") $p }
 	let bindings = (schema '(#TenantAdmission & {label: "x/y"}).objects' | where kind == "ValidatingAdmissionPolicyBinding")
-	assert equal ($bindings | length) 10
+	assert equal ($bindings | length) 9
 	for b in $bindings { assert equal $b.spec.validationActions [Warn Audit] }
 	let deny = (schema '(#TenantAdmission & {label: "x/y", actions: ["Deny", "Audit"]}).objects' | where kind == "ValidatingAdmissionPolicyBinding")
 	for b in $deny { assert equal $b.spec.validationActions [Deny Audit] }
@@ -749,6 +774,7 @@ def test_the_api_server [context: string] {
 	}
 	if $has_cnpg { make-legacy-cluster $context $tenant_ns }
 	let objects = (schema $"\(#TenantAdmission & {label: \"($label)\", name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects")
+	let objects = ($objects | append (schema $"\(#GeneratedFrozen & {name: \"($policy_prefix)\", actions: [\"Deny\"]}).objects"))
 	let applied = (kubectl-in $context ({apiVersion: v1, kind: List, items: $objects} | to json) apply --server-side --force-conflicts --field-manager admission-test -f -)
 	assert equal $applied.exit_code 0 $applied.stderr
 	# a policy and its binding take a moment to be served: ask for a refusal until it comes
