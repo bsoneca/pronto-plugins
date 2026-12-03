@@ -1524,13 +1524,25 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		release-app $app_info $node $meta $compose $facts [] $pushed --check=$check --tenant --push-kubeconfig $push_kubeconfig
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease } }
 		null
-	} catch {|e| $e.msg })
-	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| $e.msg } } else { null }
+	} catch {|e| (error-text $e) })
+	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| (error-text $e) } } else { null }
 	if $body_failure != null {
 		error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 	}
 	# The rollout is done and the lease is not released: the release says so as a failure (the stale lease holds the registry's collection until it expires).
 	if $lease_failure != null { error make {msg: $"the release completed, but the registry lease ($lease) was not released: ($lease_failure)"} }
+}
+
+# The text of a caught error: its msg and, for an external command's failure, what nushell keeps outside msg. A command that could not
+# start (not found, not executable) has the bare msg "External command failed" and the command's name only in `details.labels`, with the
+# reason in `details.help`; one that ran and failed has the exit code in its labels. The command's stderr is in neither: it went to the
+# log as the command ran. Any other error is its msg, as it was.
+export def error-text [e: record]: nothing -> string {
+	let code = ($e.details?.code? | default "")
+	if $code not-in ["nu::shell::external_command" "nu::shell::non_zero_exit_code"] { return $e.msg }
+	let labels = ($e.details?.labels? | default [] | each {|l| $l.text? | default "" } | where {|t| $t != "" } | str join "; ")
+	let help = ($e.details?.help? | default "")
+	[$e.msg (if $labels != "" { $": ($labels)" } else { "" }) (if $help != "" { $" \(($help)\)" } else { "" })] | str join ""
 }
 
 # A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
@@ -1731,11 +1743,11 @@ def main [
 							$maintenance = ($failure | default "")
 						}
 						null
-					} catch {|e| $e.msg })
+					} catch {|e| (error-text $e) })
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
 					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
 					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease $e.msg } } else { null }
+					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
