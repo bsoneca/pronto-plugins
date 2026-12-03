@@ -20,7 +20,8 @@ export async function stepGate(st: Gated, here: Here, flagOn: (flag: string) => 
   if (st.on === "production" && here.place !== "production") return { run: false };
   if (st.on === "local" && here.place !== "local") return { run: false };
   // A step that writes the blob plane (`blobs: "write"`) is for a run whose blob plane takes writes: the rc preview's is production's bucket, read-only by design.
-  if (st.blobs === "write" && here.blobsReadOnly) return { run: false };
+  // It is named (`off`), so the run's log counts it as it counts a flag skip: "steps behind blobs:read skipped, off here".
+  if (st.blobs === "write" && here.blobsReadOnly) return { run: false, off: "blobs:read" };
   if (st.ifKept && ["", "undefined", "null"].includes(here.kept(st.ifKept) ?? "")) return { run: false };
   // A step for the app as it is with a flag off (`unless`): skipped where the flag is on, as the flag's own steps are where it is off.
   if (st.unless !== undefined && await flagOn(st.unless)) return { run: false, onHere: st.unless };
