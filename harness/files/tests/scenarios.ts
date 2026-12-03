@@ -421,7 +421,7 @@ export class Run {
   async step(st: Step): Promise<unknown> {
     // Its place, a kept value, then its flags (scenarios/gate.ts): a step for another place asks the door nothing.
     const g = await stepGate(st as Gated, { place: onProduction ? "production" : deployed(new URL(URL_).hostname) ? "deployed" : "local",
-      kept: (k) => this.vars.get(k), flip: TESTER ? Deno.env.get("FLAG") : undefined }, flagOn);
+      kept: (k) => this.vars.get(k), flip: TESTER ? Deno.env.get("FLAG") : undefined, blobsReadOnly: Deno.env.get("SCENARIO_BLOBS") === "read" }, flagOn);
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
     if (g.also) this.skipped.add(g.also);

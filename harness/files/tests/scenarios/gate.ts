@@ -1,13 +1,13 @@
 // Whether a scenario's step runs here, asked in this order: its place first (`on`: a step for production
-// alone, or for a stack at hand alone), then a value an earlier step kept (`ifKept`), then its flags
+// alone, or for a stack at hand alone), then a run whose blobs take no writes (`blobs`), then a value an earlier step kept (`ifKept`), then its flags
 // (`unless`, `flag`, `with`), so a step for another place never asks the door anything on its behalf: a
 // production flip's run sends no OFREP request for a local step. `flagOn` is the run's own question
 // to the door. `flip` is the flag a flip tests (FLAG, with FLAGS_TESTER): its steps run, and the
 // runner checks it for the tester itself. At hand is a stack on this machine: a deployed preview is neither
 // (PRONTO-873: a database step there would fail the run).
 export type Place = "production" | "local" | "deployed";
-export type Gated = { on?: "production" | "local"; ifKept?: string; unless?: string; flag?: string; with?: string };
-export type Here = { place: Place; kept: (name: string) => string | undefined; flip?: string };
+export type Gated = { on?: "production" | "local"; blobs?: "write"; ifKept?: string; unless?: string; flag?: string; with?: string };
+export type Here = { place: Place; kept: (name: string) => string | undefined; flip?: string; blobsReadOnly?: boolean };
 export type Gate = { run: boolean; flip?: boolean; onHere?: string; off?: string; also?: string };
 
 // `with` is a second flag the step needs on beside `flag` (PRONTO-1688: a flow that two flags both make possible, such as
@@ -19,6 +19,9 @@ export type Gate = { run: boolean; flip?: boolean; onHere?: string; off?: string
 export async function stepGate(st: Gated, here: Here, flagOn: (flag: string) => Promise<boolean>): Promise<Gate> {
   if (st.on === "production" && here.place !== "production") return { run: false };
   if (st.on === "local" && here.place !== "local") return { run: false };
+  // A step that writes the blob plane (`blobs: "write"`) is for a run whose blob plane takes writes: the rc preview's is production's bucket, read-only by design.
+  // It is named (`off`), so the run's log counts it as it counts a flag skip: "steps behind blobs:read skipped, off here".
+  if (st.blobs === "write" && here.blobsReadOnly) return { run: false, off: "blobs:read" };
   if (st.ifKept && ["", "undefined", "null"].includes(here.kept(st.ifKept) ?? "")) return { run: false };
   // A step for the app as it is with a flag off (`unless`): skipped where the flag is on, as the flag's own steps are where it is off.
   if (st.unless !== undefined && await flagOn(st.unless)) return { run: false, onHere: st.unless };
