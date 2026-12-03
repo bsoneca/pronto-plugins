@@ -85,22 +85,43 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
 // the PATH still finds the app's tools through it.
 const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.8.11/mise`;
 
-// pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH, else .github/cd/publish-driver.sh at the repository's root, run with the app's
-// name (pronto's: it copies the pause, the lease and `last` to where the cd accounts read them). The verb succeeds only when the publisher does: a publisher that fails undoes the verb, so a
-// pause is never confirmed that the other drivers cannot see, and a resume is never confirmed that they still see paused.
+// pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH (set and non-empty: it must exist, and is made absolute; empty is unset), else
+// .github/cd/publish-driver.sh at the repository's root, run with the app's name (pronto's: it publishes the driver, then `paused`, then `last`, to where the cd accounts read them, so a failure may leave part
+// of it published). A failed RESUME is undone (the app stays paused, and the restored state is published again, best effort); a failed PAUSE keeps the local pause, the safety stop, and fails loudly.
 const publisher = () => {
-  const f = Deno.env.get("RELEASE_CRON_PUBLISH") ?? `${top}/.github/cd/publish-driver.sh`;
+  const e = Deno.env.get("RELEASE_CRON_PUBLISH");
+  if (e) {
+    if (!exists(e)) { console.error(`${app}: RELEASE_CRON_PUBLISH=${e} does not exist`); Deno.exit(2); }
+    return Deno.realPathSync(e);
+  }
+  const f = `${top}/.github/cd/publish-driver.sh`;
   return exists(f) ? f : null;
 };
 if (verb === "pause" || verb === "resume") {
+  const p = publisher();
+  // One pause or resume at a time, for the whole verb: an exclusive flock that goes with the process.
+  const flock = Deno.openSync(`${state}/paused.flock`, { create: true, write: true });
+  flock.lockSync(true);
   const file = `${state}/paused`, before = exists(file) ? Deno.readTextFileSync(file) : null;
   if (verb === "pause") Deno.writeTextFileSync(file, local(Date.now()) + "\n"); else { try { Deno.removeSync(file); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } }
-  const p = publisher();
   if (p) {
-    const r = sh(p, [app], undefined, Deno.env.toObject());
+    const r = sh(p, [app], undefined, {}, 30);
     if (!r.ok) {
-      if (before === null) { try { Deno.removeSync(file); } catch { /* gone */ } } else Deno.writeTextFileSync(file, before);
-      console.error(`${app}: ${verb} undone: ${p} could not publish it to the other drivers: ${r.err || r.out}`);
+      const why = r.err || r.out || `exit ${r.code}`;
+      if (verb === "pause") {
+        console.error(`${app}: paused locally, NOT published to the other drivers: ${p} failed: ${why}`);
+        Deno.exit(1);
+      }
+      let restoreErr: unknown = null;
+      try { if (before === null) { try { Deno.removeSync(file); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } } else Deno.writeTextFileSync(file, before); } catch (e) { restoreErr = e; }
+      console.error(`${app}: resume undone, the app stays paused: ${p} could not publish it to the other drivers: ${why}`);
+      if (restoreErr) console.error(`${app}: AND the local pause could not be restored: ${restoreErr}`);
+      let held = false;
+      try { Deno.lstatSync(`${state}/lock`); held = true; } catch { /* no lock */ }
+      if (held) console.error(`${app}: ${state}/lock is held now: a run may be in progress`);
+      // The publisher may have published part of the resume: publish the restored state again.
+      const again = restoreErr ? { ok: false } : sh(p, [app], undefined, {}, 30);
+      if (!again.ok) console.error(`${app}: WARNING: the drivers may disagree: the restored pause could not be published; compare ${state}/paused with cd's ${app}.paused and publish again by hand`);
       Deno.exit(1);
     }
   }
