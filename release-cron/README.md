@@ -356,3 +356,12 @@ deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow
 ## Lock and older drivers
 
 The lock is made to hold beside the driver from before #433 (which takes it with `mkdir`, then writes `lock/pid`), with no rollout order: the new driver's symlink fails on anything already at the lock path and the old driver's `mkdir` fails on the symlink. A directory with no pid, or a directory or file whose holder is dead, that an old driver left (its crash) is never recovered by the new driver: an old driver may have read the dead holder and be about to write its pid through whatever stands there. It stops the new driver with an error naming the path; stop every old launcher of the app, then remove it by hand. Only a lock the new protocol made (a symlink) is recovered automatically.
+
+## pause and resume with another driver
+
+`pause` and `resume` write and remove the app's `paused` file, under an exclusive flock (`paused.flock`) held for the whole verb. When the repository has a publisher, `RELEASE_CRON_PUBLISH` (set and non-empty: it must
+exist, else exit 2, and is made absolute; empty is unset) or else `.github/cd/publish-driver.sh` at its root, they then run it with the app's name (30 s at most; pronto's publishes the driver, the pause and `last`
+to where the cd accounts read them, docs/secrets.md of pronto), and succeed only when it does. A failed `pause` keeps the local pause, the safety stop, and exits 1 ("paused locally, NOT published to the other
+drivers"). A failed `resume` is undone (the app stays paused), the restored state is published again (best effort), and if that fails too the verb says the drivers may disagree, naming cd's `<app>.paused`; it also
+says when the app's lock is held. A publisher can fail after publishing part of the change, which is why the undo publishes again. `resume` on an app that is not paused succeeds (it removes nothing). `status` does not
+reconcile the drivers: after a crash between the local write and the publish, run the verb again. With no publisher the verbs are as before. `release-cron/pause_test.sh` checks it.
