@@ -143,6 +143,41 @@ cases: {
 		_got:  [for o in _t.objects if o.kind == "NetworkPolicy" {o.metadata.name}]
 		_want: ["app-tenant-egress"]
 	}
+	// The rc's Google start answered 500 (2026-12-03 18:46 BRT): upstream's backends policy left auth no egress to its broker.
+	"a sign-in broker past the cluster gives auth, alone, TCP 443 to the internet and nothing private: production's live policy": {
+		_t: schema.#Manifests & {
+			release:  schema.#Release & _base & {auth: oidc: {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_GOOGLE_INTERNAL: "https://id.bonkchess.com"}}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got: [for o in _t.objects if o.kind == "NetworkPolicy" {{name: o.metadata.name, labels: o.metadata.labels, spec: o.spec}}]
+		_want: [{
+			name:   "app-auth-oidc-egress"
+			labels: {"app.kubernetes.io/name": "app", "app.kubernetes.io/instance": "app", "app.kubernetes.io/managed-by": "cue"}
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "auth", "app.kubernetes.io/name": "app"}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to:    [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
+			}
+		}]
+	}
+	"auth gets no egress of its own without a broker: no auth.oidc, or one naming no issuer": {
+		_none: schema.#Manifests & {
+			release:  schema.#Release & _base
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_noIssuer: schema.#Manifests & {
+			release:  schema.#Release & _base & {auth: oidc: OIDC_LEGACY_COOKIE: "off"}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got: {
+			none:     [for o in _none.objects if o.kind == "NetworkPolicy" && o.metadata.name == "app-auth-oidc-egress" {o}]
+			noIssuer: [for o in _noIssuer.objects if o.kind == "NetworkPolicy" && o.metadata.name == "app-auth-oidc-egress" {o}]
+		}
+		_want: {none: [], noIssuer: []}
+	}
 	"retire names a kind and a name, never a Cluster": {
 		_ok:   schema.#Release & _base & {retire: [{kind: "Deployment", name: "app-old"}]}
 		_got:  len(_ok.retire)
