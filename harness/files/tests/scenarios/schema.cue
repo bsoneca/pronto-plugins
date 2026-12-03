@@ -232,6 +232,9 @@ _commonTypes: {
 	// Asked only on the deployed app ("production") or only on a stack at hand ("local", never a
 	// deployed preview): what a listing may be differs, a laptop's naming the stack's own address.
 	on: "production" | "local"
+	// The step writes the blob plane, or needs what an upload wrote: skipped where the run's blob plane is read-only (SCENARIO_BLOBS=read, which the kill
+	// rehearsal sets for the rc preview: its blobs are production's bucket, read through metal-blobs-rc, objectViewer alone; PRONTO-1839).
+	blobs: "write"
 }
 _common: {for F, t in _commonTypes {(F)?: t}}
 _commonNames: [for F, _ in _commonTypes {F}]
