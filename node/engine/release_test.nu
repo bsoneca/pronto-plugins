@@ -72,6 +72,7 @@ echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
 touch "$d/ssh_started"
+if [ -f "$d/ssh_dies" ]; then sleep 1; echo "Timeout, server not responding." >&2; exit 255; fi
 exec sleep 60
 '# | str trim --left | save -f ($d | path join bin ssh)
 	# docker: compose config, and buildx as a remote builder would answer. A bake writes its metadata file (a
@@ -294,6 +295,7 @@ def main [] {
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
+	test_a_tunnel_that_dies_mid_release_is_named
 	test_refusals
 	test_retire_is_deleted_as_kind_dot_group
 	test_dry_run_leaves_jobs_an_earlier_release_left_alone
@@ -1187,6 +1189,26 @@ def test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again [] {
 	})
 	assert (has $msg "Permission denied (publickey)") $msg
 	assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) 1
+	rm -rf $w.dir
+}
+
+def test_a_tunnel_that_dies_mid_release_is_named [] {
+	print "test a body that fails after its ssh died says the tunnel died, with ssh's message and the body's own error..."
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| sleep 2sec; error make {msg: "forwarding Ping: no such job"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $msg "the ssh tunnel to deploy@node.example died while the release was using it") $msg
+	assert (has $msg "Timeout, server not responding.") $msg
+	assert (has $msg "forwarding Ping: no such job") $msg
+	# a body that fails with its ssh alive keeps its own error as it was
+	rm -f ($w.dir | path join ssh_dies)
+	let alive_msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| error make {msg: "the release failed"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert equal $alive_msg "the release failed"
 	rm -rf $w.dir
 }
 

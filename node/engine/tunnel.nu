@@ -18,7 +18,8 @@ export def free-ports [count: int]: nothing -> list<int> {
 	^python3 -I -c 'import socket,sys;ss=[socket.socket() for _ in range(int(sys.argv[1]))];[s.bind(("127.0.0.1",0)) for s in ss];print(" ".join(str(s.getsockname()[1]) for s in ss))' ($count | into string) | str trim | split row " " | into int
 }
 
-def alive [pid: int]: nothing -> bool { (^kill -0 $pid | complete).exit_code == 0 }
+# Whether the ssh process of a tunnel lives.
+export def alive [pid: int]: nothing -> bool { (^kill -0 $pid | complete).exit_code == 0 }
 
 # Opens the tunnel and answers its pid and the file ssh's messages go to. `ports` is the local side of
 # each forward: {api, buildkit, registry}.
@@ -53,14 +54,22 @@ def close-tunnel [t: record] {
 	rm -f $t.log
 }
 
-# `body` run with its own tunnel, given the local ports: `{|fwd| ... }`, `fwd` being {api, buildkit, registry}.
+# `body` run with its own tunnel, given the local ports: `{|fwd| ... }`, `fwd` being {api, buildkit, registry, pid} (`pid`: the
+# tunnel's ssh, for `alive`). The tunnel is one ssh process for the API, the buildkitd and the registry, so when it dies mid-body
+# (a dropped connection: ssh's own ServerAlive gives up after 90 s) the body's tools fail with errors that name something else
+# (buildkit's "no such job", kubectl's "connection refused"). A body that fails with its ssh dead fails saying so, with what ssh
+# said, and the body's own error after it.
 export def with-tunnel [api: record, build: record, body: closure]: nothing -> any {
 	let p = (free-ports 3)
 	let ports = {api: $p.0, buildkit: $p.1, registry: $p.2}
 	let t = (open-tunnel $api $build $ports)
 	try {
 		wait-open $api $ports $t
-		do $body $ports
+		try { do $body ($ports | insert pid $t.pid) } catch {|e|
+			if (alive $t.pid) { error make $e.raw }
+			let said = (try { open --raw $t.log | str trim } catch { "" })
+			error make {msg: $"the ssh tunnel to ($api.ssh) died while the release was using it \(ssh said: (if ($said | is-empty) { 'nothing' } else { $said })\); the release's own error was: ($e.msg)"}
+		}
 	} finally {
 		close-tunnel $t
 	}

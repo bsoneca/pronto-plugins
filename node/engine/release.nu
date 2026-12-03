@@ -1391,6 +1391,20 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	if $lease_failure != null { error make {msg: $"the release completed, but the registry lease ($lease) was not released: ($lease_failure)"} }
 }
 
+# A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
+# lease left behind blocks every other release's registry maintenance for an hour, so it is deleted over a tunnel of its own
+# (one login, as the release's). A failure for any other reason is `why`, as it was; answers null once the lease is gone.
+def release-lease-after-tunnel-death [node: record, fwd: record, lease: string, why: string]: nothing -> any {
+	if (tunnel alive $fwd.pid) { return $why }
+	try {
+		tunnel with-tunnel $node.api $node.build {|again|
+			let kubeconfig = (tunnel kubeconfig $node.context $again.api)
+			try { with-env {KUBECONFIG: $kubeconfig} { registry lease-release $node.build $lease } } finally { rm -f $kubeconfig }
+		}
+		null
+	} catch {|e| $"($why); and over a new tunnel: ($e.msg)" }
+}
+
 # Releases the app in the folder (or `--app`), to production or `--preview <name>`.
 def main [
 	--app: string              # the app's directory, or its name in the monorepo
@@ -1579,7 +1593,7 @@ def main [
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
 					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
 					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $e.msg } } else { null }
+					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease $e.msg } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
