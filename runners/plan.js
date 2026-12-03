@@ -338,10 +338,25 @@ const CONFIG_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
  * installed beside its place, checked there, and only then renamed onto it (an atomic rename in a folder of
  * root's): a staged copy edited since fails the command, and a file is never half in place.
  */
+export const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+const SUDO = '/usr/bin/sudo';
+const ENV = '/usr/bin/env';
+/** The system's own copy of each tool root runs (an unknown bare name is a mistake, not a lookup). */
+const TOOLS = {
+  install: '/usr/bin/install', mv: '/bin/mv', chown: '/usr/sbin/chown', chmod: '/bin/chmod', find: '/usr/bin/find', dscl: '/usr/bin/dscl', launchctl: '/bin/launchctl',
+  crontab: '/usr/bin/crontab', rm: '/bin/rm', chflags: '/usr/bin/chflags', env: ENV, sh: '/bin/sh',
+};
+export const absoluteTool = (t) => {
+  if (t.startsWith('/')) return t;
+  if (!TOOLS[t]) throw new Error(`no absolute path for the root tool ${t}`);
+  return TOOLS[t];
+};
 export function stepCommands(plan, name, step, ctx) {
   const r = plan.host[name];
-  const root = (...argv) => ({ argv: ['sudo', '-n', ...argv] });
-  const as = (...argv) => ({ argv: ['sudo', '-n', '-u', r.user, '-H', ...argv] });
+  // Everything that runs as root names its sudo, its env and its tool by absolute path, under a cleared environment with the system's PATH: a `sudo`, `shasum` or `install` in a
+  // folder the applier (and so a pull request's job) can write must not decide what root runs. Inside the scripts, bare tool names resolve on that PATH alone.
+  const root = (tool, ...argv) => ({ argv: [SUDO, '-n', ENV, '-i', `PATH=${SYSTEM_PATH}`, absoluteTool(tool), ...argv] });
+  const as = (...argv) => ({ argv: [SUDO, '-n', '-u', r.user, '-H', ...argv.map((a, i) => (i === 0 ? absoluteTool(a) : a))] });
   const dirOf = (p) => p.replace(/\/[^/]*$/, '');
   const sh = (dir, script, ...argv) => as('env', `PATH=${CONFIG_PATH}`, '/bin/sh', '-c', `cd "$0" && ${script}`, dir, ...argv);
   const bootout = () => ({ ...root('launchctl', 'bootout', `system/${r.service.label}`), tolerate: true });
@@ -494,7 +509,7 @@ const quote = (a) => /^[A-Za-z0-9_./:=@%+,-]+$/.test(a) ? a : `'${a.replace(/'/g
 
 /** A command as a person types it: quoted, `sudo -n` as `sudo`, its token on stdin from `"$t"` (set by tokenHelp), its stdin from `cat`. */
 export function shell(cmd) {
-  const argv = cmd.argv[0] === 'sudo' && cmd.argv[1] === '-n' ? ['sudo', ...cmd.argv.slice(2)] : cmd.argv;
+  const argv = cmd.argv;
   const feed = cmd.token ? "printf '%s\\n' \"$t\" | " : cmd.stdin ? `cat ${quote(cmd.stdin)} | ` : '';
   return `${feed}${argv.map(quote).join(' ')}${cmd.tolerate ? ' || true' : ''}`;
 }

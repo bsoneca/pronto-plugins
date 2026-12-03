@@ -9,15 +9,35 @@
 // What it applies is plans[<setup>] (host.cue) of setups[<setup>] (setups.cue), never a value of its
 // own; what to do, given what it finds, is plan.js's. Every kubectl and helm call names the plan's
 // context, never the current one. Applying again changes only what differs.
-import { allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
+import { absoluteTool, allocateUids, configCommand, gatedByBusy, hostSteps, inspectAccount, needsSudo, registerArgs, registerHelp, registration, secretHelp, shell, stepCommands, steps, tokenHelp } from "./plan.js";
 
 const root = Deno.realPathSync(new URL("..", import.meta.url).pathname);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 const [setup, verb = "status"] = Deno.args;
 if (!setup) throw new Error("name the setup (setups.cue): runners.ts <setup> [apply|status|remove]");
 
+// With --committed the apply is the owner's, run from a root-owned clone: every program it starts is the system's, by absolute path, and the PATH it was started with must be exactly the
+// system's (a `sudo`, `gh` or `curl` in a folder the applier's pull-request jobs can write must not be found). `gh` is the one program outside the system: GH names it.
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+const committed = Deno.args.includes("--committed");
+if (committed && Deno.env.get("PATH") !== SYSTEM_PATH) throw new Error(`--committed runs only with PATH=${SYSTEM_PATH} (it is ${Deno.env.get("PATH")}): start it under /usr/bin/env -i, as docs/secrets.md says`);
+const SYSTEM_TOOLS: Record<string, string> = {
+  sudo: "/usr/bin/sudo", curl: "/usr/bin/curl", sh: "/bin/sh", tar: "/usr/bin/tar", dscl: "/usr/bin/dscl", plutil: "/usr/bin/plutil", launchctl: "/bin/launchctl", id: "/usr/bin/id",
+  true: "/usr/bin/true", env: "/usr/bin/env", pgrep: "/usr/bin/pgrep", crontab: "/usr/bin/crontab", ls: "/bin/ls", cat: "/bin/cat", stat: "/usr/bin/stat", shasum: "/usr/bin/shasum",
+};
+const program = (cmd: string): string => {
+  if (!committed || cmd.startsWith("/")) return cmd;
+  if (cmd === "gh") {
+    const gh = Deno.env.get("GH");
+    if (!gh || !gh.startsWith("/")) throw new Error("--committed needs GH, the absolute path of gh");
+    return gh;
+  }
+  const abs = SYSTEM_TOOLS[cmd];
+  if (!abs) throw new Error(`--committed: no absolute path for ${cmd}`);
+  return abs;
+};
 const run = async (cmd: string, args: readonly string[], input?: string | Uint8Array) => {
-  const p = new Deno.Command(cmd, { args: [...args], cwd: root, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
+  const p = new Deno.Command(program(cmd), { args: [...args], cwd: root, stdin: input === undefined ? "null" : "piped", stdout: "piped", stderr: "piped" }).spawn();
   if (input !== undefined) {
     const w = p.stdin.getWriter();
     await w.write(typeof input === "string" ? new TextEncoder().encode(input) : input);
@@ -154,7 +174,8 @@ const systemd = (): Service => {
 // commands to run (below); its steps' commands are plan.js's, run here or printed there.
 const daemon = (): Service => {
   const sudo = async (args: string[]) => {
-    const o = await run("sudo", ["-n", ...args]);
+    // root's tool by absolute path under a cleared environment (plan.js's absoluteTool is the same table)
+    const o = await run("/usr/bin/sudo", ["-n", "/usr/bin/env", "-i", `PATH=${SYSTEM_PATH}`, absoluteTool(args[0]), ...args.slice(1)]);
     if (!o.ok) throw new Error(`sudo ${args.join(" ")}: ${o.err || o.out}`);
   };
   const loaded = async (label: string) => (await run("launchctl", ["print", `system/${label}`])).ok;
@@ -199,7 +220,7 @@ if (plan.host) {
   const daemons = daemon();
   // A runner's service: the system's daemon when it has an account, else the applier's agent (or unit).
   const svcOf = (r: HostRunner) => r.user ? daemons : agents;
-  const sudoOk = async () => (await run("sudo", ["-n", "true"])).ok;
+  const sudoOk = async () => (await run("sudo", ["-n", "/usr/bin/true"])).ok;
   // As an account, with sudo -n: its folder is closed to the applier.
   const asUserRead = async (r: HostRunner, p: string) => {
     const o = await run("sudo", ["-n", "-u", r.user!, "-H", "cat", p]);
