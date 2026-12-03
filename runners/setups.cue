@@ -11,8 +11,8 @@ setups: "bsoneca-mac": {
 	accounts: bruno: {role: "owner", existing: true, group: "staff"}
 	// cd's release runners (PRONTO-2540): one trusted account each (two runners never share one: _hostUsersOnce), uids pinned so each can
 	// name the other's pool. They hold the SOPS age key (PRONTO_CD_AGE_KEY_FILE, a file in the account's own 700 home, read by the node
-	// engine for sops alone) and run only cd.yml at main (the runners' `admits`), on root's PATH; nothing running pull requests' code can
-	// read their homes.
+	// engine for sops alone) and run only cd.yml at main (the runners' `admits`), on root's PATH. The runners that run pull requests' code (bruno's)
+	// cannot read these homes; bruno's own node ssh key and kubeconfig, and the key in its login Keychain, are still readable by them (PRONTO-2544, PRONTO-2556).
 	accounts: "pronto-cd-1": {role: "trusted", uid: 521}
 	accounts: "pronto-cd-2": {role: "trusted", uid: 522}
 	// cd's planner (its plan, mirror and release-plan jobs): what it outputs decides which runner, environment, directory, commit and
