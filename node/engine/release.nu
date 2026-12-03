@@ -668,15 +668,16 @@ export const db_exec_script = "\"$@\"; s=$?; printf '\\n%s %s\\n' pronto-db-exec
 # describes is of what the client has not read when the remote process exits; with the exit held until the client has the last
 # line there is nothing unread to lose, so no sleep and no guess at how long to wait. The gzip is kept for what it adds: a
 # tenth of the bytes, and a CRC and length that say a stream was damaged as well as cut.
-export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
+export const db_exec_pack_script = "for c in gzip base64 tr; do command -v $c >/dev/null || exit 127; done; exec 4>&1; s=$( { { \"$@\"; echo $? >&3; } | gzip -c | base64 | tr -d '\\n' >&4; } 3>&1 ); s=${s:-255}; printf '\\n%s %s\\n' pronto-db-exec-done \"$s\"; cat >/dev/null; exit \"$s\""
 
 # The client side of a dump, a POSIX sh script (`sh -c <script> sh <namespace> <pod> <remote script> <command>...`): kubectl exec
 # writes to a file while its stdin is a waiter that ends when the closing line is in that file, or kubectl is gone, or the
 # directory is gone, or 10 minutes have passed (then the remote reads EOF, exits, and what arrived is judged as any short read
-# is). Prints what arrived, kubectl's stderr on its own, and exits with kubectl's status. The output, the error and the status
+# is). A kubectl that still has not exited 30 seconds after that is killed by its saved pid (the stall a closed stdin does not end),
+# so the attempt is a short read too; PRONTO_DUMP_TICKS and PRONTO_DUMP_GRACE_TICKS (0.2 s each) are the two limits, for tests. Prints what arrived, kubectl's stderr on its own, and exits with kubectl's status. The output, the error and the status
 # live in one private directory (mktemp -d under TMPDIR: nothing in it exists before kubectl runs, so no other account can plant a link
 # there), removed on every exit, and on HUP, INT and TERM, so a cancelled release leaves no dump on the runner.
-export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; shift 3; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt 3000 ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" >\"$out\" 2>\"$err\"; { echo $? >\"$fin\"; } 2>/dev/null; } & wait $!; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
+export const db_dump_client = "d=$(mktemp -d \"${TMPDIR:-/tmp}/pronto-dump.XXXXXX\") || exit 1; trap 'p=$(cat \"$d/pid\" 2>/dev/null); [ -e \"$d/fin\" ] || [ -z \"$p\" ] || kill \"$p\" 2>/dev/null; rm -rf \"$d\"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; out=$d/out; err=$d/err; fin=$d/fin; ns=$1; pod=$2; script=$3; shift 3; lim=${PRONTO_DUMP_TICKS:-3000}; grace=${PRONTO_DUMP_GRACE_TICKS:-150}; { n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $lim ] && ! tail -c 64 \"$out\" 2>/dev/null | grep -q 'pronto-db-exec-done [0-9]'; do sleep 0.2; n=$((n+1)); done; } | { kubectl exec -i -n \"$ns\" \"$pod\" -c postgres -- sh -c \"$script\" sh \"$@\" <&0 >\"$out\" 2>\"$err\" & echo $! >\"$d/pid\"; wait $!; { echo $? >\"$fin\"; } 2>/dev/null; } & pipe=$!; ( n=0; while [ ! -e \"$fin\" ] && [ -d \"$d\" ] && [ $n -lt $((lim + grace)) ]; do sleep 0.2; n=$((n+1)); done; [ ! -d \"$d\" ] || [ -e \"$fin\" ] || kill \"$(cat \"$d/pid\")\" 2>/dev/null ) & wait $pipe; rc=$(cat \"$fin\") || exit 1; cat \"$out\"; cat \"$err\" >&2; exit \"$rc\""
 
 # What an external command printed, as text: `complete` hands back binary for output that is not UTF-8, which the transport's
 # own noise can be. Bytes that are not text read as nothing.
@@ -707,7 +708,11 @@ export def --wrapped db-dump [namespace: string, pod: string, ...args: string]: 
 			if ($closing | is-not-empty) and ($closing.0.status != "0") {
 				error make {msg: $"($name) in ($pod) failed with status ($closing.0.status): ($stderr)"}
 			}
-			$why = $"it gave a short output \(($bytes) bytes, no closing line, kubectl exited ($r.exit_code): ($stderr)\)"
+			$why = if ($stdout | str ends-with $done) {
+				$"kubectl exited ($r.exit_code) after a complete dump \(($bytes) bytes\): ($stderr)"
+			} else {
+				$"it gave a short output \(($bytes) bytes, no closing line, kubectl exited ($r.exit_code): ($stderr)\)"
+			}
 		} else {
 			let packed = ($stdout | str replace --regex $"\n($db_exec_done) 0\n$" "")
 			let raw = (try { $packed | decode base64 } catch { null })

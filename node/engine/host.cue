@@ -32,6 +32,7 @@ _nslease:  _ @embed(file="nslease.nu", type=text)
 _tenant:   _ @embed(file="tenant.nu", type=text)
 _rollback: _ @embed(file="rollback.nu", type=text)
 _restore:  _ @embed(file="restore.nu", type=text)
+_cluster:  _ @embed(file="cluster.nu", type=text)
 _schema:   _ @embed(file="schema/node.cue", type=text)
 
 // The engine's files, from the app's root.
@@ -47,6 +48,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/tenant.nu":       _tenant
 	"node/rollback.nu":     _rollback
 	"node/restore.nu":      _restore
+	"node/cluster.nu":      _cluster
 	"node/schema/node.cue": _schema
 }
 

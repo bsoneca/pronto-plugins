@@ -358,6 +358,8 @@ def main [] {
 	test_the_packing_shell_keeps_the_status_and_hands_back_one_gzip_line
 	test_the_dump_client_keeps_its_files_in_a_private_directory_and_removes_it_when_cancelled
 	test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_not
+	test_a_kubectl_that_stalls_is_killed_and_the_dump_read_again
+	test_every_module_the_engine_uses_is_one_the_host_writes
 	test_a_copy_whose_stream_was_cut_before_its_commit_is_not_taken_as_made
 	test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line
 	test_a_write_whose_closing_line_was_lost_is_unknown_and_one_whose_echo_was_lost_is_rolled_back
@@ -3028,6 +3030,38 @@ def test_a_dump_the_connection_dropped_is_read_again_and_a_command_failure_is_no
 	assert ($binary.r.exit_code != 0)
 	assert (has $binary.r.stderr "not valid UTF-8") $binary.r.stderr
 	assert equal $binary.dumps 1
+	# kubectl exits 1 after the whole dump arrived: read again, and said as that, not as a missing closing line
+	let late = (do $run exit_late 1)
+	assert equal $late.r.exit_code 0 $"($late.r.stdout)\n($late.r.stderr)"
+	assert (has $late.r.stderr "kubectl exited 1 after a complete dump") $late.r.stderr
+	assert (not (has $late.r.stderr "no closing line")) $late.r.stderr
+}
+
+def test_a_kubectl_that_stalls_is_killed_and_the_dump_read_again [] {
+	print "test a kubectl exec that never exits (its stdin closed, its stream silent) is killed after the grace period, so the client returns a short read instead of waiting for ever, and the packing shell keeps an unset status out of the closing line..."
+	let fake = (mktemp -d)
+	"#!/bin/sh\nexec sleep 60\n" | save -f $"($fake)/kubectl"
+	^chmod +x $"($fake)/kubectl"
+	let t0 = (date now)
+	let r = (^env $"PATH=($fake):($env.PATH)" PRONTO_DUMP_TICKS=5 PRONTO_DUMP_GRACE_TICKS=5 sh -c $db_dump_client sh ns pod $db_exec_pack_script echo hi | complete)
+	rm -rf $fake
+	assert ((date now) - $t0 < 20sec) "the client did not wait for the stalled kubectl"
+	assert ($r.exit_code != 0) "a killed kubectl is a failed one"
+	assert (not ($r.stdout | str contains $db_exec_done)) "no closing line: a short read"
+	# a killed subshell leaves no status: the closing line says 255, not nothing
+	let k = ("" | ^(pack-sh) -c $db_exec_pack_script sh sh -c 'kill -9 $PPID' | complete)
+	assert ($k.stdout | str contains $"($db_exec_done) 255") $"($k.stdout)"
+}
+
+# Every `use X.nu` of a module in the engine names a file host.cue embeds, so `pronto-node --engine` writes it: a module it
+# does not write is a parse error in every app's release.
+def test_every_module_the_engine_uses_is_one_the_host_writes [] {
+	print "test every module the engine's files use is embedded by host.cue..."
+	let host = (open --raw ($engine_dir | path join host.cue))
+	let missing = (ls $engine_dir | where name =~ '\.nu$' | get name | where {|f| not ($f | str ends-with "_test.nu") }
+		| each {|f| open --raw $f | lines | each {|l| $l | parse --regex '^use ([a-z_]+\.nu)' } | flatten | get -o capture0 }
+		| flatten | uniq | where {|m| not ($host | str contains $"file=\"($m)\"") })
+	assert equal $missing [] $"modules used but not embedded by host.cue: ($missing)"
 }
 
 def test_the_remote_shell_keeps_the_status_and_ends_its_output_with_the_closing_line [] {
