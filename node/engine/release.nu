@@ -694,7 +694,7 @@ export def --wrapped db-dump [namespace: string, pod: string, ...args: string]: 
 	mut whole = false
 	for attempt in 1..3 {
 		let r = (^sh -c $db_dump_client sh $namespace $pod $db_exec_pack_script ...$args | complete)
-		let bytes = ($r.stdout | str length -b)
+		let bytes = (if ($r.stdout | describe) == "binary" { $r.stdout | bytes length } else { $r.stdout | str length -b })
 		let stdout = ($r.stdout | text-of)
 		let stderr = ($r.stderr | text-of | str trim)
 		let done = $"\n($db_exec_done) 0\n"
