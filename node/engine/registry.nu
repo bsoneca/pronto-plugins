@@ -409,7 +409,7 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	}
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
 	lock-renew $build $holder --strict
-	let renewer = (job spawn { loop { sleep 60sec; try { lock-renew $build $holder } } })
+	let renewer = (job spawn { loop { sleep 60sec; try { lock-renew $build $holder } catch {|e| print -e $"node: (stamp) warning: ($e.msg)" } } })
 	let gc = (do { ^kubectl exec -n $ns $target -- registry garbage-collect --delete-untagged /etc/distribution/config.yml } | complete)
 	job kill $renewer
 	if $gc.exit_code != 0 { error make {msg: $"the node's registry garbage collection failed: ($gc.stderr | lines | last 5 | str join (char nl))"} }
@@ -417,9 +417,12 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	print $"node: (stamp) the node's registry: ($before) before its garbage collection, ($after) after"
 	let cache = (blob-cache $build)
 	if $cache != "none" and $cache != "disabled" {
-		lock-renew $build $holder --strict
+		# the blobs are deleted by now: the restart runs whatever the renewal says, since a cache that still lists them loses
+		# images silently (PRONTO-1868), and a lock lost meanwhile is told after it
+		let lost = (try { lock-renew $build $holder; null } catch {|e| $e.msg })
 		restart $build
 		print $"node: (stamp) the node's registry restarted, so its ($cache) blob cache holds no collected layer"
+		if $lost != null { error make {msg: $"the registry was collected and restarted, but ($lost)"} }
 	}
 	""
 }
