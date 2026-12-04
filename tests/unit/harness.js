@@ -366,3 +366,6 @@ export const names = async () => {
   const one = (await signedUp({ probe: true, keep: true, seeded: true })).name, two = (await signedUp({ probe: true, keep: true, seeded: true })).name;
   return { shape: [one, two].every((n) => /^ula-[0-9a-z]{4}$/.test(n)), differ: one !== two };
 };
+
+// The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
+export { foreignReleaseLoad, admits, admitsCores } from "../../harness/files/tests/slot.ts";
