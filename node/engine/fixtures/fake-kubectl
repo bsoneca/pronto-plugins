@@ -759,6 +759,9 @@ if verb == "exec":
         print("1M\t/var/lib/registry")
     elif cmd == "hostname":
         print("registry-0")
+    elif cmd == "date +%s":
+        import time
+        print(int(time.time()))
     elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "/proc/" in cmd and exists("pod_gone"):
         fail('Error from server (NotFound): pods "registry-0" not found')
     elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "/proc/" in cmd:
