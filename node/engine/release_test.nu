@@ -376,6 +376,7 @@ def main [] {
 	test_a_stale_lock_is_taken_over_against_its_resource_version
 	test_a_dead_collectors_lock_frees_the_node_after_its_short_hold
 	test_a_renewing_collector_is_not_taken_over
+	test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting
 	test_prune_runs_only_the_maintenance
 	test_a_renewal_that_fails_after_the_push_applies_nothing
 	test_a_lease_that_stays_does_not_turn_a_live_release_into_a_failure
@@ -2703,13 +2704,13 @@ def test_a_live_image_that_cannot_be_checked_stops_the_prune [] {
 }
 
 # A Lease as the API server holds it, seeded into the fake's state: renewed `ago` seconds ago by `holder`.
-def seed-lease [w: record, name: string, holder: string, ago: int, --labelled] {
+def seed-lease [w: record, name: string, holder: string, ago: int, --labelled, --duration: int = 3600] {
 	mkdir ($w.state | path join lease)
 	let at = ((date now) - ($ago * 1sec) | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%S.%6fZ")
 	{
 		apiVersion: "coordination.k8s.io/v1", kind: "Lease"
 		metadata: ({name: $name, namespace: "pronto-registry", creationTimestamp: ((date now) - ($ago * 1sec) | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%SZ"), resourceVersion: "7", uid: "00000000-0000-0000-0000-000000000007"} | merge (if $labelled { {labels: {"pronto.dev/registry-lease": "true"}} } else { {} }))
-		spec: {holderIdentity: $holder, leaseDurationSeconds: 3600, renewTime: $at}
+		spec: {holderIdentity: $holder, leaseDurationSeconds: $duration, renewTime: $at}
 	} | to json | save -f ($w.state | path join lease $name)
 }
 
@@ -2793,17 +2794,34 @@ def test_a_dead_collectors_lock_frees_the_node_after_its_short_hold [] {
 	let held = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
 	assert ($held.exit_code != 0) "a lock within its hold stops the release"
 	assert (has $held.stderr "is being collected") $held.stderr
-	# killed 11 min ago (the 2026-12-04 incident's lock, an hour's hold written by an older engine, read with the short one): the release gets its lease
-	seed-lease $w registry-gc-lock collector-killed 660
+	# killed 11 min ago (a lock of the short hold it states): the release gets its lease
+	seed-lease $w registry-gc-lock collector-killed 660 --duration 600
 	let free = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
 	assert equal $free.exit_code 0 $"($free.stdout)($free.stderr)"
 	assert ($free.stdout | str trim | str starts-with "registry-lease-aprende-") $free.stdout
 	# and the next collector takes the dead one's lock over
 	in-world $w -c $"($use) registry lease-release $build '($free.stdout | str trim)'" | ignore
-	seed-lease $w registry-gc-lock collector-killed 660
+	seed-lease $w registry-gc-lock collector-killed 660 --duration 600
 	let c = (in-world $w -c $"($use) registry collect $build ''")
 	assert equal $c.exit_code 0 $"($c.stdout)($c.stderr)"
 	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "the dead collector's lock is taken over and the collection runs"
+	# an older collector's lock states an hour and is never renewed: 11 min in it is alive, for admission and for takeover
+	rm -rf $w.dir
+	let o = (sandbox)
+	seed-lease $o registry-gc-lock collector-old 660 --duration 3600
+	let held_old = (in-world $o -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
+	assert ($held_old.exit_code != 0) "an old collector's lock holds the release for the hour it states"
+	assert (has $held_old.stderr "is being collected") $held_old.stderr
+	let kept = (in-world $o -c $"($use) registry collect $build ''")
+	assert equal $kept.exit_code 0 $kept.stderr
+	assert (has $kept.stdout "another release is collecting") $kept.stdout
+	assert (not ((calls $o) | any {|x| $x | str contains "garbage-collect" })) "and is not taken over"
+	assert equal (open --raw ($o.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity) "collector-old" "it is left to its holder"
+	# past its hour it is dead: the release gets its lease
+	seed-lease $o registry-gc-lock collector-old 3700 --duration 3600
+	let past = (in-world $o -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
+	assert equal $past.exit_code 0 $"($past.stdout)($past.stderr)"
+	rm -rf $o.dir
 	rm -rf $w.dir
 }
 
@@ -2817,7 +2835,7 @@ def test_a_renewing_collector_is_not_taken_over [] {
 	let renewals = (calls $w | where {|c| $c | str starts-with "patch lease registry-gc-lock" })
 	assert equal ($renewals | length) 2 $"renewed before the collection and before the restart: ($renewals)"
 	# a live collector 9 min into a prune renews: its lock is fresh again, so a release waits and a second collector stays out
-	seed-lease $w registry-gc-lock collector-live 540
+	seed-lease $w registry-gc-lock collector-live 540 --duration 600
 	let n = (in-world $w -c $"($use) registry lock-renew $build collector-live")
 	assert equal $n.exit_code 0 $"($n.stdout)($n.stderr)"
 	assert ((lease-age-of $w registry-gc-lock) < 10) "the renewal moved its renewTime"
@@ -2834,6 +2852,12 @@ def test_a_renewing_collector_is_not_taken_over [] {
 	let stolen = (in-world $w -c $"($use) registry lock-renew $build collector-gone")
 	assert ($stolen.exit_code != 0) "a lost lock is not renewed"
 	assert (has $stolen.stderr "no longer holds the registry's collection lock") $stolen.stderr
+	# a renewal after the lock's own hold ran out is a lost lock, though holder and resourceVersion still match: nothing is renewed
+	seed-lease $w registry-gc-lock collector-slow 700 --duration 600
+	let late = (in-world $w -c $"($use) registry lock-renew $build collector-slow --strict")
+	assert ($late.exit_code != 0) "an expired lock is not renewed"
+	assert (has $late.stderr "ran out before it was renewed") $late.stderr
+	assert ((lease-age-of $w registry-gc-lock) >= 700) "and its renewTime did not move"
 	rm -rf $w.dir
 	let t = (sandbox)
 	"" | save -f ($t.state | path join lock_stolen_at_du)
@@ -2851,6 +2875,41 @@ def test_a_renewing_collector_is_not_taken_over [] {
 	assert (has $p.stderr "was not renewed, so the collection stops") $p.stderr
 	assert (not ((calls $f) | any {|x| $x | str contains "garbage-collect" })) "and collects nothing"
 	assert (not (($f.state | path join lease registry-gc-lock) | path exists)) "its lock is released"
+	rm -rf $f.dir
+}
+
+def test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting [] {
+	print "test a lock lost after the collection skips the restart, and a renewer that loses the lock or fails three times stops the collection..."
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	# the lock is taken over as the garbage collection runs: the strict renewal before the restart refuses, and nothing is restarted
+	let w = (sandbox)
+	"" | save -f ($w.state | path join lock_stolen_at_gc)
+	let r = (in-world $w -c $"($use) registry collect $build ''")
+	assert ($r.exit_code != 0) "a collection that lost its lock fails"
+	assert (has $r.stderr "collected but not restarted") $r.stderr
+	assert (has $r.stderr "restart-alone") $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout restart" })) "and does not restart the registry"
+	assert equal (open --raw ($w.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity) "collector-thief" "the new holder's lock is left alone"
+	rm -rf $w.dir
+	# the lock is taken over mid-collection: the renewer kills the collection and the call fails without a restart
+	let l = (sandbox)
+	"" | save -f ($l.state | path join lock_stolen_at_gc)
+	"20" | save -f ($l.state | path join gc_sleep)
+	let lost = (with-env {PRONTO_REGISTRY_RENEW_SECONDS: "1"} { in-world $l -c $"($use) registry collect $build ''" })
+	assert ($lost.exit_code != 0) "a collection that lost its lock mid-way fails"
+	assert (has $lost.stderr "garbage collection was stopped") $lost.stderr
+	assert ((calls $l) | any {|c| $c | str contains "garbage-collec[t]" }) "the collection process in the pod was killed"
+	assert (not ((calls $l) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
+	rm -rf $l.dir
+	# renewals that keep failing: three in a row stop it too
+	let f = (sandbox)
+	"20" | save -f ($f.state | path join gc_sleep)
+	"2" | save -f ($f.state | path join lease_patch_fail_from)
+	let failed = (with-env {PRONTO_REGISTRY_RENEW_SECONDS: "1"} { in-world $f -c $"($use) registry collect $build ''" })
+	assert ($failed.exit_code != 0) "a collection whose renewals fail fails"
+	assert (has $failed.stderr "garbage collection was stopped") $failed.stderr
+	assert ((calls $f) | any {|c| $c | str contains "garbage-collec[t]" }) "the collection process in the pod was killed"
+	assert (not ((calls $f) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
 	rm -rf $f.dir
 }
 
