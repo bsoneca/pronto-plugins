@@ -24,6 +24,70 @@ _quotes: [
 	for r in df.workflow.lane.forbid if r.src.quote != _|_ {r.src},
 ]
 
+_prOpts: {repo: "bsoneca/pronto", now: "2026-12-04T12:00:00Z", checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}
+
+// `gh pr view` output as fixtures, and the facts flow.js prFactsOf reads from each (prs.ts prFacts only calls gh).
+_prViews: {
+	"the owner's .github change, green for 90 minutes, held for its head, reviewed by Opus": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: {
+			state:       "OPEN"
+			isDraft:     false
+			mergeable:   "MERGEABLE"
+			baseRefName: "main"
+			headRefOid:  "abcdef0123456789abcdef0123456789abcdef01"
+			labels: []
+			author: {login: "bsoneca"}
+			files: [{path: ".github/workflows/automerge.yml"}, {path: ".github/gcp-engine.pin"}]
+			autoMergeRequest: {mergeMethod: "SQUASH"}
+			statusCheckRollup: [
+				{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+				{name: "gate", status: "COMPLETED", conclusion: "SKIPPED", completedAt: "2026-12-04T10:30:00Z"},
+				{name: "review (security)", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+				{name: "review (practices)", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+			]
+			comments: [
+				{body: "<!-- automerge: gate-changed-abcdef01 -->", authorAssociation: "NONE", createdAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- opus-review: abcdef01 code=pass security=n/a -->", authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z"},
+			]
+		}
+		facts: {merged: false, open: true, draft: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+	}
+	"a stacked pull request, a Codex block in round 3 with two P2 and one filed, a marker for another head and a failing scanner": {
+		opts: _prOpts
+		head: "0badc0de"
+		view: {
+			state:       "OPEN"
+			isDraft:     false
+			mergeable:   "CONFLICTING"
+			baseRefName: "pronto-1/base"
+			headRefOid:  "0badc0de00000000000000000000000000000000"
+			labels: [{name: "no-automerge"}]
+			author: {login: "someone"}
+			files: [{path: ".github/a.yml"}, {path: "apps/x/y.cue"}]
+			autoMergeRequest: null
+			statusCheckRollup: [
+				{name: "ci", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T09:00:00Z"},
+				{name: "gate", status: "IN_PROGRESS", conclusion: "", completedAt: ""},
+				{name: "review (security)", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "review (practices)", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "semgrep", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "older", status: "COMPLETED", conclusion: "CANCELLED", completedAt: "2026-12-04T11:00:00Z"},
+			]
+			comments: [
+				{body: "<!-- codex-state: head=0badc0de round=2 -->", authorAssociation: "NONE", createdAt: "2026-12-04T09:10:00Z"},
+				{body: "<!-- codex-state: head=0badc0de round=3 -->\n- **P1** a.ts:1 bad\n- **P2** b.ts:2 meh\n2. P2 c.ts:3 meh too\n- P3 d.ts:4 nit", authorAssociation: "NONE", createdAt: "2026-12-04T11:01:00Z"},
+				{body: "p2: PRONTO-12 codex: b.ts:2", authorAssociation: "OWNER", createdAt: "2026-12-04T11:05:00Z"},
+				{body: "<!-- opus-review: 11111111 code=pass security=pass -->", authorAssociation: "OWNER", createdAt: "2026-12-04T11:06:00Z"},
+				{body: "<!-- opus-review: 0badc0de code=pass security=pass -->", authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T11:07:00Z"},
+			]
+		}
+		facts: {merged: false, open: true, draft: false, noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "pass", round: 3, redOther: true, held: false, ownerOnlyGithub: false, opusCode: false, opusSecurity: false, p2Unfiled: 1, armed: false, greenMin: 0}
+	}
+}
+
 cases: {
 	"devflow workflow: every quote is in the file it names, word for word": {suite: "devflow", steps: [
 		{call: "queue.quotesMissing", args: [[for s in _quotes {file: s.file, quote: s.quote}]], expect: []},
@@ -33,6 +97,20 @@ cases: {
 			for r in _roles for d in df.workflow.issue.dones {
 				{call: "devflow.moveFor", args: [e, r, d], expect: [if df.workflow.issue.moves[e][r][d] != _|_ {df.workflow.issue.moves[e][r][d]}, null][0]}
 			},
+		]}
+	}
+
+	"devflow workflow: the PR machine the JS reads is the one workflow_pr.cue exports": {suite: "devflow", steps: [
+		{call: "devflow.prMachine", expect: df.workflow.pr},
+	]}
+	for n, c in df.prCases {
+		"devflow workflow: PR machine, \(n)": {suite: "devflow", steps: [
+			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}]}},
+		]}
+	}
+	for n, c in _prViews {
+		"devflow workflow: PR facts, \(n)": {suite: "devflow", steps: [
+			{call: "devflow.prFactsOf", args: [c.view, c.opts], holds: {head: c.head, facts: c.facts}},
 		]}
 	}
 

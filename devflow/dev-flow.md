@@ -273,6 +273,8 @@ only for a P0 (it starts past the slots); a P0 bug is pulled before a P1 bug. Th
 
 `status` also prints a `stuck:` line (and a `stuck` list in `--json`) for each issue in Implementing or Review that no work moves: no linked open pull request and no commit on a branch naming its key in the last `stuckHours` (default 6, devflow.cue), or a pull request whose ci failed or whose auto-merge is not armed, e.g. `stuck: PRONTO-444 Implementing 2d, no PR, no commits` (flow.js `stuckOf`).
 
+`pronto-devflow prstate <owner/repo>#<n>` says where one pull request stands in the PR machine ([`workflow_pr.cue`](workflow_pr.cue), the owner's design of 2026-12-04): its state is the first of merged, closed, draft, labelled (`no-automerge`), stacked (base not main), conflict, checking (ci or gate pending or not run), codex-fix (a Codex review failed), red, held (automerge's gate-changed marker for this head), automerge-stuck (ci and gate green for over 60 minutes) and green that matches the facts read for its current head; then `next:` the steps that state allows and `before merge:` what is still missing (no `opus-review` marker for the head, P2s unfiled, auto-merge not armed, Codex round 5 or more). There is no Codex round cap, only the warning. An agent merges a held pull request with `--admin` only when it is the owner's own, changes only `.github/`, has ci and gate green on a main base and both Opus passes; the check names are the flow's `prs.checks`.
+
 **WIP is 1 in Implementing per person** (so `team.engineers` app issues and `team.sre` infra issues
 at once; `start` refuses beyond that, a P0 excepted). Review (gate, ci, automerge) holds no slot, so
 an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,

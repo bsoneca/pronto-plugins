@@ -2,7 +2,7 @@
 // open pull requests, flow.js forgottenPrs says which nobody is driving, and the line is what `status` and
 // `pronto-devflow prs` print.
 import { cmd } from "../intents/shell.ts";
-import { forgottenLine, forgottenPrs } from "./flow.js";
+import { forgottenLine, forgottenPrs, prFactsOf, prMachine, prState } from "./flow.js";
 import type { DevFlow } from "./spec.ts";
 
 type Gh = (args: string[]) => Promise<{ ok: boolean; out: string; err: string }>;
@@ -30,6 +30,26 @@ export async function openPrs(repos: string[], gh: Gh = (a) => cmd("gh", a)) {
     }
   }
   return prs;
+}
+
+/** The PR machine's facts for pull request `n` of `repo` (owner/name) as it is now, from one `gh pr view` (flow.js
+ * prFactsOf does the reading); the check names are the flow's `prs.checks`. A gh failure throws, naming the call. */
+export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = (a) => cmd("gh", a)) {
+  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,labels,author,files,comments,statusCheckRollup,autoMergeRequest,commits";
+  const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
+  if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
+  return prFactsOf(JSON.parse(v.out), { repo, now: now.toISOString(), checks: flow.prs.checks }) as { head: string; facts: Record<string, unknown> };
+}
+
+/** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next, and
+ * what a merge still misses. */
+export function prLines(repo: string, n: number, pr: { head: string; facts: Record<string, unknown> }) {
+  const s = prState(prMachine(), pr.facts) as { state: string; says: string; steps: string[]; before: { says: string }[] };
+  const round = pr.facts.round ? `, round ${pr.facts.round}` : "";
+  const lines = [`${repo}#${n} ${s.state} (head ${pr.head}${round}): ${s.says}`];
+  if (s.steps.length) lines.push(`  next: ${s.steps.join(" | ")}`);
+  if (s.before.length) lines.push(`  before merge: ${s.before.map((b) => b.says).join("; ")}`);
+  return lines;
 }
 
 /** The forgotten pull requests of the flow's `prs.repos`, and the line to print. */

@@ -1,0 +1,537 @@
+{
+    "states": [
+        {
+            "name": "merged",
+            "says": "merged: nothing left to do",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "requests are never reverted on their own."
+            },
+            "when": [
+                {
+                    "eq": {
+                        "merged": true
+                    }
+                }
+            ],
+            "steps": []
+        },
+        {
+            "name": "closed",
+            "says": "closed without merging",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "automerge, or closes the pull request with the reason"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "merged": false,
+                        "open": false
+                    }
+                }
+            ],
+            "steps": []
+        },
+        {
+            "name": "draft",
+            "says": "a draft holds it: automerge never takes it",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "A draft or a `no-automerge` label"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "draft": true
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "ready",
+                    "says": "mark it ready for review",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A draft or a `no-automerge` label"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "labelled",
+            "says": "the no-automerge label holds it",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "A draft or a `no-automerge` label"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "noAutomerge": true
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "remove-label",
+                    "says": "remove the no-automerge label once its reason is gone",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A draft or a `no-automerge` label"
+                    }
+                },
+                {
+                    "name": "wait",
+                    "says": "wait while the label stays",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A draft or a `no-automerge` label"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "stacked",
+            "says": "its base is not main: stacked pull requests merge base first",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "baseMain": false
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "wait-base",
+                    "says": "wait for its base to merge",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                    }
+                },
+                {
+                    "name": "retarget",
+                    "says": "retarget it to main once its base merged",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                    }
+                },
+                {
+                    "name": "new-head",
+                    "says": "give it a new head, main merged in or an empty commit when main is already in it: retargeting runs neither ci nor gate",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "conflict",
+            "says": "it conflicts with main",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "merges main in, generates and pushes"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "conflict": true
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "merge-main",
+                    "says": "merge main in and push, and the next pass merges it",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "merges main in, generates and pushes"
+                    }
+                },
+                {
+                    "name": "regenerate",
+                    "says": "a conflict only in generated files: the regenerate workflow, or ./saytw generate through tests/slot.ts",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "merges main in, generates and pushes"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "checking",
+            "says": "ci or gate has not finished on this head",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "both to pass the head, saying on the pull request what it waits for"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "ci": "none"
+                    }
+                },
+                {
+                    "eq": {
+                        "ci": "pending"
+                    }
+                },
+                {
+                    "eq": {
+                        "gate": "none"
+                    }
+                },
+                {
+                    "eq": {
+                        "gate": "pending"
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "wait",
+                    "says": "wait for both to pass the head, saying on the pull request what it waits for",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "both to pass the head, saying on the pull request what it waits for"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "codex-fix",
+            "says": "a Codex review failed this head: a P1 to fix",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "codexSecurity": "block"
+                    }
+                },
+                {
+                    "eq": {
+                        "codexPractices": "block"
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "push-fix",
+                    "says": "fix each P1 and push: the next run reviews again",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+                    }
+                },
+                {
+                    "name": "file-p2",
+                    "says": "file each P2 as an issue and reply on its review comment with the key",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "review comment with its key"
+                    }
+                },
+                {
+                    "name": "link-followup",
+                    "says": "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                    },
+                    "when": [
+                        {
+                            "min": {
+                                "round": 3
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "red",
+            "says": "a check failed on this head",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "and fixes what fails: a conflict"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "gate": "failure"
+                    }
+                },
+                {
+                    "eq": {
+                        "ci": "failure"
+                    }
+                },
+                {
+                    "eq": {
+                        "redOther": true
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "push-fix",
+                    "says": "fix what fails and push",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "and fixes what fails: a conflict"
+                    }
+                },
+                {
+                    "name": "allowlist-with-reason",
+                    "says": "a finding that is false is answered where it lives: an allowlist or ignore with its reason",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "is answered where it lives (an allowlist or ignore with its reason)"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "held",
+            "says": "automerge holds it for this head: the workflow gate changed",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "is held by automerge, except one that only moves"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "held": true
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "admin-merge",
+                    "says": "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "gh pr merge <n> --merge --admin --match-head-commit <sha>"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "ownerOnlyGithub": true,
+                                "ci": "success",
+                                "gate": "success",
+                                "baseMain": true,
+                                "opusCode": true,
+                                "opusSecurity": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "ask-owner",
+                    "says": "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "any other held file still needs a yes for that head"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "ownerOnlyGithub": false
+                            }
+                        },
+                        {
+                            "ne": {
+                                "ci": "success"
+                            }
+                        },
+                        {
+                            "ne": {
+                                "gate": "success"
+                            }
+                        },
+                        {
+                            "eq": {
+                                "baseMain": false
+                            }
+                        },
+                        {
+                            "eq": {
+                                "opusCode": false
+                            }
+                        },
+                        {
+                            "eq": {
+                                "opusSecurity": false
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "automerge-stuck",
+            "says": "ci and gate passed more than 60 minutes ago and it is not merged",
+            "src": {
+                "owner": "2026-12-04",
+                "says": "automerge-stuck after 60 minutes of green"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "ci": "success",
+                        "gate": "success"
+                    },
+                    "min": {
+                        "greenMin": 61
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "fix-automerge",
+                    "says": "automerge failed on a head that passed: fix automerge",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "If automerge fails on a head that passed, the agent fixes"
+                    }
+                },
+                {
+                    "name": "close-with-reason",
+                    "says": "or close the pull request with the reason",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "automerge, or closes the pull request with the reason"
+                    }
+                }
+            ]
+        },
+        {
+            "name": "green",
+            "says": "ci and gate passed the head: automerge merges it",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "both to pass the head, saying on the pull request what it waits for"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "ci": "success",
+                        "gate": "success"
+                    }
+                }
+            ],
+            "steps": [
+                {
+                    "name": "wait",
+                    "says": "wait for automerge to merge it",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "both to pass the head, saying on the pull request what it waits for"
+                    }
+                }
+            ]
+        }
+    ],
+    "before": [
+        {
+            "name": "opus-review",
+            "says": "no opus-review marker for this head from the owner, a member or a collaborator",
+            "src": {
+                "owner": "2026-12-04",
+                "says": "every pull request's head carries <!-- opus-review: <sha8> code=pass security=pass|n/a --> from the owner, a member or a collaborator"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "open": true,
+                        "opusCode": false
+                    }
+                },
+                {
+                    "eq": {
+                        "open": true,
+                        "opusSecurity": false
+                    }
+                }
+            ]
+        },
+        {
+            "name": "p2-unfiled",
+            "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>",
+            "src": {
+                "owner": "2026-12-04",
+                "says": "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "open": true
+                    },
+                    "min": {
+                        "p2Unfiled": 1
+                    }
+                }
+            ]
+        },
+        {
+            "name": "auto-merge-unarmed",
+            "says": "auto-merge is not armed: gh pr merge <n> --auto --squash",
+            "src": {
+                "owner": "2026-12-04",
+                "says": "merge method --auto --squash"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "open": true,
+                        "armed": false
+                    }
+                }
+            ]
+        },
+        {
+            "name": "round-warn",
+            "says": "Codex round 5 or more: this pull request keeps going round",
+            "src": {
+                "owner": "2026-12-04",
+                "says": "no Codex round cap; status warns from round 5"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "open": true
+                    },
+                    "min": {
+                        "round": 5
+                    }
+                }
+            ]
+        }
+    ],
+    "forbid": [
+        {
+            "says": "admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "An agent never merges by hand with `--admin`, not even while"
+            }
+        },
+        {
+            "says": "reverting a merged pull request: it is fixed forward",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "requests are never reverted on their own."
+            }
+        }
+    ]
+}
