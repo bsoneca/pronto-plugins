@@ -15,6 +15,9 @@
 # Where each export lives, from the runtime's root.
 const exports = {
 	runtime-services: "k8s/release.nu"
+	read-config: "k8s/release.nu"
+	release-deployment: "k8s/release.nu"
+	registered-clients: "k8s/release.nu"
 	auth-provider-environment: "k8s/release.nu"
 	release-tree: "k8s/release.nu"
 	roles-reconciled: "k8s/release.nu"
@@ -46,7 +49,11 @@ const exports = {
 # release it without waiting on vector and the lake. The contract test checks the engine's data, objects and order against upstream's on its fixtures (none runs events), which render with the newest pin's schema.
 # 1.21.0 is the tool module v1.21.1 names (module x.y.1 names x.y.0), and 1.21.1 the tool an app's mise may pin beside it; k8s/ is unchanged since 1.20.0, which added the release-data
 # fields `database.applied` and `realms` (render.nu sends them from 1.20 on; the fixtures run neither). 1.19.8 stays validated for the apps that have not moved.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1"]
+# 1.22.0 to 1.27.1: upstream's k8s/release.nu and release-schema.nu are byte for byte 1.21.1's (1.25 changed k8s/schema's SQL alone), so they are validated as 1.21.1 is.
+# 1.28.0 to 1.28.3 moved the release: the deployment (config.json, PRONTO_DEPLOYMENT) names the auth service's providers, so `auth-provider-environment` takes the deployment's record
+# where it took the providers' names, answers `providers` and `broker` beside the settings, `register-clients` takes the broker, and the release data carries `auth.deployment` (and `auth.env`,
+# `auth.secrets`). The engine follows both shapes (`has-deployments` below); the contract test holds each against its upstream (CONTRACT_PIN).
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
@@ -98,7 +105,8 @@ export def runtime-services [compose: record]: nothing -> record {
 
 # upstream's auth-provider-environment: the OIDC settings, secrets and their digest of the auth service's environment.
 # From 1.10 upstream's second argument is the list of provider names the program offers; before, the record of
-# each provider's release settings (`release-providers` of render.nu hands the shape the runtime reads).
+# each provider's release settings; from 1.28 the release's deployment (`deployment` below): its section names the providers
+# (`release-providers` of render.nu hands the shape the runtime reads).
 export def auth-provider-environment [environment: record, release_providers: any]: nothing -> record {
 	(call auth-provider-environment 'auth-provider-environment $p.environment $p.providers | to json' {environment: $environment, providers: $release_providers}).stdout | from json
 }
@@ -119,11 +127,39 @@ export def roles-reconciled [roles: record]: nothing -> bool {
 	(call roles-reconciled 'roles-reconciled $p | to json' $roles).stdout | from json
 }
 
+# Whether the runtime is 1.28 or later: from there the deployment (config.json's section, named by PRONTO_DEPLOYMENT) is the auth service's providers.
+export def has-deployments []: nothing -> bool {
+	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
+	if ($v | is-empty) { return true }
+	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1028
+}
+
+# The deployment a release on k8s runs as (1.28 on), as upstream's release-deployment reads it from the app's config.json: the one PRONTO_DEPLOYMENT names. Where it names none and
+# config.json has one deployment on k8s, that is the one (the engine's release is run by the node rule, which sets none); two or none is refused, saying which.
+export def deployment [app_dir: string]: nothing -> record {
+	let config = ((call read-config 'read-config $p | to json' $app_dir).stdout | from json)
+	let named = ($env.PRONTO_DEPLOYMENT? | default "")
+	let on_k8s = ($config.deployments | items {|n, d| {n: $n, target: $d.target, tier: ($d.tier? | default "")} } | where target == "k8s")
+	let name = if $named != "" { $named } else if ($on_k8s | length) == 1 {
+		# a dev-tier deployment reaches stand-ins and turns sign-in off: never inferred for a release to the node
+		if $on_k8s.0.tier == "dev" { error make {msg: $"PRONTO_DEPLOYMENT is not set and the only deployment on k8s, ($on_k8s.0.n), is dev-tier: name it to release it"} }
+		$on_k8s.0.n
+	} else {
+		error make {msg: $"PRONTO_DEPLOYMENT is not set and config.json has ($on_k8s | length) deployments on k8s: name one of ($on_k8s | get n | str join ', ')"}
+	}
+	with-env {PRONTO_DEPLOYMENT: $name} { (call release-deployment 'release-deployment $p.config "k8s" | to json' {config: $config}).stdout | from json }
+}
+
 # Whether the runtime is 1.20 or later: from there #ReleaseSpec has `database.applied` and `realms`, and below it the closed schema refuses them.
 export def has-release-1-20-fields []: nothing -> bool {
 	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
 	if ($v | is-empty) { return true }
 	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1020
+}
+
+# upstream's registered-clients (1.28 on): the settings `auth-provider-environment` answered, with the clients registered for its providers at `broker`.
+export def registered-clients [provided: record, origin: string, app_dir: string]: nothing -> record {
+	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: ($provided | reject -o secretValues), origin: $origin, app_dir: $app_dir}).stdout | from json
 }
 
 # upstream's register-clients: the OIDC settings with the client ids an issuer registered for `origin`, for each provider

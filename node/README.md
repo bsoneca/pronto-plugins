@@ -1,7 +1,7 @@
 # node
 
 The release of a pronto app onto the Contabo node's k3s: upstream pronto's manifests (the version the app
-pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1 and v1.21.1, and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
+pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1, v1.21.1 and v1.22.0 to v1.28.3, and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
 images built on the node's own buildkitd and pushed to the node's own registry, which the node pulls from.
 No kind, no second cluster, no Cloud Build, no Artifact Registry, no gcloud.
 
@@ -361,10 +361,12 @@ for t in schema release restore contract; do ./saytw --script tools.nu nu node/e
 The CUE cases and `schema_test.nu` need `cue` alone. The release, restore and tunnel tests run against fakes of
 kubectl, sops, ssh, nc, curl, docker (compose and buildx) and crane (`fixtures/fake-kubectl`); they and the contract test render the fixture
 app (`fixtures/aprende`, a copy of what an app's release.cue holds; `fixtures/studio` and `fixtures/brawl-chess` are the shapes of those apps) with upstream's real schema, so they need
-the CUE registry, and a pronto runtime (`PRONTO_RUNTIME`, or mise's tool the newest validated module names, 1.21.0 for v1.21.1, which ci overrides with PRONTO_RUNTIME at 1.21.0; its upstream release_test.nu also needs `cue` and `nu` on the PATH) whose seven
+the CUE registry, and a pronto runtime (`PRONTO_RUNTIME`, or mise's tool the module under test names, 1.21.0 for v1.21.1 and 1.28.2 for v1.28.3, which ci overrides with PRONTO_RUNTIME; its upstream release_test.nu also needs `cue` and `nu` on the PATH) whose seven
 helpers run for real (register-clients, which runs deno and writes to an issuer, is faked there and never called by a `--check`). The contract test, per upstream pin (`pronto_pin`), holds that the engine's release
 data, its objects and its kubectl order equal upstream `main -e gke`'s, except the engine's declared patches
-and extra steps; a new pin is validated by moving `pronto_pin` and fixing the engine before an app moves its own.
+and extra steps; a new pin is validated by adding it to `validated_pins` and fixing the engine before an app moves its own. `CONTRACT_PIN` picks the module under test (default: the newest pin),
+and ci runs it once for each shape of upstream's release: runtime 1.21.1's (the providers' names `auth-provider-environment` takes) and 1.28's (the deployment of `config.json`, named by `PRONTO_DEPLOYMENT`, or the only one on k8s;
+the release data then carries `auth.deployment`). Both shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`). On 1.28 the deployment's broker (`identity.broker`) is where the clients are registered, so it is held to a tenant's issuer list as an `IDENTITY_BROKER_ISSUER`; a dev-tier deployment is never inferred; and the broker of the deployment's section is the one registered even where `Node.auth.oidc` names an issuer (the service reads its broker from the configuration its image holds, which the engine cannot read, so the two must agree: generate writes both).
 
 ### The cluster's admission policies for tenant namespaces (PRONTO-1941)
 

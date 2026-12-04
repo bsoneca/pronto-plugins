@@ -334,12 +334,13 @@ jobs:
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
       # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
-      # upstream's schema and run its helpers, so they need the pronto runtime the newest validated pin names (node/engine/runtime.nu): 1.21.0 (module v1.21.1), which the contract test holds
+      # upstream's schema and run its helpers, so they need the pronto runtimes of the two shapes of upstream's release (node/engine/runtime.nu): 1.21.0 (module v1.21.1) and 1.28.2 (module v1.28.3), which the contract test holds
       # the engine's release data, objects and order against.
       - name: Test the node engine
         env:
           PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
+          MECHA_VERSION_1_28: 0.44.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -353,6 +354,12 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.19.8
           PRONTO_RUNTIME_1_19=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.19.8 | tail -n 1)
           export PRONTO_RUNTIME_1_19
+          # 1.28 moved upstream's release (the deployment names the auth service's providers): the engine follows both shapes, so release_test.nu renders an app on module v1.28.3 under
+          # runtime 1.28.2, and the contract test runs against each shape's upstream (CONTRACT_PIN below).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.28.2
+          PRONTO_RUNTIME_1_28=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.28.2 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_28/k8s/release.nu"
+          export PRONTO_RUNTIME_1_28
           # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
           # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
@@ -365,7 +372,14 @@ jobs:
           nu --version
           cue version
           sayt --script tools.nu cue vet -c ./node/engine/tests
-          for t in schema cluster release restore contract; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
+          for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
+          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0) and the deployment (module v1.28.3, runtime 1.28.2)
+          # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
+          # (0.37.0 at 1.21, 0.44.0 at 1.28).
+          CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine

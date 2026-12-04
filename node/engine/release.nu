@@ -1658,7 +1658,9 @@ export def auth-door [node: record, tenant: bool]: nothing -> record {
 def check-tenant-issuers [dir: string, compose: record, auth_oidc: record = {}] {
 	let environment = ($compose.services.auth?.environment? | default {})
 	let provided = (runtime auth-provider-environment $environment (render release-providers $dir))
-	tenant check-issuers ($provided.oidc | merge $auth_oidc) $environment (tenant tenant-issuers)
+	# From 1.28 the deployment's broker (its section of config.json, the tenant's own) is where the clients are registered and the service signs in: an issuer like any other.
+	let brokered = if ($provided.broker? | default "" | is-empty) { {} } else { {IDENTITY_BROKER_ISSUER: $provided.broker} }
+	tenant check-issuers ($provided.oidc | merge $auth_oidc | merge $brokered) $environment (tenant tenant-issuers)
 }
 
 # A tenant's release: the app released into the namespace its provisioner made, at the one host it was given, with the KUBECONFIG it is
