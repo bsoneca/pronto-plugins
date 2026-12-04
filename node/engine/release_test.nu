@@ -331,6 +331,10 @@ def main [] {
 	test_preflight_needs_its_tools
 	test_a_database_that_never_comes_up_gets_its_old_image_back
 	test_an_old_database_pod_still_stopping_is_not_put_back_over
+	test_a_standby_on_the_new_image_does_not_end_the_wait_for_a_stopping_old_pod
+	test_a_lease_lost_while_waiting_for_the_primary_never_puts_the_image_back
+	test_a_lease_taken_before_the_put_back_is_not_put_back_over
+	test_an_old_pod_stopping_in_its_grace_resets_the_primary_deadline
 	test_a_database_of_standbys_is_waited_for_whole
 	test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar
 	test_a_service_secret_must_be_in_the_sops_file_or_the_namespace
@@ -1818,6 +1822,68 @@ def test_an_old_database_pod_still_stopping_is_not_put_back_over [] {
 	assert (has $r.stderr "the old database pod is still stopping: the image stays") $r.stderr
 	let patch = (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" })
 	assert equal ($patch | length) 0 "the image was patched back while the operator was restarting the pod"
+	rm -rf $w.dir
+}
+
+def test_a_standby_on_the_new_image_does_not_end_the_wait_for_a_stopping_old_pod [] {
+	print "test an old pod stopping past its grace, with a standby already on the new image, fails the wait without putting the old image back..."
+	let w = (sandbox)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"" | save -f ($w.state | path join old_pod_stopping)
+	"" | save -f ($w.state | path join standby_on_new)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "is still stopping 30 s after its grace ended") $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "the image was patched back while an old pod was stopping"
+	rm -rf $w.dir
+}
+
+def test_a_lease_lost_while_waiting_for_the_primary_never_puts_the_image_back [] {
+	print "test a Lease another release takes during the primary wait stops the release with no image put back..."
+	let w = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"5" | save -f ($w.state | path join stopping_reads)
+	"" | save -f ($w.state | path join lease_steal_pods)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "no longer holds the pronto-release Lease of aprende") $r.stderr
+	assert (not (has $r.stderr "putting back")) $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "the stale release patched the other release's database image"
+	assert equal (open --raw (ns-lease-path $w) | from json | get spec.holderIdentity) "other-host/7/thief" "the other release keeps its Lease"
+	rm -rf $w.dir
+}
+
+def test_a_lease_taken_before_the_put_back_is_not_put_back_over [] {
+	print "test a readiness timeout puts nothing back once another release holds the Lease..."
+	let w = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"" | save -f ($w.state | path join lease_steal_pods)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "has no ready primary on") $r.stderr
+	assert (has $r.stderr "the image is not put back") $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "the image was patched back under another release's Lease"
+	rm -rf $w.dir
+}
+
+def test_an_old_pod_stopping_in_its_grace_resets_the_primary_deadline [] {
+	print "test each old pod stop inside its grace restarts the primary deadline, so a primary up after the first deadline passes..."
+	let w = (sandbox)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"2" | save -f ($w.state | path join stopping_reads)
+	"3" | save -f ($w.state | path join noprimary_reads)
+	let body = (with-node $w "upsert waits.primary 5" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "nothing was put back"
 	rm -rf $w.dir
 }
 
