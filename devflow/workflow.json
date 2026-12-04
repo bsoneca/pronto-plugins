@@ -1015,10 +1015,10 @@
                     },
                     {
                         "name": "review-first",
-                        "says": "the owner's yes is recorded for this head but the Opus code and security passes are not: run them and post their marker, then admin-merge",
+                        "says": "the owner's yes is recorded for this head, or the pull request is the owner's own touching only .github/, but the Opus code and security passes are not: run them and post their marker, then admin-merge-yes or admin-merge",
                         "src": {
                             "file": "pronto:AGENTS.md",
-                            "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
+                            "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                         },
                         "when": [
                             {
@@ -1030,6 +1030,18 @@
                             {
                                 "eq": {
                                     "ownerYes": true,
+                                    "opusSecurity": false
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "ownerOnlyGithub": true,
+                                    "opusCode": false
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "ownerOnlyGithub": true,
                                     "opusSecurity": false
                                 }
                             }
@@ -1069,18 +1081,6 @@
                                 "eq": {
                                     "ownerYes": false,
                                     "baseMain": false
-                                }
-                            },
-                            {
-                                "eq": {
-                                    "ownerYes": false,
-                                    "opusCode": false
-                                }
-                            },
-                            {
-                                "eq": {
-                                    "ownerYes": false,
-                                    "opusSecurity": false
                                 }
                             }
                         ]

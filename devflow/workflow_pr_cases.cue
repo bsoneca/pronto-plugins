@@ -105,9 +105,9 @@ prCases: {
 		facts: _ready & {held: true, ownerOnlyGithub: true}
 		want: {state: "held", steps: ["admin-merge"], before: []}
 	}
-	"held without the Opus security pass: ask the owner": {
+	"held without the Opus security pass: review first": {
 		facts: _ready & {held: true, ownerOnlyGithub: true, opusSecurity: false}
-		want: {state: "held", steps: ["ask-owner"], before: ["opus-review"]}
+		want: {state: "held", steps: ["review-first"], before: ["opus-review"]}
 	}
 	"held, not only .github: ask the owner": {
 		facts: _ready & {held: true}
