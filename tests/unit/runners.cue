@@ -118,7 +118,7 @@ cases: {
 	"the release runner reads bruno's pool for the other release account's live releases, the one Bonk Chess and the gates share (PRONTO-2701)": {suite: "runners", steps: [
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL, expect: "/tmp/pronto-stacks"},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_UID, expect: "501"},
-		// The same pool as the hold pool (one pool for the gates, Bonk Chess and Studio), not the account's own (slot.ts refuses its own uid), and the uid is the owner's own.
+		// The same pool as the hold pool (one pool for the gates, Bonk Chess and Studio): this must flip when Bonk Chess releases from an account of its own (PRONTO-2573). Not the account's own (slot.ts refuses its own uid), and the uid is the owner's own.
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOL, expect: true},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_POOL, expect: false},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_UID == "\(_rnReal.setup.accounts["pronto-cd-1"].uid)", expect: false},
