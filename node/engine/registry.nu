@@ -82,8 +82,8 @@ export def prune [registry: string, build: record, own: string = ""]: nothing ->
 }
 
 # The cluster's images tagged keep-<digest>, and the keep tags of digests nothing names any more deleted. Under the lock,
-# renewed (strictly: any failure stops the prune before it deletes a tag) after the cluster is read, after the tagging and before each
-# repository's keep tags are deleted.
+# renewed (strictly: any failure stops the prune before it deletes a tag) after the cluster is read, after the tagging, before each
+# repository's tags are listed and before each keep tag is deleted.
 def protect-live-images [registry: string, build: record, holder: string] {
 	let kinds = ["pods" "replicasets" "deployments" "statefulsets" "daemonsets" "jobs" "cronjobs" "clusters.postgresql.cnpg.io"]
 	# A kind whose CRD is not on the node names no image; any other failure of a read stops the prune, since
@@ -111,10 +111,14 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	let catalog = (http get $"http://($registry)/v2/_catalog?n=1000" | get repositories)
 	for repo in $catalog {
 		lock-renew $build $holder --strict
-		let tags = (http get $"http://($registry)/v2/($repo)/tags/list" | get tags? | default [])
+		let tags = (http get --max-time 30sec $"http://($registry)/v2/($repo)/tags/list" | get tags? | default [])
 		let kept = ($used | where repo == $repo | each {|it| keep-tag $it.digest })
 		for t in ($tags | where {|t| ($t starts-with "keep-") and not ($t in $kept) }) {
-			http delete $"http://($registry)/v2/($repo)/manifests/($t)" | ignore
+			# The lease is renewed before each delete, the last included, and a delete is bounded (30 s, the margin of a renewal): a
+			# repository of many tags, or a slow registry, never carries the snapshot past the lock's hold, where a release admitted
+			# meanwhile may have tagged a rollback image this snapshot does not know. A lapsed lock stops the prune here.
+			lock-renew $build $holder --strict
+			http delete --max-time 30sec $"http://($registry)/v2/($repo)/manifests/($t)" | ignore
 		}
 	}
 }
@@ -367,20 +371,29 @@ def registry-pod [ns: string, target: string]: nothing -> string {
 }
 
 # The shell that writes a stamp: the pod's clock less `elapsed` seconds (how long ago the renewal it stands for was made), atomically.
-export def stamp-command [file: string, elapsed: int]: nothing -> string {
-	$"t=$\(\( $\(date +%s\) - ($elapsed) \)\); echo $t > ($file).tmp.$$ && mv ($file).tmp.$$ ($file)"
+export def stamp-command [file: string, epoch: int]: nothing -> string {
+	$"cur=$\(cat ($file) 2>/dev/null || echo 0\); if [ ($epoch) -gt $cur ]; then echo ($epoch) > ($file).tmp.$$ && mv ($file).tmp.$$ ($file); fi"
+}
+
+# The pod's clock, in epoch seconds, or null when it cannot be read: sampled before a renewal, so the stamp it later dates is a time
+# the renewal had not yet begun (the delivery of any command to the pod, however late, never moves a deadline forward).
+def pod-clock [ns: string, pod: string]: nothing -> any {
+	let r = (^kubectl exec -n $ns $pod -- date +%s | complete)
+	if $r.exit_code == 0 and ($r.stdout | str trim) =~ '^[0-9]+$' { $r.stdout | str trim | into int } else { null }
 }
 
 # Where the in-pod watchdog reads the collector's last confirmed renewal (epoch seconds, the pod's clock).
 def gc-stamp-file [holder: string]: nothing -> string { $"/tmp/gc-renewed-($holder)" }
 
-# The garbage collection's script, run in the pod: the collection in the background, and a watchdog that kills it once the stamp
+# The garbage collection's script, run in the pod: refused at once when its first stamp (the pod's clock sampled before the renewal
+# that confirmed the lock) is already `deadline` seconds old, then the collection in the background and a watchdog that kills it once the stamp
 # file is older than `deadline` seconds. Every confirmed renewal rewrites the stamp (atomically, through a temp file of its own
 # process's name: a read never meets it half written, and two writers never share a temp file), so a collector that loses the API (no renewal, no
 # kill) still has its collection stopped before its lock can be admitted over. Exits 143 when the watchdog stopped it.
-export def gc-script [file: string, deadline: int, elapsed: int]: nothing -> string {
+export def gc-script [file: string, deadline: int, stamp: int]: nothing -> string {
 	r#'f=@FILE@
-echo $(( $(date +%s) - @ELAPSED@ )) > $f.tmp.$$ && mv $f.tmp.$$ $f || { echo "the collection's deadline stamp cannot be written, so it did not start" >&2; exit 1; }
+if [ $(( $(date +%s) - @STAMP@ )) -gt @DEADLINE@ ]; then echo "garbage collection not started: its lock was last confirmed more than @DEADLINE@ s ago" >&2; exit 1; fi
+echo @STAMP@ > $f.tmp.$$ && mv $f.tmp.$$ $f || { echo "the collection's deadline stamp cannot be written, so it did not start" >&2; exit 1; }
 registry garbage-collect --delete-untagged /etc/distribution/config.yml &
 gc=$!
 while kill -0 $gc 2>/dev/null; do
@@ -394,7 +407,7 @@ while kill -0 $gc 2>/dev/null; do
   fi
   sleep 2
 done
-wait $gc; rc=$?; rm -f $f; exit $rc'# | str replace -a "@FILE@" $file | str replace -a "@DEADLINE@" ($deadline | into string) | str replace -a "@ELAPSED@" ($elapsed | into string)
+wait $gc; rc=$?; rm -f $f; exit $rc'# | str replace -a "@FILE@" $file | str replace -a "@DEADLINE@" ($deadline | into string) | str replace -a "@STAMP@" ($stamp | into string)
 }
 
 # The registry restarted when it can be, for the release that holds `own` as its lease: only while the blob descriptor cache is
@@ -518,7 +531,11 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 		restart $build
 	}
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
-	let renewed_at = (date now)
+	# The pod's clock is sampled before the renewal that confirms the lock: the collection's first stamp, a time the renewal had not
+	# yet begun, so that however late the command reaches the pod it never dates the deadline later than the renewal.
+	let pod = (registry-pod $ns $target)
+	let first_stamp = (pod-clock $ns $pod)
+	if $first_stamp == null { error make {msg: "the registry pod's clock was not read, so the collection does not start"} }
 	lock-renew $build $holder --strict
 	# Owed from here on: whatever ends this collection before its restart (a lost lock, a crash) leaves it on the Deployment.
 	if $cached { kubectl-out annotate deployment $build.registry.deployment -n $ns $"($pending_key)=(micro-now)" --overwrite | ignore }
@@ -527,23 +544,21 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	let every = (renew-seconds)
 	let me = (job id)
 	let stamp_file = (gc-stamp-file $holder)
-	let pod = (registry-pod $ns $target)
 	let renewer = (job spawn {
 		mut failed = 0
 		loop {
 			sleep $every
-			let began = (date now)
+			# the pod's clock is read before the renewal, and that reading is what a confirmed renewal stamps
+			let sampled = (pod-clock $ns $pod)
 			let r = (try { lock-renew $build $holder --strict; null } catch {|e| $e.msg })
 			if $r == null {
 				$failed = 0
-				# The watchdog's deadline moves only on a confirmed renewal, and is dated by that renewal (not by the stamp's write,
-				# which lags it): the stamp is the pod's clock less the seconds since the renewal began, and not written at all when
-				# that is long (the deadline then runs from the last good stamp, sooner).
-				let elapsed = ((((date now) - $began) / 1sec) | math ceil | into int)
-				if $elapsed > 30 {
-					print -e $"node: (stamp) warning: the collection's deadline was not extended: the renewal took ($elapsed) s"
+				# The watchdog's deadline moves only on a confirmed renewal, to a time fixed before it began: a stamp delivered late
+				# (or never) cannot extend the collection past the lock's hold, only fail to extend it.
+				if $sampled == null {
+					print -e $"node: (stamp) warning: the collection's deadline was not extended: the pod's clock was not read"
 				} else {
-					let t = (^kubectl exec -n $ns $pod -- sh -c (stamp-command $stamp_file $elapsed) | complete)
+					let t = (^kubectl exec -n $ns $pod -- sh -c (stamp-command $stamp_file $sampled) | complete)
 					if $t.exit_code != 0 { print -e $"node: (stamp) warning: the collection's deadline was not extended: ($t.stderr | str trim)" }
 				}
 				continue
@@ -558,8 +573,7 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 			}
 		}
 	})
-	let since = ((((date now) - $renewed_at) / 1sec) | math ceil | into int)
-	let gc = (do { ^kubectl exec -n $ns $pod -- env $"PRONTO_GC_HOLDER=($holder)" sh -c (gc-script $stamp_file $gc_deadline_seconds $since) } | complete)
+	let gc = (do { ^kubectl exec -n $ns $pod -- env $"PRONTO_GC_HOLDER=($holder)" sh -c (gc-script $stamp_file $gc_deadline_seconds $first_stamp) } | complete)
 	# A collection that ended badly may have been killed by the renewer, whose word comes just after: wait for it.
 	let wait = if $gc.exit_code != 0 { 5sec } else { 0sec }
 	let stopped = (try { job recv --timeout $wait | get stopped } catch { null })
