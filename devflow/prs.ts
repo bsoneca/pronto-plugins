@@ -57,7 +57,7 @@ export function prLines(repo: string, n: number, pr: PrFacts) {
   const round = pr.facts.round ? `, round ${pr.facts.round}` : "";
   const lines = [`${repo}#${n} ${s.state} (head ${pr.head}${round}): ${s.says}`];
   if (s.steps.length) lines.push(`  next: ${s.steps.join(" | ")}`);
-  if (s.steps.includes("admin-merge")) lines.push(`  admin-merge: gh pr merge ${n} --repo ${repo} --merge --admin --match-head-commit ${pr.headFull}`);
+  if (s.steps.includes("admin-merge")) lines.push(`  admin-merge: gh pr merge ${n} --repo ${repo} --squash --admin --match-head-commit ${pr.headFull}`);
   if (s.before.length) lines.push(`  before merge: ${s.before.map((b) => b.says).join("; ")}`);
   return lines;
 }

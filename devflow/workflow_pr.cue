@@ -117,7 +117,7 @@ _pr: {
 	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
 	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
 	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
-	admin: {file: "pronto:AGENTS.md", quote: "gh pr merge <n> --merge --admin --match-head-commit <sha>"}
+	admin: {file: "pronto:AGENTS.md", quote: "gh pr merge <n> --squash --admin --match-head-commit <sha>"}
 	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
 	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
 	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
@@ -226,7 +226,7 @@ workflow: pr: #Machine & {
 			when: [{eq: {held: true}}]
 			src: _pr.held
 			steps: [
-				{name: "admin-merge", says: "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
+				{name: "admin-merge", says: "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
 				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerOnlyGithub: false}}, {ne: {ci: "success"}}, {ne: {gate: "success"}}, {eq: {baseMain: false}}, {eq: {opusCode: false}}, {eq: {opusSecurity: false}}]},
 			]
 		},
