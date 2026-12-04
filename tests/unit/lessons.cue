@@ -106,7 +106,7 @@ cases: {
 	]}
 	"a move at a step the server has left judges nothing: the page adopts the server's row and says it is stale": {suite: "lessons", steps: [
 		{call: "toy.stale", args: [[[0, "a1"]], "zz"], holds: {kind: "stale", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "a wrong move at a step already passed counts for nothing"},
-		{call: "toy.stale", args: [[[0, "a1"]], "a1"], holds: {kind: "right", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "the same move the other tab played: its outcome is what the server says"},
+		{call: "toy.stale", args: [[[0, "a1"]], "a1"], holds: {kind: "stale", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "the same move the other tab played, sent late: the server took none this call, so the page adopts the row it has (the same board)"},
 	]}
 	"a lesson resumed at the server's row keeps the complaint sequence going, as after a reload": {suite: "lessons", steps: [
 		{call: "toy.resume", args: [{step: 2, wrongs: 6, step_wrongs: 0, pool_said: 6}], holds: {board: "a1 b1", after: {wrongs: 7, pool_said: 7}}},
@@ -181,7 +181,12 @@ cases: {
 	"a step told to have other answers draws the server's plies when the server took one, and the others stay wrong": {suite: "lessons", steps: [
 		{call: "toy.alsoRun", args: [["alt"]], holds: {kinds: ["right"], board: "a1 b1", state: {step: 2, wrongs: 0}}, why: "the board is the script's: the answer the player gave is not drawn"},
 		{call: "toy.alsoRun", args: [["zz", "alt"]], holds: {kinds: ["wrong", "right"], state: {step: 2, wrongs: 1}}},
-		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["stale"]}, why: "a ply the page was not told has others takes none: the row it adopts is the server's"},
+		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["right"]}, why: "right is the server's verdict, whether or not the page was told the ply has others"},
+	]}
+	"a late move from another tab is stale whatever the row has become, never right: the server's verdict is the only grade, and a row with none is an error": {suite: "lessons", steps: [
+		{call: "toy.staleAlsoRun", args: ["zz"], holds: {kind: "stale", state: {step: 2}}, why: "another tab answered the ply that has `also`; the row has moved on, which the old reading took for this move being right"},
+		{call: "toy.staleAlsoRun", args: ["alt"], holds: {kind: "stale"}, why: "even the other tab's own answer, sent again late, was judged by no one this time"},
+		{call: "toy.noVerdictRun", throws: "no verdict", why: "an answer that carries no verdict is refused, not inferred from the step having moved"},
 	]}
 
 	// ---- the database half ----
@@ -830,14 +835,19 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
 		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "pay FREE lesson/toy/one/open 10"]},
 	]])}
-	"an app's price(uuid) of before is left where it is, the plugin makes its own stub of the new signature, which refuses until the app's migration has dropped the old and created the new": {suite: "lessons", steps: [
+	"an app's price(uuid) of before keeps pricing lessons through the plugin's replay, which puts the new signature in front of it, until the app's migration drops both and creates the new": {suite: "lessons", steps: [
 		{call: "lessonsdb.db", args: [{hooks: "old"}]}, {keep: "pg"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
-		{get: "refused", matches: "^0A000: lessons: the app defines lessons_app.price$"},
-		{call: "lessonsdb.rows", args: ["$pg"], expect: []},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}, why: "no refusal between the plugin's replay and the app's: the old hook prices the call"},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/toy/one/open 10"]},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price'"], expect: [{n: 2}], why: "the app's old one and the plugin's new signature in front of it"},
 		{call: "lessonsdb.upgradeHooks", args: ["$pg"], expect: "upgraded"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}, why: "the app's new hook prices it now, and the entry was paid already"},
 		{call: "lessonsdb.owner", args: ["$pg", "SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price'"], expect: [{n: 1}], why: "one price, the new one"},
+		{call: "lessonsdb.replay", args: ["$pg"], expect: "replayed"},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT (prosrc NOT LIKE '%lessons_app.price(who)%')::boolean AS own FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price' AND p.pronargs = 2"], expect: [{own: true}], why: "a replay over an app that has the new signature leaves its function alone"},
+	]}
+	"the plugin's pgroll migration is the text production applied, so an app's applied migration is never edited": {suite: "lessons", steps: [
+		{call: "lessonsdb.upDigest", expect: "c4cc72057f857b33d5c6c565686e7c3d4e952bd4013eb09990584a1feab22528", why: "the SHA-256 of `_lessonsUp` as pronto-plugins 1a0628e wrote it, which Bonk Chess applied as 42_lessons: a change to the migration text goes in a new migration, or in the raw lessons.sql that every release replays"},
 	]}
 	"a course that says guests lets a guest in, and the app's price hook decides: a guest of a plan that may not is refused as that plan is": {suite: "lessons", steps: list.Concat([_lsDb, [
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", _lsFresh, {guest: true}], holds: {state: {step: 0, played: []}}},
@@ -873,6 +883,16 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], expect: {refused: "23514: lessons: not started"}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], holds: {state: {step: 0, wrongs: 1}}, why: "a chapter with no also takes none"},
+	]])}
+	"lesson_move gives a verdict: right for the script's token and an also token, wrong for another, stale for a step that is not the row's or a chapter already over, even for a mating token, which leaves the row as it is": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsFresh], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1z"]], holds: {state: {verdict: "wrong", step: 0, wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1y"]], holds: {state: {verdict: "right", step: 2}}, why: "an also token"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1"]], holds: {state: {verdict: "stale", step: 2}}, why: "the script's own token, but at a step the row has left"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2"]], holds: {state: {verdict: "right", done: true}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "zz"]], holds: {state: {verdict: "stale", done: true}}, why: "after the end nothing is judged"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2x"]], holds: {state: {verdict: "stale", done: true}}, why: "not even a token that would have been right: a late mate is stale"},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "reward FREE lesson/fresh/f1/done 5", "reward FREE lesson/fresh/only/bonus 5"], why: "the late moves settled nothing: one done reward, one bonus"},
 	]])}
 	"the emitted page tells that a ply has other answers and never which, hands the chapter its setup, and says a course takes guests": {suite: "lessons", steps: [
 		{call: "lessonsdb.freshPage", expect: {guests: true, setup: "pos one", steps: {"0": {also: true}, "2": {also: true}}, leaks: []}},

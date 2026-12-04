@@ -34,14 +34,14 @@ The app supplies five functions over an opaque board:
 `createLesson({course, part, chapter, adapter, server, state})`: the page holds no answer (PRONTO-1711). The built page's
 chapter has `plies` (the script's length) and `shown`, never the moves; the database judges, and a server row
 (`lessons.view`) carries `played`, the plies on the board up to its `step` and none after. `state` is the row the lesson
-starts at (`lesson_start`'s). `play(gesture)` is async: it sends `server.move(step, token)` and shows the answer. Right
-(the row's `played` holds the token at that ply): the move and the replies after it, up to the row's step, are drawn. Wrong:
-the board keeps (take-back, `tried` is the one after the move, only to be shown) and the counters are the server's. Stale (the
-server's step is not the page's): nothing is judged and the row is adopted. A move in flight makes the next `play` `busy`;
+starts at (`lesson_start`'s). `play(gesture)` is async: it sends `server.move(step, token)` and shows the answer. The grade is the row's `verdict` alone, which `lesson_move` gives (a row with none throws). Right
+(the server took the token, the script's or an `also`): the move and the replies after it, up to the row's step, are drawn. Wrong:
+the board keeps (take-back, `tried` is the one after the move, only to be shown) and the counters are the server's. Stale (a step that is not the row's, or a chapter already over,
+never right, a mate included): nothing is judged and the row is adopted. A move in flight makes the next `play` `busy`;
 a failed call throws and leaves the lesson as it was. `pick` gives the line: the ply's own `wrong` lines in order, then
 `pool[perm[(wrongs-1) mod N]]`, `perm` a Fisher-Yates shuffle seeded by FNV-1a of `course/chapter` per cycle, with the
 boundary fixed so no line repeats before all N were said or twice in a row (algorithm in the code's comments).
-`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A step the page is told has `also` (`steps[ply].also === true`, never which tokens) is right whenever the server went on, whatever token was sent; the board is then the server's plies. A known limit: a wrong token sent while another tab answers the same ply shows `right` (the board is still the server's), where a ply without `also` says `stale`. A hint is the one place
+`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A step the page is told has `also` (`steps[ply].also === true`, never which tokens) is graded like any other: by the verdict; the board is then the server's plies.
 a token reaches the page (`lesson_hint`, paid).
 
 ## Cases
@@ -62,7 +62,7 @@ emitter's outputs), `lessons.sql` (the functions, a raw migration replayed at ev
   (trigger `lesson_progress_read_only`: only the role that owns the table, the one the functions run as, may write it; no session role, no service role). The migration also makes the ledger `lessons.paid(owner, entry)`, one row an
   entry, in a schema no session reaches.
 - **Functions** (`app_user` only, never `anon`; SECURITY DEFINER, `search_path` pinned; the account is `auth_uid()`, never an
-  argument), each returning json `{course, chapter, part, step, wrongs, step_wrongs, pool_said, hinted, done, over}`:
+  argument), each returning json `{course, chapter, part, step, wrongs, step_wrongs, pool_said, hinted, done, over}` (`lesson_move`'s adds `verdict`: `right` when it took this call's token, the script's or an `also`, `wrong` for another, `stale` for a step that is not the row's or a chapter already over, which changes nothing and is never right, a mate included; the engine grades by it alone):
   `lesson_start(course, chapter)`, `lesson_move(course, chapter, step, token)`, `lesson_hint(course, chapter, step)` (adds
   `token`). A move at a step other than the row's, or after the end, changes nothing and returns the row.
 - **Refusals**, in this order: a guest (no account, or a `guest` claim that is anything but `false`, or the upstream runtime's `acr` claim of `"0"`) `42501 lessons: a guest has no lessons`, unless the course says `guests: true` (and an account exists): then the gate lets a guest through and the app's price hook decides (NULL or negative: `not for this plan`). A course that does not say it, or does not exist, refuses a guest as before. The hooks are not told the caller is a guest (they may read `request.jwt.claims`): an app that sets `guests: true` on a course that pays a reward keeps guests from farming it in its own `price` and `reward`; unknown course or chapter,
@@ -153,7 +153,7 @@ steps or counters nobody played) and decide what to do with them.
    (no `moves`, no `claim`), but the lines of the message catalogues ship whole: no line may name a move the player moves
    (`cue vet` checks the tokens as written, not other notations: add a unit case for those).
 4. Defines the three SQL hooks in a raw migration of its own, named after the plugin's two, in schema `lessons_app`:
-   `price(who uuid, course text) returns int` (an app that had `price(who uuid)` first does `DROP FUNCTION IF EXISTS lessons_app.price(uuid);` and `DROP FUNCTION IF EXISTS lessons_app.price(uuid, text);` before the `CREATE`: until it does, the plugin's stub of the new signature refuses with `0A000`, and on a database where the plugin's pgroll migration already ran there is no stub and the gate fails with `42883`: either way no lesson runs unpriced), `pay(who uuid, entry text, amount int) returns void`, `reward(who uuid, entry text, amount
+   `price(who uuid, course text) returns int` (the pgroll migration's stub is still the one-argument `price(uuid)`, so every app's price migration does `DROP FUNCTION IF EXISTS lessons_app.price(uuid);` and `DROP FUNCTION IF EXISTS lessons_app.price(uuid, text);` before the `CREATE`: until it does, the plugin's replay (`lessons.sql`) puts `price(uuid, text)` in front of the `price(uuid)` the app has, a stub that refuses with `0A000` or the app's own of before, so lessons keep the price they had and none runs unpriced; the pgroll migration is never edited once an app has applied it (it still makes the stub `price(uuid)`)), `pay(who uuid, entry text, amount int) returns void`, `reward(who uuid, entry text, amount
    int) returns int`; each `DROP FUNCTION IF EXISTS` then `CREATE FUNCTION`, then `REVOKE ALL ... FROM PUBLIC` again (a CREATE gives
    PUBLIC its EXECUTE back).
 5. Flips the course's flag with pronto-flags when it is to go live; the plugin changes nothing a player sees before.
