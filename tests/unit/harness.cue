@@ -639,3 +639,37 @@ cases: "a sign-up fills a name of its own before the go press, a different one e
 		{call: "harness.signedUp", args: [{probe: true, goFails: 1, goFirst: true}], expect: {presses: ["go", "go"], filledBeforeGo: true, fillCount: 2, same: true}, why: "the same name goes into the retry"},
 	]
 }
+cases: "a release counts every live release of another pool against the budget, and releases that fit run side by side (PRONTO-2693)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "11 6 prio=release", written: 999995000, alive: true, started: 999994000, what: "x"}], 502, 1000000000, 12, 1000000000], expect: {held: 6, ahead: 0}, why: "Bonk Chess's weight-6 release holds in its pool"},
+		{call: "harness.admits", args: [6, 6, 0, 15], expect: true, why: "a second release of weight 6 fits beside it (12 of 15): both are admitted"},
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 12, text: "12 10 prio=release", written: 999995000, alive: true, started: 999994000, what: "x"}, {ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 18, text: "18 6 prio=release", written: 999995000, alive: true, started: 999994000, what: "x"}], 502, 1000000000, 12, 1000000000], expect: {held: 16, ahead: 0}, why: "the rehearsal of weight 10 and a release of 6 hold: 16 of 15 (an oversized pair is counted whole)"},
+		{call: "harness.admits", args: [10, 6, 0, 15], expect: false, why: "a release of 6 behind Studio's rehearsal of 10 does not fit (16 of 15): it waits, it is not refused"},
+		{call: "harness.admits", args: [0, 6, 10, 15], expect: false, why: "nor one behind an older foreign ticket of 10: the younger waits"},
+		{call: "harness.admits", args: [0, 10, 6, 15], expect: false, why: "the other way round: a rehearsal of 10 behind a ticket of 6 waits too (16 of 15)"},
+		{call: "harness.admits", args: [0, 10, 0, 15], expect: true, why: "and is admitted once the other release is gone"},
+	]
+}
+cases: "a foreign release's tickets reserve room by age, a dual ticket counts once, and no PR claim or dead release counts (PRONTO-2693)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 13, text: "6 prio=release x", written: 999997000, alive: true, started: 999996000, what: "x"}, {ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 14, text: "6 prio=release x", written: 999999000, alive: true, started: 999998000, what: "x"}], 502, 1000000000, 12, 999998000], expect: {held: 0, ahead: 6}, why: "the ticket asked before ours reserves 6; the one asked after reserves nothing: the older release goes first"},
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "11 6 prio=release", written: 999995000, alive: true, started: 999994000, what: "x"}, {ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "6 prio=release x", written: 999997000, alive: true, started: 999996000, what: "x"}, {ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "6 prio=release x", written: 999997000, alive: true, started: 999996000, what: "x"}], 502, 1000000000, 12, 1000000000], expect: {held: 6, ahead: 0}, why: "a release's ticket and its record are one release, and a release that already holds is no longer ahead"},
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 15, text: "15 4 prio=normal", written: 999995000, alive: true, started: 999994000, what: "x"}, {ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 16, text: "16 6 prio=release", written: 999995000, alive: false, started: 999994000, what: "x"}, {ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 0, fileMode: 420, pid: 17, text: "17 6 prio=release", written: 999995000, alive: true, started: 999994000, what: "x"}], 502, 1000000000, 12, 1000000000], expect: {held: 0, ahead: 0}, why: "a PR claim, a dead release and an untrusted record take nothing: releases and PR queues never wait on each other"},
+		{call: "harness.admitsCores", args: [false, 4, 6, 0, 15, false, false, false, false], expect: true, why: "a PR claim beside a release is still admitted by its own pool's room: it never reads the other pool's releases"},
+	]
+}
+cases: "two tickets of different pools asked in the same millisecond: exactly one waits, by pid (PRONTO-2693)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 300, text: "6 prio=release x", written: 1000000000, alive: true, started: 999999000, what: "x"}], 502, 1000000000, 12, 1000000000, 200], expect: {held: 0, ahead: 0}, why: "the other ticket has the higher pid: it waits for ours, ours reserves nothing for it"},
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: true, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 100, text: "6 prio=release x", written: 1000000000, alive: true, started: 999999000, what: "x"}], 502, 1000000000, 12, 1000000000, 200], expect: {held: 0, ahead: 6}, why: "its pid is the lower: ours waits for it"},
+	]
+}
+cases: "a foreign release record older than the hours cap counts for nothing (PRONTO-2693)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "11 6 prio=release", written: 1000000000, alive: true, started: 999999000, what: "x"}], 502, 1050000000, 12, 1050000000], expect: {held: 0, ahead: 0}, why: "written about 13.9 h before: a stale release stops holding"},
+	]
+}

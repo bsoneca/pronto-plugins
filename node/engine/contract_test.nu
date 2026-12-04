@@ -18,8 +18,19 @@ const release_nu = (path self release.nu)
 use std/assert
 use runtime.nu [validated_pins]
 
-# The newest pin the engine says it is validated against (runtime.nu): the module version this test holds.
-def pronto-pin []: nothing -> string { $validated_pins | last }
+# The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment), each with its own PRONTO_RUNTIME.
+def pronto-pin []: nothing -> string {
+	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
+	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
+	$pin
+}
+
+# Whether the pin has upstream's deployments (1.28 on): its release reads config.json's section for the auth service's providers, and names the deployment by PRONTO_DEPLOYMENT.
+def has-deployments []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1028
+}
 
 # The runtime an app that pins the module `pronto-pin` runs: the tool version that module's distribution
 # config names (an app's mise pins that, which lags the module by a release), or PRONTO_RUNTIME.
@@ -51,7 +62,8 @@ const own_kinds = [ObjectStore ScheduledBackup ResourceQuota LimitRange]
 const cluster_part_resources = [validatingadmissionpolicies validatingadmissionpolicybindings clusterroles clusterrolebindings]
 
 # A scratch world: the fixture app, a git repository (upstream's bake asks for its top), the fakes.
-def sandbox [fx: record]: nothing -> record {
+# `deployment` is the one the release under test runs as (PRONTO_DEPLOYMENT, 1.28 on): upstream's `main -e gke` runs on gcp's, the engine on k8s's.
+def sandbox [fx: record, --deployment: string = ""]: nothing -> record {
 	let d = (mktemp -d -t node-contract.XXXXXX | str trim)
 	for p in [bin state $fx.name rec] { mkdir ($d | path join $p) }
 	let app = ($d | path join $fx.name)
@@ -71,7 +83,8 @@ def sandbox [fx: record]: nothing -> record {
 	let services = $fx.services
 	$services | str join "\n" | save -f ($d | path join services.txt)
 	({services: ($services | each {|s| [$s (match $s {
-		"auth" => {environment: {OIDC_PROVIDERS: "google"}}
+		# 1.28's generate gives auth the deployment's configuration, never the providers
+		"auth" => {environment: (if (has-deployments) { {PRONTO_CONFIG: "{\"deployments\":{}}"} } else { {OIDC_PROVIDERS: "google"} })}
 		"migrate" => {environment: {DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b"}}
 		"ticker" => {environment: {SERVICE_JWT: "x", TICK: "1"}}
 		_ => {}
@@ -117,13 +130,19 @@ exec "$REAL_CUE" "$@"
 	"#!/bin/sh\ncase \"$*\" in *\"/v1.0\"*) printf 404 ;; *) echo 200 ;; esac\n" | save -f ($d | path join bin curl)
 	for t in [crane docker-buildx sops nc] { "#!/bin/sh\nexit 0\n" | save -f ($d | path join bin $t) }
 	for t in [kubectl docker cue deno crane docker-buildx sops curl nc] { ^chmod +x ($d | path join bin $t) }
-	{dir: $d, app: $app, state: ($d | path join state)}
+	# the same section on each target the two releases run on: upstream's gke is gcp's, the engine's is k8s's
+	if (has-deployments) {
+		let section = {tier: "production", identity: {providers: ["google"], broker: "https://id.example.com"}}
+		({deployments: {dev: {tier: "dev", target: "compose", identity: {providers: []}}, k8s: ($section | insert target "k8s"), gcp: ($section | insert target "gcp")}} | to json | save -f ($app | path join config.json))
+	}
+	{dir: $d, app: $app, state: ($d | path join state), deployment: $deployment}
 }
 
 def --wrapped in-world [w: record, ...rest]: nothing -> record {
 	let real = (which cue | get 0.path)
 	let path = ([($w.dir | path join bin) ($real | path dirname)] | append $env.PATH)
-	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir), REAL_CUE: $real} {
+	let deployed = if ($w.deployment? | default "" | is-empty) { {} } else { {PRONTO_DEPLOYMENT: $w.deployment} }
+	with-env ({PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (runtime-dir), REAL_CUE: $real} | merge $deployed) {
 		do { cd $w.app; ^$nu.current-exe --no-config-file ...$rest } | complete
 	}
 }
@@ -425,7 +444,7 @@ def test_objects_change_only_as_declared [fx: record] {
 def test_data_and_order_match_upstreams_main [fx: record] {
 	print $"test ($fx.name): the engine's release data and kubectl order are those of upstream's `main -e gke`..."
 	# Upstream's main, over the fakes.
-	let up = (sandbox $fx)
+	let up = (sandbox $fx --deployment gcp)
 	let r = (in-world $up ((runtime-dir) | path join k8s release.nu) --app $up.app -e gke)
 	assert equal $r.exit_code 0 $"($r.stdout | lines | last 20 | str join (char nl))\n($r.stderr)"
 	# The data it handed CUE last: the roles and the pushed images, two JSON files of one call.
@@ -433,7 +452,7 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 	let last = ($calls | where {|c| (ls $c | where name =~ '\.json$' | length) >= 2 } | last)
 	let upstream_data = (ls $last | where name =~ '\.json$' | get name | each {|f| open $f } | reduce {|it, acc| $acc | merge deep $it })
 	# The engine, over a second world, with the digests the fake docker gave (a hash of the repository).
-	let en = (sandbox $fx)
+	let en = (sandbox $fx --deployment k8s)
 	let registry = "127.0.0.1:5000"
 	let pushed = ($fx.build | append ($fx.tuned?.images? | default []) | each {|s|
 		[$s {tag: (if $s == "database" { "17" } else { "latest" }), digest: $"sha256:(($"($registry)/($fx.name)-($s)") | hash sha256)"}]
@@ -444,6 +463,12 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 	# 2. data
 	# the images of the engine's own services are not upstream's to push: the rest of the data is compared
 	let mine = (open ($en.dir | path join data.json) | update App.image.pushed {|d| $d.App.image.pushed | reject -o ...($fx.tuned?.images? | default []) })
+	# 1.28 on, the data names the deployment the release runs as: upstream's gke runs gcp's section, the engine k8s's, the same one otherwise
+	let upstream_data = if (has-deployments) {
+		assert equal $upstream_data.App.auth.deployment.name "gcp"
+		assert equal $mine.App.auth.deployment.name "k8s"
+		$upstream_data | update App.auth.deployment.name "k8s"
+	} else { $upstream_data }
 	assert equal ($mine | canon | to json) ($upstream_data | canon | to json) (differences $mine $upstream_data)
 	# 3. order, but for the engine's own Namespace and record
 	let want = (writes $up)
