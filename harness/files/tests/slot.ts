@@ -35,7 +35,7 @@
 //   A head that has waited past it drains the line. A release ticket ahead keeps the line first come first served,
 //   and a runner job (GITHUB_ACTIONS) is admitted with no release holding, so head protection does not bind it.
 //   A heavy claim is never starved: each blocked ticket becomes the head in turn. There is no release
-//   lane and no ci lane (STACK_CI_LANE is accepted and ignored, and STACK_RELEASE_LANE only caps what another pool's ordinary claims count for a release, below): GitHub's runner
+//   lane and no ci lane (STACK_CI_LANE is accepted and ignored, and STACK_RELEASE_LANE only sets, with the release's own weight, the cap on what another pool's ordinary claims count for a release, below): GitHub's runner
 //   pools separate release, gate and ci, not this file. The one priority is a release's hold (below).
 //
 //   Reclaim. Every claim, under the pool's lock, frees what dead pids left: job-<pid> dirs, queue
@@ -958,8 +958,8 @@ export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: n
   const sum = (rs: ForeignRecord[]) => [...new Map(rs.map((r) => [r.pid, weightOf(r)])).values()].reduce((n, w) => n + w, 0);
   const held = live.filter((r) => !r.ticket);
   const heldPids = new Set(held.map((r) => r.pid));
-  // The other pool's ordinary claims never take more than `ordinaryCap` (the budget less the release lane, STACK_RELEASE_LANE): a release keeps its lane whatever the
-  // gates hold, so releases and pull requests never wait on each other for good (AGENTS.md).
+  // The other pool's ordinary claims never count for more than `ordinaryCap`: the budget less the larger of the release lane (STACK_RELEASE_LANE, clamped to the budget) and this
+  // release's own weight, so a release that fits the budget alone fits beside the capped gates and is never held off for good by honest gate load (AGENTS.md). Release records and tickets are not capped.
   const releasing = held.filter((r) => releaseOf(r.text, r.pid));
   return { held: sum(releasing) + Math.min(sum(held.filter((r) => !releaseOf(r.text, r.pid))), ordinaryCap), ahead: sum(live.filter((r) => r.ticket && (r.written < queued || (r.written === queued && r.pid < pid)) && !heldPids.has(r.pid))) };
 };
@@ -969,14 +969,14 @@ export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: n
 // alone write where there is one. An entry this account cannot read is skipped and said on stderr, not a reason to wait for ever.
 // A pool that exists and cannot be read (listed, searched or opened) throws, and the claim waits with the cause. A release waiting only on
 // another pool still counts as a release in its own pool, so that pool's other claims are held as for any waiting release.
-const foreignReleaseRoom = async (queued: number, pid: number) => {
+const foreignReleaseRoom = async (queued: number, pid: number, weight: number) => {
   const dir = Deno.env.get("STACK_RELEASE_HOLD_POOL"), self = Deno.build.os === "windows" ? null : Deno.uid();
   const want = holdUid(Deno.env.get("STACK_RELEASE_HOLD_UID"), self);
   if (!dir || want === undefined) return { held: 0, ahead: 0 };
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
   const records = await readForeignRecords(dir, want, self, true, true);
-  const lane = Number(Deno.env.get("STACK_RELEASE_LANE") ?? 8);
-  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid, Math.max(0, budget - (Number.isFinite(lane) ? lane : 8))) : { held: 0, ahead: 0 };
+  const lane = Math.min(budget, Math.max(0, Number(Deno.env.get("STACK_RELEASE_LANE") ?? 8)));
+  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid, Math.max(0, budget - Math.max(Number.isFinite(lane) ? lane : 8, weight))) : { held: 0, ahead: 0 };
 };
 // The live release in STACK_HOLD_POOL, if any: both variables set (STACK_HOLD_UID digits, not this account's), read-only.
 const foreignHold = async (): Promise<{ what: string; pid: number } | undefined> => {
@@ -1384,7 +1384,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       // this pool's budget, so two releases of different pools queue when together they exceed it, and fit side by side when not.
       let other = { held: 0, ahead: 0 };
       if (release && weight > 0 && !nested) {
-        try { other = await foreignReleaseRoom(queued, pid); } catch (e) { return waiting(`another pool's releases cannot be read: ${e instanceof Error ? e.message : e}`); }
+        try { other = await foreignReleaseRoom(queued, pid, weight); } catch (e) { return waiting(`another pool's releases cannot be read: ${e instanceof Error ? e.message : e}`); }
       }
       const usedAdm = used + other.held;
       const ahead0 = backfill ? backfill.ahead : aheadOf(coresOlder, release, hold && !beside);
