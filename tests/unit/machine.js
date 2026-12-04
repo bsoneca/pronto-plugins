@@ -76,6 +76,25 @@ printf '#!/bin/sh\nn=$(($(cat "$0.n" 2>/dev/null || echo 0) + 1)); echo $n > "$0
 }
 // slot.ts's read of another account's release (PRONTO-762): heldByForeign over entries as readForeign reads them, the
 // parsing of STACK_HOLD_UID, the trust of this account's own pool, and readForeign on real folders.
+// readForeignRecords' strict read on real folders (PRONTO-2701): an entry or queue folder this account cannot read is skipped and said, not thrown.
+export async function foreignSkip() {
+  const slot = await import("../../machine/slot.ts");
+  const sh = async (script) => new TextDecoder().decode((await new Deno.Command("sh", { args: ["-c", script], stdout: "piped" }).output()).stdout).trim();
+  const tmp = await sh("mktemp -d");
+  try {
+    const own = Number(await sh("id -u")), pool = `${tmp}/pool`;
+    await sh(`mkdir -p '${pool}/job-${Deno.pid}' '${pool}/job-9' '${pool}/queue' '${pool}/cue-queue' && cd '${pool}' && chmod 755 . job-${Deno.pid} job-9
+echo ${Deno.pid} > job-${Deno.pid}/pid; echo "x 2026-11-19 gate w" > job-${Deno.pid}/owner; echo "${Deno.pid} 3" > job-${Deno.pid}/weight
+echo 9 > job-9/pid; echo "x 2026-11-19 gate w" > job-9/owner; echo "9 3" > job-9/weight
+chmod 644 job-*/pid job-*/owner job-*/weight; chmod 000 job-9/weight; chmod 755 queue; chmod 000 cue-queue`);
+    const errors = []; const real = console.error; console.error = (m) => errors.push(String(m));
+    let threw = false, strictRecords;
+    try { strictRecords = await slot.readForeignRecords(pool, own, -1, true, true); } catch { threw = true; } finally { console.error = real; }
+    const plain = await slot.readForeignRecords(pool, own, -1, false, false);
+    await sh(`chmod 755 '${pool}/cue-queue'; chmod 644 '${pool}/job-9/weight'`);
+    return { threw, strictCount: strictRecords?.length ?? -1, skippedEntry: errors.some((e) => e.includes("job-9")), skippedQueue: errors.some((e) => e.includes("cue-queue")), plainCount: plain?.length ?? -1 };
+  } finally { await sh(`chmod -R u+rwx '${tmp}'; rm -rf '${tmp}'`); }
+}
 export async function foreignHold() {
   const slot = await import("../../machine/slot.ts");
   const { heldByForeign, releaseTicketOf, holdUid, dirTrust, readForeign } = slot;
