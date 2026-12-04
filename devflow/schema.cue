@@ -107,8 +107,15 @@ devFlow: #DevFlow
 	// non-draft ones of these repositories (owner/name) that nobody has touched in `idleHours`, or
 	// whose check failed with no push since (flow.js forgottenPrs).
 	prs: {
-		repos:     *["bsoneca/pronto", "bsoneca/pronto-plugins"] | [...(string & =~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
+		repos: *["bsoneca/pronto", "bsoneca/pronto-plugins"] | [...(string & =~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
 		idleHours: *1 | (number & >0)
+		// The names of the checks the PR machine reads (`board.ts prstate`, workflow_pr.cue): ci and the gate
+		// decide checking, green and red; `codex` lists the two Codex reviews, security first and practices second.
+		checks: {
+			ci:   *"ci" | string
+			gate: *"gate" | string
+			codex: *["review (security)", "review (practices)"] | [...string]
+		}
 	}
 	// The repository whose apps' flags the pending-flags watch reads (`pronto-devflow flags`, and a line of
 	// `status`): every apps/<app> with a flags_spec.cue at its origin/main (owner/name).
