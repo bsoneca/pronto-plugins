@@ -5036,12 +5036,12 @@ def test_a_tenants_deployment_broker_is_held_to_the_engines_list_on_1_28 [] {
 	let compose_file = ($w.dir | path join compose.json)
 	let base = (open $compose_file)
 	$base | upsert services.auth {environment: {PRONTO_CONFIG: "/auth/config.json"}} | to json | save -f $compose_file
-	let release = {|broker: string, ...rest|
+	let release = {|broker: string, extra: list<string>|
 		deployments-config --k8s {tier: "production", target: "k8s", identity: {providers: ["google"], broker: $broker}} | to json | save -f ($w.app | path join config.json)
 		hide-env -i PRONTO_DEPLOYMENT
 		let path = ([($w.dir | path join bin)] | append $env.PATH)
 		with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: $rt, SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE", KUBECONFIG: $w.publisher} {
-			do { cd $w.app; ^$nu.current-exe --no-config-file $release_nu --app $w.app --tenant $tenant_ns --host $tenant_host --push-kubeconfig $w.pusher ...$rest } | complete
+			do { cd $w.app; ^$nu.current-exe --no-config-file $release_nu --app $w.app --tenant $tenant_ns --host $tenant_host --push-kubeconfig $w.pusher ...$extra } | complete
 		}
 	}
 	let cases = [
@@ -5050,14 +5050,14 @@ def test_a_tenants_deployment_broker_is_held_to_the_engines_list_on_1_28 [] {
 		{broker: "https://id.bonkchess.com.evil.example", says: "IDENTITY_BROKER_ISSUER is refused: it is not an issuer a tenant may use"}
 	]
 	for c in $cases {
-		let r = (do $release $c.broker)
+		let r = (do $release $c.broker [])
 		assert ($r.exit_code != 0) $"($c.broker) was not refused"
 		assert (has $r.stderr $c.says) $"($c.broker): ($r.stderr)"
 		assert (not (has $r.stderr "evil")) $"the error repeats the broker: ($r.stderr)"
 		assert equal (writes $w) []
 		assert (not ($w.dir | path join deno.log | path exists)) "nothing was registered or fetched"
 	}
-	let ok = (do $release "https://id.bonkchess.com" --check)
+	let ok = (do $release "https://id.bonkchess.com" ["--check"])
 	assert (not (has $ok.stderr "IDENTITY_BROKER_ISSUER")) $"the engine's broker was refused: ($ok.stderr)"
 	rm -rf $w.dir
 }
