@@ -134,24 +134,22 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
         adopt(row);
         return { kind: "stale" };
       }
-      const played = row.played ?? [];
-      // Right: the server took the token at this ply and went on to the player's next ply (or the end).
-      let next = ply + 1;
-      while (next < chapter.plies && next % 2 !== part.player) next++;
-      // Right is the server's word: `accepted` says that it took this call's token (the script's or one of a step's `also`), so a stale submission,
-      // which the server answers with the row as it stands and never judges, is not right even when that row has moved on. A server that sends none
-      // (an older one) is read as it was: the token is the script's.
-      const accepted = row.accepted ?? played[ply] === token;
-      if (accepted && row.step === next) {
+      // The server's verdict is the only grade: `right` (it took this call's token, the script's or a step's `also`), `wrong`, or `stale` (the step was not
+      // the row's, or the chapter was over: nothing judged, the row as it stands, so no token, a mate included, is right there). The page infers nothing
+      // from the row having moved on, and a row with no verdict is an error, never a guess.
+      if (row.verdict === "stale") {
+        adopt(row);
+        return { kind: "stale" };
+      }
+      if (row.verdict !== "right" && row.verdict !== "wrong") throw new Error("lessons: the server gave no verdict");
+      if (row.verdict === "right") {
+        // The server took the token at this ply and went on to the player's next ply (or the end): the row's own plies are the board.
+        const played = row.played ?? [];
         board = adapter.start(chapter.setup);
         for (const t of played) board = adapter.apply(board, t);
         s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, done: row.over === true };
         adapter.render(board);
         return { kind: "right", say: chapter.steps?.[ply]?.say ?? null, replies: played.slice(ply + 1), done: s.done };
-      }
-      if (row.step !== ply) {
-        adopt(row);
-        return { kind: "stale" };
       }
       // Wrong: the server counted it, so the line comes from its counters (a pool line was said when step_wrongs went past the ply's own).
       const own = chapter.steps?.[ply]?.wrong?.length ?? 0;

@@ -230,7 +230,7 @@ DECLARE
   v_next int;
   v_was_done boolean;
   v_own int;
-  v_ok boolean := false;
+  v_verdict text := 'wrong';
   r public.lesson_progress;
 BEGIN
   IF token IS NULL OR char_length(token) > 64 OR v_step IS NULL OR v_step < 0 THEN
@@ -246,12 +246,12 @@ BEGIN
     RAISE EXCEPTION 'lessons: not started' USING ERRCODE = 'check_violation';
   END IF;
   IF v_step <> r.step OR r.step >= v_n THEN
-    RETURN (lessons.view(r, v_moves) || jsonb_build_object('accepted', false))::json;
+    RETURN (lessons.view(r, v_moves) || jsonb_build_object('verdict', 'stale'))::json;
   END IF;
 
   -- Right: the script's token, or one the ply's `also` lists (the script goes on as written).
   IF token = v_moves ->> v_step OR jsonb_exists(coalesce(v_ch -> 'also' -> v_step::text, '[]'::jsonb), token) THEN
-    v_ok := true;
+    v_verdict := 'right';
     v_next := lessons.advance(v_step + 1, v_n, v_player);
     v_was_done := r.done;
     UPDATE public.lesson_progress lp
@@ -279,7 +279,7 @@ BEGIN
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
-  RETURN (lessons.view(r, v_moves) || jsonb_build_object('accepted', v_ok))::json;
+  RETURN (lessons.view(r, v_moves) || jsonb_build_object('verdict', v_verdict))::json;
 END $f$;
 REVOKE ALL ON FUNCTION public.lesson_move(text, text, int, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_move(text, text, int, text) TO app_user;

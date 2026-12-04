@@ -39,11 +39,11 @@ export function fakeServer(moves = SCRIPT, shown = 0, own = {}, at, gate, also =
     row,
     async move(step, token) {
       await gate?.promise;
-      if (step !== r.step || r.step >= moves.length) return { ...row(), accepted: false };
+      if (step !== r.step || r.step >= moves.length) return { ...row(), verdict: "stale" };
       const ok = token === moves[step] || also[step]?.includes(token);
       if (ok) r = { ...r, step: advance(step + 1), step_wrongs: 0 };
       else r = { ...r, wrongs: r.wrongs + 1, step_wrongs: r.step_wrongs + 1, pool_said: r.pool_said + (r.step_wrongs + 1 > (own[step]?.length ?? 0) ? 1 : 0) };
-      return { ...row(), accepted: ok };
+      return { ...row(), verdict: ok ? "right" : "wrong" };
     },
   };
 }
@@ -202,6 +202,14 @@ export async function staleAlsoRun(token = "zz") {
   await server.move(0, "alt"); // the other tab's answer
   const r = await l.play(token);
   return { kind: r.kind, board: l.board(), state: l.state() };
+}
+
+/** A server whose answer has no verdict: the engine refuses to grade. */
+export async function noVerdictRun() {
+  const c = course(8);
+  const server = { row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, played: [] }), async move() { return { step: 2, wrongs: 0, step_wrongs: 0, pool_said: 0, played: ["a1", "b1"] }; } };
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  await l.play("a1");
 }
 
 export { fnv1a };
