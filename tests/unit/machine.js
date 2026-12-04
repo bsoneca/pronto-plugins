@@ -88,9 +88,9 @@ echo ${Deno.pid} > job-${Deno.pid}/pid; echo "x 2026-11-19 gate w" > job-${Deno.
 echo 9 > job-9/pid; echo "x 2026-11-19 gate w" > job-9/owner; echo "9 3" > job-9/weight
 chmod 644 job-*/pid job-*/owner job-*/weight; chmod 000 job-9/weight; chmod 755 queue; chmod 000 cue-queue`);
     const errors = []; const real = console.error; console.error = (m) => errors.push(String(m));
-    let threw = false, strictRecords, plain;
+    let threw = false, strictRecords;
     try { strictRecords = await slot.readForeignRecords(pool, own, -1, true, true); } catch { threw = true; } finally { console.error = real; }
-    plain = await slot.readForeignRecords(pool, own, -1, false, false);
+    const plain = await slot.readForeignRecords(pool, own, -1, false, false);
     await sh(`chmod 755 '${pool}/cue-queue'; chmod 644 '${pool}/job-9/weight'`);
     return { threw, strictCount: strictRecords?.length ?? -1, skippedEntry: errors.some((e) => e.includes("job-9")), skippedQueue: errors.some((e) => e.includes("cue-queue")), plainCount: plain?.length ?? -1 };
   } finally { await sh(`chmod -R u+rwx '${tmp}'; rm -rf '${tmp}'`); }
