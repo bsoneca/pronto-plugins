@@ -35,7 +35,7 @@
 //   A head that has waited past it drains the line. A release ticket ahead keeps the line first come first served,
 //   and a runner job (GITHUB_ACTIONS) is admitted with no release holding, so head protection does not bind it.
 //   A heavy claim is never starved: each blocked ticket becomes the head in turn. There is no release
-//   lane and no ci lane (STACK_RELEASE_LANE, STACK_CI_LANE are accepted and ignored): GitHub's runner
+//   lane and no ci lane (STACK_CI_LANE is accepted and ignored, and STACK_RELEASE_LANE only caps what another pool's ordinary claims count for a release, below): GitHub's runner
 //   pools separate release, gate and ci, not this file. The one priority is a release's hold (below).
 //
 //   Reclaim. Every claim, under the pool's lock, frees what dead pids left: job-<pid> dirs, queue
@@ -881,7 +881,7 @@ export const startOf = async (pid: number, live: boolean): Promise<number> => {
 // `strict` (a release's read, PRONTO-2693): the tickets are read before the holders, so a release that moves from one to the other
 // (its writer publishes the holder, then removes the ticket) is seen as at least one; and a pool that exists but cannot be listed
 // throws, never reads as empty. A pool that is absent, or not this uid's, still reads as none.
-const readForeignRecords = async (dir: string, want: number, self: number | null, strict = false): Promise<ForeignRecord[] | undefined> => {
+export const readForeignRecords = async (dir: string, want: number, self: number | null, strict = false, ordinary = false): Promise<ForeignRecord[] | undefined> => {
   if (want === self || Deno.build.os === "windows") return undefined;
   try {
     const top = await Deno.lstat(dir);
@@ -893,7 +893,7 @@ const readForeignRecords = async (dir: string, want: number, self: number | null
         const d = await dirOf(`${dir}/${q}`);
         if (!d || d.kind !== "dir") continue;
         let names: string[];
-        try { names = [...Deno.readDirSync(`${dir}/${q}`)].map((e) => e.name); } catch (e) { if (strict) throw e; continue; }
+        try { names = [...Deno.readDirSync(`${dir}/${q}`)].map((e) => e.name); } catch (e) { if (strict && e instanceof Deno.errors.NotFound) continue; if (strict) console.error(`slot: skipping ${dir}/${q}, which cannot be listed: ${e instanceof Error ? e.message : e}`); continue; }
         for (const name of names) {
           const m = name.match(/^([0-9]+)-([0-9]+)(?:-w)?$/);
           if (!m) continue;
@@ -921,7 +921,7 @@ const readForeignRecords = async (dir: string, want: number, self: number | null
       } catch (err) { console.error(`slot: skipping ${dir}/${e.name}, which cannot be read: ${err instanceof Error ? err.message : err}`); continue; }
       if (!pidFile || !weight || !owner || pidFile.kind !== "file" || pidFile.uid !== want || owner.uid !== want || (pidFile.mode & 0o022) !== 0 || (owner.mode & 0o022) !== 0) continue;
       const pid = Number(pidFile.text.trim());
-      if (!Number.isInteger(pid) || pid <= 0 || !(strict ? weightedOf(weight.text, pid) : releaseOf(weight.text, pid))) continue;
+      if (!Number.isInteger(pid) || pid <= 0 || !(ordinary ? weightedOf(weight.text, pid) : releaseOf(weight.text, pid))) continue;
       const live = await alive(pid);
       records.push({ ticket: false, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: weight.kind, fileUid: weight.uid, fileMode: weight.mode, pid, text: weight.text, written: weight.mtime, alive: live,
         started: await startOf(pid, live), what: owner.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().split(" ").slice(2).join(" ").slice(0, 200) });
@@ -951,14 +951,17 @@ export const readForeign = async (dir: string, want: number, self: number | null
 // reserve their room as an older ticket does in this pool. One process counts once (a dual ticket sits in both lines).
 // A ticket is ahead of ours when it was asked earlier, and, asked in the same millisecond, when its pid is lower (the local line's
 // order: its name is the time, a dash and the pid), so of two equal tickets exactly one waits.
-export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: number, hours: number, queued: number, pid = 0) => {
+export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: number, hours: number, queued: number, pid = 0, ordinaryCap = Infinity) => {
   const weightOf = (r: ForeignRecord) => Number(r.text.trim().split(" ")[r.ticket ? 0 : 1]) || 0;
   // Ordinary claims (gates, ci) of the other pool count as held weight too, as every holder of this pool does for a release here; only release tickets reserve room.
   const live = records.filter((r) => heldByForeign([r], uid, now, hours, true));
   const sum = (rs: ForeignRecord[]) => [...new Map(rs.map((r) => [r.pid, weightOf(r)])).values()].reduce((n, w) => n + w, 0);
   const held = live.filter((r) => !r.ticket);
   const heldPids = new Set(held.map((r) => r.pid));
-  return { held: sum(held), ahead: sum(live.filter((r) => r.ticket && (r.written < queued || (r.written === queued && r.pid < pid)) && !heldPids.has(r.pid))) };
+  // The other pool's ordinary claims never take more than `ordinaryCap` (the budget less the release lane, STACK_RELEASE_LANE): a release keeps its lane whatever the
+  // gates hold, so releases and pull requests never wait on each other for good (AGENTS.md).
+  const releasing = held.filter((r) => releaseOf(r.text, r.pid));
+  return { held: sum(releasing) + Math.min(sum(held.filter((r) => !releaseOf(r.text, r.pid))), ordinaryCap), ahead: sum(live.filter((r) => r.ticket && (r.written < queued || (r.written === queued && r.pid < pid)) && !heldPids.has(r.pid))) };
 };
 // The same, read from STACK_RELEASE_HOLD_POOL: both it and STACK_RELEASE_HOLD_UID (digits, not this account's) set, read-only; zeros
 // without them. A release claim reads only this pair, never STACK_HOLD_POOL's (an ordinary claim's). A record proves only which account wrote
@@ -971,8 +974,9 @@ const foreignReleaseRoom = async (queued: number, pid: number) => {
   const want = holdUid(Deno.env.get("STACK_RELEASE_HOLD_UID"), self);
   if (!dir || want === undefined) return { held: 0, ahead: 0 };
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
-  const records = await readForeignRecords(dir, want, self, true);
-  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid) : { held: 0, ahead: 0 };
+  const records = await readForeignRecords(dir, want, self, true, true);
+  const lane = Number(Deno.env.get("STACK_RELEASE_LANE") ?? 8);
+  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid, Math.max(0, budget - (Number.isFinite(lane) ? lane : 8))) : { held: 0, ahead: 0 };
 };
 // The live release in STACK_HOLD_POOL, if any: both variables set (STACK_HOLD_UID digits, not this account's), read-only.
 const foreignHold = async (): Promise<{ what: string; pid: number } | undefined> => {
@@ -1199,6 +1203,8 @@ export async function claim(pid: number, what: string, weight: number, wait: fal
 export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weight = Number(Deno.env.get("STACK_WEIGHT") ?? weights.stack), wait = true, job = false, mem = 0, cores = 0): Promise<Slot | undefined> {
   await Deno.mkdir(pool, { recursive: true, mode: 0o755 });
   requireOwnDir(pool);
+  // A umask of 077 narrows mkdir's mode, and another account's reader (a release counting this pool) needs to list it: 755, explicitly.
+  if (Deno.build.os !== "windows") await Deno.chmod(pool, 0o755);
   const lineage = await ancestry(pid);
   // STACK_SLOT=<n> names the slot of the command this process runs under (tests/slot.ts <command>): a
   // claim for that number from the command itself would wait for ever, its holder above it. Before the
@@ -1248,6 +1254,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
   await Deno.mkdir(coresQueue, { recursive: true, mode: 0o755 });
   requireOwnDir(queue);
   requireOwnDir(coresQueue);
+  if (Deno.build.os !== "windows") { await Deno.chmod(queue, 0o755); await Deno.chmod(coresQueue, 0o755); }
   const put = async (file: string, text: string) => { await Deno.writeTextFile(`${file}.${pid}.tmp`, text); await Deno.rename(`${file}.${pid}.tmp`, file); };
   if (line !== "none") await put(`${queue}/${mine}`, ticketText({ weight, nested, mem: line === "cue" ? mem : undefined, cores: line === "cue" ? cores : undefined, release, marked: true, what }));
   const minutes = Number(Deno.env.get("STACK_WAIT_MINUTES") ?? 120);
