@@ -377,6 +377,10 @@ def main [] {
 	test_a_dead_collectors_lock_frees_the_node_after_its_short_hold
 	test_a_renewing_collector_is_not_taken_over
 	test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting
+	test_a_collection_that_may_still_run_keeps_its_lock
+	test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed
+	test_a_renewal_that_lands_after_the_previous_hold_is_lost
+	test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails
 	test_prune_runs_only_the_maintenance
 	test_a_renewal_that_fails_after_the_push_applies_nothing
 	test_a_lease_that_stays_does_not_turn_a_live_release_into_a_failure
@@ -2973,6 +2977,83 @@ def test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting 
 	assert (has $bad.stderr "a whole number of seconds") $bad.stderr
 	assert (not ((calls $v) | any {|c| $c | str contains "garbage-collect" })) "before anything is collected"
 	rm -rf $v.dir
+}
+
+def test_a_collection_that_may_still_run_keeps_its_lock [] {
+	print "test a collection whose exec ended non-zero is killed and confirmed gone before its lock is released, and its lock is kept when that cannot be confirmed..."
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	# the stream dropped, the process is gone once killed: the failure is told and the lock released
+	let w = (sandbox)
+	"" | save -f ($w.state | path join gc_fail)
+	let r = (in-world $w -c $"($use) registry collect $build ''")
+	assert ($r.exit_code != 0) "a dropped stream fails the collection"
+	assert (has $r.stderr "garbage collection failed") $r.stderr
+	assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and, its process confirmed gone, the lock is released"
+	rm -rf $w.dir
+	# the process is still there after the kill: nothing confirms the collection ended, so its lock stays to expire
+	let z = (sandbox)
+	"" | save -f ($z.state | path join gc_fail)
+	"" | save -f ($z.state | path join gc_zombie)
+	let k = (in-world $z -c $"($use) registry collect $build ''")
+	assert ($k.exit_code != 0) "an unconfirmed stop fails the collection"
+	assert (has $k.stderr "its lock is kept until it expires") $k.stderr
+	assert equal (open --raw ($z.state | path join killed) | lines) ["4242"] "its process was asked to stop"
+	assert (($z.state | path join lease registry-gc-lock) | path exists) "the lock is not released"
+	assert (open --raw ($z.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity | str starts-with "collector-") "and is still the collector's"
+	assert (not ((calls $z) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
+	rm -rf $z.dir
+}
+
+def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
+	print "test the collection's script kills it once its renewal stamp is older than the deadline, and a renewing stamp keeps it alive..."
+	let d = (mktemp -d -t gc-watchdog.XXXXXX | str trim)
+	let stamp = ($d | path join stamp)
+	mkdir ($d | path join bin)
+	# a registry that "collects" for FAKE_GC_SECONDS, recording its pid (exec: the pid is the collection's own)
+	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f ($d | path join bin registry)
+	^chmod +x ($d | path join bin registry)
+	let made = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-script '($stamp)' 3" | complete)
+	assert equal $made.exit_code 0 $made.stderr
+	$made.stdout | save -f ($d | path join script.sh)
+	let path = $"($d | path join bin):($env.PATH | str join ':')"
+	# nothing renews it: stopped within a few seconds of the deadline, exit 143, the process gone
+	let began = (date now)
+	let stopped = (with-env {PATH: $path, FAKE_GC_SECONDS: "60", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join script.sh) | complete })
+	assert equal $stopped.exit_code 143 $"($stopped.stdout)($stopped.stderr)"
+	assert (has $stopped.stderr "garbage collection stopped") $stopped.stderr
+	assert (((date now) - $began) < 20sec) "and well before the collection would have ended"
+	assert ((^sh -c $"kill -0 (open --raw ($d | path join pid) | str trim) 2>/dev/null" | complete).exit_code != 0) "the collection's process is gone"
+	# a stamp that is renewed every second outlives the deadline: the collection ends on its own, exit 0
+	"#!/bin/sh\n( i=0; while [ $i -lt 12 ]; do date +%s > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; sleep 1; i=$((i+1)); done ) &\nsh \"$2\"\n" | save -f ($d | path join drive.sh)
+	let alive = (with-env {PATH: $path, FAKE_GC_SECONDS: "8", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join drive.sh) $stamp ($d | path join script.sh) | complete })
+	assert equal $alive.exit_code 0 $"($alive.stdout)($alive.stderr)"
+	rm -rf $d
+}
+
+def test_a_renewal_that_lands_after_the_previous_hold_is_lost [] {
+	print "test a renewal whose patch is acknowledged after the previous hold ended is lost ownership, though the patch succeeded..."
+	let w = (sandbox)
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	# 568 s into a 600 s hold passes the 30 s margin; the API server answers 33 s later, past the hold's end
+	seed-lease $w registry-gc-lock collector-late 568 --duration 600
+	"33" | save -f ($w.state | path join lease_patch_slow)
+	let r = (in-world $w -c $"($use) registry lock-renew $build collector-late")
+	assert ($r.exit_code != 0) "a late renewal is not an ownership"
+	assert (has $r.stderr "came back after the previous hold") $r.stderr
+	rm -rf $w.dir
+}
+
+def test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails [] {
+	print "test a renewal that fails between the prune's phases stops it before it touches a keep tag..."
+	let w = (sandbox)
+	"" | save -f ($w.state | path join lease_patch_fail)
+	let body = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:1' $build"
+	let r = (in-world $w -c $body)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "was not renewed, so the collection stops") $r.stderr
+	assert (not (has $r.stderr "warning")) $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str starts-with "exec" })) "and nothing was collected"
+	rm -rf $w.dir
 }
 
 # Seconds since the fake's Lease `name` was renewed.

@@ -19,6 +19,11 @@ const lock_hold_seconds = 600
 # A renewal is refused this close to the end of the lock's hold: a release that reads the lock at the hold's end must not slip in
 # between the collector's read and its patch.
 const renew_margin = 30
+# The in-pod watchdog stops the garbage collection once the collector's last confirmed renewal is this old: under the lock's hold
+# (600 s) less the margin, the renewal's own latency and the watchdog's poll, so it ends before a release can be admitted.
+const gc_deadline_seconds = 500
+# What an error says when the collection's end was not confirmed and its lock is therefore not released.
+const keep_marker = "its lock is kept until it expires"
 # The annotation on the registry's Deployment that says its restart is owed: a collection deleted blobs and could not restart (its
 # lock was lost or not renewed), so a cache that still lists them may serve images that are gone (PRONTO-1868).
 const pending_key = "pronto.dev/restart-pending"
@@ -77,7 +82,8 @@ export def prune [registry: string, build: record, own: string = ""]: nothing ->
 }
 
 # The cluster's images tagged keep-<digest>, and the keep tags of digests nothing names any more deleted. Under the lock,
-# renewed after the cluster is read, after the tagging and before each repository's keep tags are deleted.
+# renewed (strictly: any failure stops the prune before it deletes a tag) after the cluster is read, after the tagging and before each
+# repository's keep tags are deleted.
 def protect-live-images [registry: string, build: record, holder: string] {
 	let kinds = ["pods" "replicasets" "deployments" "statefulsets" "daemonsets" "jobs" "cronjobs" "clusters.postgresql.cnpg.io"]
 	# A kind whose CRD is not on the node names no image; any other failure of a read stops the prune, since
@@ -92,7 +98,7 @@ def protect-live-images [registry: string, build: record, holder: string] {
 	}
 	let objects = ($parts | str join "\n")
 	let used = (in-use $objects $build.registry.host)
-	lock-renew $build $holder
+	lock-renew $build $holder --strict
 	for it in $used {
 		# 200: protect it. 404: the registry does not hold it, so there is nothing to protect. Any other answer (a 503) means
 		# a live image was not confirmed protected, and nothing is deleted.
@@ -101,10 +107,10 @@ def protect-live-images [registry: string, build: record, holder: string] {
 			error make {msg: $"the registry answered ($there) for the live image ($it.repo)@($it.digest), so the prune stops before it deletes anything"}
 		}
 	}
-	lock-renew $build $holder
+	lock-renew $build $holder --strict
 	let catalog = (http get $"http://($registry)/v2/_catalog?n=1000" | get repositories)
 	for repo in $catalog {
-		lock-renew $build $holder
+		lock-renew $build $holder --strict
 		let tags = (http get $"http://($registry)/v2/($repo)/tags/list" | get tags? | default [])
 		let kept = ($used | where repo == $repo | each {|it| keep-tag $it.digest })
 		for t in ($tags | where {|t| ($t starts-with "keep-") and not ($t in $kept) }) {
@@ -156,7 +162,10 @@ def with-lock [build: record, body: closure]: nothing -> string {
 		return "another release is collecting"
 	}
 	let outcome = (try { {ok: (do $body $holder)} } catch {|e| {err: $e.msg} })
-	let released = (try { lock-release $build $holder; null } catch {|e| $e.msg })
+	# A body that could not confirm its garbage collection ended leaves the lock to expire (and the in-pod watchdog to stop it): a
+	# lock deleted under a collection that still runs admits a push the collection can sweep.
+	let keep = (($outcome | get -o err | default "") | str contains $keep_marker)
+	let released = if $keep { null } else { try { lock-release $build $holder; null } catch {|e| $e.msg } }
 	if ($outcome | get -o err) != null {
 		let why = ($outcome | get err)
 		let msg = if $released != null { $"($why); the lock was not released either: ($released)" } else { $why }
@@ -184,6 +193,13 @@ def lease-object [name: string, ns: string, holder: string, labelled: bool, seco
 # How long a Lease holds without a renewal, as its writer stated it (an older collector's lock says 3600 and is never renewed):
 # a Lease that states none holds for the longest hold there is.
 def lease-hold [item: record]: nothing -> int { $item | get -o spec.leaseDurationSeconds | default $hold_seconds }
+
+# When a Lease's hold ends: its last renewal (its creation when it never was) plus the hold it states.
+def lease-deadline [item: record]: nothing -> datetime {
+	let at = ($item | get -o spec.renewTime | default ($item | get -o metadata.creationTimestamp | default ""))
+	if ($at | is-empty) { return (date now) }
+	($at | into datetime) + ((lease-hold $item) * 1sec)
+}
 
 # Seconds since a Lease was last renewed (its creation when it never was).
 export def lease-age [item: record]: nothing -> int {
@@ -247,8 +263,12 @@ export def lock-renew [build: record, holder: string, --strict] {
 	# ownership, and what the collector read before (the leases, the protected images) is stale. It stops; the next run starts over.
 	let hold = (lease-hold $l)
 	if (lease-age $l) >= ($hold - $renew_margin) { error make {msg: $"this collector no longer holds the registry's collection lock \(its hold of ($hold) s ran out, or is within ($renew_margin) s of it, before it was renewed, so a release may have been admitted\): the collection stops before it deletes anything more, and the next run starts over with a fresh lock"} }
+	# The previous hold's end, kept to check against after the patch: a patch that stalls past it can succeed over a release admitted
+	# meanwhile (admission only reads the lock, so its resourceVersion still matches), and is not an ownership.
+	let deadline = (lease-deadline $l)
 	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now), leaseDurationSeconds: $lock_hold_seconds}}
 	let r = (^kubectl patch lease $lock_name -n $ns --type merge -p ($patch | to json --raw) | complete)
+	if $r.exit_code == 0 and (date now) >= $deadline { error make {msg: $"this collector no longer holds the registry's collection lock \(its renewal came back after the previous hold of ($hold) s had ended, so a release may have been admitted\): the collection stops before it deletes anything more, and the next run starts over with a fresh lock"} }
 	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { do $lost }
 	if $r.exit_code != 0 and $strict { error make {msg: $"the registry's collection lock was not renewed, so the collection stops: ($r.stderr | str trim)"} }
 	if $r.exit_code != 0 { print -e $"node: (stamp) warning: the registry's collection lock was not renewed: ($r.stderr | str trim)" }
@@ -324,12 +344,38 @@ def renew-seconds []: nothing -> duration {
 	($raw | into int) * 1sec
 }
 
-# Kills, in the registry's pod, the garbage collection this collector started (its environment carries the holder's identity: not
-# another collector's, which may run its own after a takeover). /proc/<pid>/environ is NUL-separated, so tr makes lines of it (busybox's
-# grep reads a C string). Fails when nothing was killed.
-def kill-gc [ns: string, target: string, holder: string]: nothing -> record {
-	let script = (r#'n=0; for p in /proc/[0-9]*; do if tr '\0' '\n' < $p/environ 2>/dev/null | grep -qx "PRONTO_GC_HOLDER=@HOLDER@"; then kill ${p#/proc/} && n=$((n+1)); fi; done; test $n -gt 0'# | str replace "@HOLDER@" $holder)
+# What runs in the registry's pod as this collector's garbage collection: the processes whose environment carries the holder's
+# identity (not another collector's, which may run its own after a takeover). /proc/<pid>/environ is NUL-separated, so tr makes lines
+# of it (busybox's grep reads a C string). `kill` kills them and fails when none was; `count` fails while any remains.
+def gc-procs [ns: string, target: string, holder: string, action: string]: nothing -> record {
+	let tail = if $action == "kill" { 'kill ${p#/proc/} && n=$((n+1))' } else { 'n=$((n+1))' }
+	let test = if $action == "kill" { 'test $n -gt 0' } else { 'test $n -eq 0' }
+	let script = (r#'n=0; for p in /proc/[0-9]*; do if tr '\0' '\n' < $p/environ 2>/dev/null | grep -qx "PRONTO_GC_HOLDER=@HOLDER@"; then @TAIL@; fi; done; @TEST@'# | str replace "@HOLDER@" $holder | str replace "@TAIL@" $tail | str replace "@TEST@" $test)
 	^kubectl exec -n $ns $target -- sh -c $script | complete
+}
+
+def kill-gc [ns: string, target: string, holder: string]: nothing -> record { gc-procs $ns $target $holder "kill" }
+
+# Where the in-pod watchdog reads the collector's last confirmed renewal (epoch seconds, the pod's clock).
+def gc-stamp-file [holder: string]: nothing -> string { $"/tmp/gc-renewed-($holder)" }
+
+# The garbage collection's script, run in the pod: the collection in the background, and a watchdog that kills it once the stamp
+# file is older than `deadline` seconds. Every confirmed renewal rewrites the stamp (atomically: a read never meets it half written), so a collector that loses the API (no renewal, no
+# kill) still has its collection stopped before its lock can be admitted over. Exits 143 when the watchdog stopped it.
+export def gc-script [file: string, deadline: int]: nothing -> string {
+	r#'f=@FILE@; date +%s > $f
+registry garbage-collect --delete-untagged /etc/distribution/config.yml &
+gc=$!
+while kill -0 $gc 2>/dev/null; do
+  last=$(cat $f 2>/dev/null || echo 0)
+  if [ $(( $(date +%s) - last )) -gt @DEADLINE@ ]; then
+    kill $gc; wait $gc 2>/dev/null; rm -f $f
+    echo "garbage collection stopped: its lock was not renewed for @DEADLINE@ s" >&2
+    exit 143
+  fi
+  sleep 2
+done
+wait $gc; rc=$?; rm -f $f; exit $rc'# | str replace -a "@FILE@" $file | str replace -a "@DEADLINE@" ($deadline | into string)
 }
 
 # The registry restarted when it can be, for the release that holds `own` as its lease: only while the blob descriptor cache is
@@ -460,12 +506,19 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 	# fail: a collection whose lock is not known fresh could be deleting under a release's push. It tells the main job why.
 	let every = (renew-seconds)
 	let me = (job id)
+	let stamp_file = (gc-stamp-file $holder)
 	let renewer = (job spawn {
 		mut failed = 0
 		loop {
 			sleep $every
 			let r = (try { lock-renew $build $holder --strict; null } catch {|e| $e.msg })
-			if $r == null { $failed = 0; continue }
+			if $r == null {
+				$failed = 0
+				# the watchdog's deadline moves only on a confirmed renewal; a stamp that cannot be written lets it run out
+				let t = (^kubectl exec -n $ns $target -- sh -c $"date +%s > ($stamp_file).tmp && mv ($stamp_file).tmp ($stamp_file)" | complete)
+				if $t.exit_code != 0 { print -e $"node: (stamp) warning: the collection's deadline was not extended: ($t.stderr | str trim)" }
+				continue
+			}
 			$failed += 1
 			print -e $"node: (stamp) warning: ($r)"
 			if ($r =~ "no longer holds") or $failed >= 3 {
@@ -476,12 +529,27 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 			}
 		}
 	})
-	let gc = (do { ^kubectl exec -n $ns $target -- env $"PRONTO_GC_HOLDER=($holder)" registry garbage-collect --delete-untagged /etc/distribution/config.yml } | complete)
+	let gc = (do { ^kubectl exec -n $ns $target -- env $"PRONTO_GC_HOLDER=($holder)" sh -c (gc-script $stamp_file $gc_deadline_seconds) } | complete)
 	# A collection that ended badly may have been killed by the renewer, whose word comes just after: wait for it.
 	let wait = if $gc.exit_code != 0 { 5sec } else { 0sec }
 	let stopped = (try { job recv --timeout $wait | get stopped } catch { null })
 	# a renewer that stopped the collection is gone already
 	try { job kill $renewer }
+	# A collection that did not end cleanly (a dropped stream, a dead exec) may still run in the pod: kill it, and confirm none of its
+	# processes remains. Unconfirmed, the lock is not released: it expires, and the watchdog stops the collection before it does.
+	if $gc.exit_code != 0 {
+		kill-gc $ns $target $holder | ignore
+		# a killed process takes a moment to go: asked up to three times
+		mut left = {exit_code: 1, stderr: ""}
+		for _ in 1..3 {
+			sleep 2sec
+			$left = (gc-procs $ns $target $holder "count")
+			if $left.exit_code == 0 { break }
+		}
+		if $left.exit_code != 0 {
+			error make {msg: $"the node's registry garbage collection did not end cleanly and its stop was not confirmed \(($left.stderr | str trim)\), so ($keep_marker): its in-pod watchdog stops it first"}
+		}
+	}
 	if $stopped != null { error make {msg: $"the node's registry garbage collection was stopped, since its lock is not known fresh: ($stopped). Its restart is owed: the next collection or restart-alone run makes it"} }
 	if $gc.exit_code != 0 { error make {msg: $"the node's registry garbage collection failed: ($gc.stderr | lines | last 5 | str join (char nl))"} }
 	let after = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
