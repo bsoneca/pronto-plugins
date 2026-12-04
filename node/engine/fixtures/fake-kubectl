@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_fail (the garbage collection's exec ends non-zero at once, as a dropped stream does), pod_gone (the kill and the count find the registry's pod NotFound), gc_zombie (its process stays in the fake /proc after it ends: a kill that does not take), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_slow (a count: a patch of the registry-gc-lock Lease lands after that many seconds), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -146,6 +146,10 @@ if verb in ("create", "replace") and any(o.get("kind") == "Lease" for o in objs)
     sys.exit(0)
 
 if verb == "patch" and len(args) > 1 and args[1] == "lease":
+    if exists("lease_patch_slow") and args[2] == "registry-gc-lock":
+        # the API server answers late: the patch lands after the seconds in the marker
+        import time
+        time.sleep(int(read("lease_patch_slow")))
     if exists("lease_patch_fail"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
     if exists("lease_patch_fail_from") or exists("lease_patch_fail_once") or exists("lease_patch_notfound_from"):
@@ -753,12 +757,16 @@ if verb == "exec":
             server_stamp(cur)
             json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
         print("1M\t/var/lib/registry")
-    elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "kill " in cmd:
+    elif cmd == "hostname":
+        print("registry-0")
+    elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "/proc/" in cmd and exists("pod_gone"):
+        fail('Error from server (NotFound): pods "registry-0" not found')
+    elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "/proc/" in cmd:
         # the collector's kill of its own garbage collection: the real snippet, run against a fake /proc (a directory per process,
         # its NUL-separated environ) with `kill` recording the pid, as busybox's tr and grep would read it
         import subprocess
         script = rest[2].replace("/proc/", d + "/proc/")
-        r = subprocess.run(["sh", "-c", 'kill() { echo "$1" >> "' + d + '/killed"; }; ' + script])
+        r = subprocess.run(["sh", "-c", 'kill() { [ "$1" = "-9" ] && shift; echo "$1" >> "' + d + '/killed"; }; ' + script])
         sys.exit(r.returncode)
     elif "garbage-collect" in cmd:
         import re, shutil, time
@@ -778,13 +786,17 @@ if verb == "exec":
             os.makedirs(d + "/proc/" + pid, exist_ok=True)
             open(d + "/proc/" + pid + "/environ", "wb").write(b"PATH=/usr/bin\0PRONTO_GC_HOLDER=" + h.encode() + b"\0")
         try:
+            if exists("gc_fail"):
+                # the exec stream dropped: kubectl exits non-zero, though the collection may still run in the pod
+                fail("error: unable to upgrade connection: stream reset")
             if exists("gc_sleep"):
                 for _ in range(int(read("gc_sleep")) * 10):
                     if "4242" in read("killed"):
                         fail("Terminated")
                     time.sleep(0.1)
         finally:
-            shutil.rmtree(d + "/proc", ignore_errors=True)
+            if not exists("gc_zombie"):
+                shutil.rmtree(d + "/proc", ignore_errors=True)
         print("12 blobs marked, 3 blobs eligible for deletion")
     elif cmd.startswith("cat "):
         print(read("registry_config", "storage:\n  cache:\n    blobdescriptor: inmemory\n"))
