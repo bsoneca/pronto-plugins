@@ -98,9 +98,9 @@ existed, so an app that names none of them runs as it did.
    gate or launch (an app's `slot.ts` without priorities keeps it first come, first served).
    It waits for the slot as long as it takes (no limit); the run's lock keeps another run from
    starting meanwhile, and the log says it is still waiting every 5 minutes.
-3. **rehearse**: the rehearsal, to its verdict (no limit). A failed scenario gets the
-   rehearsal's own retry, once (Bonk Chess's `tests/rehearse.ts` runs it again beside the rest of
-   its pass).
+3. **rehearse**: the rehearsal, to its verdict (no limit). An ordinary scenario failure is not
+   retried (no `RETRY_FAILED`): one failure fails the pass, and only a wedged browser is run again
+   (pronto's docs/release-cron.md).
    A failed rehearsal never releases: the run is **failed**. The next run on the same tree
    reruns only the checks that failed, because the rehearsal keeps the ones that passed per tree.
    **Cloud rehearsal**: when the app's `release.cue` names `GCP.rehearsal` (a Cloud Run job, see
@@ -260,6 +260,13 @@ own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>
 
 Each bisect is a line of `bisect/bisects.jsonl` and a `bisect` line of `runs.jsonl` (`detail.bisect`),
 and `report` ends with them; it never reverts, never releases and never calls `release@gcp`.
+
+A failed release's fix is filed as a P1 bug that jumps the dev flow's queue (the owner, 2026-12-04), once:
+`deno run -A <this repo>/devflow/fixfirst_cli.ts <pronto checkout> <app> <commit> <phase> [--notes <url>] [--culprit <PR>]`
+(`fixFirstIssue` in `devflow/fixfirst.js`) files it on the flow's board when it has one, unless an open issue already
+carries the release's key. It is not wired into the driver yet: a session that sees a failed run runs it, and the driver
+may call it as a `failed` hook once `#Hook` names that event. The loop's states and these rules are specified in
+[`devflow/workflow_release.cue`](../devflow/workflow_release.cue).
 
 ## New-feature scenario failures do not block a release
 
