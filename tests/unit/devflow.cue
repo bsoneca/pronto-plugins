@@ -413,7 +413,15 @@ cases: {
 		{call: "devflow.holderOf", args: [[
 			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"},
 			{html: "<p>(claim bbbbbbbb-0000)</p>", at: "2026-11-12T09:00:00Z"},
-		]], expect: "local_x", why: "a later claim that names no session does not erase the one that does"},
+		]], expect: null, why: "the latest claim is of a pull with no session: nobody is named, and the older one is not the holder"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>Ready → Implementing (claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-11T22:00:05Z"},
+			{html: "<p>Ready → Implementing (claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+		]], expect: "local_x", why: "two pulls raced: the first claim keeps the issue (as claimWinner says), and the pull that lost is not its holder, though its claim is the latest"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+			{html: "<p>(claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-11T22:30:00Z"},
+		]], expect: "local_y", why: "claims more than ten minutes apart are not a race: the later pull took it after the first was given up"},
 		{call: "devflow.holderOf", args: [[{html: "<p>(claim aaaaaaaa-0000)</p>", at: "2026-11-11T22:00:00Z"}]], expect: null, why: "a claim with no session names nobody"},
 		{call: "devflow.holderOf", args: [[{html: "<p>Refine → Ready: refined</p>", at: "2026-11-11T22:00:00Z"}]], expect: null},
 		{call: "devflow.holderOf", args: [[]], expect: null},
@@ -435,6 +443,8 @@ cases: {
 			{key: "ACME-8", role: "live", lane: "SRE", session: "local_a", at: "2026-11-16T09:00:00Z"},
 		], "2026-11-17T15:00:00Z"], expect: [{session: "local_a", key: "ACME-8", role: "live", lane: "SRE"}, {session: "local_w", key: "ACME-7", role: "done", lane: "engineer"}], why: "the latest claim is the key it left last; sessions in order"},
 		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-14T10:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [], why: "a claim of more than two days ago is a session that is gone, not one that is idle"},
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-14T10:00:00Z", since: "2026-11-17T14:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [{session: "local_y", key: "ACME-2", role: "review", lane: "engineer"}], why: "a claim three days old whose pull request opened an hour ago: idle, the window is from when the key entered its role"},
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-17T10:00:00Z", since: "2026-11-14T14:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [], why: "a recent claim on a key that has been in Review for three days is not idle"},
 		{call: "devflow.pairIdle", args: [[
 			{session: "a", key: "K-1", role: "review", lane: "engineer"}, {session: "b", key: "K-2", role: "done", lane: "engineer"},
 			{session: "c", key: "K-3", role: "review", lane: "engineer"}, {session: "d", key: "K-4", role: "live", lane: "SRE"},
@@ -457,8 +467,9 @@ cases: {
 	]}
 	"flow stats count the issues that reached Merged, Live or Done in the window: lead time, each stage's share, throughput, efficiency and the biggest wait": {suite: "devflow", steps: [
 		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-07T00:00:00Z", 7, _stateRoles], expect: {
-			count: 2
-			lead:  {p50: 216000000, p85: 388800000}
+			count:         2
+			lead:          {p50: 216000000, p85: 388800000, count: 2}
+			leadToMerged:  null
 			perDay:     0.286
 			efficiency: 0.321
 			roles: {
@@ -475,8 +486,11 @@ cases: {
 		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-07T00:00:00Z", 7, _stateRoles, {work: ["implementing"], wait: ["backlog", "ready", "review", "merged", "live", "refine"]}]}, {pick: ["efficiency", "biggestWait"], expect: [0.286, {role: "merged", share: 0.357}], why: "the measure is the caller's: refine as a wait is no work"},
 		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-04T00:00:00Z", 7, _stateRoles]}, {pick: ["count"], expect: [1], why: "the window ends at now: an issue first merged after it is not yet counted (B merged on the 6th, A on the 3rd)"},
 		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-15T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "perDay", "efficiency", "biggestWait"], expect: [0, null, 0, null, null], why: "both merged before the window: none, never a zero lead time"},
-		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead"], expect: [1, {p50: 345600000, p85: 345600000}], why: "an issue sent back from Merged and merged again counts from its last entry, and its lead runs to now while it is not Done: created the 3rd, now the 7th"},
-		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["roles.merged", "roles.implementing"], expect: [{p50: 172800000, p85: 172800000, share: 0.5}, {p50: 86400000, p85: 86400000, share: 0.25}], why: "the stay in Merged after its return runs to now (2d), the first stay was cut short by the move back"},
+		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "leadToMerged"], expect: [1, null, {p50: 216000000, p85: 216000000, count: 1}], why: "an issue sent back from Merged and merged again counts from its last entry; it is not Done, so it is no lead time, and its time stops where it reached Merged (created the 3rd, merged the 5th at noon)"},
+		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["roles.merged", "roles.implementing", "efficiency"], expect: [{p50: 43200000, p85: 43200000, share: 0.2}, {p50: 86400000, p85: 86400000, share: 0.4}, 0.4], why: "no wait runs to now: Merged is the 12 hours before it was sent back"},
+		{call: "devflow.flowStats", args: [[_flowA, _flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "leadToMerged"], expect: [2, {p50: 388800000, p85: 388800000, count: 1}, {p50: 216000000, p85: 216000000, count: 1}], why: "the Done issue alone is the lead time; the one still Merged has its own figure"},
+		{call: "devflow.flowLines", args: [{count: 2, lead: {p50: 388800000, p85: 388800000, count: 1}, leadToMerged: {p50: 216000000, p85: 216000000, count: 1}, perDay: 0.286, efficiency: null, roles: {}, biggestWait: null}, 7], expect: ["flow 7d: lead p50 4.5d p85 4.5d · lead to merged p50 2.5d p85 2.5d (1 not done) · throughput 0.286/day · efficiency n/a"], why: "unfinished issues have their own figure and an efficiency with no time reads n/a"},
+		{call: "devflow.flowLines", args: [{count: 1, lead: null, leadToMerged: {p50: 216000000, p85: 216000000, count: 1}, perDay: 0.143, efficiency: 0.4, roles: {}, biggestWait: {role: "merged", share: 0.2}}, 7], expect: ["flow 7d: lead n/a (none Done) · lead to merged p50 2.5d p85 2.5d (1 not done) · throughput 0.143/day · efficiency 40% · biggest wait: merged (20%)"]},
 		{call: "devflow.flowLines", args: [{count: 0}, 7], expect: ["flow 7d: nothing reached Merged, Live or Done"]},
 	]}
 

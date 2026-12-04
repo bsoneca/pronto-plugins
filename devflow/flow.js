@@ -440,29 +440,36 @@ export function claimWinner(comments, now, windowS = 600) {
   return claims[0]?.nonce ?? null;
 }
 
-/** The latest claim comment that names a session: `{session, at}` (an ISO time), or null when no claim
- * names one (a pull with no session, or an issue started by hand). `comments` are `{html, at}`. */
+/** The claim that holds an issue: the one that won, as claimWinner picks a winner. The latest claim comment
+ * fixes the moment, and among the claims of the 10 minutes before it the first made keeps the issue (a pull
+ * that lost a race wrote a claim too, and is not the holder). `{session, at}` (an ISO time) of that claim, or
+ * null when there is none or it names no session (a pull with no session, or an issue started by hand).
+ * `comments` are `{html, at}`. */
 export function claimOf(comments) {
-  let best = null;
-  for (const c of comments ?? []) {
+  const claims = (comments ?? []).flatMap((c) => {
     const m = CLAIM.exec(String(c.html ?? ""));
     const t = Date.parse(c.at);
-    if (m?.[2] && Number.isFinite(t) && (!best || t >= best.t)) best = { session: m[2], t };
-  }
-  return best && { session: best.session, at: new Date(best.t).toISOString() };
+    return m && Number.isFinite(t) ? [{ nonce: m[1], session: m[2] ?? null, t }] : [];
+  });
+  if (!claims.length) return null;
+  const nonce = claimWinner(comments, new Date(Math.max(...claims.map((c) => c.t))).toISOString());
+  const won = claims.find((c) => c.nonce === nonce);
+  return won?.session ? { session: won.session, at: new Date(won.t).toISOString() } : null;
 }
 
-/** Who holds an issue: the session named by its latest claim comment, or null when none names one. */
+/** Who holds an issue: the session named by the claim that won (claimOf), or null. */
 export function holderOf(comments) {
   return claimOf(comments)?.session ?? null;
 }
 
 /** The sessions with nothing to build (the owner, 2026-12-04: never idle engineers). `claims`:
- * `[{key, role, lane, session, at}]`, one for each issue whose claim names a session (the Implementing
- * and Review issues and the Merged, Live and Done ones of the last day; `role` the issue's role now,
- * `at` when it was claimed). A session is idle when its latest claim, made in the last `days`, is of an
- * issue in Review, Merged, Live or Done and it holds no Implementing issue (an old claim on an
- * Implementing issue still holds it). `[{session, key, role, lane}]`, by session. */
+ * `[{key, role, lane, session, at, since}]`, one for each issue whose claim names a session (the Implementing
+ * and Review issues and the Merged, Live and Done ones of the last `days`; `role` the issue's role now, `at`
+ * when it was claimed, `since` when it entered that role: its move into Review, or its completion; `at` when
+ * missing). A session is idle when its latest claim is of an issue in Review, Merged, Live or Done that
+ * entered that role in the last `days`, and it holds no Implementing issue (an old claim on an Implementing
+ * issue still holds it). A claim days old whose pull request opened just now is idle. `[{session, key, role,
+ * lane}]`, by session. */
 export function idleSessions(claims, now, days = 2) {
   const by = new Map();
   for (const c of claims) by.set(c.session, [...(by.get(c.session) ?? []), c]);
@@ -471,7 +478,7 @@ export function idleSessions(claims, now, days = 2) {
     if (cs.some((c) => c.role === "implementing")) continue;
     const last = cs.reduce((a, b) => (Date.parse(b.at) > Date.parse(a.at) ? b : a));
     if (!["review", "merged", "live", "done"].includes(last.role)) continue;
-    if (new Date(now).getTime() - Date.parse(last.at) > days * 86400000) continue;
+    if (new Date(now).getTime() - Date.parse(last.since ?? last.at) > days * 86400000) continue;
     idle.push({ session, key: last.key, role: last.role, lane: last.lane });
   }
   return idle.sort((a, b) => (a.session < b.session ? -1 : a.session > b.session ? 1 : 0));
@@ -521,13 +528,14 @@ export function stagesOf(moves, roleOfState, createdAt, doneAt) {
 const percentile = (xs, p) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(p * xs.length) - 1] : 0);
 
 /** How the flow ran over the last `days`: the issues that reached Merged, Live or Done in the window. `issues`:
- * `[{key, createdAt, moves}]`. An issue's lead time runs from its creation to its Done (a Merged or Live issue
- * still waits for its release or flip, so its wait runs to `now`); it is counted when it first reached Merged,
- * Live or Done (after its last move out of them) within the window. `{count, lead: {p50, p85}, perDay,
- * efficiency, roles: {role: {p50, p85, share}}, biggestWait: {role, share} | null}`: times in ms, a role's
- * percentiles over the issues that spent time in it, `share` its part of all lead time, `efficiency` the part
- * of it that is work (`measure.work`) and `biggestWait` the wait role holding the most. Null `lead` and
- * `efficiency` when no issue counts. */
+ * `[{key, createdAt, moves}]`. An issue is counted when it first reached Merged, Live or Done (after its last
+ * move out of them) within the window. A Done issue's lead time runs from its creation to its Done; one still
+ * Merged or Live is not finished, so its time stops where it reached Merged: it is left out of `lead` and has
+ * its own figure, `leadToMerged`. `{count, lead: {p50, p85, count} | null, leadToMerged: {p50, p85, count} | null,
+ * perDay, efficiency, roles: {role: {p50, p85, share}}, biggestWait: {role, share} | null}`: times in ms, a
+ * role's percentiles over the issues that spent time in it, `share` its part of all counted time, `efficiency`
+ * the part of it that is work (`measure.work`) and `biggestWait` the wait role holding the most. `efficiency`
+ * is null when no time counts. */
 export function flowStats(issues, now, days, roleOfState, measure = measureOf()) {
   const to = new Date(now).getTime();
   const from = to - days * DAY_MS;
@@ -542,17 +550,20 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
     const reached = lastIn(ms, doneish);
     const created = Date.parse(i.createdAt);
     if (reached === null || reached < from || reached > to || !Number.isFinite(created)) continue;
-    const end = ms[ms.length - 1].role === "done" ? lastIn(ms, ["done"]) : to;
-    rows.push({ lead: Math.max(0, end - created), stays: stagesOf(i.moves, roleOfState, i.createdAt, new Date(end).toISOString()) });
+    const finished = ms[ms.length - 1].role === "done";
+    const end = finished ? lastIn(ms, ["done"]) : reached;
+    rows.push({ finished, lead: Math.max(0, end - created), stays: stagesOf(i.moves, roleOfState, i.createdAt, new Date(end).toISOString()) });
   }
   const roles = [...measure.work, ...measure.wait];
   const total = rows.reduce((a, r) => a + r.lead, 0);
   const sum = (role) => rows.reduce((a, r) => a + (r.stays[role] ?? 0), 0);
   const share = (x) => (total ? Math.round((x / total) * 1000) / 1000 : 0);
   const waits = measure.wait.map((role) => ({ role, share: share(sum(role)) })).filter((w) => w.share > 0).sort((a, b) => b.share - a.share);
+  const leads = (xs) => (xs.length ? { p50: percentile(xs.map((r) => r.lead), 0.5), p85: percentile(xs.map((r) => r.lead), 0.85), count: xs.length } : null);
   return {
     count: rows.length,
-    lead: rows.length ? { p50: percentile(rows.map((r) => r.lead), 0.5), p85: percentile(rows.map((r) => r.lead), 0.85) } : null,
+    lead: leads(rows.filter((r) => r.finished)),
+    leadToMerged: leads(rows.filter((r) => !r.finished)),
     perDay: Math.round((rows.length / days) * 1000) / 1000,
     efficiency: total ? share(measure.work.reduce((a, r) => a + sum(r), 0)) : null,
     roles: Object.fromEntries(roles.map((role) => {
@@ -565,14 +576,18 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
 
 /** The lines `flow` prints: the summary (`flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% ·
  * biggest wait: merged (38%)`), then a line for each role (work or wait) with its percentiles and its share of
- * the lead time. `stats` as flowStats answers. */
+ * the counted time. The lead is of the issues that are Done; those still Merged or Live have their own figure,
+ * `lead to merged p50 .. p85 .. (n not done)`, and an efficiency with no time to measure reads `n/a`.
+ * `stats` as flowStats answers. */
 export function flowLines(stats, days, measure = measureOf()) {
   const d = (ms) => `${(ms / DAY_MS).toFixed(1)}d`;
   const pct = (x) => `${Math.round(x * 100)}%`;
   if (!stats.count) return [`flow ${days}d: nothing reached Merged, Live or Done`];
-  const head = `flow ${days}d: lead p50 ${d(stats.lead.p50)} p85 ${d(stats.lead.p85)} · throughput ${stats.perDay}/day · efficiency ${pct(stats.efficiency)}${stats.biggestWait ? ` · biggest wait: ${stats.biggestWait.role} (${pct(stats.biggestWait.share)})` : ""}`;
+  const lead = stats.lead ? `lead p50 ${d(stats.lead.p50)} p85 ${d(stats.lead.p85)}` : "lead n/a (none Done)";
+  const merged = stats.leadToMerged ? ` · lead to merged p50 ${d(stats.leadToMerged.p50)} p85 ${d(stats.leadToMerged.p85)} (${stats.leadToMerged.count} not done)` : "";
+  const head = `flow ${days}d: ${lead}${merged} · throughput ${stats.perDay}/day · efficiency ${stats.efficiency === null ? "n/a" : pct(stats.efficiency)}${stats.biggestWait ? ` · biggest wait: ${stats.biggestWait.role} (${pct(stats.biggestWait.share)})` : ""}`;
   const kind = (r) => (measure.work.includes(r) ? "work" : "wait");
-  return [head, ...Object.entries(stats.roles).map(([r, v]) => `  ${r} (${kind(r)}): p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pct(v.share)} of lead`)];
+  return [head, ...Object.entries(stats.roles).map(([r, v]) => `  ${r} (${kind(r)}): p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pct(v.share)} of time`)];
 }
 
 /** How long an issue has held its state, as the short age a status line shows: "2d" from a day, else "5h". */

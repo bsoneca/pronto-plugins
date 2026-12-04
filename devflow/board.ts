@@ -222,8 +222,21 @@ async function statusVerb() {
   if (failures) Deno.exit(1);
 }
 
-/** The session a start or pull names in its claim: `--session`, else the environment's PRONTO_SESSION. */
-const sessionOf = (f: Record<string, string>) => f.session ?? Deno.env.get("PRONTO_SESSION") ?? undefined;
+/** The session a start or pull names in its claim: `--session`, else the environment's PRONTO_SESSION. A bare `--session` is
+ * an error (exit 2); an environment value that is no session id is ignored, with a warning. */
+function sessionOf(f: Record<string, string>): string | undefined {
+  if (f.session === "true") {
+    console.error("--session needs a session id");
+    Deno.exit(2);
+  }
+  if (f.session) return f.session;
+  const env = Deno.env.get("PRONTO_SESSION");
+  if (env && !/^[\w.-]{1,64}$/.test(env)) {
+    console.error("PRONTO_SESSION ignored: a session id is letters, digits, _ . - (at most 64)");
+    return undefined;
+  }
+  return env || undefined;
+}
 
 async function start(k: string, f: Record<string, string>) {
   const r = await startIssue(board, await contextOf(board, flow!, project), own(k), { now: () => new Date(), session: sessionOf(f) });

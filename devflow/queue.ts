@@ -173,7 +173,7 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   const implementing = nameOf(ctx.flow.roles, "implementing");
   const nonce = opts.nonce ?? crypto.randomUUID();
   await board.moveIssue(ctx.project, issue.id, ctx.stateId(implementing));
-  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(implementing)}: ${esc(may.why)}${claim || session ? ` (${claimText(nonce, session)})` : ""}</p>`);
+  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(implementing)}: ${esc(may.why)} (${claimText(nonce, session)})</p>`);
   if (claim) {
     const first = claimWinner(await board.comments(ctx.project, issue.id), opts.now().toISOString());
     if (first !== nonce) return { outcome: "lost", message: `${k} was pulled by another session at the same moment, which keeps it` };
@@ -319,32 +319,57 @@ export const slotsLine = (s: OpenStatus, holders: Record<string, string | null> 
   ].join(", ");
 };
 
-/** The claims status reads: the session each key's latest claim names, and when, for the issues holding a slot
- * and those a session may have just left (Review, and Merged, Live or Done within the day). One comments read
- * an issue, kept while it is unchanged (`updated_at`) as `<session> <time>`, or `-` for no claim naming one. */
-async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?: ReadCache): Promise<{ key: string; role: Role; lane: string; session: string; at: string }[]> {
-  const day = (i: Issue) => !!i.completed_at && now.getTime() - Date.parse(i.completed_at) < DAY;
+/** The window of the claims and of what a session may have just left: an issue in Review that entered it, or one Merged, Live
+ * or Done that completed, within it is read, and a session is idle only for that long (flow.js idleSessions). */
+const IDLE_DAYS = 2;
+
+/** A claim read of an issue with no claim yet is not kept for this long after it changed: the pull that moved it writes its
+ * claim comment next, and a comment does not change `updated_at`, so the empty answer would stay for ever. */
+const SETTLE_MS = 10 * 60000;
+
+/** The claims status reads: the session each key's latest claim names (flow.js claimOf), when it claimed it and when the issue
+ * entered its role (its move into Review, else its completion), for the issues holding a slot and those a session may have just
+ * left (Review, and Merged, Live or Done within `IDLE_DAYS`). One comments read an issue, and a move read for each in Review,
+ * kept while it is unchanged (`updated_at`) as `<session> <time>` (`-` for no claim naming one) and a time. */
+async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?: ReadCache): Promise<{ key: string; role: Role; lane: string; session: string; at: string; since: string }[]> {
+  const recent = (at?: string) => !!at && now.getTime() - Date.parse(at) < IDLE_DAYS * DAY;
   const seen = all.filter((i) => {
     const role = ctx.roleAt(i.state);
-    return (role === "implementing" && !waits(ctx, i)) || role === "review" || (["merged", "live", "done"].includes(role ?? "") && day(i));
+    return (role === "implementing" && !waits(ctx, i)) || role === "review" || (["merged", "live", "done"].includes(role ?? "") && recent(i.completed_at));
   });
+  const reviewId = ctx.roleId("review");
   const read = await pool(seen, 8, async (i) => {
+    const role = ctx.roleAt(i.state) as Role;
     const k = i.updated_at ? `holder:${i.id}@${i.updated_at}` : null;
     let have = k ? cache?.get(k) : undefined;
     if (have === undefined) {
       const c = claimOf(await board.comments(ctx.project, i.id));
       have = c ? `${c.session} ${c.at}` : "-";
-      if (k) cache?.set(k, have);
+      const settling = have === "-" && role === "implementing" && now.getTime() - Date.parse(i.updated_at ?? "") < SETTLE_MS;
+      if (k && !settling) cache?.set(k, have);
     }
     const [session, at] = have.split(" ");
-    return at ? { key: ctx.key(i), role: ctx.roleAt(i.state) as Role, lane: ctx.laneOf(i), session, at } : null;
+    if (!at) return null;
+    let since = i.completed_at ?? i.updated_at ?? at;
+    if (role === "review" && board.stateMoves) {
+      const e = i.updated_at ? `entered:${i.id}@${i.updated_at}` : null;
+      let kept = e ? cache?.get(e) : undefined;
+      if (kept === undefined) {
+        const moves = (await board.stateMoves(ctx.project, i.id)).filter((m) => m.to === reviewId && Number.isFinite(Date.parse(m.at))).map((m) => Date.parse(m.at));
+        kept = moves.length ? new Date(Math.max(...moves)).toISOString() : since;
+        if (e) cache?.set(e, kept);
+      }
+      since = kept;
+    }
+    return { key: ctx.key(i), role, lane: ctx.laneOf(i), session, at, since };
   });
   return read.filter((c) => c !== null);
 }
 
-/** `idle: local_x (PRONTO-n in Review) → next PRONTO-m` for each idle session, `→ nothing Ready` when its lane's queue has no more. */
-export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null }[], flow: DevFlow) =>
-  idle.map((s) => `idle: ${s.session} (${s.key} in ${nameOf(flow.roles, s.role)}) → ${s.next ? `next ${s.next}` : "nothing Ready"}`);
+/** `idle: local_x (PRONTO-n in Review) → next PRONTO-m` for each idle session, `→ nothing Ready` when its lane's queue has no
+ * more and `→ queue unavailable` when the queue could not be read (`queueOk` false). */
+export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null }[], flow: DevFlow, queueOk = true) =>
+  idle.map((s) => `idle: ${s.session} (${s.key} in ${nameOf(flow.roles, s.role)}) → ${!queueOk ? "queue unavailable" : s.next ? `next ${s.next}` : "nothing Ready"}`);
 
 /** The flip issues waiting for a release: `waiting for release: PRONTO-238 3d, PRONTO-228 3d`; none when none wait. */
 export const waitingLine = (s: OpenStatus) => (s.waiting.length ? [`waiting for release: ${s.waiting.map((w) => `${w.key} ${w.age}`).join(", ")}`] : []);
@@ -407,8 +432,11 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   const now = io.now();
   const live = new Set(all.map((i) => i.id));
   const open = openStatus(ctx, all, now);
-  // Who holds each key comes first: the slots line names them. A read that fails is said after the line, and the line stands without names.
-  const claims = await phase("holders", () => claimsOf(board, ctx, all, now, io.cache));
+  // Who holds each key is read beside the queue: the slots line names them. A read that fails is said after the line, and the line stands without names.
+  const [claims, ready] = await Promise.all([
+    phase("holders", () => claimsOf(board, ctx, all, now, io.cache)),
+    phase("ready to pull", () => readyStatus(board, ctx, all, now, io.cache)),
+  ]);
   io.cache.save(live);
   const holders: Record<string, string | null> = {};
   if (claims.ok) {
@@ -418,13 +446,11 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   io.print(slotsLine(open, holders));
   if (!claims.ok) io.print(claims.error);
   for (const l of waitingLine(open)) io.print(l);
-  const ready = await phase("ready to pull", () => readyStatus(board, ctx, all, now, io.cache));
-  io.cache.save(live);
   for (const l of ready.ok ? readyLines(ready.value, flow) : [ready.error]) io.print(l);
   // A session whose last key is in review or done and that holds no key is idle: it is paired with the head of its lane's queue.
   const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
   const idle = claims.ok ? pairIdle(idleSessions(claims.value, now), queues) : [];
-  for (const l of idleLines(idle, flow)) io.print(l);
+  for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
   // Issues holding a slot (Implementing, or in Review) that no work is moving (flow.js stuckOf). A
   // board that cannot list an issue's links fails the phase: it is not "no pull request".
   // A flip waiting for its release holds no slot and no work moves it: it is not stuck.
