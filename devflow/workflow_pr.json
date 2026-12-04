@@ -324,10 +324,10 @@
             "steps": [
                 {
                     "name": "admin-merge",
-                    "says": "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
+                    "says": "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
                     "src": {
                         "file": "pronto:AGENTS.md",
-                        "quote": "gh pr merge <n> --squash --admin --match-head-commit <sha>"
+                        "quote": "`gh pr merge <n> --merge --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                     },
                     "when": [
                         {
@@ -343,6 +343,48 @@
                     ]
                 },
                 {
+                    "name": "admin-merge-yes",
+                    "says": "merge with --merge --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "merges it with `gh pr merge <n> --merge --admin --match-head-commit <that sha>` only on the owner's"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "ownerYes": true,
+                                "ci": "success",
+                                "gate": "success",
+                                "baseMain": true,
+                                "opusCode": true,
+                                "opusSecurity": true
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "review-first",
+                    "says": "the owner's yes is recorded for this head but the Opus code and security passes are not: run them and post their marker, then admin-merge",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "`gh pr merge <n> --merge --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "ownerYes": true,
+                                "opusCode": false
+                            }
+                        },
+                        {
+                            "eq": {
+                                "ownerYes": true,
+                                "opusSecurity": false
+                            }
+                        }
+                    ]
+                },
+                {
                     "name": "ask-owner",
                     "says": "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff",
                     "src": {
@@ -352,31 +394,41 @@
                     "when": [
                         {
                             "eq": {
+                                "ownerYes": false,
                                 "ownerOnlyGithub": false
                             }
                         },
                         {
+                            "eq": {
+                                "ownerYes": false
+                            },
                             "ne": {
                                 "ci": "success"
                             }
                         },
                         {
+                            "eq": {
+                                "ownerYes": false
+                            },
                             "ne": {
                                 "gate": "success"
                             }
                         },
                         {
                             "eq": {
+                                "ownerYes": false,
                                 "baseMain": false
                             }
                         },
                         {
                             "eq": {
+                                "ownerYes": false,
                                 "opusCode": false
                             }
                         },
                         {
                             "eq": {
+                                "ownerYes": false,
                                 "opusSecurity": false
                             }
                         }
@@ -446,10 +498,10 @@
     "before": [
         {
             "name": "opus-review",
-            "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)",
+            "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
             "src": {
                 "owner": "2026-12-04",
-                "says": "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"
+                "says": "the Opus marker is reported by status, not enforced by automerge"
             },
             "when": [
                 {
@@ -468,10 +520,10 @@
         },
         {
             "name": "p2-unfiled",
-            "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>",
+            "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it",
             "src": {
-                "owner": "2026-12-04",
-                "says": "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"
+                "file": "pronto:AGENTS.md",
+                "quote": "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"
             },
             "when": [
                 {
@@ -486,7 +538,7 @@
         },
         {
             "name": "auto-merge-unarmed",
-            "says": "auto-merge is not armed: gh pr merge <n> --auto --squash",
+            "says": "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it",
             "src": {
                 "owner": "2026-12-04",
                 "says": "merge method --auto --squash"
@@ -502,7 +554,7 @@
         },
         {
             "name": "round-warn",
-            "says": "Codex round 5 or more: this pull request keeps going round",
+            "says": "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "no Codex round cap; status warns from round 5"
@@ -521,7 +573,7 @@
     ],
     "forbid": [
         {
-            "says": "admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes",
+            "says": "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
             "src": {
                 "file": "pronto:AGENTS.md",
                 "quote": "An agent never merges by hand with `--admin`, not even while"

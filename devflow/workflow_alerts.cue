@@ -142,7 +142,7 @@ workflow: alerts: {
 				src: {file: "skills/pronto-prod-watch/SKILL.md", quote: "never release; release-cron does"}
 			}
 			fixed: {
-				says: "a release at or after the fix merged (the release time stands in for \"the release's revision contains the fix\"), and the fingerprint's last is before the release"
+				says: "the serving revision contains the fix commit, and the fingerprint's last is before that release; observable approximation: a release at or after the fix merged (release time >= fix time stands in for \"the release's revision contains the fix\")"
 				next: ["regressed"]
 				src: {file: "skills/pronto-prod-watch/SKILL.md", quote: "stopped (its `last` is before that time, or the new revision never has it)"}
 			}

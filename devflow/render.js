@@ -117,7 +117,7 @@ const prMd = (w) => [
   "States, in the order their guards are tried:",
   ...statesMd(w.pr.states),
   "",
-  "Before it merges:",
+  "Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:",
   ...w.pr.before.map((b) => `- **${b.name}**: ${b.says}${cite(b.src)}`),
   "",
   ...never(w.pr.forbid),

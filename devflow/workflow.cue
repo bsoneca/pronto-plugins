@@ -126,7 +126,7 @@ workflow: {
 				src: {file: "skills/pronto-sprint-plan/SKILL.md", quote: "never move an issue on the board by hand"}
 			},
 			{
-				says: "a blocked issue goes back to the Backlog with its question, out of the queue"
+				says: "a blocked issue goes back to the Backlog with its question, out of the queue: a queue operation (board.ts move <repo> <KEY> Backlog --why <question>), not an event of the moves table"
 				src: {file: "skills/pronto-sprint-plan/SKILL.md", quote: "A blocked issue does not hold the queue."}
 			},
 			{
