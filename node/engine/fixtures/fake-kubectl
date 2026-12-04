@@ -5,7 +5,7 @@
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
 # bumps it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
-# bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), buildkit_down and
+# bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
@@ -478,14 +478,41 @@ if verb == "get":
         if "cnpg.io/podRole=instance" in sel:
             image = read("cluster_image", "none")
             # old_pod_stopping: the database's one instance pod has been Terminating, its deletionTimestamp (the end of its grace) 100 s ago (CloudNativePG restarting a single instance in place)
+            # lease_steal_pods: the first instance-pod read finds the release's Lease taken over by another release
+            if exists("lease_steal_pods"):
+                os.remove(d + "/lease_steal_pods")
+                steal()
+            # lease_get_fail_pods: the first instance-pod read makes every later read of the Lease fail
+            if exists("lease_get_fail_pods"):
+                os.remove(d + "/lease_get_fail_pods")
+                open(d + "/lease_get_fail", "w").close()
+            # new_pod_stopping: an instance on the new image is Terminating inside its grace on every read (replaced again and again)
+            if exists("new_pod_stopping"):
+                import datetime
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
+            # standby_on_new: another instance already runs the new image (Brawl Chess has three)
+            standby = [{"metadata": {"name": "db-2"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}] if exists("standby_on_new") else []
             if exists("old_pod_stopping"):
                 import datetime
                 gone = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": gone}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": gone}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}] + standby})
+            # stopping_reads: a count, the old pod is Terminating inside its grace (ends in 60 s) for that many instance-pod reads, then gone
+            if int(read("stopping_reads", "0")) > 0:
+                import datetime
+                left = int(read("stopping_reads")) - 1
+                open(d + "/stopping_reads", "w").write(str(left))
+                soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}] + standby})
             n = int(read("cluster_instances_ready", read("cluster_instances", "1")))
             out({"items": [{"metadata": {"name": "db-%d" % i}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}} for i in range(1, n + 1)]})
         if "cnpg.io/instanceRole=primary" in sel:
             if exists("noprimary"):
+                out({"items": []})
+            # noprimary_reads: a count, no primary for that many reads
+            if int(read("noprimary_reads", "0")) > 0:
+                left = int(read("noprimary_reads")) - 1
+                open(d + "/noprimary_reads", "w").write(str(left))
                 out({"items": []})
             image = read("cluster_image", "none")
             out({"items": [{"metadata": {"name": "db-1"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]})

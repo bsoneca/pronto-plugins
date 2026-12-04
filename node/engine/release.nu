@@ -456,31 +456,35 @@ export def secret-digests [namespace: string, deployments: list, objects: list, 
 # status names a new image as soon as it starts rolling onto it, and Ready stays true through the restart.
 # A single instance is restarted in place, so the old pod must stop before the new image can start (Studio, 2026-12-03:
 # the old primary sat Terminating for its whole 30-minute grace, and the 5-minute wait below put the old image back
-# while the operator was mid-restart). The wait for a ready primary therefore starts when no instance pod is stopping:
-# a stop is bounded by the pod's own grace (kubelet kills it there), and a stop that outlasts that fails the wait
-# with "is still stopping", which the release does not answer by putting an image back.
+# while the operator was mid-restart). The wait for a ready primary therefore starts when no old-image instance pod is
+# stopping, whether or not a standby already runs the new image (Brawl Chess has three instances): a stop is bounded by
+# the pod's own grace (kubelet kills it there). Only an old-image pod's stop extends the wait: a new-image pod replaced
+# again and again never resets the deadline.
+# Answers {outcome: "ready" | "timeout" | "stuck", msg}: "timeout" is the one outcome that may put the old image back,
+# "stuck" an old pod still stopping 30 s after its grace ended (not a failed image). A lease lost during the wait is not an
+# outcome: `nslease renew` throws, and the throw is not caught here or by the caller's put-back.
 def wait-primary [app: string, namespace: string, image: string, seconds: int, ns_lease: string = ""] {
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
 	loop {
-		let primary = (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/instanceRole=primary" | get items
-			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) })
-		if ($primary | is-not-empty) { return }
-		let pods = (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items)
-		let stopping = ($pods | where {|p| $p.metadata.deletionTimestamp? != null })
-		let on_new = ($pods | where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image })
-		if ($stopping | is-not-empty) and ($on_new | is-empty) {
-			# the new image has not had a chance to start: its time begins when the old pod is gone
+		# a read that fails is a poll that saw nothing: a lasting outage ends in the timeout, one API error does not abort the wait
+		let primary = (try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/instanceRole=primary" | get items
+			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) } } catch {|e| print -e $"node: (stamp) warning: reading the primary of ($app)-db failed: ($e.msg)"; [] })
+		if ($primary | is-not-empty) { return {outcome: "ready", msg: ""} }
+		let pods = (try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items } catch {|e| print -e $"node: (stamp) warning: reading the instances of ($app)-db failed: ($e.msg)"; [] })
+		let stopping = ($pods | where {|p| $p.metadata.deletionTimestamp? != null and ($p.spec.containers | where name == "postgres" | first | get image) != $image })
+		if ($stopping | is-not-empty) {
+			# the new image has not had a chance to start on the primary: its time begins when the old pod is gone
 			# a pod's deletionTimestamp is already the end of its grace period (the request time plus the grace)
 			let ends = ($stopping | each {|p| $p.metadata.deletionTimestamp | into datetime } | math max)
 			if (date now) > ($ends + 30sec) {
-				error make {msg: $"cluster/($app)-db: ($stopping | first | get metadata.name) is still stopping 30 s after its grace ended; the new image ($image) has not started, so the old one is not put back"}
+				return {outcome: "stuck", msg: $"cluster/($app)-db: ($stopping | first | get metadata.name) is still stopping 30 s after its grace ended; the new image ($image) has not started, so the old one is not put back"}
 			}
 			# the wait outlasts the namespace lease's single-wait allowance (nslease duration-for), so it is renewed while it lasts
 			if $ns_lease != "" { nslease renew $namespace $ns_lease }
 			$deadline = ((date now) + ($seconds * 1sec))
 		} else if (date now) > $deadline {
-			error make {msg: $"cluster/($app)-db has no ready primary on ($image)"}
+			return {outcome: "timeout", msg: $"cluster/($app)-db has no ready primary on ($image)"}
 		}
 		sleep 3sec
 	}
@@ -1477,18 +1481,27 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 8. the database, on its image
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
-			try { wait-primary $app $ns $db_image $node.waits.primary $ns_lease } catch {|e|
-				# the old primary still stopping is not the new image failing: the operator is mid-restart, and patching the image back
-				# now only changes what it restarts onto (its instance manager logs "Detected drift between the bootstrap images")
-				# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
-				if ($e.msg | str contains "is still stopping") {
+			let waited = (wait-primary $app $ns $db_image $node.waits.primary $ns_lease)
+			if $waited.outcome != "ready" {
+				if $waited.outcome == "stuck" {
+					# the old primary still stopping is not the new image failing: the operator is mid-restart, and patching the image back
+					# now only changes what it restarts onto (its instance manager logs "Detected drift between the bootstrap images")
 					print -e $"node: (stamp) the old database pod is still stopping: the image stays ($db_image)"
 				} else if $previous_image != null and (not $tenant or (tenant approved-cluster-image $previous_image $node)) {
-					print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
-					let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
-					if $put.exit_code != 0 { error make {msg: $"($e.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+					# only a readiness timeout puts the image back, and only while the namespace is still this release's: another release's rollout is not ours to undo
+					# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
+					let verdict = if $ns_lease == "" { "ours" } else { nslease verdict $ns $ns_lease }
+					if $verdict == "ours" {
+						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
+						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
+						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+					} else if $verdict == "taken" {
+						print -e $"node: (stamp) the database did not come up on the new image, and another release holds the pronto-release Lease of ($ns): the image is not put back"
+					} else {
+						print -e $"node: (stamp) the database did not come up on the new image, and the pronto-release Lease of ($ns) could not be read: the image is not put back"
+					}
 				}
-				error make {msg: $e.msg}
+				error make {msg: $waited.msg}
 			}
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
