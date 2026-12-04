@@ -1,0 +1,265 @@
+// A pull request's life as a state machine, the "PR machine" of the dev flow: from flat facts read for a
+// pull request's current head (devflow/prs.ts prFacts, flow.js prFactsOf), its state is the FIRST state
+// below whose guard holds, and each state lists the steps it may take next. The runtime is a generic
+// interpreter (flow.js prState) of devflow/workflow_pr.json, this file exported; it holds no rule. Every
+// state and step says where it comes from (#Source of workflow.cue): the line of bsoneca/pronto's
+// AGENTS.md it encodes (`pronto:AGENTS.md`, a repository this one does not hold, so its quotes are not
+// checked here: slice 7 does) or the owner's decision with its date. A mismatch between this file and
+// the answer of #Derive for a case of workflow_pr_cases.cue fails `cue vet -c=false ./devflow`.
+package devflow
+
+// The facts a state is decided on, all read for the head the pull request has now.
+#Facts: {
+	merged:          bool
+	open:            bool
+	draft:           bool
+	noAutomerge:     bool
+	baseMain:        bool
+	conflict:        bool
+	ci:              "none" | "pending" | "success" | "failure"
+	gate:            "none" | "pending" | "success" | "failure"
+	codexSecurity:   "pass" | "block" | "none"
+	codexPractices:  "pass" | "block" | "none"
+	round:           int & >=0
+	redOther:        bool
+	held:            bool
+	ownerOnlyGithub: bool
+	opusCode:        bool
+	opusSecurity:    bool
+	p2Unfiled:       int & >=0
+	armed:           bool
+	greenMin:        int & >=0
+}
+
+#FactName: or([for k, _ in #Facts {k}])
+#IntFact: "round" | "p2Unfiled" | "greenMin"
+
+// Some of the facts, each with the value it must have.
+#Partial: {for k, v in #Facts {(k)?: v}}
+
+// A conjunction over the facts: each fact of `eq` has that value, each of `ne` has not, each of `min`
+// is at least that. `{}` always holds.
+#Guard: {
+	eq?: #Partial
+	ne?: #Partial
+	min?: {[#IntFact]: int}
+}
+
+// Any of these guards holds (a disjunction of conjunctions).
+#When: [_, ...] & [...#Guard]
+
+#Step: {
+	name!: string
+	says!: string
+	src!:  #Source
+	// No `when`: always allowed in its state.
+	when?: #When
+}
+
+#PrState: {
+	name!: string
+	says!: string
+	src!:  #Source
+	when!: #When
+	steps!: [...#Step]
+}
+
+#Machine: {
+	// In the order they are tried: the first whose `when` holds is the pull request's state.
+	states!: [...#PrState]
+	// What a merge would still miss, reported beside the state and no state itself.
+	before!: [...{name!: string, says!: string, src!: #Source, when!: #When}]
+	// What nobody may do.
+	forbid!: [...#Rule]
+	// The last state holds on any facts, so every facts have a state (#Derive never finds none).
+	_catchAll: true & (len(states[len(states)-1].when) == 1 && len(states[len(states)-1].when[0]) == 0)
+}
+
+// Whether a guard holds on the facts, and whether any of a list of guards does.
+#Holds: {
+	g: #Guard
+	F: #Facts
+	_eq: [if g.eq != _|_ {g.eq}, {}][0]
+	_ne: [if g.ne != _|_ {g.ne}, {}][0]
+	_mn: [if g.min != _|_ {g.min}, {}][0]
+	_missEq: [for k, v in _eq if F[k] != v {k}]
+	_missNe: [for k, v in _ne if F[k] == v {k}]
+	_missMn: [for k, v in _mn if F[k] < v {k}]
+	ok: len(_missEq)+len(_missNe)+len(_missMn) == 0
+}
+
+#Any: {
+	w: #When
+	F: #Facts
+	ok: len([for g in w if (#Holds & {"g": g, "F": F}).ok {g}]) > 0
+}
+
+// The state of a pull request, the steps it may take and what a merge still misses.
+#Derive: {
+	M: #Machine
+	F: #Facts
+	_hit: [for s in M.states if (#Any & {w: s.when, "F": F}).ok {s}]
+	state: _hit[0].name
+	// A step with no `when` is always allowed: the guard `{}` holds on any facts.
+	steps: [for st in _hit[0].steps let w = [if st.when != _|_ {st.when}, [{}]][0] if (#Any & {"w": w, "F": F}).ok {st.name}]
+	before: [for b in M.before if (#Any & {w: b.when, "F": F}).ok {b.name}]
+}
+
+// The lines of bsoneca/pronto's AGENTS.md the machine encodes, and the owner's decisions of 2026-12-04.
+_pr: {
+	draft: {file: "pronto:AGENTS.md", quote: "A draft or a `no-automerge` label"}
+	stack: {file: "pronto:AGENTS.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
+	merge: {file: "pronto:AGENTS.md", quote: "merges main in, generates and pushes"}
+	wait: {file: "pronto:AGENTS.md", quote: "both to pass the head, saying on the pull request what it waits for"}
+	codex: {file: "pronto:AGENTS.md", quote: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"}
+	p2: {file: "pronto:AGENTS.md", quote: "review comment with its key"}
+	round2: {file: "pronto:AGENTS.md", quote: "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"}
+	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
+	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
+	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
+	admin: {file: "pronto:AGENTS.md", quote: "gh pr merge <n> --merge --admin --match-head-commit <sha>"}
+	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
+	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
+	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
+	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
+	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
+	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
+	method: {owner: "2026-12-04", says: "merge method --auto --squash"}
+	p2line: {owner: "2026-12-04", says: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"}
+	green: {owner: "2026-12-04", says: "automerge-stuck after 60 minutes of green"}
+}
+
+// What lets an agent merge a held pull request itself: the owner's own pull request, not from a fork, held only
+// for files under .github/ (all of them: gh lists at most 100, so ownerOnlyGithub needs changedFiles to match), ci and gate passed, its base main, its Opus code and security passes ran.
+_adminOk: {eq: {ownerOnlyGithub: true, ci: "success", gate: "success", baseMain: true, opusCode: true, opusSecurity: true}}
+
+workflow: pr: #Machine & {
+	states: [
+		{
+			name: "merged"
+			says: "merged: nothing left to do"
+			when: [{eq: {merged: true}}]
+			src: _pr.revert
+			steps: []
+		},
+		{
+			name: "closed"
+			says: "closed without merging"
+			when: [{eq: {merged: false, open: false}}]
+			src: _pr.close
+			steps: []
+		},
+		{
+			name: "draft"
+			says: "a draft holds it: automerge never takes it"
+			when: [{eq: {draft: true}}]
+			src: _pr.draft
+			steps: [
+				{name: "ready", says: "mark it ready for review", src: _pr.draft},
+			]
+		},
+		{
+			name: "labelled"
+			says: "the no-automerge label holds it"
+			when: [{eq: {noAutomerge: true}}]
+			src: _pr.draft
+			steps: [
+				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft},
+				{name: "wait", says: "wait while the label stays", src: _pr.draft},
+			]
+		},
+		{
+			name: "stacked"
+			says: "its base is not main: stacked pull requests merge base first"
+			when: [{eq: {baseMain: false}}]
+			src: _pr.stack
+			steps: [
+				{name: "wait-base", says: "wait for its base to merge", src: _pr.stack},
+				{name: "retarget", says: "retarget it to main once its base merged", src: _pr.stack},
+				{name: "new-head", says: "give it a new head, main merged in or an empty commit when main is already in it: retargeting runs neither ci nor gate", src: _pr.stack},
+			]
+		},
+		{
+			name: "conflict"
+			says: "it conflicts with main"
+			when: [{eq: {conflict: true}}]
+			src: _pr.merge
+			steps: [
+				{name: "merge-main", says: "merge main in and push, and the next pass merges it", src: _pr.merge},
+				{name: "regenerate", says: "a conflict only in generated files: the regenerate workflow, or ./saytw generate through tests/slot.ts", src: _pr.merge},
+			]
+		},
+		{
+			name: "checking"
+			says: "ci or gate has not finished on this head"
+			when: [{eq: {ci: "none"}, ne: {gate: "failure"}}, {eq: {ci: "pending"}, ne: {gate: "failure"}}, {eq: {gate: "none"}}, {eq: {gate: "pending"}}]
+			src: _pr.wait
+			steps: [
+				{name: "wait", says: "wait for both to pass the head, saying on the pull request what it waits for", src: _pr.wait},
+			]
+		},
+		{
+			name: "codex-fix"
+			says: "a Codex review failed this head: a P1 to fix"
+			when: [{eq: {codexSecurity: "block"}}, {eq: {codexPractices: "block"}}]
+			src: _pr.codex
+			steps: [
+				{name: "push-fix", says: "fix each P1 and push: the next run reviews again", src: _pr.codex},
+				{name: "file-p2", says: "file each P2 as an issue and reply on its review comment with the key", src: _pr.p2},
+				{name: "link-followup", says: "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request", src: _pr.round2, when: [{min: {round: 3}}]},
+			]
+		},
+		{
+			name: "red"
+			says: "a check failed on this head"
+			when: [{eq: {gate: "failure"}}, {eq: {ci: "failure"}}, {eq: {redOther: true}}]
+			src: _pr.fix
+			steps: [
+				{name: "push-fix", says: "fix what fails and push", src: _pr.fix},
+				{name: "allowlist-with-reason", says: "a finding that is false is answered where it lives: an allowlist or ignore with its reason", src: _pr.false},
+			]
+		},
+		{
+			name: "held"
+			says: "automerge holds it for this head: the workflow gate changed"
+			when: [{eq: {held: true}}]
+			src: _pr.held
+			steps: [
+				{name: "admin-merge", says: "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
+				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerOnlyGithub: false}}, {ne: {ci: "success"}}, {ne: {gate: "success"}}, {eq: {baseMain: false}}, {eq: {opusCode: false}}, {eq: {opusSecurity: false}}]},
+			]
+		},
+		{
+			name: "automerge-stuck"
+			says: "ci and gate passed more than 60 minutes ago and it is not merged"
+			when: [{eq: {ci: "success", gate: "success"}, min: {greenMin: 61}}]
+			src: _pr.green
+			steps: [
+				{name: "fix-automerge", says: "automerge failed on a head that passed: fix automerge", src: _pr.stuck},
+				{name: "close-with-reason", says: "or close the pull request with the reason", src: _pr.close},
+			]
+		},
+		{
+			name: "green"
+			says: "ci and gate passed the head: automerge merges it"
+			when: [{}]
+			src: _pr.wait
+			steps: [
+				{name: "wait", says: "wait for automerge to merge it", src: _pr.wait},
+			]
+		},
+	]
+
+	before: [
+		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)", src: _pr.opus, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
+		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>", src: _pr.p2line, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
+		{name: "auto-merge-unarmed", says: "auto-merge is not armed: gh pr merge <n> --auto --squash", src: _pr.method, when: [{eq: {open: true, armed: false}}]},
+		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
+	]
+
+	forbid: [
+		{says: "admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes", src: _pr.never},
+		{says: "reverting a merged pull request: it is fixed forward", src: _pr.revert},
+	]
+}
