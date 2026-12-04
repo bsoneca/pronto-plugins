@@ -8,8 +8,14 @@ use build.nu [stamp]
 
 const lock_name = "registry-gc-lock"
 const lease_label = "pronto.dev/registry-lease"
-# How long a lease or the lock holds before it is taken for a dead release's: far past any release.
+# How long a release's lease holds before it is taken for a dead release's: far past any release.
 const hold_seconds = 3600
+# How long the collector's lock holds without a renewal before it is taken for a dead collector's. A whole prune (the
+# cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took 6.5 to 7.5 min on the node
+# (2026-12-04), and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
+# a collector killed mid-prune blocks the node's releases for ten minutes, not an hour (a release waits 180 s for it). A lock
+# an older engine wrote (leaseDurationSeconds 3600) is read with this hold too.
+const lock_hold_seconds = 600
 
 const accept = "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json"
 
@@ -52,20 +58,21 @@ export def prune [registry: string, build: record, own: string = ""]: nothing ->
 	# Everything below happens under the collector's lock, and with no other release in flight: the cluster is read after
 	# the lock is held, so the protection of a rollback image is computed from what the cluster names now, and a release
 	# that protects a newer digest cannot interleave with this one's deletion of keep tags.
-	with-lock $build {
+	with-lock $build {|holder|
 		let others = (leases $build | where {|l| $l.name != $own })
 		if ($others | is-not-empty) {
 			print $"node: (stamp) the node's registry has releases in flight \(($others | get name | str join ', ')\): its maintenance waits for the next release"
 			"releases are in flight"
 		} else {
-			protect-live-images $registry $build
-			collect-locked $build $build.registry.namespace $"deploy/($build.registry.deployment)"
+			protect-live-images $registry $build $holder
+			collect-locked $build $build.registry.namespace $"deploy/($build.registry.deployment)" $holder
 		}
 	}
 }
 
-# The cluster's images tagged keep-<digest>, and the keep tags of digests nothing names any more deleted. Under the lock.
-def protect-live-images [registry: string, build: record] {
+# The cluster's images tagged keep-<digest>, and the keep tags of digests nothing names any more deleted. Under the lock,
+# renewed after the cluster is read, after the tagging and before each repository's keep tags are deleted.
+def protect-live-images [registry: string, build: record, holder: string] {
 	let kinds = ["pods" "replicasets" "deployments" "statefulsets" "daemonsets" "jobs" "cronjobs" "clusters.postgresql.cnpg.io"]
 	# A kind whose CRD is not on the node names no image; any other failure of a read stops the prune, since
 	# an image its objects name would look unused and be collected.
@@ -79,6 +86,7 @@ def protect-live-images [registry: string, build: record] {
 	}
 	let objects = ($parts | str join "\n")
 	let used = (in-use $objects $build.registry.host)
+	lock-renew $build $holder
 	for it in $used {
 		# 200: protect it. 404: the registry does not hold it, so there is nothing to protect. Any other answer (a 503) means
 		# a live image was not confirmed protected, and nothing is deleted.
@@ -87,8 +95,10 @@ def protect-live-images [registry: string, build: record] {
 			error make {msg: $"the registry answered ($there) for the live image ($it.repo)@($it.digest), so the prune stops before it deletes anything"}
 		}
 	}
+	lock-renew $build $holder
 	let catalog = (http get $"http://($registry)/v2/_catalog?n=1000" | get repositories)
 	for repo in $catalog {
+		lock-renew $build $holder
 		let tags = (http get $"http://($registry)/v2/($repo)/tags/list" | get tags? | default [])
 		let kept = ($used | where repo == $repo | each {|it| keep-tag $it.digest })
 		for t in ($tags | where {|t| ($t starts-with "keep-") and not ($t in $kept) }) {
@@ -117,18 +127,18 @@ export def blob-cache [build: record]: nothing -> string {
 export def collect [build: record, own: string = ""]: nothing -> string {
 	let ns = $build.registry.namespace
 	let target = $"deploy/($build.registry.deployment)"
-	with-lock $build {
+	with-lock $build {|holder|
 		let others = (leases $build | where {|l| $l.name != $own })
 		if ($others | is-not-empty) {
 			print $"node: (stamp) the node's registry has releases in flight \(($others | get name | str join ', ')\): its garbage collection waits for the next release"
 			"releases are in flight"
 		} else {
-			collect-locked $build $ns $target
+			collect-locked $build $ns $target $holder
 		}
 	}
 }
 
-# `body` run under the collector's lock: only one collector at a time, and (the body checks) only while no other release
+# `body` run under the collector's lock, given the lock's holder identity to renew it with (lock-renew) between its phases: only one collector at a time, and (the body checks) only while no other release
 # holds a lease: the collector takes the lock first and then looks for leases, a release takes its lease first and then
 # looks for the lock, so one of them always sees the other. Answers the body's result, or "another release is collecting"
 # when the lock is held. A failure of the lock's release is never hidden: it joins the body's error, or, when the body
@@ -139,7 +149,7 @@ def with-lock [build: record, body: closure]: nothing -> string {
 		print $"node: (stamp) another release is collecting the node's registry: its maintenance waits for the next release"
 		return "another release is collecting"
 	}
-	let outcome = (try { {ok: (do $body)} } catch {|e| {err: $e.msg} })
+	let outcome = (try { {ok: (do $body $holder)} } catch {|e| {err: $e.msg} })
 	let released = (try { lock-release $build $holder; null } catch {|e| $e.msg })
 	if ($outcome | get -o err) != null {
 		let why = ($outcome | get err)
@@ -157,11 +167,11 @@ def with-lock [build: record, body: closure]: nothing -> string {
 
 export def micro-now []: nothing -> string { date now | date to-timezone UTC | format date "%Y-%m-%dT%H:%M:%S%.6fZ" }
 
-def lease-object [name: string, ns: string, holder: string, labelled: bool]: nothing -> record {
+def lease-object [name: string, ns: string, holder: string, labelled: bool, seconds: int]: nothing -> record {
 	{
 		apiVersion: "coordination.k8s.io/v1", kind: "Lease"
 		metadata: ({name: $name, namespace: $ns} | merge (if $labelled { {labels: {($lease_label): "true"}} } else { {} }))
-		spec: {holderIdentity: $holder, leaseDurationSeconds: $hold_seconds, renewTime: (micro-now)}
+		spec: {holderIdentity: $holder, leaseDurationSeconds: $seconds, renewTime: (micro-now)}
 	}
 }
 
@@ -194,22 +204,45 @@ export def kubectl-stdin [verb: string, object: record]: nothing -> record {
 def lock-take [build: record]: nothing -> any {
 	let ns = $build.registry.namespace
 	let holder = $"collector-(random chars --length 8 | str lowercase)"
-	let made = (kubectl-stdin create (lease-object $lock_name $ns $holder false))
+	let made = (kubectl-stdin create (lease-object $lock_name $ns $holder false $lock_hold_seconds))
 	if $made.exit_code == 0 { return $holder }
 	if not ($made.stderr =~ "AlreadyExists") { error make {msg: $"taking the registry's collection lock failed: ($made.stderr | str trim)"} }
 	let held = (lease-get $ns $lock_name)
 	if $held == null { return (lock-take $build) }
-	if (lease-age $held) < $hold_seconds { return "" }
-	let mine = (lease-object $lock_name $ns $holder false | upsert metadata.resourceVersion $held.metadata.resourceVersion)
+	if (lease-age $held) < $lock_hold_seconds { return "" }
+	let mine = (lease-object $lock_name $ns $holder false $lock_hold_seconds | upsert metadata.resourceVersion $held.metadata.resourceVersion)
 	let swapped = (kubectl-stdin replace $mine)
 	if $swapped.exit_code == 0 { return $holder }
 	if $swapped.stderr =~ "Conflict" { return "" }
 	error make {msg: $"taking over the registry's stale collection lock failed: ($swapped.stderr | str trim)"}
 }
 
+# The lock renewed by its holder, against the resourceVersion just read: between the phases of the work it guards, so a live
+# collector's lock never ages past its hold however long the work runs. An error when the lock is no longer this collector's
+# (taken over as a dead one's, or gone), so the work stops before it deletes anything more. A read or a patch that fails
+# otherwise is a warning: the hold is the margin, and the next phase renews again. With `--strict` (right before the garbage
+# collection and the restart, which a release's push must never meet) any failure is an error: the lock is not known fresh.
+export def lock-renew [build: record, holder: string, --strict] {
+	let ns = $build.registry.namespace
+	let read = (try { {ok: true, lock: (lease-get $ns $lock_name)} } catch {|e| {ok: false, lock: null, msg: $e.msg} })
+	if not $read.ok {
+		if $strict { error make {msg: $"the registry's collection lock was not read to renew it, so the collection stops: ($read.msg)"} }
+		print -e $"node: (stamp) warning: the registry's collection lock was not read to renew it: ($read.msg)"
+		return
+	}
+	let l = $read.lock
+	let lost = {|| error make {msg: "this collector no longer holds the registry's collection lock (another took it over as a dead one's): the collection stops before it deletes anything more"} }
+	if $l == null or ($l | get -o spec.holderIdentity) != $holder { do $lost }
+	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now), leaseDurationSeconds: $lock_hold_seconds}}
+	let r = (^kubectl patch lease $lock_name -n $ns --type merge -p ($patch | to json --raw) | complete)
+	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { do $lost }
+	if $r.exit_code != 0 and $strict { error make {msg: $"the registry's collection lock was not renewed, so the collection stops: ($r.stderr | str trim)"} }
+	if $r.exit_code != 0 { print -e $"node: (stamp) warning: the registry's collection lock was not renewed: ($r.stderr | str trim)" }
+}
+
 # The lock released, only when it is still this collector's, and deleted against the uid and resourceVersion just read: a
 # lock taken over between the read and the delete is another collector's now, and the delete is refused (409), not done.
-# A failed read, and any other failed delete, are errors: a lock left behind blocks the next collection for an hour.
+# A failed read, and any other failed delete, are errors: a lock left behind blocks the node's releases until its hold runs out.
 def lock-release [build: record, holder: string] {
 	let ns = $build.registry.namespace
 	let held = (lease-get $ns $lock_name)
@@ -227,12 +260,12 @@ def lock-release [build: record, holder: string] {
 export def lease-acquire [build: record, app: string, namespace: string, --wait: int = 180]: nothing -> string {
 	let ns = $build.registry.namespace
 	let name = $"registry-lease-($namespace)-(random chars --length 6 | str lowercase)"
-	let made = (kubectl-stdin create (lease-object $name $ns $name true))
+	let made = (kubectl-stdin create (lease-object $name $ns $name true $hold_seconds))
 	if $made.exit_code != 0 { error make {msg: $"taking the registry lease ($name) failed: ($made.stderr | str trim)"} }
 	mut waited = 0
 	loop {
 		let lock = (try { lease-get $ns $lock_name } catch {|e| lease-release $build $name; error make {msg: $e.msg} })
-		if $lock == null or (lease-age $lock) >= $hold_seconds { break }
+		if $lock == null or (lease-age $lock) >= $lock_hold_seconds { break }
 		if $waited >= $wait {
 			lease-release $build $name
 			error make {msg: $"the node's registry is being collected and still was after ($wait) s: retry the release"}
@@ -271,7 +304,7 @@ export def restart-alone [build: record, own: string = ""]: nothing -> string {
 	let target = $"deploy/($build.registry.deployment)"
 	let cache = (blob-cache $build)
 	if $cache in ["none" "disabled"] { return $"its blob descriptor cache is ($cache), so a restart would not bring the images back" }
-	with-lock $build {
+	with-lock $build {|holder|
 		let others = (leases $build | where {|l| $l.name != $own })
 		if ($others | is-not-empty) {
 			$"other releases are in flight \(($others | get name | str join ', ')\), and a restart would cut their pushes: release again once they end"
@@ -280,6 +313,7 @@ export def restart-alone [build: record, own: string = ""]: nothing -> string {
 			if ($uploads | is-not-empty) {
 				"an upload is open (a push outside the leases), and a restart would cut it: release again once it ends"
 			} else {
+				lock-renew $build $holder --strict
 				restart $build
 				""
 			}
@@ -353,8 +387,9 @@ export def lost-images [registry: string, images: list<record<repo: string, dige
 	$gone | uniq
 }
 
-# The collection itself, under the lock and with no other lease.
-def collect-locked [build: record, ns: string, target: string]: nothing -> string {
+# The collection itself, under the lock and with no other lease, the lock renewed before the garbage collection, every minute
+# while it runs (one `registry garbage-collect` is the longest step, and its length grows with the registry), and before the restart.
+def collect-locked [build: record, ns: string, target: string, holder: string]: nothing -> string {
 	# `find` itself is checked (no pipe to hide its exit): a scan that fails stops the collection, it does not read as no upload.
 	# A registry that has never been pushed to has no repositories directory: nothing to collect.
 	let repos = "/var/lib/registry/docker/registry/v2/repositories"
@@ -373,12 +408,16 @@ def collect-locked [build: record, ns: string, target: string]: nothing -> strin
 		return $why
 	}
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
+	lock-renew $build $holder --strict
+	let renewer = (job spawn { loop { sleep 60sec; try { lock-renew $build $holder } } })
 	let gc = (do { ^kubectl exec -n $ns $target -- registry garbage-collect --delete-untagged /etc/distribution/config.yml } | complete)
+	job kill $renewer
 	if $gc.exit_code != 0 { error make {msg: $"the node's registry garbage collection failed: ($gc.stderr | lines | last 5 | str join (char nl))"} }
 	let after = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
 	print $"node: (stamp) the node's registry: ($before) before its garbage collection, ($after) after"
 	let cache = (blob-cache $build)
 	if $cache != "none" and $cache != "disabled" {
+		lock-renew $build $holder --strict
 		restart $build
 		print $"node: (stamp) the node's registry restarted, so its ($cache) blob cache holds no collected layer"
 	}

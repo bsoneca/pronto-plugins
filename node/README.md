@@ -228,7 +228,7 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
   releases by leases: a release takes a coordination.k8s.io Lease in the registry's namespace before its push, renews it after the push and each long phase, and holds it to its end,
   and the collector takes the Lease `registry-gc-lock` (a stale one is replaced against its resourceVersion, and only its own holder deletes it), then looks for other fresh leases and collects only when there are
   none (a release takes its lease and then looks for the lock, so one of them always sees the other; a release waits out a
-  collection for 3 min, then fails). A lease or lock older than an hour is a dead release's. A push outside the engine (no
+  collection for 3 min, then fails). A lease older than an hour is a dead release's; the lock, renewed by its collector between the phases of a prune, is a dead collector's after 10 min without a renewal, so a collector killed mid-prune blocks releases for minutes, not an hour. A push outside the engine (no
   lease) is still seen only as an open upload. The registry is restarted after each collection, so its in-memory blob
   descriptor cache never vouches for a collected layer. A release also asks the registry for each pushed manifest right after
   the push, with its config and every layer (index children too), each asked for its first byte, where a layer that answers 206 with no body (curl exit 18, as distribution up to 3.1.2 does for a layer its cache lists and the collector deleted) counts as lost (PRONTO-1868: a collection by something

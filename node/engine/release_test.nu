@@ -374,6 +374,8 @@ def main [] {
 	test_a_live_image_that_cannot_be_checked_stops_the_prune
 	test_the_collection_waits_for_releases_in_flight
 	test_a_stale_lock_is_taken_over_against_its_resource_version
+	test_a_dead_collectors_lock_frees_the_node_after_its_short_hold
+	test_a_renewing_collector_is_not_taken_over
 	test_prune_runs_only_the_maintenance
 	test_a_renewal_that_fails_after_the_push_applies_nothing
 	test_a_lease_that_stays_does_not_turn_a_live_release_into_a_failure
@@ -2671,6 +2673,82 @@ def test_a_stale_lock_is_taken_over_against_its_resource_version [] {
 	let after = (open --raw ($w.state | path join lease registry-lease-aprende-x) | from json | get spec.renewTime)
 	assert ($after > $before) "the renewal moved its renewTime"
 	rm -rf $w.dir
+}
+
+def test_a_dead_collectors_lock_frees_the_node_after_its_short_hold [] {
+	print "test a collector lock taken and never released stops a release only for its short hold, not for an hour..."
+	let w = (sandbox)
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	# killed mid-prune 5 min ago: still within its hold, the release waits for it and is refused
+	seed-lease $w registry-gc-lock collector-killed 300
+	let held = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
+	assert ($held.exit_code != 0) "a lock within its hold stops the release"
+	assert (has $held.stderr "is being collected") $held.stderr
+	# killed 11 min ago (the 2026-12-04 incident's lock, an hour's hold written by an older engine, read with the short one): the release gets its lease
+	seed-lease $w registry-gc-lock collector-killed 660
+	let free = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
+	assert equal $free.exit_code 0 $"($free.stdout)($free.stderr)"
+	assert ($free.stdout | str trim | str starts-with "registry-lease-aprende-") $free.stdout
+	# and the next collector takes the dead one's lock over
+	in-world $w -c $"($use) registry lease-release $build '($free.stdout | str trim)'" | ignore
+	seed-lease $w registry-gc-lock collector-killed 660
+	let c = (in-world $w -c $"($use) registry collect $build ''")
+	assert equal $c.exit_code 0 $"($c.stdout)($c.stderr)"
+	assert ((calls $w) | any {|x| $x | str contains "garbage-collect" }) "the dead collector's lock is taken over and the collection runs"
+	rm -rf $w.dir
+}
+
+def test_a_renewing_collector_is_not_taken_over [] {
+	print "test a collector renews its lock between the phases of its work, so a live one is never taken for dead, and one taken over stops before it collects..."
+	let w = (sandbox)
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	# a full collection renews the lock before the garbage collection and before the restart
+	let r = (in-world $w -c $"($use) registry collect $build ''")
+	assert equal $r.exit_code 0 $"($r.stdout)($r.stderr)"
+	let renewals = (calls $w | where {|c| $c | str starts-with "patch lease registry-gc-lock" })
+	assert equal ($renewals | length) 2 $"renewed before the collection and before the restart: ($renewals)"
+	# a live collector 9 min into a prune renews: its lock is fresh again, so a release waits and a second collector stays out
+	seed-lease $w registry-gc-lock collector-live 540
+	let n = (in-world $w -c $"($use) registry lock-renew $build collector-live")
+	assert equal $n.exit_code 0 $"($n.stdout)($n.stderr)"
+	assert ((lease-age-of $w registry-gc-lock) < 10) "the renewal moved its renewTime"
+	assert equal (open --raw ($w.state | path join lease registry-gc-lock) | from json | get spec.leaseDurationSeconds) 600 "and writes the lock's short hold"
+	let lease = (in-world $w -c $"($use) registry lease-acquire $build aprende aprende --wait 0")
+	assert ($lease.exit_code != 0) "a release does not push under a live collection"
+	rm -f ($w.state | path join calls.jsonl)
+	let other = (in-world $w -c $"($use) registry collect $build ''")
+	assert equal $other.exit_code 0 $other.stderr
+	assert (has $other.stdout "another release is collecting") $other.stdout
+	assert (not ((calls $w) | any {|x| $x | str contains "garbage-collect" })) "a renewed lock is not taken over"
+	assert equal (open --raw ($w.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity) "collector-live" "and is left to its holder"
+	# a renewal by a collector whose lock was taken over refuses: the collection stops before it deletes anything
+	let stolen = (in-world $w -c $"($use) registry lock-renew $build collector-gone")
+	assert ($stolen.exit_code != 0) "a lost lock is not renewed"
+	assert (has $stolen.stderr "no longer holds the registry's collection lock") $stolen.stderr
+	rm -rf $w.dir
+	let t = (sandbox)
+	"" | save -f ($t.state | path join lock_stolen_at_du)
+	let s = (in-world $t -c $"($use) registry collect $build ''")
+	assert ($s.exit_code != 0) "a collection whose lock was taken over fails"
+	assert (has $s.stderr "no longer holds the registry's collection lock") $s.stderr
+	assert (not ((calls $t) | any {|x| $x | str contains "garbage-collect" })) "and collects nothing"
+	assert equal (open --raw ($t.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity) "collector-thief" "the new holder's lock is left alone"
+	rm -rf $t.dir
+	# a renewal that fails right before the garbage collection stops it: the lock is not known fresh, and a release could be pushing
+	let f = (sandbox)
+	"" | save -f ($f.state | path join lease_patch_fail)
+	let p = (in-world $f -c $"($use) registry collect $build ''")
+	assert ($p.exit_code != 0) "a collection whose lock could not be renewed fails"
+	assert (has $p.stderr "was not renewed, so the collection stops") $p.stderr
+	assert (not ((calls $f) | any {|x| $x | str contains "garbage-collect" })) "and collects nothing"
+	assert (not (($f.state | path join lease registry-gc-lock) | path exists)) "its lock is released"
+	rm -rf $f.dir
+}
+
+# Seconds since the fake's Lease `name` was renewed.
+def lease-age-of [w: record, name: string]: nothing -> int {
+	let at = (open --raw ($w.state | path join lease $name) | from json | get spec.renewTime | into datetime)
+	((date now) - $at) | into int | $in / 1_000_000_000 | into int
 }
 
 def test_prune_runs_only_the_maintenance [] {
