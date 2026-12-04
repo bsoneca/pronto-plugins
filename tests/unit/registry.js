@@ -11,8 +11,9 @@ import * as phone from '../../identity/broker/phone.ts';
 import * as otp from '../../identity/broker/otp.ts';
 import * as idcore from '../../identity/broker/core.ts';
 import * as devflow from '../../devflow/flow.js';
-import * as notify from '../../devflow/notify.js';
 import * as fixfirst from '../../devflow/fixfirst.js';
+import * as notify from '../../devflow/notify.js';
+import * as render from '../../devflow/render.js';
 import * as ghboard from '../../devflow/board/github.js';
 import * as inbox from './devflow.js';
 import * as queue from './devflow.js';
@@ -51,5 +52,5 @@ import * as lessonsdb from './lessons_db.js';
 import * as lessonsinstall from './lessons_install.js';
 
 export function registry(_suite) {
-  return { stripe, billing, billingNames, devflow, fixfirst, notify, ghboard, inbox, queue, deploy, targets, identity, idcore, phone, otp, fb, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, native, lessons, toy, lessonsdb, lessonsinstall };
+  return { stripe, billing, billingNames, devflow, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, identity, idcore, phone, otp, fb, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, native, lessons, toy, lessonsdb, lessonsinstall };
 }

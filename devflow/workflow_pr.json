@@ -324,10 +324,10 @@
             "steps": [
                 {
                     "name": "admin-merge",
-                    "says": "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
+                    "says": "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
                     "src": {
                         "file": "pronto:AGENTS.md",
-                        "quote": "gh pr merge <n> --merge --admin --match-head-commit <sha>"
+                        "quote": "gh pr merge <n> --squash --admin --match-head-commit <sha>"
                     },
                     "when": [
                         {

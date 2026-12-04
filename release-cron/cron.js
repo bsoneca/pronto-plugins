@@ -380,11 +380,11 @@ export const signature = (why, text, cause) => (cause ? cause === "androidFailed
   };
 
 // The merges of `git log --first-parent --format='%H %s'` lines, oldest first, each with its pull
-// request and branch when the subject is a GitHub merge ("Merge pull request #1 from o/b"); other
-// commits (squashes, direct pushes) have pr null.
+// request and branch when the subject is a GitHub merge ("Merge pull request #1 from o/b"), or its pull request
+// alone (branch null) when it is a squash's trailing "(#1)"; other commits (direct pushes) have pr null.
 export const merges = (lines) => lines.filter(Boolean).map((l) => {
-  const [sha, ...s] = l.split(" "), subject = s.join(" "), m = subject.match(/^Merge pull request #(\d+) from [^/\s]+\/(\S+)/);
-  return { sha, subject, pr: m ? Number(m[1]) : null, branch: m ? m[2] : null };
+  const [sha, ...s] = l.split(" "), subject = s.join(" "), m = subject.match(/^Merge pull request #(\d+) from [^/\s]+\/(\S+)/), q = m ? null : subject.match(/\(#(\d+)\)\s*$/);
+  return { sha, subject, pr: m ? Number(m[1]) : q ? Number(q[1]) : null, branch: m ? m[2] : null };
 }).reverse();
 
 // What the records already say of `commit` for this failure: "good", "bad" or "unknown". A release
@@ -519,7 +519,7 @@ export const sessionOf = (body) => (body ?? "").match(/local_[0-9a-f]{8}-[0-9a-f
 
 // The bisect's one line, for the run's detail and `report`.
 export const bisectLine = (b) =>
-  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}, ${b.branch})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
+  `${b.of}: ${b.culprit ? `culprit ${b.culprit.slice(0, 8)}${b.pr ? ` (PR #${b.pr}${b.branch ? `, ${b.branch}` : ""})` : ""}` : b.range ? `narrowed to ${b.range.map((s) => s.slice(0, 8)).join(" ")}` : b.why ?? "undecided"}; checks run ${b.ran ?? 0}, from records ${b.fromRecords ?? 0}${b.notified ? `; told ${b.notified}` : ""}`;
 
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 

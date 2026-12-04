@@ -191,7 +191,7 @@ workflow: release: {
 			culprit: {
 				says: "a merge is named and its pull request told once per culprit"
 				next: []
-				src: {file: "release-cron/README.md", quote: "The culprit is mapped to its pull request (`Merge pull request #N from …`)"}
+				src: {file: "release-cron/README.md", quote: "The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`)"}
 			}
 		}
 		// A culprit is told only once.

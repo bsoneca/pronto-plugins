@@ -6,11 +6,13 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
+import { featureOf, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
 const DAY = 86400000;
+/** How many open issues of each wait state `flowStatus` reads the moves of. */
+const WAITING = 30;
 
 /** `fn` over `items`, at most `n` at a time: Plane limits a token to 300 calls a minute, and an activity
  * is one call an issue. */
@@ -500,20 +502,32 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
 /** How the flow ran in the last `days` (`flow` verb): the issues completed in the window (Merged, Live or Done, by
  * `completed_at`, which is never earlier than the merge), their state moves read with a pool of 8 and kept in `cache`
  * while an issue is unchanged (`updated_at`), and flow.js `flowStats` over them. `transitions` is every move of those
- * issues, for the dashboard: `{key, from, to, at}` by state name, `from` null for the first (the board does not say). */
+ * issues, for the dashboard: `{key, from, to, at}` by state name, `from` null for the first (the board does not say). `waiting` is, for each wait
+ * state, the open issues (the `WAITING` least recently updated) with `{key, state, role, since}`, `since` when each entered
+ * its state (its latest move into it, else its `updated_at`), the dashboard's oldest-waiting table. */
 export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache) {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   const since = now.getTime() - days * DAY;
   const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);
-  const issues = await pool(done, 8, async (i) => {
+  const movesOf = async (i: Issue) => {
     const k = i.updated_at ? `moves:${i.id}@${i.updated_at}` : null;
     const kept = k ? cache?.get(k) : undefined;
     const moves: { to: string; at: string }[] = kept !== undefined ? JSON.parse(kept) : (await board.stateMoves!(ctx.project, i.id)).map((m) => ({ to: m.to, at: m.at }));
     if (k && kept === undefined) cache?.set(k, JSON.stringify(moves));
-    return { key: ctx.key(i), createdAt: i.created_at ?? "", moves };
+    return moves;
+  };
+  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(i) }));
+  // The open issues in each wait state: the `WAITING` oldest by `updated_at` of each state (an issue entered its state no
+  // later than it was updated) have their moves read, and the ten oldest by when they entered it are the dashboard's.
+  const candidates = measureOf().wait.flatMap((role: string) =>
+    all.filter((i) => ctx.roleAt(i.state) === role).sort((a, b) => Date.parse(a.updated_at ?? "") - Date.parse(b.updated_at ?? "")).slice(0, WAITING).map((i) => ({ i, role }))
+  );
+  const waiting = await pool(candidates, 8, async ({ i, role }) => {
+    const into = (await movesOf(i)).filter((m) => m.to === i.state).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    return { key: ctx.key(i), state: ctx.stateName(i.state), role, since: into?.at ?? i.updated_at ?? i.created_at ?? "" };
   });
   const roleOfState = Object.fromEntries(ctx.states.map((s) => [s.id, ctx.roleAt(s.id)]));
   const stats = flowStats(issues, now, days, roleOfState);
   const transitions = issues.flatMap((i) => [...i.moves].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((m, n, ms) => ({ key: i.key, from: n ? ctx.stateName(ms[n - 1].to) : null, to: ctx.stateName(m.to), at: m.at })));
-  return { window: days, stats, transitions, lines: flowLines(stats, days) };
+  return { window: days, stats, transitions, waiting, lines: flowLines(stats, days) };
 }
