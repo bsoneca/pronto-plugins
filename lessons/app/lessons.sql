@@ -44,6 +44,19 @@ BEGIN
   END IF;
 END $guard$;
 
+-- The price hook gained the course (`price(who, course)`) after the pgroll migration that makes its stub had been applied, and an applied
+-- migration is never edited: so the migration still makes the stub `price(uuid)`, and this replay makes the new signature where an app has none
+-- yet. It stands in front of the hook the app has (its `price(uuid)`, a stub that refuses or the app's own of before), so that lesson calls keep
+-- the price they had until the app's own migration drops both and creates `price(uuid, text)`. An app that has the new one is left alone.
+DO $price$
+BEGIN
+  IF pg_catalog.to_regprocedure('lessons_app.price(uuid, text)') IS NULL AND pg_catalog.to_regprocedure('lessons_app.price(uuid)') IS NOT NULL THEN
+    CREATE FUNCTION lessons_app.price(who uuid, course text) RETURNS int
+      LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS 'SELECT lessons_app.price(who)';
+    REVOKE ALL ON FUNCTION lessons_app.price(uuid, text) FROM PUBLIC;
+  END IF;
+END $price$;
+
 -- The ply a script's replies are played to: the next at or after `p_step` that the player moves (the player moves
 -- the plies p_step % 2 = p_player), or the end.
 DROP FUNCTION IF EXISTS lessons.advance(int, int, int);

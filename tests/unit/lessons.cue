@@ -830,14 +830,19 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
 		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "pay FREE lesson/toy/one/open 10"]},
 	]])}
-	"an app's price(uuid) of before is left where it is, the plugin makes its own stub of the new signature, which refuses until the app's migration has dropped the old and created the new": {suite: "lessons", steps: [
+	"an app's price(uuid) of before keeps pricing lessons through the plugin's replay, which puts the new signature in front of it, until the app's migration drops both and creates the new": {suite: "lessons", steps: [
 		{call: "lessonsdb.db", args: [{hooks: "old"}]}, {keep: "pg"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
-		{get: "refused", matches: "^0A000: lessons: the app defines lessons_app.price$"},
-		{call: "lessonsdb.rows", args: ["$pg"], expect: []},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}, why: "no refusal between the plugin's replay and the app's: the old hook prices the call"},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/toy/one/open 10"]},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price'"], expect: [{n: 2}], why: "the app's old one and the plugin's new signature in front of it"},
 		{call: "lessonsdb.upgradeHooks", args: ["$pg"], expect: "upgraded"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}, why: "the app's new hook prices it now, and the entry was paid already"},
 		{call: "lessonsdb.owner", args: ["$pg", "SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price'"], expect: [{n: 1}], why: "one price, the new one"},
+		{call: "lessonsdb.replay", args: ["$pg"], expect: "replayed"},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT (prosrc NOT LIKE '%lessons_app.price(who)%')::boolean AS own FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price' AND p.pronargs = 2"], expect: [{own: true}], why: "a replay over an app that has the new signature leaves its function alone"},
+	]}
+	"the plugin's pgroll migration is the text production applied, so an app's applied migration is never edited": {suite: "lessons", steps: [
+		{call: "lessonsdb.upDigest", expect: "c4cc72057f857b33d5c6c565686e7c3d4e952bd4013eb09990584a1feab22528", why: "the SHA-256 of `_lessonsUp` as pronto-plugins 1a0628e wrote it, which Bonk Chess applied as 42_lessons: a change to the migration text goes in a new migration, or in the raw lessons.sql that every release replays"},
 	]}
 	"a course that says guests lets a guest in, and the app's price hook decides: a guest of a plan that may not is refused as that plan is": {suite: "lessons", steps: list.Concat([_lsDb, [
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", _lsFresh, {guest: true}], holds: {state: {step: 0, played: []}}},
