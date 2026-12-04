@@ -471,7 +471,8 @@ def wait-primary [app: string, namespace: string, image: string, seconds: int, n
 		let on_new = ($pods | where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image })
 		if ($stopping | is-not-empty) and ($on_new | is-empty) {
 			# the new image has not had a chance to start: its time begins when the old pod is gone
-			let ends = ($stopping | each {|p| ($p.metadata.deletionTimestamp | into datetime) + (($p.metadata.deletionGracePeriodSeconds? | default 30) * 1sec) } | math max)
+			# a pod's deletionTimestamp is already the end of its grace period (the request time plus the grace)
+			let ends = ($stopping | each {|p| $p.metadata.deletionTimestamp | into datetime } | math max)
 			if (date now) > ($ends + 30sec) {
 				error make {msg: $"cluster/($app)-db: ($stopping | first | get metadata.name) is still stopping 30 s after its grace ended; the new image ($image) has not started, so the old one is not put back"}
 			}
