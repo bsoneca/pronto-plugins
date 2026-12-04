@@ -64,7 +64,7 @@ setups: "bsoneca-mac": {
 			// The other release account's pool, which slot.ts reads to count its live claims against a release's budget (PRONTO-2693, PRONTO-2701): bruno's own, /tmp/pronto-stacks,
 			// where Bonk Chess's release (bruno's release-cron session) and bruno's gates claim, so Studio's release counts what they hold there (the gates' weight at most the budget
 			// less the release lane). Only that direction is here. The other, Bonk Chess's release-cron and the gates reading Studio's pool (/Library/pronto-pools/pronto-cd-1, uid 521,
-			// which the owner makes), is bruno-side and open: PRONTO-DEVFLOW-KEY. Only as trusted as bruno, who also runs PR code: PR code could forge a live record and stall
+			// which the owner makes), is bruno-side and open: PRONTO-2802. Only as trusted as bruno, who also runs PR code: PR code could forge a live record and stall
 			// a Studio release (availability only; the age key and pronto-cd-1's files stay out of reach). The trust comes with Bonk Chess releasing from an account of its own (PRONTO-2573).
 			STACK_RELEASE_HOLD_POOL: "/tmp/pronto-stacks"
 			STACK_RELEASE_HOLD_UID:  "501"
