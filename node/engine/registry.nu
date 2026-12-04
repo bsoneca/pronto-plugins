@@ -14,8 +14,14 @@ const hold_seconds = 3600
 # cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took 6.5 to 7.5 min on the node
 # (2026-12-04), and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
 # a collector killed mid-prune blocks the node's releases for ten minutes, not an hour (a release waits 180 s for it). A lock
-# an older engine wrote (leaseDurationSeconds 3600) is read with this hold too.
+# an older engine wrote (leaseDurationSeconds 3600) is honoured for the hold it states, admission and takeover alike.
 const lock_hold_seconds = 600
+# A renewal is refused this close to the end of the lock's hold: a release that reads the lock at the hold's end must not slip in
+# between the collector's read and its patch.
+const renew_margin = 30
+# The annotation on the registry's Deployment that says its restart is owed: a collection deleted blobs and could not restart (its
+# lock was lost or not renewed), so a cache that still lists them may serve images that are gone (PRONTO-1868).
+const pending_key = "pronto.dev/restart-pending"
 
 const accept = "application/vnd.oci.image.index.v1+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.docker.distribution.manifest.list.v2+json"
 
@@ -175,6 +181,10 @@ def lease-object [name: string, ns: string, holder: string, labelled: bool, seco
 	}
 }
 
+# How long a Lease holds without a renewal, as its writer stated it (an older collector's lock says 3600 and is never renewed):
+# a Lease that states none holds for the longest hold there is.
+def lease-hold [item: record]: nothing -> int { $item | get -o spec.leaseDurationSeconds | default $hold_seconds }
+
 # Seconds since a Lease was last renewed (its creation when it never was).
 export def lease-age [item: record]: nothing -> int {
 	let at = ($item | get -o spec.renewTime | default ($item | get -o metadata.creationTimestamp | default ""))
@@ -209,7 +219,7 @@ def lock-take [build: record]: nothing -> any {
 	if not ($made.stderr =~ "AlreadyExists") { error make {msg: $"taking the registry's collection lock failed: ($made.stderr | str trim)"} }
 	let held = (lease-get $ns $lock_name)
 	if $held == null { return (lock-take $build) }
-	if (lease-age $held) < $lock_hold_seconds { return "" }
+	if (lease-age $held) < (lease-hold $held) { return "" }
 	let mine = (lease-object $lock_name $ns $holder false $lock_hold_seconds | upsert metadata.resourceVersion $held.metadata.resourceVersion)
 	let swapped = (kubectl-stdin replace $mine)
 	if $swapped.exit_code == 0 { return $holder }
@@ -233,6 +243,10 @@ export def lock-renew [build: record, holder: string, --strict] {
 	let l = $read.lock
 	let lost = {|| error make {msg: "this collector no longer holds the registry's collection lock (another took it over as a dead one's): the collection stops before it deletes anything more"} }
 	if $l == null or ($l | get -o spec.holderIdentity) != $holder { do $lost }
+	# A lock past its own hold was open to a release's admission, which does not touch it: renewing it would only look like
+	# ownership, and what the collector read before (the leases, the protected images) is stale. It stops; the next run starts over.
+	let hold = (lease-hold $l)
+	if (lease-age $l) >= ($hold - $renew_margin) { error make {msg: $"this collector no longer holds the registry's collection lock \(its hold of ($hold) s ran out, or is within ($renew_margin) s of it, before it was renewed, so a release may have been admitted\): the collection stops before it deletes anything more, and the next run starts over with a fresh lock"} }
 	let patch = {metadata: {resourceVersion: $l.metadata.resourceVersion}, spec: {renewTime: (micro-now), leaseDurationSeconds: $lock_hold_seconds}}
 	let r = (^kubectl patch lease $lock_name -n $ns --type merge -p ($patch | to json --raw) | complete)
 	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { do $lost }
@@ -265,7 +279,7 @@ export def lease-acquire [build: record, app: string, namespace: string, --wait:
 	mut waited = 0
 	loop {
 		let lock = (try { lease-get $ns $lock_name } catch {|e| lease-release $build $name; error make {msg: $e.msg} })
-		if $lock == null or (lease-age $lock) >= $lock_hold_seconds { break }
+		if $lock == null or (lease-age $lock) >= (lease-hold $lock) { break }
 		if $waited >= $wait {
 			lease-release $build $name
 			error make {msg: $"the node's registry is being collected and still was after ($wait) s: retry the release"}
@@ -293,6 +307,29 @@ export def restart [build: record] {
 	let target = $"deploy/($build.registry.deployment)"
 	kubectl-out rollout restart -n $build.registry.namespace $target | ignore
 	kubectl-out rollout status -n $build.registry.namespace $target --timeout=120s | ignore
+	# the cache is empty now: no restart is owed (a failure to clear only costs one more restart)
+	^kubectl annotate deployment $build.registry.deployment -n $build.registry.namespace $"($pending_key)-" | complete | ignore
+}
+
+# Whether a collection left the registry's restart owed.
+def restart-pending [build: record]: nothing -> bool {
+	let d = (kubectl-out get deployment $build.registry.deployment -n $build.registry.namespace -o json | from json)
+	($d | get -o metadata.annotations | default {} | get -o $pending_key) != null
+}
+
+# The renewer's period: 60 s, or a test's (PRONTO_TEST_REGISTRY_RENEW_SECONDS, a whole number of seconds).
+def renew-seconds []: nothing -> duration {
+	let raw = ($env | get -o PRONTO_TEST_REGISTRY_RENEW_SECONDS | default "60" | into string)
+	if not ($raw =~ '^[1-9][0-9]*$') { error make {msg: $"PRONTO_TEST_REGISTRY_RENEW_SECONDS is '($raw)': a whole number of seconds, 1 or more"} }
+	($raw | into int) * 1sec
+}
+
+# Kills, in the registry's pod, the garbage collection this collector started (its environment carries the holder's identity: not
+# another collector's, which may run its own after a takeover). /proc/<pid>/environ is NUL-separated, so tr makes lines of it (busybox's
+# grep reads a C string). Fails when nothing was killed.
+def kill-gc [ns: string, target: string, holder: string]: nothing -> record {
+	let script = (r#'n=0; for p in /proc/[0-9]*; do if tr '\0' '\n' < $p/environ 2>/dev/null | grep -qx "PRONTO_GC_HOLDER=@HOLDER@"; then kill ${p#/proc/} && n=$((n+1)); fi; done; test $n -gt 0'# | str replace "@HOLDER@" $holder)
+	^kubectl exec -n $ns $target -- sh -c $script | complete
 }
 
 # The registry restarted when it can be, for the release that holds `own` as its lease: only while the blob descriptor cache is
@@ -407,22 +444,59 @@ def collect-locked [build: record, ns: string, target: string, holder: string]: 
 		print $"node: (stamp) the node's registry: ($why): its garbage collection waits for the next release"
 		return $why
 	}
+	let cache = (blob-cache $build)
+	let cached = ($cache != "none" and $cache != "disabled")
+	# A restart an earlier collection could not make is made now, first: under the lock, with no lease and no open upload.
+	if $cached and (restart-pending $build) {
+		lock-renew $build $holder --strict
+		print $"node: (stamp) the node's registry: an earlier collection left its restart owed, restarting it first"
+		restart $build
+	}
 	let before = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
 	lock-renew $build $holder --strict
-	let renewer = (job spawn { loop { sleep 60sec; try { lock-renew $build $holder } catch {|e| print -e $"node: (stamp) warning: ($e.msg)" } } })
-	let gc = (do { ^kubectl exec -n $ns $target -- registry garbage-collect --delete-untagged /etc/distribution/config.yml } | complete)
-	job kill $renewer
+	# Owed from here on: whatever ends this collection before its restart (a lost lock, a crash) leaves it on the Deployment.
+	if $cached { kubectl-out annotate deployment $build.registry.deployment -n $ns $"($pending_key)=(micro-now)" --overwrite | ignore }
+	# The renewer stops the collection (its process in the pod is killed) when the lock is lost, or when three renewals in a row
+	# fail: a collection whose lock is not known fresh could be deleting under a release's push. It tells the main job why.
+	let every = (renew-seconds)
+	let me = (job id)
+	let renewer = (job spawn {
+		mut failed = 0
+		loop {
+			sleep $every
+			let r = (try { lock-renew $build $holder --strict; null } catch {|e| $e.msg })
+			if $r == null { $failed = 0; continue }
+			$failed += 1
+			print -e $"node: (stamp) warning: ($r)"
+			if ($r =~ "no longer holds") or $failed >= 3 {
+				# only a collection that was killed is stopped: when none was (the kill failed), the renewing goes on
+				let k = (kill-gc $ns $target $holder)
+				if $k.exit_code == 0 { {stopped: $r} | job send $me; break }
+				print -e $"node: (stamp) warning: the collection could not be stopped, renewing goes on: ($k.stderr | str trim)"
+			}
+		}
+	})
+	let gc = (do { ^kubectl exec -n $ns $target -- env $"PRONTO_GC_HOLDER=($holder)" registry garbage-collect --delete-untagged /etc/distribution/config.yml } | complete)
+	# A collection that ended badly may have been killed by the renewer, whose word comes just after: wait for it.
+	let wait = if $gc.exit_code != 0 { 5sec } else { 0sec }
+	let stopped = (try { job recv --timeout $wait | get stopped } catch { null })
+	# a renewer that stopped the collection is gone already
+	try { job kill $renewer }
+	if $stopped != null { error make {msg: $"the node's registry garbage collection was stopped, since its lock is not known fresh: ($stopped). Its restart is owed: the next collection or restart-alone run makes it"} }
 	if $gc.exit_code != 0 { error make {msg: $"the node's registry garbage collection failed: ($gc.stderr | lines | last 5 | str join (char nl))"} }
 	let after = (kubectl-out exec -n $ns $target -- du -sh /var/lib/registry | split row "\t" | first)
 	print $"node: (stamp) the node's registry: ($before) before its garbage collection, ($after) after"
-	let cache = (blob-cache $build)
-	if $cache != "none" and $cache != "disabled" {
-		# the blobs are deleted by now: the restart runs whatever the renewal says, since a cache that still lists them loses
-		# images silently (PRONTO-1868), and a lock lost meanwhile is told after it
-		let lost = (try { lock-renew $build $holder; null } catch {|e| $e.msg })
+	if $cached {
+		# the blobs are deleted by now, and a cache that still lists them loses images silently (PRONTO-1868), but a restart cuts
+		# the pushes in flight: it runs only on a lock known fresh. Without it (lost, expired or not renewed) a release may be
+		# pushing, so nothing is restarted here: the restart stays owed (the annotation above), and the next collection, or a restart-alone
+		# run, makes it under the lock, with no lease and no open upload.
+		let renewed = (try { lock-renew $build $holder --strict; null } catch {|e| $e.msg })
+		if $renewed != null {
+			error make {msg: $"the registry was collected but not restarted, so its ($cache) blob cache may still list collected layers: ($renewed). Its restart is owed: the next collection or restart-alone run makes it under the lock"}
+		}
 		restart $build
 		print $"node: (stamp) the node's registry restarted, so its ($cache) blob cache holds no collected layer"
-		if $lost != null { error make {msg: $"the registry was collected and restarted, but ($lost)"} }
 	}
 	""
 }
