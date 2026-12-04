@@ -207,7 +207,7 @@ export async function staleAlsoRun(token = "zz") {
 /** A server whose answer has no verdict: the engine refuses to grade. */
 export async function noVerdictRun() {
   const c = course(8);
-  const server = { row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, played: [] }), async move() { return { step: 2, wrongs: 0, step_wrongs: 0, pool_said: 0, played: ["a1", "b1"] }; } };
+  const server = { row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, played: [] }), move: () => Promise.resolve({ step: 2, wrongs: 0, step_wrongs: 0, pool_said: 0, played: ["a1", "b1"] }) };
   const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
   await l.play("a1");
 }
