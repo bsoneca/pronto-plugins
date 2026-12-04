@@ -119,8 +119,8 @@ _pr: {
 	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
 	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
 	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
-	admin: {file: "pronto:AGENTS.md", quote: "`gh pr merge <n> --merge --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
-	adminYes: {file: "pronto:AGENTS.md", quote: "merges it with `gh pr merge <n> --merge --admin --match-head-commit <that sha>` only on the owner's"}
+	admin: {file: "pronto:AGENTS.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
+	adminYes: {file: "pronto:AGENTS.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
 	p2never: {file: "pronto:AGENTS.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
 	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
 	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
@@ -235,8 +235,8 @@ workflow: pr: #Machine & {
 			when: [{eq: {held: true}}]
 			src: _pr.held
 			steps: [
-				{name: "admin-merge", says: "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
-				{name: "admin-merge-yes", says: "merge with --merge --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran", src: _pr.adminYes, when: [_adminYesOk]},
+				{name: "admin-merge", says: "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
+				{name: "admin-merge-yes", says: "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran", src: _pr.adminYes, when: [_adminYesOk]},
 				{name: "review-first", says: "the owner's yes is recorded for this head but the Opus code and security passes are not: run them and post their marker, then admin-merge", src: _pr.admin, when: [{eq: {ownerYes: true, opusCode: false}}, {eq: {ownerYes: true, opusSecurity: false}}]},
 				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerYes: false, ownerOnlyGithub: false}}, {eq: {ownerYes: false}, ne: {ci: "success"}}, {eq: {ownerYes: false}, ne: {gate: "success"}}, {eq: {ownerYes: false, baseMain: false}}, {eq: {ownerYes: false, opusCode: false}}, {eq: {ownerYes: false, opusSecurity: false}}]},
 			]

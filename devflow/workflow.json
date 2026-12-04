@@ -975,10 +975,10 @@
                 "steps": [
                     {
                         "name": "admin-merge",
-                        "says": "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
+                        "says": "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
                         "src": {
                             "file": "pronto:AGENTS.md",
-                            "quote": "`gh pr merge <n> --merge --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
+                            "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                         },
                         "when": [
                             {
@@ -995,10 +995,10 @@
                     },
                     {
                         "name": "admin-merge-yes",
-                        "says": "merge with --merge --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran",
+                        "says": "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran",
                         "src": {
                             "file": "pronto:AGENTS.md",
-                            "quote": "merges it with `gh pr merge <n> --merge --admin --match-head-commit <that sha>` only on the owner's"
+                            "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                         },
                         "when": [
                             {
@@ -1018,7 +1018,7 @@
                         "says": "the owner's yes is recorded for this head but the Opus code and security passes are not: run them and post their marker, then admin-merge",
                         "src": {
                             "file": "pronto:AGENTS.md",
-                            "quote": "`gh pr merge <n> --merge --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
+                            "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                         },
                         "when": [
                             {
