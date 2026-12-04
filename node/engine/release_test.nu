@@ -3061,9 +3061,18 @@ def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
 	let want = ((date now | format date "%s" | into int) - 7)
 	assert ((((open --raw ($d | path join st) | str trim | into int) - $want) | math abs) <= 1) "the stamp is dated by the renewal"
 	# a stamp that is renewed every second outlives the deadline: the collection ends on its own, exit 0
-	"#!/bin/sh\n( i=0; while [ $i -lt 12 ]; do date +%s > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"; sleep 1; i=$((i+1)); done ) &\nsh \"$2\"\n" | save -f ($d | path join drive.sh)
-	let alive = (with-env {PATH: $path, FAKE_GC_SECONDS: "8", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join drive.sh) $stamp ($d | path join script.sh) | complete })
+	# the renewer's own stamp command, run every second beside the script (each in a shell of its own, as kubectl exec runs it)
+	let stampcmd = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($stamp)' 0" | complete)
+	$stampcmd.stdout | save -f ($d | path join stampcmd.sh)
+	"#!/bin/sh\n( i=0; while [ $i -lt 12 ]; do sh \"$3\"; sleep 1; i=$((i+1)); done ) &\nsh \"$2\"\n" | save -f ($d | path join drive.sh)
+	let alive = (with-env {PATH: $path, FAKE_GC_SECONDS: "8", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join drive.sh) $stamp ($d | path join script.sh) ($d | path join stampcmd.sh) | complete })
 	assert equal $alive.exit_code 0 $"($alive.stdout)($alive.stderr)"
+	# many writers at once, the collection starting in the middle of them: no write is lost to another's temp file, none fails
+	"#!/bin/sh\ncmd=$(cat \"$1\"); fail=0\n( for k in 1 2 3 4 5 6; do pids=\"\"; for i in $(seq 1 40); do sh -c \"$cmd\" & pids=\"$pids $!\"; done; for p in $pids; do wait $p || echo writer-failed; done; done ) > \"$3\" 2>&1 &\nbg=$!\nsleep 1\nsh \"$2\"; rc=$?\nwait $bg\nexit $rc\n" | save -f ($d | path join hammer.sh)
+	let hammered = (with-env {PATH: $path, FAKE_GC_SECONDS: "3", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join hammer.sh) ($d | path join stampcmd.sh) ($d | path join script.sh) ($d | path join writers.log) | complete })
+	assert equal $hammered.exit_code 0 $"the collection started and ended among 240 writers: ($hammered.stdout)($hammered.stderr)"
+	assert (not (open --raw ($d | path join writers.log) | str contains "writer-failed")) (open --raw ($d | path join writers.log))
+	assert (not (open --raw ($d | path join writers.log) | str contains "cannot stat")) "no writer lost its temp file"
 	rm -rf $d
 }
 

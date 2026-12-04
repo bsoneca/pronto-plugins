@@ -368,18 +368,19 @@ def registry-pod [ns: string, target: string]: nothing -> string {
 
 # The shell that writes a stamp: the pod's clock less `elapsed` seconds (how long ago the renewal it stands for was made), atomically.
 export def stamp-command [file: string, elapsed: int]: nothing -> string {
-	$"t=$\(\( $\(date +%s\) - ($elapsed) \)\); echo $t > ($file).tmp && mv ($file).tmp ($file)"
+	$"t=$\(\( $\(date +%s\) - ($elapsed) \)\); echo $t > ($file).tmp.$$ && mv ($file).tmp.$$ ($file)"
 }
 
 # Where the in-pod watchdog reads the collector's last confirmed renewal (epoch seconds, the pod's clock).
 def gc-stamp-file [holder: string]: nothing -> string { $"/tmp/gc-renewed-($holder)" }
 
 # The garbage collection's script, run in the pod: the collection in the background, and a watchdog that kills it once the stamp
-# file is older than `deadline` seconds. Every confirmed renewal rewrites the stamp (atomically: a read never meets it half written), so a collector that loses the API (no renewal, no
+# file is older than `deadline` seconds. Every confirmed renewal rewrites the stamp (atomically, through a temp file of its own
+# process's name: a read never meets it half written, and two writers never share a temp file), so a collector that loses the API (no renewal, no
 # kill) still has its collection stopped before its lock can be admitted over. Exits 143 when the watchdog stopped it.
 export def gc-script [file: string, deadline: int, elapsed: int]: nothing -> string {
 	r#'f=@FILE@
-echo $(( $(date +%s) - @ELAPSED@ )) > $f.tmp && mv $f.tmp $f || { echo "the collection's deadline stamp cannot be written, so it did not start" >&2; exit 1; }
+echo $(( $(date +%s) - @ELAPSED@ )) > $f.tmp.$$ && mv $f.tmp.$$ $f || { echo "the collection's deadline stamp cannot be written, so it did not start" >&2; exit 1; }
 registry garbage-collect --delete-untagged /etc/distribution/config.yml &
 gc=$!
 while kill -0 $gc 2>/dev/null; do
