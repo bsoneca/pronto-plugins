@@ -112,10 +112,10 @@ BEGIN
     RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
   END IF;
   v_course := CASE WHEN p_course IS NOT NULL AND char_length(p_course) <= 64 THEN lessons.spec() -> 'courses' -> p_course END;
-  -- A guest is the fork's `guest` claim (read as text: anything but an explicit false counts, a claim that is no boolean is a
+  -- A guest is the fork's `guest` claim (read as text: anything but an explicit false counts, a claim that is no boolean or is null is a
   -- refusal too) or the upstream runtime's `acr` of "0". A course that says `guests` leaves them to the app's price hook; any other
   -- (an unknown one too) refuses them before anything else is read.
-  IF (v_claim IS NOT NULL AND v_claim <> 'false' OR v_claims ->> 'acr' = '0')
+  IF (jsonb_exists(v_claims, 'guest') AND v_claim IS DISTINCT FROM 'false' OR v_claims ->> 'acr' = '0')
      AND NOT coalesce((v_course ->> 'guests')::boolean, false) THEN
     RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
   END IF;

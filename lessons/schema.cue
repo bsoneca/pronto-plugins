@@ -83,7 +83,7 @@ import (
 			steps: [=~"^(0|[1-9][0-9]*)$"]: {
 				say?: #Line
 				wrong?: [...#Line]
-				also?: [...(string & !="")]
+				also?: [(string & !=""), ...(string & !="")]
 			}
 			_alsoDistinct: {for k, st in steps if st.also != _|_ {
 				(k): list.Concat([[moves[strconv.Atoi(k)]], st.also]) & list.UniqueItems()

@@ -170,7 +170,7 @@ cases: {
 		{call: "toy.vets", args: ["alsoRepeats"], expect: false},
 		{call: "toy.vets", args: ["alsoEmptyToken"], expect: false},
 		{call: "toy.vets", args: ["alsoSpoken"], expect: false, why: "an also token is an answer, as unspoken as the move: the intro names Q"},
-		{call: "toy.vets", args: ["alsoOnOtherSide"], expect: false, why: "a key is a ply the player moves"},
+		{call: "toy.vets", args: ["alsoEmptyList"], expect: false, why: "a ply with no other answers says nothing"},
 		{call: "toy.vets", args: ["guestsOn"], expect: true},
 		{call: "toy.vets", args: ["guestsNotBool"], expect: false},
 	]}
@@ -852,6 +852,7 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}, why: "the upstream runtime's guest"},
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "move", ["toy", "one", 0, "a1"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}},
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "hint", ["toy", "one", 0], {claims: {acr: "0", guest: false}}], expect: {refused: _lsGuestRefused}, why: "an explicit guest false does not outvote acr 0"},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {guest: null}}], expect: {refused: _lsGuestRefused}, why: "a guest claim that is null is no explicit false"},
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["nope", "x"], {guest: true}], expect: {refused: _lsGuestRefused}},
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["nope", "x"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}},
 		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {acr: "1"}}], holds: {state: {step: 0}}, why: "any other acr is an account"},

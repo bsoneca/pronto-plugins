@@ -240,7 +240,7 @@ const mutations = {
   alsoRepeats: (c) => (c.parts[0].chapters[0].steps["0"] = { also: ["q", "q"] }),
   alsoEmptyToken: (c) => (c.parts[0].chapters[0].steps["0"] = { also: [""] }),
   alsoSpoken: (c) => ((c.parts[0].chapters[0].steps["0"] = { also: ["q"] }), (c.parts[0].chapters[0].intro.en = "Try Q.")),
-  alsoOnOtherSide: (c) => (c.parts[0].chapters[0].steps["1"] = { also: ["q"] }),
+  alsoEmptyList: (c) => (c.parts[0].chapters[0].steps["0"] = { also: [] }),
   guestsOn: (c) => (c.guests = true),
   guestsNotBool: (c) => (c.guests = "yes"),
   duplicateChapterAcrossParts: (c) => (c.parts[1].chapters[0].id = "one"),
