@@ -32,22 +32,32 @@ export async function openPrs(repos: string[], gh: Gh = (a) => cmd("gh", a)) {
   return prs;
 }
 
-/** The PR machine's facts for pull request `n` of `repo` (owner/name) as it is now, from one `gh pr view` (flow.js
- * prFactsOf does the reading); the check names are the flow's `prs.checks`. A gh failure throws, naming the call. */
-export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = (a) => cmd("gh", a)) {
-  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,labels,author,files,comments,statusCheckRollup,autoMergeRequest,commits";
+/** What the PR machine reads of a pull request: its head (8 hex digits and in full) and its facts. */
+export type PrFacts = { head: string; headFull: string; facts: Record<string, unknown> };
+
+/** The PR machine's facts for pull request `n` of `repo` (owner/name) as it is now (flow.js prFactsOf does the
+ * reading): one `gh pr view` for the pull request and the checks, and `gh api --paginate` for every comment (`gh pr
+ * view --json comments` is not read: a pull request that goes many Codex rounds has more comments than one page). The
+ * check names are the flow's `prs.checks`. A gh failure throws, naming the call. */
+export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = (a) => cmd("gh", a)): Promise<PrFacts> {
+  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest";
   const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
   if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
-  return prFactsOf(JSON.parse(v.out), { repo, now: now.toISOString(), checks: flow.prs.checks }) as { head: string; facts: Record<string, unknown> };
+  const jq = ".[] | {body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
+  const c = await gh(["api", `repos/${repo}/issues/${n}/comments`, "--paginate", "--jq", jq]);
+  if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
+  const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  return prFactsOf({ ...JSON.parse(v.out), comments }, { repo, now: now.toISOString(), checks: flow.prs.checks }) as PrFacts;
 }
 
-/** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next, and
- * what a merge still misses. */
-export function prLines(repo: string, n: number, pr: { head: string; facts: Record<string, unknown> }) {
+/** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next (an
+ * admin-merge with the full head it pins), and what a merge still misses. */
+export function prLines(repo: string, n: number, pr: PrFacts) {
   const s = prState(prMachine(), pr.facts) as { state: string; says: string; steps: string[]; before: { says: string }[] };
   const round = pr.facts.round ? `, round ${pr.facts.round}` : "";
   const lines = [`${repo}#${n} ${s.state} (head ${pr.head}${round}): ${s.says}`];
   if (s.steps.length) lines.push(`  next: ${s.steps.join(" | ")}`);
+  if (s.steps.includes("admin-merge")) lines.push(`  admin-merge: gh pr merge ${n} --repo ${repo} --merge --admin --match-head-commit ${pr.headFull}`);
   if (s.before.length) lines.push(`  before merge: ${s.before.map((b) => b.says).join("; ")}`);
   return lines;
 }

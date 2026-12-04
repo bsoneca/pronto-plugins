@@ -71,6 +71,8 @@ package devflow
 	before!: [...{name!: string, says!: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
+	// The last state holds on any facts, so every facts have a state (#Derive never finds none).
+	_catchAll: true & (len(states[len(states)-1].when) == 1 && len(states[len(states)-1].when[0]) == 0)
 }
 
 // Whether a guard holds on the facts, and whether any of a list of guards does.
@@ -121,15 +123,15 @@ _pr: {
 	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
 	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
 	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
-	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha8> code=pass security=pass|n/a --> from the owner, a member or a collaborator"}
+	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
 	method: {owner: "2026-12-04", says: "merge method --auto --squash"}
 	p2line: {owner: "2026-12-04", says: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"}
 	green: {owner: "2026-12-04", says: "automerge-stuck after 60 minutes of green"}
 }
 
-// What lets an agent merge a held pull request itself: the owner's own pull request held only for
-// files under .github/, ci and gate passed, its base main, its Opus code and security passes ran.
+// What lets an agent merge a held pull request itself: the owner's own pull request, not from a fork, held only
+// for files under .github/ (all of them: gh lists at most 100, so ownerOnlyGithub needs changedFiles to match), ci and gate passed, its base main, its Opus code and security passes ran.
 _adminOk: {eq: {ownerOnlyGithub: true, ci: "success", gate: "success", baseMain: true, opusCode: true, opusSecurity: true}}
 
 workflow: pr: #Machine & {
@@ -191,7 +193,7 @@ workflow: pr: #Machine & {
 		{
 			name: "checking"
 			says: "ci or gate has not finished on this head"
-			when: [{eq: {ci: "none"}}, {eq: {ci: "pending"}}, {eq: {gate: "none"}}, {eq: {gate: "pending"}}]
+			when: [{eq: {ci: "none"}, ne: {gate: "failure"}}, {eq: {ci: "pending"}, ne: {gate: "failure"}}, {eq: {gate: "none"}}, {eq: {gate: "pending"}}]
 			src: _pr.wait
 			steps: [
 				{name: "wait", says: "wait for both to pass the head, saying on the pull request what it waits for", src: _pr.wait},
@@ -241,7 +243,7 @@ workflow: pr: #Machine & {
 		{
 			name: "green"
 			says: "ci and gate passed the head: automerge merges it"
-			when: [{eq: {ci: "success", gate: "success"}}]
+			when: [{}]
 			src: _pr.wait
 			steps: [
 				{name: "wait", says: "wait for automerge to merge it", src: _pr.wait},
@@ -250,7 +252,7 @@ workflow: pr: #Machine & {
 	]
 
 	before: [
-		{name: "opus-review", says: "no opus-review marker for this head from the owner, a member or a collaborator", src: _pr.opus, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
+		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)", src: _pr.opus, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
 		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>", src: _pr.p2line, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
 		{name: "auto-merge-unarmed", says: "auto-merge is not armed: gh pr merge <n> --auto --squash", src: _pr.method, when: [{eq: {open: true, armed: false}}]},
 		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},

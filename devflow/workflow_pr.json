@@ -176,11 +176,17 @@
                 {
                     "eq": {
                         "ci": "none"
+                    },
+                    "ne": {
+                        "gate": "failure"
                     }
                 },
                 {
                     "eq": {
                         "ci": "pending"
+                    },
+                    "ne": {
+                        "gate": "failure"
                     }
                 },
                 {
@@ -423,12 +429,7 @@
                 "quote": "both to pass the head, saying on the pull request what it waits for"
             },
             "when": [
-                {
-                    "eq": {
-                        "ci": "success",
-                        "gate": "success"
-                    }
-                }
+                {}
             ],
             "steps": [
                 {
@@ -445,10 +446,10 @@
     "before": [
         {
             "name": "opus-review",
-            "says": "no opus-review marker for this head from the owner, a member or a collaborator",
+            "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)",
             "src": {
                 "owner": "2026-12-04",
-                "says": "every pull request's head carries <!-- opus-review: <sha8> code=pass security=pass|n/a --> from the owner, a member or a collaborator"
+                "says": "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"
             },
             "when": [
                 {

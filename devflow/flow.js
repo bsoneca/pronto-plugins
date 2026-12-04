@@ -753,60 +753,105 @@ export function prState(machine, facts) {
 }
 
 const PASS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+const TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR"];
+const BOT = "github-actions[bot]";
 
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
- * headRefOid,labels,author,files,comments,statusCheckRollup,autoMergeRequest,commits` (`view`). `opts`: `repo`
- * (`owner/name`), `now`, `checks` (`{ci, gate, codex: [security, practices]}`, schema.cue's prs.checks).
- * `{head, facts}`, `head` the head's first 8 hex digits. A check is read from the newest run of its name: none when
- * absent, pending until it completed, success on SUCCESS, NEUTRAL or SKIPPED (a gate with nothing to run passes),
- * failure otherwise (a cancelled run of ci or gate is a failure: it needs a new one; of any other check it is ignored).
- * `redOther`: a check other than ci, gate and the Codex reviews failed. `round` is the highest `round=N` of a
- * `<!-- codex-state: ... -->` comment. `held`: an automerge comment `<!-- automerge: gate-changed-<head> -->`.
- * `opusCode` and `opusSecurity` (pass or n/a) come from a `<!-- opus-review: <head> code=pass security=pass|n/a -->`
- * comment of the owner, a member or a collaborator. `p2Unfiled`: the P2 findings the newest Codex comment lists (a
- * line beginning with a list marker and `P2`; one it lists in another shape is not counted, so this errs towards
- * zero) minus the reply lines `p2: PRONTO-n <reviewer>: <file>:<line>`. `greenMin`: minutes since the later of ci's
- * and gate's completion, 0 unless both passed. */
+ * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
+ * comments (`view.comments`: `[{body, author: {login}, authorAssociation, createdAt, updatedAt}]`, all pages: prs.ts
+ * reads them with `gh api --paginate`). `opts`: `repo` (`owner/name`), `now`, `checks` (`{ci, gate, codex: [security,
+ * practices]}`, schema.cue's prs.checks). `{head, headFull, facts}`, `head` the head's first 8 hex digits.
+ * A check is read from the newest run of its name: an unfinished run is the newest (gh exports its `completedAt` as
+ * year 1, which is no time), else the latest completion. none when absent, pending until it completed, success on
+ * SUCCESS, NEUTRAL or SKIPPED (a gate with nothing to run passes), failure otherwise (a cancelled run of ci or gate
+ * needs a new one). A Codex review is block only on FAILURE (a P1); cancelled, timed out or unfinished it is none.
+ * `redOther`: the newest run of a name other than ci, gate and the Codex reviews failed (cancelled and stale runs are
+ * no failure). Who may write what: a `<!-- codex-state: ... round=N -->` or `<!-- codex-review: <name> -->` comment
+ * counts only from github-actions[bot] (pronto's codex-review/memory.sh does the same); the automerge held marker
+ * `<!-- automerge: gate-changed-<head8> -->` only from github-actions[bot] or the repository's owner (automerge
+ * comments with the owner's merge token); an `<!-- opus-review: <head40> code=pass security=pass|n/a -->` and a
+ * `p2: PRONTO-n <reviewer>: <file>:<line>` reply only from the owner, a member or a collaborator. `opusCode` and
+ * `opusSecurity` read the newest such marker for this head alone, so a later fail revokes. `p2Unfiled`: for each
+ * Codex reviewer's newest comment, the P2 findings it lists (a line beginning with a list marker and `P2`; one in
+ * another shape is not counted, so this errs towards zero) with no reply naming that reviewer and the finding's
+ * `file:line`; a finding with no `file:line` is filed by a reply of that reviewer posted after the comment's last
+ * update. `ownerOnlyGithub`: the author is the repository's owner, the pull request is not from a fork, and every
+ * changed file, all of them (`changedFiles` equals the files read: gh lists at most 100), is under .github/.
+ * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed. */
 export function prFactsOf(view, opts) {
   const names = opts.checks ?? { ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"] };
   const now = new Date(opts.now ?? Date.now()).getTime();
-  const head = String(view.headRefOid ?? "").slice(0, 8);
-  const at = (c) => Date.parse(c?.completedAt ?? c?.startedAt ?? "") || 0;
+  const owner = String(opts.repo ?? "").split("/")[0].toLowerCase();
+  const headFull = String(view.headRefOid ?? "");
+  const head = headFull.slice(0, 8);
+  // gh exports an unset time as year 1: no time at all.
+  const time = (x) => {
+    const t = Date.parse(x ?? "");
+    return t > Date.UTC(2000, 0, 1) ? t : 0;
+  };
   const rollup = (view.statusCheckRollup ?? []).map((c) => ({
     name: c.name ?? c.context,
     status: c.status ?? (c.state === "PENDING" || c.state === "EXPECTED" ? "IN_PROGRESS" : "COMPLETED"),
     conclusion: c.conclusion ?? (c.state === "SUCCESS" ? "SUCCESS" : c.state),
-    at: at(c),
+    at: time(c.completedAt) || time(c.startedAt),
   }));
-  const latest = (name) => rollup.filter((c) => c.name === name).sort((a, b) => b.at - a.at)[0];
+  // The newest run of a name: an unfinished one first, then the latest.
+  const newest = (a, b) => (b.status !== "COMPLETED") - (a.status !== "COMPLETED") || b.at - a.at;
+  const latest = (name) => rollup.filter((c) => c.name === name).sort(newest)[0];
   const verdict = (name) => {
     const c = latest(name);
     if (!c) return "none";
     if (c.status !== "COMPLETED") return "pending";
     return PASS.includes(c.conclusion) ? "success" : "failure";
   };
-  const codex = (name) => ({ success: "pass", failure: "block" })[verdict(name)] ?? "none";
+  const codex = (name) => {
+    const c = latest(name);
+    if (!c || c.status !== "COMPLETED") return "none";
+    return PASS.includes(c.conclusion) ? "pass" : c.conclusion === "FAILURE" ? "block" : "none";
+  };
   const known = [names.ci, names.gate, ...names.codex];
   const ci = verdict(names.ci);
   const gate = verdict(names.gate);
-  const comments = view.comments ?? [];
-  const bodies = comments.map((c) => String(c.body ?? ""));
-  const trusted = ["OWNER", "MEMBER", "COLLABORATOR"];
-  const opus = comments
-    .filter((c) => trusted.includes(c.authorAssociation))
-    .flatMap((c) => [...String(c.body ?? "").matchAll(/<!-- opus-review: ([0-9a-f]{8}) code=(\S+) security=(\S+) -->/g)])
-    .filter((m) => m[1] === head);
-  const rounds = bodies.flatMap((b) => [...b.matchAll(/<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g)].map((m) => Number(m[1])));
-  const lastCodex = comments
-    .filter((c) => /<!-- codex-state:/.test(c.body ?? ""))
-    .sort((a, b) => Date.parse(a.createdAt ?? "") - Date.parse(b.createdAt ?? ""))
-    .at(-1);
-  const listed = String(lastCodex?.body ?? "").split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/.test(l)).length;
-  const filed = bodies.flatMap((b) => b.split("\n")).filter((l) => /^\s*p2: [A-Z]+-\d+ \S+: \S+:\d+\s*$/i.test(l)).length;
+  const red = [...new Set(rollup.map((c) => c.name))]
+    .filter((n) => !known.includes(n))
+    .map(latest)
+    .some((c) => c.status === "COMPLETED" && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion));
+
+  const comments = (view.comments ?? []).map((c, i) => ({
+    body: String(c.body ?? ""),
+    login: String(c.author?.login ?? "").toLowerCase(),
+    trusted: TRUSTED.includes(c.authorAssociation),
+    at: time(c.createdAt),
+    updated: time(c.updatedAt) || time(c.createdAt),
+    i,
+  }));
+  const byTime = (a, b) => a.at - b.at || a.i - b.i;
+  const bots = comments.filter((c) => c.login === BOT).sort(byTime);
+  const trusted = comments.filter((c) => c.trusted).sort(byTime);
+
+  const rounds = bots.flatMap((c) => [...c.body.matchAll(/<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g)].map((m) => Number(m[1])));
+  const held = comments.some((c) => (c.login === BOT || c.login === owner) && c.body.includes(`<!-- automerge: gate-changed-${head} -->`));
+  const marks = trusted.flatMap((c) => [...c.body.matchAll(/<!-- opus-review: ([0-9a-f]{40}) code=(\S+) security=(\S+) -->/g)]).filter((m) => m[1] === headFull);
+  const opus = marks.at(-1);
+
+  const replies = trusted.flatMap((c) =>
+    c.body.split("\n").map((l) => /^\s*p2: [A-Z]+-\d+ (\S+): (\S+:\d+)\s*$/i.exec(l)).filter(Boolean).map((m) => ({ reviewer: m[1].toLowerCase(), loc: m[2], at: c.at }))
+  );
+  let p2Unfiled = 0;
+  for (const reviewer of new Set(bots.flatMap((c) => [...c.body.matchAll(/^<!-- codex-review: (\S+) -->/gm)].map((m) => m[1].toLowerCase())))) {
+    const mine = bots.filter((c) => new RegExp(`^<!-- codex-review: ${reviewer.replace(/[^a-z0-9-]/g, "")} -->`, "im").test(c.body)).at(-1);
+    const items = mine.body.split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/.test(l)).map((l) => /`([^`\s]+:\d+)`/.exec(l)?.[1] ?? null);
+    const filedBy = replies.filter((r) => r.reviewer === reviewer);
+    const unmatched = items.filter((loc) => loc && !filedBy.some((r) => r.loc === loc)).length;
+    const after = filedBy.filter((r) => r.at > mine.updated).length;
+    p2Unfiled += unmatched + Math.max(0, items.filter((loc) => !loc).length - after);
+  }
+
   const files = (view.files ?? []).map((f) => f.path);
   const doneAt = Math.max(latest(names.ci)?.at ?? 0, latest(names.gate)?.at ?? 0);
   return {
     head,
+    headFull,
     facts: {
       merged: view.state === "MERGED",
       open: view.state === "OPEN",
@@ -819,12 +864,12 @@ export function prFactsOf(view, opts) {
       codexSecurity: codex(names.codex[0]),
       codexPractices: codex(names.codex[1]),
       round: Math.max(0, ...rounds),
-      redOther: rollup.some((c) => !known.includes(c.name) && c.status === "COMPLETED" && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)),
-      held: bodies.some((b) => b.includes(`<!-- automerge: gate-changed-${head} -->`)),
-      ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === String(opts.repo ?? "").split("/")[0].toLowerCase() && files.length > 0 && files.every((p) => p.startsWith(".github/")),
-      opusCode: opus.some((m) => m[2] === "pass"),
-      opusSecurity: opus.some((m) => m[3] === "pass" || m[3] === "n/a"),
-      p2Unfiled: Math.max(0, listed - filed),
+      redOther: red,
+      held,
+      ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === owner && view.isCrossRepository === false && files.length > 0 && files.length === view.changedFiles && files.every((p) => p.startsWith(".github/")),
+      opusCode: opus?.[2] === "pass",
+      opusSecurity: opus?.[3] === "pass" || opus?.[3] === "n/a",
+      p2Unfiled,
       armed: view.autoMergeRequest != null,
       greenMin: ci === "success" && gate === "success" && doneAt ? Math.max(0, Math.floor((now - doneAt) / 60000)) : 0,
     },

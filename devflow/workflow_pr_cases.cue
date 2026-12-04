@@ -92,6 +92,10 @@ prCases: {
 		facts: _ready & {gate: "failure"}
 		want: {state: "red", steps: ["push-fix", "allowlist-with-reason"], before: []}
 	}
+	"a failed gate is red though ci is still running": {
+		facts: _ready & {ci: "pending", gate: "failure"}
+		want: {state: "red", steps: ["push-fix", "allowlist-with-reason"], before: []}
+	}
 	"another failed check is red": {
 		facts: _ready & {redOther: true}
 		want: {state: "red", steps: ["push-fix", "allowlist-with-reason"], before: []}
