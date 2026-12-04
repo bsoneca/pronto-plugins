@@ -181,7 +181,7 @@ cases: {
 	"a step told to have other answers draws the server's plies when the server took one, and the others stay wrong": {suite: "lessons", steps: [
 		{call: "toy.alsoRun", args: [["alt"]], holds: {kinds: ["right"], board: "a1 b1", state: {step: 2, wrongs: 0}}, why: "the board is the script's: the answer the player gave is not drawn"},
 		{call: "toy.alsoRun", args: [["zz", "alt"]], holds: {kinds: ["wrong", "right"], state: {step: 2, wrongs: 1}}},
-		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["right"]}, why: "right is the server's word (`accepted`), whether or not the page was told the ply has others"},
+		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["right"]}, why: "right is the server's verdict, whether or not the page was told the ply has others"},
 	]}
 	"a late move from another tab is stale whatever the row has become, never right: the server's verdict is the only grade, and a row with none is an error": {suite: "lessons", steps: [
 		{call: "toy.staleAlsoRun", args: ["zz"], holds: {kind: "stale", state: {step: 2}}, why: "another tab answered the ply that has `also`; the row has moved on, which the old reading took for this move being right"},
@@ -886,12 +886,13 @@ cases: {
 	]])}
 	"lesson_move gives a verdict: right for the script's token and an also token, wrong for another, stale for a step that is not the row's or a chapter already over, even for a mating token, which leaves the row as it is": {suite: "lessons", steps: list.Concat([_lsDb, [
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsFresh], holds: {state: {step: 0}}},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1z"]], holds: {state: {verdict: "wrong", step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1z"]], holds: {state: {verdict: "wrong", step: 0, wrongs: 1}}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1y"]], holds: {state: {verdict: "right", step: 2}}, why: "an also token"},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1"]], holds: {state: {verdict: "stale", step: 2}}, why: "the script's own token, but at a step the row has left"},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2"]], holds: {state: {verdict: "right", done: true}}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "zz"]], holds: {state: {verdict: "stale", done: true}}, why: "after the end nothing is judged"},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2x"]], holds: {state: {verdict: "stale", done: true}}, why: "not even a token that would have been right: a late mate is stale"},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "reward FREE lesson/fresh/f1/done 5", "reward FREE lesson/fresh/only/bonus 5"], why: "the late moves settled nothing: one done reward, one bonus"},
 	]])}
 	"the emitted page tells that a ply has other answers and never which, hands the chapter its setup, and says a course takes guests": {suite: "lessons", steps: [
 		{call: "lessonsdb.freshPage", expect: {guests: true, setup: "pos one", steps: {"0": {also: true}, "2": {also: true}}, leaks: []}},

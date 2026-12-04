@@ -211,7 +211,8 @@ END $f$;
 REVOKE ALL ON FUNCTION public.lesson_start(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
 
--- A move at `step`: judged by the token's equality with the script's. A move at any other step, after the end, or past a
+-- A move at `step`: judged by the token's equality with the script's (or a step's `also`); the row carries `verdict`, 'right', 'wrong' or 'stale', which is the
+-- page's only grade. A move at any other step, after the end, or past a
 -- script since shortened, is a retry or a stale page and changes nothing: the row is returned for the page to adopt.
 DROP FUNCTION IF EXISTS public.lesson_move(text, text, int, text);
 CREATE FUNCTION public.lesson_move(course text, chapter text, step int, token text) RETURNS json

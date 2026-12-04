@@ -113,8 +113,8 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
      * flight makes the next one busy, a finished chapter is done), else {kind: 'right', say, replies, done},
      * {kind: 'wrong', line, tried, board} or {kind: 'stale'}. Right: the move and the replies from the row's `played`
      * are applied. Wrong: the board stays (`tried` is the one after the move, only to be shown), the counters are the
-     * server's. Stale: the move was at another step than the server's, nothing is judged and the server's row is adopted.
-     * A failed call throws, the lesson as it was.
+     * server's. Stale (the server's verdict: a step that is not the row's, or a chapter already over): nothing is judged and the server's row is adopted.
+     * The grade is the row's `verdict` alone; a failed call, or an answer with no verdict, throws, the lesson as it was.
      */
     async play(gesture) {
       if (inflight) return { kind: "busy" };

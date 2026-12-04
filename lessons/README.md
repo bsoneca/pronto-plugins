@@ -34,14 +34,14 @@ The app supplies five functions over an opaque board:
 `createLesson({course, part, chapter, adapter, server, state})`: the page holds no answer (PRONTO-1711). The built page's
 chapter has `plies` (the script's length) and `shown`, never the moves; the database judges, and a server row
 (`lessons.view`) carries `played`, the plies on the board up to its `step` and none after. `state` is the row the lesson
-starts at (`lesson_start`'s). `play(gesture)` is async: it sends `server.move(step, token)` and shows the answer. Right
-(the row's `played` holds the token at that ply): the move and the replies after it, up to the row's step, are drawn. Wrong:
-the board keeps (take-back, `tried` is the one after the move, only to be shown) and the counters are the server's. Stale (the
-server's step is not the page's): nothing is judged and the row is adopted. A move in flight makes the next `play` `busy`;
+starts at (`lesson_start`'s). `play(gesture)` is async: it sends `server.move(step, token)` and shows the answer. The grade is the row's `verdict` alone, which `lesson_move` gives (a row with none throws). Right
+(the server took the token, the script's or an `also`): the move and the replies after it, up to the row's step, are drawn. Wrong:
+the board keeps (take-back, `tried` is the one after the move, only to be shown) and the counters are the server's. Stale (a step that is not the row's, or a chapter already over,
+never right, a mate included): nothing is judged and the row is adopted. A move in flight makes the next `play` `busy`;
 a failed call throws and leaves the lesson as it was. `pick` gives the line: the ply's own `wrong` lines in order, then
 `pool[perm[(wrongs-1) mod N]]`, `perm` a Fisher-Yates shuffle seeded by FNV-1a of `course/chapter` per cycle, with the
 boundary fixed so no line repeats before all N were said or twice in a row (algorithm in the code's comments).
-`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A step the page is told has `also` (`steps[ply].also === true`, never which tokens) is right whenever the server went on, whatever token was sent; the board is then the server's plies. A known limit: a wrong token sent while another tab answers the same ply shows `right` (the board is still the server's), where a ply without `also` says `stale`. A hint is the one place
+`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A step the page is told has `also` (`steps[ply].also === true`, never which tokens) is graded like any other: by the verdict; the board is then the server's plies.
 a token reaches the page (`lesson_hint`, paid).
 
 ## Cases
