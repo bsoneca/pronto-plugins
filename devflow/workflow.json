@@ -1,0 +1,1789 @@
+{
+    "alerts": {
+        "incident": {
+            "states": {
+                "unavailable": {
+                    "says": "the read failed (a 401, a 403, a 5xx): nothing is known, which is not that nothing is wrong",
+                    "next": [
+                        "none",
+                        "open"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "a 401 or 403 is `alerts: unavailable (...)`, never none"
+                    }
+                },
+                "none": {
+                    "says": "the read answered and holds no incident",
+                    "next": [
+                        "open"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "a 401 or 403 is `alerts: unavailable (...)`, never none"
+                    }
+                },
+                "open": {
+                    "says": "an incident Cloud Monitoring opened, one line an id and state in the inbox",
+                    "next": [
+                        "noise",
+                        "bug",
+                        "filed",
+                        "fixed",
+                        "closed"
+                    ],
+                    "src": {
+                        "file": "alerts/README.md",
+                        "quote": "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops."
+                    }
+                },
+                "noise": {
+                    "says": "classified as no bug: nothing is filed",
+                    "next": [
+                        "closed"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "`alerts.ignore` lists `app` or `owner` labels whose policies are never filed."
+                    }
+                },
+                "bug": {
+                    "says": "classified as a bug (stale, outage or flapping) and not on the board: it is filed, once",
+                    "next": [
+                        "filed"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "each is filed once as a bug"
+                    }
+                },
+                "filed": {
+                    "says": "a board issue holds it; its incident closing does not close the issue (owner question 7, open)",
+                    "next": [
+                        "fixed",
+                        "filed"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "and a board check comes before every filing."
+                    }
+                },
+                "fixed": {
+                    "says": "the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts)",
+                    "next": [
+                        "open",
+                        "bug"
+                    ],
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "each is filed once as a bug"
+                    }
+                },
+                "closed": {
+                    "says": "the incident closed before anything was filed for it: only a fact",
+                    "next": [],
+                    "src": {
+                        "file": "alerts/README.md",
+                        "quote": "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops."
+                    }
+                }
+            },
+            "forbid": [
+                {
+                    "says": "reading a 401 or a 403 as none",
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "a 401 or 403 is `alerts: unavailable (...)`, never none"
+                    }
+                },
+                {
+                    "says": "filing without a board check first",
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "and a board check comes before every filing."
+                    }
+                },
+                {
+                    "says": "filing an incident's bug twice",
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "each is filed once as a bug"
+                    }
+                },
+                {
+                    "says": "telling the phone more than the display name and the state",
+                    "src": {
+                        "file": "alerts/README.md",
+                        "quote": "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default)."
+                    }
+                },
+                {
+                    "says": "counting a redelivered line twice",
+                    "src": {
+                        "file": "alerts/README.md",
+                        "quote": "the readers keep one per `id:state`"
+                    }
+                },
+                {
+                    "says": "the watcher fixing what it finds",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A watcher never fixes what it finds: it reports it, and the fix goes"
+                    }
+                }
+            ]
+        },
+        "fingerprint": {
+            "states": {
+                "seen": {
+                    "says": "prod-watch's report holds it, new, regressed or rising, and nobody has judged it",
+                    "next": [
+                        "noise",
+                        "filed"
+                    ],
+                    "src": {
+                        "file": "prod-watch/README.md",
+                        "quote": "or **rising** (open, 5 times or more this run and over twice its rate so far)"
+                    }
+                },
+                "noise": {
+                    "says": "not a bug: a CUE rule with its reason and a case, or a one-off marked with its reason",
+                    "next": [],
+                    "src": {
+                        "file": "prod-watch/README.md",
+                        "quote": "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was"
+                    }
+                },
+                "filed": {
+                    "says": "a bug with an issue on the board, once; its reproducing case is not written yet",
+                    "next": [
+                        "testFirst"
+                    ],
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)"
+                    }
+                },
+                "testFirst": {
+                    "says": "its case is written and fails; the fix is not merged",
+                    "next": [
+                        "fixMerged"
+                    ],
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)"
+                    }
+                },
+                "fixMerged": {
+                    "says": "the fix is merged and no release since has carried it: never fixed before a release",
+                    "next": [
+                        "fixed",
+                        "regressed"
+                    ],
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "never release; release-cron does"
+                    }
+                },
+                "fixed": {
+                    "says": "a release at or after the fix merged (the release time stands in for \"the release's revision contains the fix\"), and the fingerprint's last is before the release",
+                    "next": [
+                        "regressed"
+                    ],
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "stopped (its `last` is before that time, or the new revision never has it)"
+                    }
+                },
+                "regressed": {
+                    "says": "seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix)",
+                    "next": [
+                        "testFirst"
+                    ],
+                    "src": {
+                        "file": "prod-watch/README.md",
+                        "quote": "A fingerprint whose **last** is after that time and whose revisions are the running ones"
+                    }
+                }
+            },
+            "forbid": [
+                {
+                    "says": "the watcher fixing what it finds",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A watcher never fixes what it finds: it reports it, and the fix goes"
+                    }
+                },
+                {
+                    "says": "a noise mark without its reason",
+                    "src": {
+                        "file": "prod-watch/README.md",
+                        "quote": "is marked in the ledger with its reason."
+                    }
+                },
+                {
+                    "says": "a noise rule without a case that proves it",
+                    "src": {
+                        "file": "prod-watch/README.md",
+                        "quote": "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was"
+                    }
+                },
+                {
+                    "says": "a fix before the case that reproduces it",
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)"
+                    }
+                },
+                {
+                    "says": "calling it fixed before a release, or while its last is after the release",
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "stopped (its `last` is before that time, or the new revision never has it)"
+                    }
+                },
+                {
+                    "says": "releasing from the watch",
+                    "src": {
+                        "file": "skills/pronto-prod-watch/SKILL.md",
+                        "quote": "never release; release-cron does"
+                    }
+                }
+            ]
+        }
+    },
+    "issue": {
+        "moves": {
+            "opened": {
+                "backlog": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "refine": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "ready": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "implementing": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                }
+            },
+            "reopened": {
+                "backlog": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "refine": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "ready": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "implementing": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                }
+            },
+            "ready_for_review": {
+                "backlog": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "refine": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "ready": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                },
+                "implementing": {
+                    "flip": "review",
+                    "release": "review",
+                    "merge": "review"
+                }
+            },
+            "merged": {
+                "backlog": {
+                    "flip": "merged",
+                    "release": "merged",
+                    "merge": "done"
+                },
+                "refine": {
+                    "flip": "merged",
+                    "release": "merged",
+                    "merge": "done"
+                },
+                "ready": {
+                    "flip": "merged",
+                    "release": "merged",
+                    "merge": "done"
+                },
+                "implementing": {
+                    "flip": "merged",
+                    "release": "merged",
+                    "merge": "done"
+                },
+                "review": {
+                    "flip": "merged",
+                    "release": "merged",
+                    "merge": "done"
+                },
+                "merged": {
+                    "merge": "done"
+                },
+                "live": {
+                    "merge": "done"
+                }
+            },
+            "closed": {
+                "review": {
+                    "flip": "implementing",
+                    "release": "implementing",
+                    "merge": "implementing"
+                }
+            },
+            "released": {
+                "merged": {
+                    "release": "done",
+                    "flip": "live",
+                    "merge": "live"
+                },
+                "live": {
+                    "release": "done"
+                }
+            },
+            "flipped": {
+                "merged": {
+                    "flip": "done",
+                    "release": "done",
+                    "merge": "done"
+                },
+                "live": {
+                    "flip": "done",
+                    "release": "done",
+                    "merge": "done"
+                }
+            },
+            "rolledback": {
+                "done": {
+                    "flip": "live",
+                    "release": "live",
+                    "merge": "live"
+                }
+            }
+        },
+        "roles": [
+            "backlog",
+            "refine",
+            "ready",
+            "implementing",
+            "review",
+            "merged",
+            "live",
+            "done"
+        ],
+        "events": [
+            "opened",
+            "reopened",
+            "ready_for_review",
+            "merged",
+            "closed",
+            "released",
+            "flipped",
+            "rolledback"
+        ],
+        "dones": [
+            "flip",
+            "release",
+            "merge"
+        ],
+        "rules": [
+            {
+                "says": "an issue never moves back past where it is, but for a pull request closed unmerged",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "but for the two ways back the flow names: a pull request closed unmerged (back to"
+                }
+            },
+            {
+                "says": "a flip rolled back puts a Done issue back to Live",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "and a flip rolled back (back to Live)"
+                }
+            },
+            {
+                "says": "a cancelled issue is never moved",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "A cancelled issue is never moved."
+                }
+            },
+            {
+                "says": "hooks and verbs move issues, never a hand on the board",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "never move an issue on the board by hand"
+                }
+            },
+            {
+                "says": "a blocked issue goes back to the Backlog with its question, out of the queue",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "A blocked issue does not hold the queue."
+                }
+            },
+            {
+                "says": "an issue with a flag is Done when the flag is on for everyone",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "When an issue is Done. With a flag: when the flag is on for everyone"
+                }
+            },
+            {
+                "says": "a flagless fix is Done when it is released",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "it is released: the release that holds its pull request takes it Merged → Done"
+                }
+            },
+            {
+                "says": "an infra, design or plugins issue is Done when its pull request merges",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "its pull request merges (Review → Done): release-cron ships nothing of it"
+                }
+            }
+        ]
+    },
+    "notify": {
+        "routes": {
+            "automerge": {
+                "event": "automerge holds, conflicts or retargets a pull request",
+                "channel": "PR comment `<!-- automerge: key-sha8 -->`",
+                "audience": "the PR's agent",
+                "dedup": "once per head",
+                "closedBy": "a new head or the merge",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            },
+            "codex": {
+                "event": "Codex finds a P1 or a P2 on a pull request",
+                "channel": "the one Codex comment",
+                "audience": "the PR's agent",
+                "dedup": "edited each push",
+                "closedBy": "P1 fixed; P2 replied with its key",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"
+                }
+            },
+            "releaseCulprit": {
+                "event": "a release fails on a culprit, a flake or a new feature",
+                "channel": "PR comment and notes file, with a toast",
+                "audience": "the author's session, else the lead",
+                "dedup": "once per culprit",
+                "closedBy": "the fix PR merged",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            },
+            "releaseFailed": {
+                "event": "a release fails with no culprit",
+                "channel": "notes file",
+                "audience": "the lead",
+                "dedup": "once per run",
+                "closedBy": "the fix-first issue",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            },
+            "criticalAlert": {
+                "event": "a CRITICAL alert opens or closes",
+                "channel": "ntfy, `<display name>: <state>` only",
+                "audience": "the owner's phone",
+                "dedup": "once per id:state",
+                "closedBy": "none",
+                "src": {
+                    "file": "alerts/README.md",
+                    "quote": "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default)."
+                }
+            },
+            "alertBug": {
+                "event": "an alert is classified as a bug",
+                "channel": "board bug",
+                "audience": "the lanes",
+                "dedup": "once per policy and class",
+                "closedBy": "the issue is Done",
+                "src": {
+                    "file": "devflow/README.md",
+                    "quote": "each is filed once as a bug"
+                }
+            },
+            "stuck": {
+                "event": "an idle session, a forgotten PR or a stuck issue",
+                "channel": "SendMessage",
+                "audience": "that session, else a new session",
+                "dedup": "once per status pass",
+                "closedBy": "a pull, a push or a move",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            },
+            "loopReport": {
+                "event": "a loop pass reports",
+                "channel": "chat, \"Do not wait for an answer.\"",
+                "audience": "the owner",
+                "dedup": "once per pass",
+                "closedBy": "none",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            },
+            "ownerAsk": {
+                "event": "the owner must say yes",
+                "channel": "chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->`",
+                "audience": "the owner",
+                "dedup": "once per ask and head",
+                "closedBy": "a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"
+                }
+            }
+        },
+        "ownerAsk": {
+            "marker": "<!-- owner-ask: <kind> <sha40> -->",
+            "settle": "<!-- owner-yes: <kind> <sha40> -->",
+            "kinds": [
+                "held-file",
+                "collaborator-merge",
+                "node-first-apply",
+                "live-waived",
+                "pause-release",
+                "delete-secret",
+                "unpark-app",
+                "framework-pin"
+            ],
+            "never": [
+                "flips",
+                "starting work",
+                "held flags"
+            ],
+            "rules": [
+                {
+                    "says": "the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked",
+                    "src": {
+                        "owner": "2026-12-04",
+                        "says": "the owner is told outcomes and asks, never progress"
+                    }
+                },
+                {
+                    "says": "a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"
+                    }
+                },
+                {
+                    "says": "a push after the yes needs a new one",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "a push after the yes needs a new one."
+                    }
+                },
+                {
+                    "says": "the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "yes is standing for the owner's own pull requests held only because they change files under .github/"
+                    }
+                }
+            ]
+        }
+    },
+    "pr": {
+        "states": [
+            {
+                "name": "merged",
+                "says": "merged: nothing left to do",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "requests are never reverted on their own."
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "merged": true
+                        }
+                    }
+                ],
+                "steps": []
+            },
+            {
+                "name": "closed",
+                "says": "closed without merging",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "automerge, or closes the pull request with the reason"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "merged": false,
+                            "open": false
+                        }
+                    }
+                ],
+                "steps": []
+            },
+            {
+                "name": "draft",
+                "says": "a draft holds it: automerge never takes it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A draft or a `no-automerge` label"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "draft": true
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "ready",
+                        "says": "mark it ready for review",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "A draft or a `no-automerge` label"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "labelled",
+                "says": "the no-automerge label holds it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A draft or a `no-automerge` label"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "noAutomerge": true
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "remove-label",
+                        "says": "remove the no-automerge label once its reason is gone",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "A draft or a `no-automerge` label"
+                        }
+                    },
+                    {
+                        "name": "wait",
+                        "says": "wait while the label stays",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "A draft or a `no-automerge` label"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "stacked",
+                "says": "its base is not main: stacked pull requests merge base first",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "baseMain": false
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "wait-base",
+                        "says": "wait for its base to merge",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                        }
+                    },
+                    {
+                        "name": "retarget",
+                        "says": "retarget it to main once its base merged",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                        }
+                    },
+                    {
+                        "name": "new-head",
+                        "says": "give it a new head, main merged in or an empty commit when main is already in it: retargeting runs neither ci nor gate",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "conflict",
+                "says": "it conflicts with main",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "merges main in, generates and pushes"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "conflict": true
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "merge-main",
+                        "says": "merge main in and push, and the next pass merges it",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "merges main in, generates and pushes"
+                        }
+                    },
+                    {
+                        "name": "regenerate",
+                        "says": "a conflict only in generated files: the regenerate workflow, or ./saytw generate through tests/slot.ts",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "merges main in, generates and pushes"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "checking",
+                "says": "ci or gate has not finished on this head",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "both to pass the head, saying on the pull request what it waits for"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "ci": "none"
+                        },
+                        "ne": {
+                            "gate": "failure"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "ci": "pending"
+                        },
+                        "ne": {
+                            "gate": "failure"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "gate": "none"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "gate": "pending"
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "wait",
+                        "says": "wait for both to pass the head, saying on the pull request what it waits for",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "both to pass the head, saying on the pull request what it waits for"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "codex-fix",
+                "says": "a Codex review failed this head: a P1 to fix",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "codexSecurity": "block"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "codexPractices": "block"
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "push-fix",
+                        "says": "fix each P1 and push: the next run reviews again",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+                        }
+                    },
+                    {
+                        "name": "file-p2",
+                        "says": "file each P2 as an issue and reply on its review comment with the key",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "review comment with its key"
+                        }
+                    },
+                    {
+                        "name": "link-followup",
+                        "says": "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                        },
+                        "when": [
+                            {
+                                "min": {
+                                    "round": 3
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "name": "red",
+                "says": "a check failed on this head",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "and fixes what fails: a conflict"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "gate": "failure"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "ci": "failure"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "redOther": true
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "push-fix",
+                        "says": "fix what fails and push",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "and fixes what fails: a conflict"
+                        }
+                    },
+                    {
+                        "name": "allowlist-with-reason",
+                        "says": "a finding that is false is answered where it lives: an allowlist or ignore with its reason",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "is answered where it lives (an allowlist or ignore with its reason)"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "held",
+                "says": "automerge holds it for this head: the workflow gate changed",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "is held by automerge, except one that only moves"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "held": true
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "admin-merge",
+                        "says": "merge with --merge --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "gh pr merge <n> --merge --admin --match-head-commit <sha>"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "ownerOnlyGithub": true,
+                                    "ci": "success",
+                                    "gate": "success",
+                                    "baseMain": true,
+                                    "opusCode": true,
+                                    "opusSecurity": true
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "ask-owner",
+                        "says": "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "any other held file still needs a yes for that head"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "ownerOnlyGithub": false
+                                }
+                            },
+                            {
+                                "ne": {
+                                    "ci": "success"
+                                }
+                            },
+                            {
+                                "ne": {
+                                    "gate": "success"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "baseMain": false
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "opusCode": false
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "opusSecurity": false
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "name": "automerge-stuck",
+                "says": "ci and gate passed more than 60 minutes ago and it is not merged",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "automerge-stuck after 60 minutes of green"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "ci": "success",
+                            "gate": "success"
+                        },
+                        "min": {
+                            "greenMin": 61
+                        }
+                    }
+                ],
+                "steps": [
+                    {
+                        "name": "fix-automerge",
+                        "says": "automerge failed on a head that passed: fix automerge",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "If automerge fails on a head that passed, the agent fixes"
+                        }
+                    },
+                    {
+                        "name": "close-with-reason",
+                        "says": "or close the pull request with the reason",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "automerge, or closes the pull request with the reason"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "green",
+                "says": "ci and gate passed the head: automerge merges it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "both to pass the head, saying on the pull request what it waits for"
+                },
+                "when": [
+                    {}
+                ],
+                "steps": [
+                    {
+                        "name": "wait",
+                        "says": "wait for automerge to merge it",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "both to pass the head, saying on the pull request what it waits for"
+                        }
+                    }
+                ]
+            }
+        ],
+        "before": [
+            {
+                "name": "opus-review",
+                "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true,
+                            "opusCode": false
+                        }
+                    },
+                    {
+                        "eq": {
+                            "open": true,
+                            "opusSecurity": false
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "p2-unfiled",
+                "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true
+                        },
+                        "min": {
+                            "p2Unfiled": 1
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "auto-merge-unarmed",
+                "says": "auto-merge is not armed: gh pr merge <n> --auto --squash",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "merge method --auto --squash"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true,
+                            "armed": false
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "round-warn",
+                "says": "Codex round 5 or more: this pull request keeps going round",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "no Codex round cap; status warns from round 5"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true
+                        },
+                        "min": {
+                            "round": 5
+                        }
+                    }
+                ]
+            }
+        ],
+        "forbid": [
+            {
+                "says": "admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "An agent never merges by hand with `--admin`, not even while"
+                }
+            },
+            {
+                "says": "reverting a merged pull request: it is fixed forward",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "requests are never reverted on their own."
+                }
+            }
+        ]
+    },
+    "queue": {
+        "rules": [
+            {
+                "says": "one queue for everyone, and no sprints",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "**One queue, no sprints** (the owner, 2026-11-17, PRONTO-658)."
+                }
+            },
+            {
+                "says": "the order in force is the flow's queue.order, filed in this repository, never readiness",
+                "src": {
+                    "file": "pronto:devflow/devflow.cue",
+                    "quote": "We are not making features readiness a FIFO"
+                }
+            },
+            {
+                "says": "only a bug at a priority of queue.jump jumps; no other issue is ordered by priority",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "Priority orders nothing else: a P1 feature waits its turn like any other."
+                }
+            },
+            {
+                "says": "a P0 starts past the slots, so a full lane still starts it",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "P0: starts past the slots"
+                }
+            },
+            {
+                "says": "some engineer slots take only feature issues; the rest take any",
+                "src": {
+                    "file": "devflow/schema.cue",
+                    "quote": "How many of the engineer slots take only feature issues"
+                }
+            },
+            {
+                "says": "one issue at a time in Implementing for each person",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "**WIP is 1 in Implementing per person**"
+                }
+            },
+            {
+                "says": "when an engineer's pull request opens, its session pulls the next issue",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,"
+                }
+            },
+            {
+                "says": "an engineer is never idle while the queue holds work",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "No idle engineer, ever."
+                }
+            },
+            {
+                "says": "an issue that waits longer than queue.starvingDays in Ready is starving, and status says so",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "`queue.starvingDays` (default 3) is how long an issue may wait in Ready before `starving:` names it."
+                }
+            },
+            {
+                "says": "an on-hold issue is skipped by the queue and returns to its place when the label is lifted",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the queue skips an issue labelled on-hold; lifting the label returns it to its place"
+                }
+            },
+            {
+                "says": "a session starts its next key in a fresh branch while its pull request waits on checks",
+                "src": {
+                    "owner": "2026-11-16",
+                    "says": "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."
+                }
+            },
+            {
+                "says": "flags are flipped oldest first, one at a time",
+                "src": {
+                    "owner": "2026-11-15",
+                    "says": "I want to keep a FIFO policy for flags: oldest first, one at a time."
+                }
+            },
+            {
+                "says": "pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head",
+                "src": {
+                    "owner": "2026-11-15",
+                    "says": "I want to keep a FIFO policy for flags: oldest first, one at a time."
+                }
+            },
+            {
+                "says": "the claim names the session, so status sees who holds each key and who is idle",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "measure each stage; never idle engineers"
+                }
+            }
+        ]
+    },
+    "measure": {
+        "work": [
+            "refine",
+            "implementing"
+        ],
+        "wait": [
+            "backlog",
+            "ready",
+            "review",
+            "merged",
+            "live"
+        ]
+    },
+    "lane": {
+        "states": {
+            "idle": {
+                "says": "a free slot and no key: the session pulls the first issue of its queue",
+                "next": [
+                    "implementing"
+                ],
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "No idle engineer, ever."
+                }
+            },
+            "implementing": {
+                "says": "one key being built in a branch named for it, its slot taken",
+                "next": [
+                    "prWaiting",
+                    "blocked",
+                    "stuck"
+                ],
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "**WIP is 1 in Implementing per person**"
+                }
+            },
+            "prWaiting": {
+                "says": "key K is in Review on its checks and the next key K2 is Implementing in a fresh branch",
+                "next": [
+                    "prRed",
+                    "implementing",
+                    "prWaiting"
+                ],
+                "src": {
+                    "owner": "2026-11-16",
+                    "says": "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."
+                }
+            },
+            "prRed": {
+                "says": "a check of K failed: the session returns to K's pull request until it is green",
+                "next": [
+                    "prWaiting",
+                    "implementing"
+                ],
+                "src": {
+                    "owner": "2026-11-16",
+                    "says": "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."
+                }
+            },
+            "blocked": {
+                "says": "the key waits on the owner: it goes back to the Backlog with the question, and the session pulls again",
+                "next": [
+                    "idle"
+                ],
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "A blocked issue does not hold the queue."
+                }
+            },
+            "stuck": {
+                "says": "a key holding a slot that no work moves: no pull request and no recent commit, or a red or unarmed pull request",
+                "next": [
+                    "implementing",
+                    "prRed"
+                ],
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "Why an issue holding a slot (Implementing or Review) is stuck"
+                }
+            }
+        },
+        "forbid": [
+            {
+                "says": "starting a newer key while an older one waits at the head of the queue",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "pulls the oldest filed"
+                }
+            },
+            {
+                "says": "two keys Implementing at once for one person",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "**WIP is 1 in Implementing per person**"
+                }
+            },
+            {
+                "says": "idling with Ready work in the queue and a free slot",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "No idle engineer, ever."
+                }
+            },
+            {
+                "says": "waiting for the owner to start work",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "Never leave a slot empty"
+                }
+            },
+            {
+                "says": "next and close: there are no sprints to advance or end",
+                "src": {
+                    "file": "skills/pronto-sprint-plan/SKILL.md",
+                    "quote": "`next` and `close` are gone: they print what"
+                }
+            }
+        ]
+    },
+    "release": {
+        "gapMin": 120,
+        "driverLeaseMin": 30,
+        "states": {
+            "waiting-gap": {
+                "says": "2 h after the last run ended, released or failed, and no run is due: nothing starts",
+                "next": [
+                    "fetching",
+                    "paused"
+                ],
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "the next, for ever (`gap: 120`"
+                }
+            },
+            "fetching": {
+                "says": "a run is due: it releases main as it fetches it, never an older commit",
+                "next": [
+                    "rehearsing",
+                    "failed",
+                    "waiting-gap",
+                    "fetching"
+                ],
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "which releases main as it fetches it (never an older commit)"
+                }
+            },
+            "rehearsing": {
+                "says": "the rehearsal runs on a slot of the pool (and the preview beside it); its exit status gates the release",
+                "next": [
+                    "releasing",
+                    "failed"
+                ],
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "Its exit status gates the production release"
+                }
+            },
+            "releasing": {
+                "says": "release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it",
+                "next": [
+                    "released",
+                    "failed"
+                ],
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "main and its run releases it."
+                }
+            },
+            "released": {
+                "says": "production serves the commit: the release's record is made, and the gap starts",
+                "next": [
+                    "waiting-gap"
+                ],
+                "src": {
+                    "file": "release-cron/README.md",
+                    "quote": "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)"
+                }
+            },
+            "failed": {
+                "says": "nothing was released: the failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure",
+                "next": [
+                    "waiting-gap",
+                    "fetching"
+                ],
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A failed release's fix is the first work of"
+                }
+            },
+            "paused": {
+                "says": "the owner paused release-cron (the file `paused`): a run that starts skips, and says so",
+                "next": [
+                    "waiting-gap",
+                    "fetching"
+                ],
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "a paused run started by `cd` skips, and says so in the job's summary."
+                }
+            }
+        },
+        "driver": {
+            "says": "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself",
+            "src": {
+                "file": "pronto:AGENTS.md",
+                "quote": "fresh `driver` lease in its state dir (touched within 30 min)"
+            }
+        },
+        "rules": [
+            {
+                "says": "only the loop releases an app that has a release_cron.cue",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "An app with a `release_cron.cue` is released only by its release-cron run"
+                }
+            },
+            {
+                "says": "an agent never runs release@gcp or release@k8s for such an app",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "it never runs `release@gcp` or `release@k8s` for that app"
+                }
+            },
+            {
+                "says": "nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "never `--rc`, `--preview=rc` or a rollback by hand"
+                }
+            },
+            {
+                "says": "a release is only of main, as the run fetches it",
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "which releases main as it fetches it (never an older commit)"
+                }
+            },
+            {
+                "says": "a run starts 2 h after the last one ended, released or failed (gap: 120)",
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "the next, for ever (`gap: 120`"
+                }
+            },
+            {
+                "says": "one release per app at a time; apps release in parallel",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "Releases of different apps run in parallel"
+                }
+            },
+            {
+                "says": "the rehearsal's exit status gates the release: a failed rehearsal never releases",
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "Its exit status gates the production release"
+                }
+            },
+            {
+                "says": "a failed release's fix is the first work of the agent that fixes it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A failed release's fix is the first work of"
+                }
+            },
+            {
+                "says": "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "Fixes from production deploy must be high priority for"
+                }
+            },
+            {
+                "says": "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A release that must not wait, or must not happen, is the user's"
+                }
+            },
+            {
+                "says": "a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A flaky scenario is a bug in the app or the harness, fixed at its cause"
+                }
+            },
+            {
+                "says": "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again",
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"
+                }
+            }
+        ],
+        "forbid": [
+            {
+                "says": "release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "never `--rc`, `--preview=rc` or a rollback by hand"
+                }
+            },
+            {
+                "says": "racing the loop to release sooner",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A release that must not wait, or must not happen, is the user's"
+                }
+            },
+            {
+                "says": "releasing a commit that is not main's as fetched",
+                "src": {
+                    "file": "pronto:docs/release-cron.md",
+                    "quote": "which releases main as it fetches it (never an older commit)"
+                }
+            },
+            {
+                "says": "two releases of one app at once",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A brief to another agent says \"one release per app\", never \"one release at a time\"."
+                }
+            },
+            {
+                "says": "a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A flaky scenario is a bug in the app or the harness, fixed at its cause"
+                }
+            }
+        ],
+        "bisect": {
+            "states": {
+                "skipped": {
+                    "says": "flags, time or the machine's load decide the failure: no commit is named, and why is recorded before the first check",
+                    "next": [],
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "It records why in `bisects.jsonl` and stops, before its first check."
+                    }
+                },
+                "running": {
+                    "says": "checks run at the lowest priority, one bisect at a time; it yields to any release-cron run that takes the run's lock, keeping its verdicts",
+                    "next": [
+                        "skipped",
+                        "running",
+                        "cloud-only",
+                        "inconclusive",
+                        "culprit"
+                    ],
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "it yields to any release-cron run that takes the run's lock"
+                    }
+                },
+                "cloud-only": {
+                    "says": "the check passes on the failing commit: a release failure only the cloud shows, nothing is bisected and the range is told to the lead",
+                    "next": [],
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead."
+                    }
+                },
+                "inconclusive": {
+                    "says": "a check that judged nothing is written down and the run stays open for the next bisect, twice",
+                    "next": [
+                        "running",
+                        "stopped"
+                    ],
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "the third inconclusive check records the bisect as stopped, no commit named."
+                    }
+                },
+                "stopped": {
+                    "says": "the third inconclusive check of a run: the bisect is stopped and no commit is named",
+                    "next": [],
+                    "src": {
+                        "file": "release-cron/release-cron.ts",
+                        "quote": "the third inconclusive check of run"
+                    }
+                },
+                "culprit": {
+                    "says": "a merge is named and its pull request told once per culprit",
+                    "next": [],
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "The culprit is mapped to its pull request (`Merge pull request #N from …`)"
+                    }
+                }
+            },
+            "toldOnce": {
+                "says": "a culprit is told once on its pull request",
+                "src": {
+                    "file": "release-cron/README.md",
+                    "quote": "Once per culprit."
+                }
+            },
+            "noVerdictExits": [
+                3,
+                124
+            ],
+            "noVerdictFrom": 128,
+            "noVerdictCauses": [
+                "noVerdict",
+                "rehearsalStopped",
+                "signal",
+                "treeMoved"
+            ],
+            "noVerdict": {
+                "says": "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected",
+                "src": {
+                    "file": "release-cron/README.md",
+                    "quote": "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as"
+                }
+            },
+            "forbid": [
+                {
+                    "says": "reverting a merged pull request, from a bisect or on its own",
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "bisect never reverts a merged"
+                    }
+                },
+                {
+                    "says": "releasing from a bisect",
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "it never reverts, never releases and never calls `release@gcp`."
+                    }
+                },
+                {
+                    "says": "release@gcp from a bisect",
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "it never reverts, never releases and never calls `release@gcp`."
+                    }
+                },
+                {
+                    "says": "holding a release up: the bisect yields to any run",
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "A bisect never holds a release up"
+                    }
+                }
+            ]
+        },
+        "record": {
+            "steps": {
+                "notes": {
+                    "says": "the app's release notes are published as a GitHub Release (`published` or `failed (exit N)`)",
+                    "ends": [
+                        "published",
+                        "failed"
+                    ],
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "records `notes` (`published` or `failed (exit N)`) and its outcome never changes with it."
+                    }
+                },
+                "maps": {
+                    "says": "when the app has pronto-errors, its source maps are sent to GlitchTip (`sent` or `failed (exit N)`)",
+                    "ends": [
+                        "sent",
+                        "failed"
+                    ],
+                    "src": {
+                        "file": "release-cron/README.md",
+                        "quote": "The run records `maps` (`sent` or `failed (exit N)`)"
+                    }
+                },
+                "board": {
+                    "says": "the dev flow's board is told: the app's Merged issues the release holds go Live, a flagless fix Done (`board told` or `board failed`)",
+                    "ends": [
+                        "told",
+                        "failed"
+                    ],
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "The run's line says `board told` or `board failed"
+                    }
+                },
+                "announced": {
+                    "says": "the GitHub Release tagged <app>/<revision> on the released commit",
+                    "ends": [
+                        "announced"
+                    ],
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "Each release that goes live gets a GitHub Release, tagged `brawl-chess/<revision>` on the released"
+                    }
+                }
+            },
+            "rules": [
+                {
+                    "says": "no record step changes the release's outcome: a board that cannot be reached, notes or maps that fail leave it released",
+                    "src": {
+                        "file": "pronto:docs/release-cron.md",
+                        "quote": "a board that cannot be reached never changes the run's outcome"
+                    }
+                },
+                {
+                    "says": "a tag or a Release is never deleted or moved",
+                    "src": {
+                        "file": "release-notes/README.md",
+                        "quote": "A tag or a Release is never deleted or moved."
+                    }
+                },
+                {
+                    "says": "a failed record is repaired by hand: re-running publish is safe, and an existing Release is edited, not remade",
+                    "src": {
+                        "file": "release-notes/README.md",
+                        "quote": "A re-run is safe: a"
+                    }
+                }
+            ]
+        }
+    }
+}

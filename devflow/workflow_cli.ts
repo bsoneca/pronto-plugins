@@ -1,0 +1,52 @@
+// The workflow's renderings (devflow/render.js), needing no board and no token:
+//   workflow_cli.ts --md                          the section of bsoneca/pronto's AGENTS.md, generated from workflow.json
+//   workflow_cli.ts --check-md <pronto-checkout>  exit 1 unless the block between its markers in <checkout>/AGENTS.md is --md's output
+//   workflow_cli.ts --check-quotes <pronto-checkout>  every `pronto:<path>` quote is in <checkout>/<path>, every other in this repository; the missing are printed, exit 1 if any
+import { workflowJson } from "./flow.js";
+import { blockOf, MD_BEGIN, quotesMissing, quotesOf, workflowMd } from "./render.js";
+
+const root = new URL("../", import.meta.url);
+const [mode, checkout] = Deno.args;
+const usage = () => {
+  console.error("usage: workflow --md | --check-md <pronto-checkout> | --check-quotes <pronto-checkout>");
+  Deno.exit(2);
+};
+const md = workflowMd(workflowJson());
+if (mode === "--md" && !checkout) {
+  await Deno.stdout.write(new TextEncoder().encode(md));
+} else if (mode === "--check-md" && checkout) {
+  let text: string;
+  try {
+    text = await Deno.readTextFile(`${checkout}/AGENTS.md`);
+  } catch {
+    console.log(`workflow: ${checkout}/AGENTS.md cannot be read`);
+    Deno.exit(1);
+  }
+  const block = blockOf(text);
+  if (block === null) {
+    console.log(`workflow: AGENTS.md has no ${MD_BEGIN} ... end markers`);
+    Deno.exit(1);
+  }
+  if (block !== md.trimEnd() + "\n") {
+    const a = block.split("\n");
+    const b = md.split("\n");
+    const n = a.findIndex((l, i) => l !== b[i]);
+    console.log(`workflow: AGENTS.md's block differs from the generated one at line ${n + 1}:\n  has:      ${a[n] ?? "(end)"}\n  expected: ${b[n] ?? "(end)"}\nregenerate: pronto-devflow workflow --md`);
+    Deno.exit(1);
+  }
+  console.log("workflow: AGENTS.md's block is the generated one");
+} else if (mode === "--check-quotes" && checkout) {
+  const read = (file: string) => {
+    const [base, path] = file.startsWith("pronto:") ? [checkout + "/", file.slice(7)] : [root.pathname, file];
+    try {
+      return Deno.readTextFileSync(base + path);
+    } catch {
+      return null;
+    }
+  };
+  const sources = quotesOf(workflowJson());
+  const missing = quotesMissing(sources, read);
+  for (const m of missing) console.log(`missing: ${m.file}${m.why ? ` (${m.why})` : ""}: "${m.quote}"`);
+  console.log(`workflow: ${sources.length} quotes checked, ${missing.length} missing`);
+  if (missing.length) Deno.exit(1);
+} else usage();

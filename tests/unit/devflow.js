@@ -6,6 +6,8 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
+import { workflowJson } from '../../devflow/flow.js';
+import { flowHtml, quotesMissing as renderQuotesMissing, quotesOf, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -284,10 +286,42 @@ export async function flowRuns(seed, days = 7, runs = 1) {
  * another repository's and is not read; the others are read from this repository's root. */
 export function quotesMissing(sources) {
   const root = new URL('../../', import.meta.url);
-  return sources
-    .filter((s) => !s.file.startsWith('pronto:'))
-    .filter((s) => !Deno.readTextFileSync(new URL(s.file, root)).includes(s.quote))
-    .map((s) => ({ file: s.file, quote: s.quote }));
+  return renderQuotesMissing(sources, (file) => (file.startsWith('pronto:') ? undefined : Deno.readTextFileSync(new URL(file, root))));
+}
+
+/** `renderQuotesMissing` over `files` `{file: text | null}`; a file not in it is left unchecked. */
+export function quotesMissingIn(sources, files) {
+  return renderQuotesMissing(sources, (file) => files[file]);
+}
+
+/** The quotes of every source of workflow.json (`quotesOf`) that this repository's files do not hold. */
+export function workflowQuotesMissing() {
+  return quotesMissing(quotesOf(workflowJson()));
+}
+
+/** Whether `exported` (the workflow as the unit package evaluates it) is the committed workflow.json, key order aside. */
+export function workflowJsonSame(exported) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return JSON.stringify(canon(exported)) === JSON.stringify(canon(workflowJson()));
+}
+
+/** Whether devflow/workflow.md is what `workflowMd` renders from workflow.json, and whether workflow.json is
+ * the one `cue export ./devflow -e workflow --out json` gives (that one is the `devflow.workflowJson` case). */
+export function workflowMdDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/workflow.md', import.meta.url));
+  return { same: file === workflowMd(workflowJson()) };
+}
+
+/** The first two and last lines of the rendered section. */
+export function workflowMdShape() {
+  const lines = workflowMd(workflowJson()).trimEnd().split('\n');
+  return { first: lines[0], second: lines[1], last: lines[lines.length - 1] };
+}
+
+/** The strings of `needles` that `flowHtml(data, opts)` does not hold, and whether it holds a script or an external asset. */
+export function flowHtmlChecks(data, opts, needles) {
+  const html = flowHtml(data, opts);
+  return { missing: needles.filter((n) => !html.includes(n)), script: /<script|src=|href=|@import|url\(/i.test(html) };
 }
 
 /** `file` on the seed's board: what it answered, its writes, and the state and labels of what it made. */

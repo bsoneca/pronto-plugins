@@ -303,6 +303,11 @@ p85), the throughput a day, the flow efficiency (work over time) and, for each r
 time, naming the wait that holds the most: `flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency
 31% · biggest wait: merged (38%)`. Only Done issues make the lead time; one still Merged or Live is not finished,
 so its time stops where it reached Merged and it has its own figure, `lead to merged p50 .. p85 .. (n not done)`. `--json` prints `{window, stats, transitions}`, every move as `{key, from, to, at}`, for the dashboard.
+`--html <file>` writes the dashboard itself (the owner, 2026-12-04: "We can even build a dashboard for flow optimization"):
+one self-contained page, with no script and no external asset, in light and dark: the KPIs (lead p50 and p85, lead to
+merged, throughput, flow efficiency, the biggest wait and its share), each role's p50 as a stacked bar (work solid, wait
+dashed and lighter) with its p50 and p85, a cumulative flow table by day and state, and the ten oldest items in each wait
+state, every time in BRT (`render.js` `flowHtml`).
 The summary line is kept under `~/.cache/pronto-devflow/`, and `status` prints it with its age and makes no board
 call for it.
 

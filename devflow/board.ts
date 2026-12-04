@@ -5,7 +5,7 @@
 //   board.ts status <repo> [--json]                     the slots busy, what is stuck, each lane's Ready queue with ages, what starves, merges by day (from each issue's completed_at; today's from its history), the open issues by state
 //   board.ts start <repo> <KEY> [--session <id>]        Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always); the claim comment names the session (else env PRONTO_SESSION), so status shows who holds the key
 //   board.ts pull <repo> [--lane engineer|SRE|architect|feature] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
-//   board.ts flow <repo> [--days N] [--json]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status
+//   board.ts flow <repo> [--days N] [--json] [--html <file>]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status; --html writes the flow dashboard (devflow/render.js flowHtml: KPIs, p50 per role, cumulative flow, the oldest in each wait state, in BRT) as one self-contained page
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
@@ -18,7 +18,8 @@
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { esc } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, waitPlan } from "./flow.js";
+import { doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, waitPlan } from "./flow.js";
+import { flowHtml } from "./render.js";
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
@@ -277,7 +278,8 @@ async function flowVerb() {
   const now = new Date();
   const cache = readCache();
   const all = await board.issues(project, true);
-  const r = await flowStatus(board, await contextOf(board, flow!, project), all, now, days, cache);
+  const ctx = await contextOf(board, flow!, project);
+  const r = await flowStatus(board, ctx, all, now, days, cache);
   cache.save(new Set(all.map((i) => i.id)));
   try {
     const file = flowFile();
@@ -286,6 +288,11 @@ async function flowVerb() {
     Deno.writeTextFileSync(tmp, JSON.stringify({ line: r.lines[0], at: now.toISOString() }));
     Deno.renameSync(tmp, file);
   } catch { /* a summary that cannot be kept is not shown by status */ }
+  if (f.html) {
+    const roleOf = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]));
+    Deno.writeTextFileSync(f.html, flowHtml({ window: r.window, stats: r.stats, transitions: r.transitions }, { now: now.toISOString(), roleOf, work: new Set(measureOf().work) }));
+    console.log(`flow: dashboard written to ${f.html}`);
+  }
   if (f.json === "true") console.log(JSON.stringify({ window: r.window, stats: r.stats, transitions: r.transitions }, null, 2));
   else for (const l of r.lines) console.log(l);
 }

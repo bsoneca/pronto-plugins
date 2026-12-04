@@ -7,6 +7,7 @@
 // the repository's `roles` (schema.cue).
 
 import prMachineJson from "./workflow_pr.json" with { type: "json" };
+import workflowJsonData from "./workflow.json" with { type: "json" };
 
 /** The issue a pull request is for: the first `<ID>-<n>` in its title, else its branch (written
  * `<id>-<n>/<slug>`, lower case), as `<ID>-<n>`; null when neither names one. */
@@ -884,6 +885,12 @@ export function alertSource(display, sources) {
 
 // The PR machine (devflow/workflow_pr.cue, exported to workflow_pr.json): a pull request's state is the first
 // state whose guard holds on its facts. No rule is here, only the reading of the machine's data.
+
+/** The whole workflow (devflow/workflow*.cue exported to workflow.json: `cue export ./devflow -e workflow --out json`),
+ * which render.js turns into AGENTS.md's section and the quote check reads. */
+export function workflowJson() {
+  return workflowJsonData;
+}
 
 /** The machine as exported from workflow_pr.cue; tests/unit/devflow_workflow.cue holds it equal to the export. */
 export function prMachine() {

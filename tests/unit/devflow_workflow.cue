@@ -16,13 +16,34 @@ _roles: list.Concat([df.workflow.issue.roles, ["cancelled"]])
 // The words Plane gives each priority (the flow's `priorities`).
 _board: {P0: "urgent", P1: "high", P2: "medium", P3: "low", none: "none"}
 
-// Every source of the workflow that quotes a file, held to the file it quotes.
-_quotes: [
-	for r in df.workflow.issue.rules if r.src.quote != _|_ {r.src},
-	for r in df.workflow.queue.rules if r.src.quote != _|_ {r.src},
-	for _, st in df.workflow.lane.states if st.src.quote != _|_ {st.src},
-	for r in df.workflow.lane.forbid if r.src.quote != _|_ {r.src},
-]
+// A small `flow --json` output: one issue Done, one still Merged, one in Review.
+_flowData: {
+	window: 7
+	stats: {
+		count: 2
+		lead: {p50: 172800000, p85: 345600000, count: 1}
+		leadToMerged: {p50: 129600000, p85: 129600000, count: 1}
+		perDay:     0.5
+		efficiency: 0.25
+		roles: {
+			refine: {p50: 3600000, p85: 3600000, share: 0.05}
+			implementing: {p50: 43200000, p85: 43200000, share: 0.2}
+			backlog: {p50: 7200000, p85: 7200000, share: 0.05}
+			ready: {p50: 21600000, p85: 21600000, share: 0.1}
+			review: {p50: 21600000, p85: 21600000, share: 0.1}
+			merged: {p50: 86400000, p85: 86400000, share: 0.5}
+			live: {p50: 0, p85: 0, share: 0}
+		}
+		biggestWait: {role: "merged", share: 0.5}
+	}
+	transitions: [
+		{key: "PRONTO-1", from: null, to: "Implementing", at: "2026-12-03T12:00:00Z"},
+		{key: "PRONTO-1", from: "Implementing", to: "Review", at: "2026-12-04T10:00:00Z"},
+		{key: "PRONTO-1", from: "Review", to: "Merged", at: "2026-12-05T20:00:00Z"},
+		{key: "PRONTO-2", from: null, to: "Review", at: "2026-12-05T08:00:00Z"},
+		{key: "PRONTO-3", from: null, to: "Review", at: "2026-12-05T20:00:00Z"},
+	]
+}
 
 _prOpts: {repo: "bsoneca/pronto", now: "2026-12-04T12:00:00Z", checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}
 
@@ -158,8 +179,31 @@ _prViews: {
 }
 
 cases: {
-	"devflow workflow: every quote is in the file it names, word for word": {suite: "devflow", steps: [
-		{call: "queue.quotesMissing", args: [[for s in _quotes {file: s.file, quote: s.quote}]], expect: []},
+	"devflow workflow: every quote of every machine is in the file it names, word for word (the pronto: ones are checked by `workflow --check-quotes`)": {suite: "devflow", steps: [
+		{call: "queue.workflowQuotesMissing", expect: []},
+	]}
+	"devflow workflow: workflow.json is the one workflow*.cue exports": {suite: "devflow", steps: [
+		// Compared with keys sorted: cue lays a struct out in the order of its evaluation, which differs between
+		// `cue export ./devflow` and this package, and the content is what must not drift.
+		{call: "queue.workflowJsonSame", args: [df.workflow], expect: true},
+	]}
+	"devflow workflow: workflow.md is what workflowMd renders from workflow.json": {suite: "devflow", steps: [
+		{call: "queue.workflowMdDrift", expect: {same: true}},
+	]}
+	"devflow workflow: quotesOf collects the file quotes at any depth, never an owner's decision": {suite: "devflow", steps: [
+		{call: "render.quotesOf", args: [{a: {src: {file: "x.md", quote: "q one"}}, b: [{c: {src: {owner: "2026-12-04", says: "s"}}}, {d: {x: {src: {file: "pronto:y.md", quote: "q two"}}}}]}], expect: [{file: "x.md", quote: "q one"}, {file: "pronto:y.md", quote: "q two"}]},
+	]}
+	"devflow workflow: quotesMissing says a file it cannot read and a quote it lacks, and leaves an unchecked file alone": {suite: "devflow", steps: [
+		{call: "queue.quotesMissingIn", args: [[{file: "a", quote: "x"}, {file: "b", quote: "x"}, {file: "c", quote: "x"}, {file: "d", quote: "y"}], {a: "has x", b: null, d: "has x"}], expect: [{file: "b", quote: "x", why: "file not found"}, {file: "d", quote: "y"}]},
+	]}
+	"devflow workflow: workflowMd opens and closes with its markers and says where it comes from": {suite: "devflow", steps: [
+		{call: "queue.workflowMdShape", expect: {first: "<!-- devflow:workflow begin -->", second: "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->", last: "<!-- devflow:workflow end -->"}},
+	]}
+	"devflow workflow: flowHtml renders a fixed dataset: KPIs, BRT times, no script or external asset": {suite: "devflow", steps: [
+		{call: "queue.flowHtmlChecks", args: [_flowData, {now: "2026-12-05T20:00:00Z"}, [
+			"lead p50 / p85", "2.0d / 4.0d", "1.5d / 1.5d", "0.5/day", "flow efficiency", "25%", "merged 50%",
+			"2026-12-05 05:00 BRT", "2026-12-05 17:00 BRT", "<svg", "prefers-color-scheme:dark", "PRONTO-2", "0.5d", "2026-12-05",
+		]], expect: {missing: [], script: false}},
 	]}
 	"devflow workflow: flow.js measures the work and wait roles workflow.cue says": {suite: "devflow", steps: [
 		{call: "devflow.measureOf", args: [], expect: df.workflow.measure},
