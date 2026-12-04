@@ -62,7 +62,7 @@ workflow: release: {
 			src: {file: "release-cron/README.md", quote: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)"}
 		}
 		failed: {
-			says: "nothing was released: the failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
+			says: "the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
 			next: ["waiting-gap", "fetching"]
 			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
 		}

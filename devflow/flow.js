@@ -7,6 +7,7 @@
 // the repository's `roles` (schema.cue).
 
 import prMachineJson from "./workflow_pr.json" with { type: "json" };
+import { ownerAsksOf } from "./notify.js";
 import workflowJsonData from "./workflow.json" with { type: "json" };
 
 /** The issue a pull request is for: the first `<ID>-<n>` in its title, else its branch (written
@@ -1013,6 +1014,9 @@ export function prFactsOf(view, opts) {
     p2Unfiled += unmatched + Math.max(0, items.filter((loc) => !loc).length - after);
   }
 
+  // The owner's yes for a held file is a settle marker of a trusted comment for the full head (notify.js): a record of the yes given in chat.
+  const ownerYes = /^[0-9a-f]{40}$/i.test(headFull) && ownerAsksOf(trusted, headFull).settled.some((a) => a.kind === "held-file");
+
   const files = (view.files ?? []).map((f) => f.path);
   const doneAt = Math.max(latest(names.ci)?.at ?? 0, latest(names.gate)?.at ?? 0);
   return {
@@ -1033,6 +1037,7 @@ export function prFactsOf(view, opts) {
       redOther: red,
       held,
       ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === owner && view.isCrossRepository === false && files.length > 0 && files.length === view.changedFiles && files.every((p) => p.startsWith(".github/")),
+      ownerYes,
       opusCode: opus?.[2] === "pass",
       opusSecurity: opus?.[3] === "pass" || opus?.[3] === "n/a",
       p2Unfiled,

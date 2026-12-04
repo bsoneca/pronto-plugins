@@ -27,7 +27,7 @@ Rules:
 - a flip rolled back puts a Done issue back to Live (pronto-plugins:devflow/flow.js: "and a flip rolled back (back to Live)")
 - a cancelled issue is never moved (pronto-plugins:devflow/flow.js: "A cancelled issue is never moved.")
 - hooks and verbs move issues, never a hand on the board (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "never move an issue on the board by hand")
-- a blocked issue goes back to the Backlog with its question, out of the queue (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
+- a blocked issue goes back to the Backlog with its question, out of the queue: a queue operation (board.ts move <repo> <KEY> Backlog --why <question>), not an event of the moves table (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
 - an issue with a flag is Done when the flag is on for everyone (pronto-plugins:devflow/flow.js: "When an issue is Done. With a flag: when the flag is on for everyone")
 - a flagless fix is Done when it is released (pronto-plugins:devflow/dev-flow.md: "it is released: the release that holds its pull request takes it Merged → Done")
 - an infra, design or plugins issue is Done when its pull request merges (pronto-plugins:devflow/dev-flow.md: "its pull request merges (Review → Done): release-cron ships nothing of it")
@@ -75,18 +75,18 @@ States, in the order their guards are tried:
 - **checking**: ci or gate has not finished on this head. Next: wait. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
 - **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup. (AGENTS.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
 - **red**: a check failed on this head. Next: push-fix | allowlist-with-reason. (AGENTS.md: "and fixes what fails: a conflict")
-- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge | ask-owner. (AGENTS.md: "is held by automerge, except one that only moves")
+- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge | admin-merge-yes | review-first | ask-owner. (AGENTS.md: "is held by automerge, except one that only moves")
 - **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason. (owner, 2026-12-04: "automerge-stuck after 60 minutes of green")
 - **green**: ci and gate passed the head: automerge merges it. Next: wait. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
 
-Before it merges:
-- **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides) (owner, 2026-12-04: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides")
-- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line> (owner, 2026-12-04: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>")
-- **auto-merge-unarmed**: auto-merge is not armed: gh pr merge <n> --auto --squash (owner, 2026-12-04: "merge method --auto --squash")
-- **round-warn**: Codex round 5 or more: this pull request keeps going round (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
+Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:
+- **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it (owner, 2026-12-04: "the Opus marker is reported by status, not enforced by automerge")
+- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
+- **auto-merge-unarmed**: auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it (owner, 2026-12-04: "merge method --auto --squash")
+- **round-warn**: Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
 
 Never:
-- admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes (AGENTS.md: "An agent never merges by hand with `--admin`, not even while")
+- admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes (AGENTS.md: "An agent never merges by hand with `--admin`, not even while")
 - reverting a merged pull request: it is fixed forward (AGENTS.md: "requests are never reverted on their own.")
 
 ### Release
@@ -96,7 +96,7 @@ gap: 120 min · driver lease: 30 min
 - **rehearsing**: the rehearsal runs on a slot of the pool (and the preview beside it); its exit status gates the release. Next: releasing | failed. (docs/release-cron.md: "Its exit status gates the production release")
 - **releasing**: release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it. Next: released | failed. (AGENTS.md: "main and its run releases it.")
 - **released**: production serves the commit: the release's record is made, and the gap starts. Next: waiting-gap. (pronto-plugins:release-cron/README.md: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)")
-- **failed**: nothing was released: the failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure. Next: waiting-gap | fetching. (AGENTS.md: "A failed release's fix is the first work of")
+- **failed**: the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure. Next: waiting-gap | fetching. (AGENTS.md: "A failed release's fix is the first work of")
 - **paused**: the owner paused release-cron (the file `paused`): a run that starts skips, and says so. Next: waiting-gap | fetching. (docs/release-cron.md: "a paused run started by `cd` skips, and says so in the job's summary.")
 
 - Driver: the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself (AGENTS.md: "fresh `driver` lease in its state dir (touched within 30 min)")
@@ -193,7 +193,7 @@ Fingerprint (production error logs):
 - **filed**: a bug with an issue on the board, once; its reproducing case is not written yet. Next: testFirst. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
 - **testFirst**: its case is written and fails; the fix is not merged. Next: fixMerged. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
 - **fixMerged**: the fix is merged and no release since has carried it: never fixed before a release. Next: fixed | regressed. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "never release; release-cron does")
-- **fixed**: a release at or after the fix merged (the release time stands in for "the release's revision contains the fix"), and the fingerprint's last is before the release. Next: regressed. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
+- **fixed**: the serving revision contains the fix commit, and the fingerprint's last is before that release; observable approximation: a release at or after the fix merged (release time >= fix time stands in for "the release's revision contains the fix"). Next: regressed. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
 - **regressed**: seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix). Next: testFirst. (pronto-plugins:prod-watch/README.md: "A fingerprint whose **last** is after that time and whose revisions are the running ones")
 
 Never:

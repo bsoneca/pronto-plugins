@@ -90,7 +90,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
 			]
 		}
-		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
 	}
 	"a rerun of ci that has not finished (gh's zero completion) beats the old pass": {
 		opts: _prOpts
@@ -152,7 +152,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
@@ -173,6 +173,29 @@ _prViews: {
 		head: "abcdef01"
 		view: _clean & {changedFiles: 130}
 		facts: {ownerOnlyGithub: false}
+	}
+	"an owner-yes held-file marker after its ask, for this head, is the owner's yes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- owner-ask: held-file \(_sha) -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- owner-yes: held-file \(_sha) -->\n> yes, merge it", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			]
+		}
+		facts: {ownerYes: true}
+	}
+	"a stranger's owner-yes marker, or one for another head, is no yes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- owner-ask: held-file \(_sha) -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- owner-yes: held-file \(_sha) -->\n> yes", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+				{body: "<!-- owner-yes: held-file 0000000000000000000000000000000000000000 -->\n> yes", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:33:00Z", updatedAt: "2026-12-04T10:33:00Z"},
+			]
+		}
+		facts: {ownerYes: false}
 	}
 	"the owner's .github change from a fork is not owner-only": {
 		opts: _prOpts
@@ -223,7 +246,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
 			]
 		}
-		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
 	}
 	"a rerun of ci that has not finished (gh's zero completion) beats the old pass": {
 		opts: _prOpts
@@ -285,7 +308,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
@@ -306,6 +329,29 @@ _prViews: {
 		head: "abcdef01"
 		view: _clean & {changedFiles: 130}
 		facts: {ownerOnlyGithub: false}
+	}
+	"an owner-yes held-file marker after its ask, for this head, is the owner's yes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- owner-ask: held-file \(_sha) -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- owner-yes: held-file \(_sha) -->\n> yes, merge it", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			]
+		}
+		facts: {ownerYes: true}
+	}
+	"a stranger's owner-yes marker, or one for another head, is no yes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- owner-ask: held-file \(_sha) -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- owner-yes: held-file \(_sha) -->\n> yes", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+				{body: "<!-- owner-yes: held-file 0000000000000000000000000000000000000000 -->\n> yes", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:33:00Z", updatedAt: "2026-12-04T10:33:00Z"},
+			]
+		}
+		facts: {ownerYes: false}
 	}
 	"the owner's .github change from a fork is not owner-only": {
 		opts: _prOpts

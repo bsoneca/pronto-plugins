@@ -32,6 +32,7 @@ _ready: {
 	redOther:        *false | #Facts.redOther
 	held:            *false | #Facts.held
 	ownerOnlyGithub: *false | #Facts.ownerOnlyGithub
+	ownerYes:        *false | #Facts.ownerYes
 	opusCode:        *true | #Facts.opusCode
 	opusSecurity:    *true | #Facts.opusSecurity
 	p2Unfiled:       *0 | #Facts.p2Unfiled
@@ -104,13 +105,21 @@ prCases: {
 		facts: _ready & {held: true, ownerOnlyGithub: true}
 		want: {state: "held", steps: ["admin-merge"], before: []}
 	}
-	"held without the Opus security pass: ask the owner": {
+	"held without the Opus security pass: review first": {
 		facts: _ready & {held: true, ownerOnlyGithub: true, opusSecurity: false}
-		want: {state: "held", steps: ["ask-owner"], before: ["opus-review"]}
+		want: {state: "held", steps: ["review-first"], before: ["opus-review"]}
 	}
 	"held, not only .github: ask the owner": {
 		facts: _ready & {held: true}
 		want: {state: "held", steps: ["ask-owner"], before: []}
+	}
+	"held for another file with the owner's yes for this head: admin-merge": {
+		facts: _ready & {held: true, ownerYes: true}
+		want: {state: "held", steps: ["admin-merge-yes"], before: []}
+	}
+	"held with the owner's yes but no Opus pass: review first": {
+		facts: _ready & {held: true, ownerYes: true, opusSecurity: false}
+		want: {state: "held", steps: ["review-first"], before: ["opus-review"]}
 	}
 	"green for 60 minutes is not stuck yet": {
 		facts: _ready & {greenMin: 60}

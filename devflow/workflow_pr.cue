@@ -24,6 +24,7 @@ package devflow
 	redOther:        bool
 	held:            bool
 	ownerOnlyGithub: bool
+	ownerYes:        bool
 	opusCode:        bool
 	opusSecurity:    bool
 	p2Unfiled:       int & >=0
@@ -67,7 +68,8 @@ package devflow
 #Machine: {
 	// In the order they are tried: the first whose `when` holds is the pull request's state.
 	states!: [...#PrState]
-	// What a merge would still miss, reported beside the state and no state itself.
+	// What `pronto-devflow prstate` reports beside the state before a merge, and no state itself: the agent's duty,
+	// not a gate automerge enforces (automerge.sh checks none of it).
 	before!: [...{name!: string, says!: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
@@ -117,12 +119,15 @@ _pr: {
 	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
 	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
 	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
-	admin: {file: "pronto:AGENTS.md", quote: "gh pr merge <n> --squash --admin --match-head-commit <sha>"}
+	admin: {file: "pronto:AGENTS.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
+	adminYes: {file: "pronto:AGENTS.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
+	p2never: {file: "pronto:AGENTS.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
 	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
 	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
 	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
 	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
 	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
 	method: {owner: "2026-12-04", says: "merge method --auto --squash"}
@@ -133,6 +138,10 @@ _pr: {
 // What lets an agent merge a held pull request itself: the owner's own pull request, not from a fork, held only
 // for files under .github/ (all of them: gh lists at most 100, so ownerOnlyGithub needs changedFiles to match), ci and gate passed, its base main, its Opus code and security passes ran.
 _adminOk: {eq: {ownerOnlyGithub: true, ci: "success", gate: "success", baseMain: true, opusCode: true, opusSecurity: true}}
+
+// The other way to an agent's admin merge: a held pull request, whatever file holds it, with the owner's yes for this
+// head (the owner-yes settle marker of held-file, flow.js prFactsOf), the same ci, gate, base and Opus conditions.
+_adminYesOk: {eq: {ownerYes: true, ci: "success", gate: "success", baseMain: true, opusCode: true, opusSecurity: true}}
 
 workflow: pr: #Machine & {
 	states: [
@@ -227,7 +236,9 @@ workflow: pr: #Machine & {
 			src: _pr.held
 			steps: [
 				{name: "admin-merge", says: "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
-				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerOnlyGithub: false}}, {ne: {ci: "success"}}, {ne: {gate: "success"}}, {eq: {baseMain: false}}, {eq: {opusCode: false}}, {eq: {opusSecurity: false}}]},
+				{name: "admin-merge-yes", says: "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran", src: _pr.adminYes, when: [_adminYesOk]},
+				{name: "review-first", says: "the owner's yes is recorded for this head, or the pull request is the owner's own touching only .github/, but the Opus code and security passes are not: run them and post their marker, then admin-merge-yes or admin-merge", src: _pr.adminYes, when: [{eq: {ownerYes: true, opusCode: false}}, {eq: {ownerYes: true, opusSecurity: false}}, {eq: {ownerOnlyGithub: true, opusCode: false}}, {eq: {ownerOnlyGithub: true, opusSecurity: false}}]},
+				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerYes: false, ownerOnlyGithub: false}}, {eq: {ownerYes: false}, ne: {ci: "success"}}, {eq: {ownerYes: false}, ne: {gate: "success"}}, {eq: {ownerYes: false, baseMain: false}}]},
 			]
 		},
 		{
@@ -252,14 +263,14 @@ workflow: pr: #Machine & {
 	]
 
 	before: [
-		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides)", src: _pr.opus, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
-		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>", src: _pr.p2line, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
-		{name: "auto-merge-unarmed", says: "auto-merge is not armed: gh pr merge <n> --auto --squash", src: _pr.method, when: [{eq: {open: true, armed: false}}]},
-		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
+		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
+		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
+		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it", src: _pr.method, when: [{eq: {open: true, armed: false}}]},
+		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
 	]
 
 	forbid: [
-		{says: "admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes", src: _pr.never},
+		{says: "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes", src: _pr.never},
 		{says: "reverting a merged pull request: it is fixed forward", src: _pr.revert},
 	]
 }
