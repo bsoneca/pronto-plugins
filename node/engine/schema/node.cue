@@ -663,6 +663,45 @@ import (
 	}]])
 }
 
+// PRONTO-2624: a generator-backed ExternalSecret (dataFrom[].sourceRef.generatorRef) is frozen once it exists. A re-apply that touches its labels, annotations or spec makes
+// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03, the `studio` namespace itself).
+// Cluster-wide, not tenant-only: it names no namespace, because what it matches (an UPDATE of an ExternalSecret that already has a generatorRef) is the same in a tenant's namespace and in
+// an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
+// subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, applied once per node, with the node.
+#GeneratedFrozen: {
+	name: *"pronto" | (string & !="")
+	// Warn and Audit first: the CEL has not run against a busy cluster, and a wrong rule would block external-secrets' writes on every app. Deny is the later step, one change here
+	// (`["Deny", "Audit"]`), once the audit log shows no false refusal over a full cycle of releases.
+	// Kubernetes refuses a binding that asks for Deny and Warn together, so the list is of Warn and Audit or of Deny and Audit.
+	actions: ([...("Warn" | "Audit")] | [...("Deny" | "Audit")]) & [_, ...] | *["Warn", "Audit"]
+	externalSecretsAccount: *"system:serviceaccount:external-secrets:external-secrets" | string
+	// Ignore while the binding is Warn: whether an evaluation error under Fail denies despite Warn is unproven (PRONTO-2635). Deny is paired with Fail, set when it is wired.
+	failurePolicy:          *"Ignore" | "Fail"
+	if list.Contains(actions, "Deny") {
+		failurePolicy: "Fail"
+	}
+	_prefix:                name
+	_policy: {
+		metadata: name: "\(_prefix)-engine-generated-frozen"
+		spec: {
+			"failurePolicy": failurePolicy
+			matchConstraints: resourceRules: [{apiGroups: ["external-secrets.io"], apiVersions: ["*"], operations: ["UPDATE"], resources: ["externalsecrets"]}]
+			matchConditions: [
+				{name: "not-external-secrets", expression: "request.userInfo.username != '\(externalSecretsAccount)'"},
+				{name: "generator-backed", expression: "has(oldObject.spec) && has(oldObject.spec.dataFrom) && oldObject.spec.dataFrom.exists(d, has(d.sourceRef) && has(d.sourceRef.generatorRef))"},
+			]
+			validations: [{
+				expression: "dyn(has(object.metadata.labels) ? object.metadata.labels : {}) == dyn(has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && dyn(has(object.metadata.annotations) ? object.metadata.annotations : {}) == dyn(has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && object.spec == oldObject.spec"
+				message:    "an ExternalSecret that draws from a generator is not changed once it exists: its labels, annotations and spec are frozen, since external-secrets would generate a new password. Delete it to rotate on purpose"
+			}]
+		}
+	}
+	objects: [
+		{apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicy", metadata: _policy.metadata, spec: _policy.spec},
+		{apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicyBinding", metadata: _policy.metadata, spec: {policyName: _policy.metadata.name, validationActions: actions}},
+	]
+}
+
 // The database's replicas and settings, as patches over upstream's CloudNativePG Cluster (`<app>-db`). Each field
 // is a patch: where `database` is not set, upstream's Cluster is applied as it renders.
 #Database: {

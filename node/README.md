@@ -376,6 +376,8 @@ that carry `label`. Every rule is built from the definitions check-objects reads
 `actions`: `["Warn", "Audit"]` while the violations are read, then `["Deny", "Audit"]`. Apply them with the node:
 `cue export ./node/schema -e '(#TenantAdmission & {label: "studio.bsoneca.com/tenant", name: "studio-tenant"}).objects'`.
 
+`#GeneratedFrozen` (PRONTO-2624) is the one policy that is not the tenants': it freezes an ExternalSecret that draws from a generator (an UPDATE of its labels, annotations or spec is refused; DELETE, the status subresource and external-secrets' own account pass) in every namespace, since an app's own (`studio`, `aprende`, `brawl-chess`) holds them too. It is applied once per node, with the node, like `#TenantAdmission` ("Apply them with the node"), as `(#GeneratedFrozen & {name: "<node>"}).objects`, never from an app's cluster part: one policy covers every namespace, and a copy per app would collide on its name.
+
 A Cluster policy reads what the API server stores, so it allows the fields the CRD defaults (`#TenantClusterDefaults`); the engine's own check sees the
 rendered object before them. A request that changes nothing of a Cluster's `spec` is not judged again. Until `actions` has Deny, count the violations with the
 apiserver's `apiserver_validating_admission_policy_check_total{enforcement_action="warn"}`: the node's k3s may write no audit log.
