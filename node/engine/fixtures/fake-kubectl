@@ -9,7 +9,7 @@
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
 # read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
-# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the pod's collection process is killed), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
+# read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
 # Quiesce (PRONTO-740 S4c): replicas/<deployment> (its spec.replicas, 3 by default), quiesced/<deployment> (the annotation
@@ -455,7 +455,8 @@ if verb == "get":
         if name in ("buildkitd", "registry"):
             down = exists("buildkit_down") if name == "buildkitd" else exists("registry_down")
             env = json.loads(read("registry_env", "[]")) if name == "registry" else []
-            out({"status": {"availableReplicas": 0 if down else 1}, "spec": {"template": {"spec": {"containers": [{"env": env}]}}}})
+            meta = {"annotations": {"pronto.dev/restart-pending": read("registry_pending")}} if name == "registry" and exists("registry_pending") else {}
+            out({"metadata": meta, "status": {"availableReplicas": 0 if down else 1}, "spec": {"template": {"spec": {"containers": [{"env": env}]}}}})
         if name in ops:
             out({"spec": {"template": {"spec": {"containers": [{"image": ops[name]}]}}}})
         if read("read_fail_deployment") == name:
@@ -587,6 +588,13 @@ if verb == "get":
     sys.exit(0)
 
 if verb == "annotate" and len(args) > 2 and args[1] == "deployment":
+    for a in args[3:]:
+        if a.startswith("pronto.dev/restart-pending"):
+            if a.endswith("-") and "=" not in a:
+                if exists("registry_pending"):
+                    os.remove(d + "/registry_pending")
+            else:
+                open(d + "/registry_pending", "w").write(a.split("=", 1)[1])
     for a in args[3:]:
         if a.startswith("pronto.dev/quiesced-replicas"):
             if a.endswith("-") and "=" not in a:
@@ -737,22 +745,46 @@ if verb == "exec":
             cur["spec"]["holderIdentity"] = "collector-thief"
             server_stamp(cur)
             json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
+        if exists("lock_aged_at_du") and os.path.exists(lease_path("registry-gc-lock")):
+            # the prune ran long: the lock's last renewal is past its hold, though it is still this collector's
+            import datetime
+            cur = json.load(open(lease_path("registry-gc-lock")))
+            cur["spec"]["renewTime"] = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=700)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            server_stamp(cur)
+            json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
         print("1M\t/var/lib/registry")
-    elif "garbage-collec[t]" in cmd:
-        open(d + "/gc_killed", "w").write("")
+    elif cmd.startswith("sh -c ") and "PRONTO_GC_HOLDER" in cmd and "kill " in cmd:
+        # the collector's kill of its own garbage collection: the real snippet, run against a fake /proc (a directory per process,
+        # its NUL-separated environ) with `kill` recording the pid, as busybox's tr and grep would read it
+        import subprocess
+        script = rest[2].replace("/proc/", d + "/proc/")
+        r = subprocess.run(["sh", "-c", 'kill() { echo "$1" >> "' + d + '/killed"; }; ' + script])
+        sys.exit(r.returncode)
     elif "garbage-collect" in cmd:
+        import re, shutil, time
+        holder = (re.search(r"PRONTO_GC_HOLDER=(\S+)", cmd) or [None, ""])[1]
         if exists("lock_stolen_at_gc") and os.path.exists(lease_path("registry-gc-lock")):
             # another collector took the lock over once the garbage collection began
             cur = json.load(open(lease_path("registry-gc-lock")))
             cur["spec"]["holderIdentity"] = "collector-thief"
             server_stamp(cur)
             json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
-        if exists("gc_sleep"):
-            import time
-            for _ in range(int(read("gc_sleep")) * 10):
-                if exists("gc_killed"):
-                    fail("Terminated")
-                time.sleep(0.1)
+        procs = {}
+        if not exists("gc_unkillable"):
+            procs["4242"] = holder
+        if exists("gc_other"):
+            procs["4343"] = "collector-thief"
+        for pid, h in procs.items():
+            os.makedirs(d + "/proc/" + pid, exist_ok=True)
+            open(d + "/proc/" + pid + "/environ", "wb").write(b"PATH=/usr/bin\0PRONTO_GC_HOLDER=" + h.encode() + b"\0")
+        try:
+            if exists("gc_sleep"):
+                for _ in range(int(read("gc_sleep")) * 10):
+                    if "4242" in read("killed"):
+                        fail("Terminated")
+                    time.sleep(0.1)
+        finally:
+            shutil.rmtree(d + "/proc", ignore_errors=True)
         print("12 blobs marked, 3 blobs eligible for deletion")
     elif cmd.startswith("cat "):
         print(read("registry_config", "storage:\n  cache:\n    blobdescriptor: inmemory\n"))
