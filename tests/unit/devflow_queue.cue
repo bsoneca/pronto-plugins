@@ -246,7 +246,7 @@ cases: {
 			[for n in list.Range(1, 6, 1) {seq: n, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}],
 			[for n in list.Range(100, 140, 1) {seq: n, state: "Done", module: "aprende", completed: "2026-11-15T10:00:00Z"}],
 			[{seq: 200, state: "Done", module: "aprende", completed: "2026-11-17T12:00:00Z", moves: [{state: "Merged", at: "2026-11-17T11:00:00Z"}, {state: "Done", at: "2026-11-17T12:00:00Z"}]}],
-		], 1)}, 2]}, {pick: ["0.requests", "0.activity", "1.requests", "1.activity", "1.json.merged.week"], expect: [12, 6, 6, 0, 41], why: "every request counted, the inbox's too: cold has 5 Ready issues' activity reads and today's one Done issue's; warm has none"},
+		], 1)}, 2]}, {pick: ["0.requests", "0.activity", "1.requests", "1.activity", "1.json.merged.week"], expect: [13, 6, 6, 0, 41], why: "every request counted, the inbox's too: cold has 5 Ready issues' activity reads, today's one Done issue's, and its claim read (it completed within the day, a session may have just left it); warm has none"},
 		{call: "queue.statusRuns", args: [{issues: list.FlattenN([
 			[for n in list.Range(1, 61, 1) {seq: n, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}],
 			[for n in list.Range(100, 400, 1) {seq: n, state: "Done", module: "aprende", completed: "2026-11-15T10:00:00Z"}],
@@ -295,7 +295,85 @@ cases: {
 	"status counts every request, the links of each held issue and the inbox's too": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{issues: [
 			{seq: 1, state: "Implementing", module: "aprende"}, {seq: 2, state: "Implementing", module: "aprende"}, {seq: 3, state: "Review", module: "aprende"},
-		]}, 1]}, {pick: ["0.links", "0.requests"], expect: [3, 9], why: "the issue list, states, modules, labels, the inbox's states and issues and 3 links reads"},
+		]}, 1]}, {pick: ["0.links", "0.requests"], expect: [3, 12], why: "the issue list, states, modules, labels, the inbox's states and issues, 3 links reads and 3 claim reads (the two Implementing issues and the Review one)"},
+	]}
+	"a claim names the session, status shows who holds each key, and a start by hand names it too (PRONTO-2778)": {suite: "devflow", steps: [
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", true, "local_x"]}, {pick: ["outcome", "said"], expect: ["started", ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa by local_x)</p>"]]},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", false, "local_x"]}, {pick: ["outcome", "said"], expect: ["started", ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa by local_x)</p>"]], why: "a start by hand names its session too, without racing"},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", true]}, {pick: ["said"], expect: [["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa)</p>"]], why: "no session: the claim is as it was"},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", false]}, {pick: ["said"], expect: [["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa)</p>"]], why: "a start by hand always writes its claim, named or not: status reads who holds a key from it"},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", false, "x</p><b>"]}, {pick: ["error", "writes"], expect: ["a session id is letters, digits, _ . - (at most 64), not \"x</p><b>\"", []], why: "a session id is written into a comment: only a plain id is taken, and nothing is written"},
+		{call: "queue.pulls", args: [{issues: [{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}]}, "engineer", 1, "local_x"]}, {pick: ["started", "said"], expect: [["ACME-2"], ["<p>Ready → Implementing: engineer slot 1 of 6 (claim nonce-aaaa by local_x)</p>"]], why: "a pull names its session in its claim"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 1, name: "mine", state: "Implementing", module: "aprende", comments: [{html: "<p>Ready → Implementing: engineer slot 1 of 6 (claim aaaaaaaa-0001 by local_x)</p>", at: "2026-11-17T09:00:00Z"}]},
+			{seq: 2, name: "by hand", state: "Implementing", module: "aprende"},
+		]}, 2]}, {pick: ["0.lines.0", "0.json.holders", "0.reads", "1.reads"], expect: [
+			"2 of 6 engineer slots busy (ACME-1 (local_x), ACME-2), 0 of 1 SRE slots busy, 0 of 1 architect slots busy",
+			{"ACME-1": "local_x", "ACME-2": null},
+			2, 0,
+		], why: "the slots line names the session of a key whose claim names one; a key started by hand has none; each issue's comments are read once and kept while it is unchanged"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 1, name: "just started", state: "Implementing", module: "aprende", updated: "2026-11-17T14:55:00Z"},
+			{seq: 2, name: "started long ago", state: "Implementing", module: "aprende", updated: "2026-11-17T08:00:00Z"},
+		]}, 2]}, {pick: ["0.reads", "1.reads"], expect: [2, 1], why: "no claim is read yet for an issue that changed minutes ago (its claim comment follows its move): that empty answer is not kept, the older issue's is"},
+	]}
+	"a session whose last key is in review or done and holds no Implementing key is idle, and status pairs it with the head of its lane's queue (PRONTO-2778)": {suite: "devflow", steps: [
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 2, name: "in review", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>Ready → Implementing (claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "head", state: "Ready", module: "aprende", ready: "2026-11-17T10:00:00Z"},
+			{seq: 4, name: "second", state: "Ready", module: "aprende", ready: "2026-11-17T11:00:00Z"},
+		]}, 1]}, {pick: ["0.lines.5", "0.json.idle"], expect: ["idle: local_y (ACME-2 in Review) → next ACME-3", [{session: "local_y", key: "ACME-2", role: "review", lane: "engineer", next: "ACME-3"}]], why: "the line follows the queues' lines, and the json carries the same"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 2, name: "in review", state: "Review", module: "aprende", updated: "2026-11-17T14:00:00Z", moves: [{state: "Review", at: "2026-11-17T14:00:00Z"}], comments: [{html: "<p>(claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-14T10:00:00Z"}]},
+			{seq: 3, name: "head", state: "Ready", module: "aprende", ready: "2026-11-17T10:00:00Z"},
+		]}, 1]}, {pick: ["0.lines.5", "0.json.idle.0.next"], expect: ["idle: local_y (ACME-2 in Review) → next ACME-3", "ACME-3"], why: "claimed three days ago, its pull request opened an hour ago: the session is idle from when the key entered Review, not from the claim"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 2, name: "in review", state: "Review", module: "aprende", updated: "2026-11-14T14:00:00Z", moves: [{state: "Review", at: "2026-11-14T14:00:00Z"}], comments: [{html: "<p>(claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-14T10:00:00Z"}]},
+		]}, 1]}, {pick: ["0.json.idle"], expect: [[]], why: "in Review for three days with a claim as old: the session is gone, not idle"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 2, name: "in review", state: "Review", module: "aprende", updated: "2026-11-17T10:00:00Z", moves: [{state: "Review", at: "2026-11-17T10:00:00Z"}], comments: [{html: "<p>(claim aaaaaaaa-0002 by local_y)</p>", at: "2026-11-17T09:00:00Z"}]},
+			{seq: 3, name: "head", state: "Ready"},
+		]}, 1]}, {pick: ["0.lines.1", "0.lines.2", "0.json.idle.0.next"], expect: ["ready to pull: unavailable (ACME-3 is Ready but the board gives neither a move into Ready nor a creation time)", "idle: local_y (ACME-2 in Review) → queue unavailable", null], why: "a queue that could not be read is not an empty one: the idle line says so"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 5, name: "in review", state: "Review", module: "aprende", comments: [{html: "<p>(claim aaaaaaaa-0005 by local_z)</p>", at: "2026-11-16T10:00:00Z"}]},
+			{seq: 6, name: "building", state: "Implementing", module: "aprende", comments: [{html: "<p>(claim aaaaaaaa-0006 by local_z)</p>", at: "2026-11-17T10:00:00Z"}]},
+			{seq: 3, name: "head", state: "Ready", module: "aprende", ready: "2026-11-14T15:00:00Z"},
+		]}, 1]}, {pick: ["0.json.idle", "0.lines.0"], expect: [[], "1 of 6 engineer slots busy (ACME-6 (local_z)), 0 of 1 SRE slots busy, 0 of 1 architect slots busy"], why: "a session with an Implementing key is not idle, whatever its Review key"},
+		{call: "queue.statusRuns", args: [{issues: [
+			{seq: 7, name: "done", state: "Done", module: "aprende", completed: "2026-11-17T09:00:00Z", comments: [{html: "<p>(claim aaaaaaaa-0007 by local_w)</p>", at: "2026-11-16T10:00:00Z"}]},
+			{seq: 8, name: "old done", state: "Done", module: "aprende", completed: "2026-11-15T09:00:00Z", comments: [{html: "<p>(claim aaaaaaaa-0008 by local_v)</p>", at: "2026-11-14T10:00:00Z"}]},
+		]}, 1]}, {pick: ["0.lines.5", "0.json.idle", "0.reads"], expect: ["idle: local_w (ACME-7 in Done) → nothing Ready", [{session: "local_w", key: "ACME-7", role: "done", lane: "engineer", next: null}], 1], why: "an empty queue says so; a Done issue of the last day counts, one older is not read at all"},
+		{call: "queue.statusRuns", args: [{flowLine: {line: "flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% · biggest wait: merged (38%)", at: "2026-11-15T15:00:00Z"}, issues: [
+			{seq: 3, name: "head", state: "Ready", module: "aprende", ready: "2026-11-17T10:00:00Z"},
+		]}, 1]}, {pick: ["0.lines.7", "0.json.flow", "0.requests"], expect: ["flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% · biggest wait: merged (38%) (read 2d ago)", {line: "flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% · biggest wait: merged (38%)", at: "2026-11-15T15:00:00Z"}, 7], why: "status prints the last flow summary with its age and makes no board call for it: the 7 requests are the six of a status and the one Ready issue's activity"},
+	]}
+	"flow reads the issues completed in the window, counts each stage, keeps its reads, and lists every move (PRONTO-2778)": {suite: "devflow", steps: [
+		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: [
+			{seq: 1, state: "Done", module: "aprende", created: "2026-11-01T00:00:00Z", completed: "2026-11-05T12:00:00Z", updated: "2026-11-05T12:00:00Z", moves: [
+				{state: "Ready", at: "2026-11-01T12:00:00Z"}, {state: "Implementing", at: "2026-11-02T00:00:00Z"}, {state: "Review", at: "2026-11-03T00:00:00Z"}, {state: "Merged", at: "2026-11-03T12:00:00Z"}, {state: "Done", at: "2026-11-05T12:00:00Z"},
+			]},
+			{seq: 2, state: "Done", module: "aprende", created: "2026-11-04T00:00:00Z", completed: "2026-11-06T12:00:00Z", updated: "2026-11-06T12:00:00Z", moves: [
+				{state: "Refine", at: "2026-11-04T00:00:00Z"}, {state: "Ready", at: "2026-11-04T06:00:00Z"}, {state: "Implementing", at: "2026-11-04T12:00:00Z"}, {state: "Review", at: "2026-11-05T12:00:00Z"}, {state: "Merged", at: "2026-11-06T00:00:00Z"}, {state: "Done", at: "2026-11-06T12:00:00Z"},
+			]},
+			{seq: 3, state: "Done", module: "aprende", created: "2026-10-01T00:00:00Z", completed: "2026-10-05T00:00:00Z", updated: "2026-10-05T00:00:00Z", moves: [{state: "Done", at: "2026-10-05T00:00:00Z"}]},
+			{seq: 4, state: "Implementing", module: "aprende", created: "2026-11-01T00:00:00Z", updated: "2026-11-06T00:00:00Z", moves: [{state: "Implementing", at: "2026-11-06T00:00:00Z"}]},
+		]}, 7, 2]}, {pick: ["0.lines", "1.lines.0", "0.activity", "1.activity", "0.stats.count", "0.transitions.0", "0.transitions.9"], expect: [
+			[
+				"flow 7d: lead p50 2.5d p85 4.5d · throughput 0.286/day · efficiency 32% · biggest wait: merged (36%)",
+				"  refine (work): p50 0.3d p85 0.3d, 4% of time",
+				"  implementing (work): p50 1.0d p85 1.0d, 29% of time",
+				"  backlog (wait): p50 0.5d p85 0.5d, 7% of time",
+				"  ready (wait): p50 0.3d p85 0.5d, 11% of time",
+				"  review (wait): p50 0.5d p85 0.5d, 14% of time",
+				"  merged (wait): p50 0.5d p85 2.0d, 36% of time",
+				"  live (wait): p50 0.0d p85 0.0d, 0% of time",
+			],
+			"flow 7d: lead p50 2.5d p85 4.5d · throughput 0.286/day · efficiency 32% · biggest wait: merged (36%)",
+			2, 0, 2,
+			{key: "ACME-1", from: null, to: "Ready", at: "2026-11-01T12:00:00Z"},
+			{key: "ACME-2", from: "Review", to: "Merged", at: "2026-11-06T00:00:00Z"},
+		], why: "only the two issues completed in the window count (3 is October's, 4 is not done); the second run reads no history; transitions are every move of the counted issues, by state name"},
+		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: []}, 7]}, {pick: ["0.lines", "0.stats.lead", "0.transitions"], expect: [["flow 7d: nothing reached Merged, Live or Done"], null, []], why: "nothing completed is said so, never a zero lead time"},
 	]}
 	"file puts a bug where its priority says and joins no cycle": {suite: "devflow", steps: [
 		{call: "queue.filed", args: [{}, {title: "crash", app: "aprende", bug: true, priority: "P1"}]}, {pick: ["key", "state", "module", "madeState", "priority", "labels.length", "writes"], expect: [

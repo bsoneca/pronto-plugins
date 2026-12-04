@@ -281,6 +281,31 @@ an engineer is never idle after one issue: when its pull request opens, or its i
 the session runs `pronto-devflow pull . [--lane SRE|architect]`, which starts the first issue of the
 lane's queue (a P1 bug first, then the one that has been Ready longest) and works it as its own session.
 
+`status` and `flags` list the pending flags oldest first, by when the commit that added each landed (an undated
+flag last, ties by app and flag): flags are flipped FIFO, one at a time (the owner, 2026-11-15).
+
+**Who holds a key, and who is idle.** The claim comment `pull` and `start` write names the session
+(`--session <id>`, else the environment's `PRONTO_SESSION`): `claim <nonce> by local_x`. `status` reads each
+Implementing issue's claim (once an issue, kept while it is unchanged) and shows the holder in the slots line,
+`PRONTO-12 (local_x)`; a key started by hand has none, and when two pulls raced the holder is the one whose
+claim came first, as the pull that kept the issue. A session is **idle** when its latest claim is of an issue
+that entered Review (its move) or was completed (Merged, Live or Done) in the last two days, whenever it was
+claimed, and it holds no Implementing issue; `status` then
+prints `idle: local_x (PRONTO-12 in Review) → next PRONTO-30` (`→ queue unavailable` when the queue could not be read), pairing it with the head of the queue of the lane
+of its last issue (the next of it for a second idle session of the lane), and `--json` has `holders` and `idle`.
+The lead's loop reads it so no engineer stays idle (the owner, 2026-12-04).
+
+**Measuring each stage** (the owner, 2026-12-04: "I also want to measure each stage"). An issue's time in each role is
+work (`refine`, `implementing`) or wait (`backlog`, `ready`, `review`, `merged`, `live`): `workflow.measure` in
+[`workflow.cue`](workflow.cue) says which, and `done` is neither. `pronto-devflow flow . [--days N]` (default 7)
+reads the issues completed in the window and their state moves and prints the lead time (creation to Done, p50 and
+p85), the throughput a day, the flow efficiency (work over time) and, for each role, its p50, p85 and share of the
+time, naming the wait that holds the most: `flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency
+31% · biggest wait: merged (38%)`. Only Done issues make the lead time; one still Merged or Live is not finished,
+so its time stops where it reached Merged and it has its own figure, `lead to merged p50 .. p85 .. (n not done)`. `--json` prints `{window, stats, transitions}`, every move as `{key, from, to, at}`, for the dashboard.
+The summary line is kept under `~/.cache/pronto-devflow/`, and `status` prints it with its age and makes no board
+call for it.
+
 A **designed** issue is simply a Ready one: it is in the queue the moment the product manager moves
 it, so the product manager works ahead of the engineers by keeping the queue long. `next` and `close`
 are gone with the sprints: they print what replaced them and exit 2.

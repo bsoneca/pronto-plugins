@@ -6,7 +6,7 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, heldOf, ageOf, bugPlace, dayOf, claimText, claimWinner, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
+import { featureOf, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
@@ -146,12 +146,20 @@ export const waits = (ctx: Ctx, i: Issue) => waitsRelease(ctx.roleAt(i.state), i
 /** `reserved`: it waits only because the free slots are kept for feature issues. */
 export interface Outcome { outcome: "started" | "lost" | "waits"; message: string; reserved?: boolean }
 
+/** The session a claim names: a plain id (`local_x`), or none; anything else is refused, since it is written into a comment. */
+function sessionOf(session?: string): string | null {
+  if (!session) return null;
+  if (!/^[\w.-]{1,64}$/.test(session)) throw new Error(`a session id is letters, digits, _ . - (at most 64), not ${JSON.stringify(session)}`);
+  return session;
+}
+
 /** Starts an issue: Implementing, if its lane has a slot. From a pull (`claim`), only while the issue
  * is still Ready, and only for the pull whose claim came first (flow.js claimWinner): a pull that lost
  * answers "lost" and leaves the issue to the other (PRONTO-341). `now` and `nonce` are injected: the
  * claim compares comments' times against the clock. */
-export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: boolean; now: () => Date; nonce?: string }): Promise<Outcome> {
+export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: boolean; now: () => Date; nonce?: string; session?: string }): Promise<Outcome> {
   const claim = opts.claim ?? false;
+  const session = sessionOf(opts.session);
   const [issue, all] = await Promise.all([board.issue(k), board.issues(ctx.project, true)]);
   if (heldOf(issue.labels, ctx.holdLabel)) return { outcome: "waits", message: `${k} is on hold: lift the on-hold label first` };
   if (claim && ctx.roleAt(issue.state) !== "ready") return { outcome: "lost", message: `${k} is no longer Ready (${ctx.stateName(issue.state)}): another pull took it` };
@@ -165,7 +173,7 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   const implementing = nameOf(ctx.flow.roles, "implementing");
   const nonce = opts.nonce ?? crypto.randomUUID();
   await board.moveIssue(ctx.project, issue.id, ctx.stateId(implementing));
-  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(implementing)}: ${esc(may.why)}${claim ? ` (${claimText(nonce)})` : ""}</p>`);
+  await board.comment(ctx.project, issue.id, `<p>${esc(from)} → ${esc(implementing)}: ${esc(may.why)} (${claimText(nonce, session)})</p>`);
   if (claim) {
     const first = claimWinner(await board.comments(ctx.project, issue.id), opts.now().toISOString());
     if (first !== nonce) return { outcome: "lost", message: `${k} was pulled by another session at the same moment, which keeps it` };
@@ -175,7 +183,7 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
 
 /** The lane's first Ready issue in the queue, started; one another session took meanwhile is passed
  * over for the next. A lane with no free slot stops there: its next issue would wait the same. */
-export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: () => Date; nonce?: string }): Promise<{ outcome: "started" | "waits" | "empty"; lines: string[] }> {
+export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: () => Date; nonce?: string; session?: string }): Promise<{ outcome: "started" | "waits" | "empty"; lines: string[] }> {
   if (!(lane in ctx.slots) && lane !== "feature") throw new Error(`a lane is engineer, SRE, architect or feature, not ${lane}`);
   const queue = await readyQueue(board, ctx, await board.issues(ctx.project, true), opts.now(), lane);
   const lines: string[] = [];
@@ -301,12 +309,67 @@ export function openStatus(ctx: Ctx, all: Issue[], now: Date = new Date()): Open
   };
 }
 
-/** The slots line: `3 of 6 engineer slots busy (PRONTO-1, ...), 0 of 1 SRE slots busy, ...`. */
-export const slotsLine = (s: OpenStatus) =>
-  [
-    ...Object.entries(s.slots).map(([l, v]) => `${v.on.length} of ${v.of} ${l} slots busy${v.on.length ? ` (${v.on.join(", ")})` : ""}`),
-    ...(s.featureLanes.of ? [`feature lanes ${s.featureLanes.on.length} of ${s.featureLanes.of}${s.featureLanes.on.length ? ` (${s.featureLanes.on.join(", ")})` : ""}`] : []),
+/** The slots line: `3 of 6 engineer slots busy (PRONTO-1 (local_x), PRONTO-2, ...), 0 of 1 SRE slots busy, ...`, a key followed by
+ * the session that holds it when its claim names one (`holders`). */
+export const slotsLine = (s: OpenStatus, holders: Record<string, string | null> = {}) => {
+  const on = (keys: string[]) => keys.map((k) => (holders[k] ? `${k} (${holders[k]})` : k)).join(", ");
+  return [
+    ...Object.entries(s.slots).map(([l, v]) => `${v.on.length} of ${v.of} ${l} slots busy${v.on.length ? ` (${on(v.on)})` : ""}`),
+    ...(s.featureLanes.of ? [`feature lanes ${s.featureLanes.on.length} of ${s.featureLanes.of}${s.featureLanes.on.length ? ` (${on(s.featureLanes.on)})` : ""}`] : []),
   ].join(", ");
+};
+
+/** The window of the claims and of what a session may have just left: an issue in Review that entered it, or one Merged, Live
+ * or Done that completed, within it is read, and a session is idle only for that long (flow.js idleSessions). */
+const IDLE_DAYS = 2;
+
+/** A claim read of an issue with no claim yet is not kept for this long after it changed: the pull that moved it writes its
+ * claim comment next, and a comment does not change `updated_at`, so the empty answer would stay for ever. */
+const SETTLE_MS = 10 * 60000;
+
+/** The claims status reads: the session each key's latest claim names (flow.js claimOf), when it claimed it and when the issue
+ * entered its role (its move into Review, else its completion), for the issues holding a slot and those a session may have just
+ * left (Review, and Merged, Live or Done within `IDLE_DAYS`). One comments read an issue, and a move read for each in Review,
+ * kept while it is unchanged (`updated_at`) as `<session> <time>` (`-` for no claim naming one) and a time. */
+async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?: ReadCache): Promise<{ key: string; role: Role; lane: string; session: string; at: string; since: string }[]> {
+  const recent = (at?: string) => !!at && now.getTime() - Date.parse(at) < IDLE_DAYS * DAY;
+  const seen = all.filter((i) => {
+    const role = ctx.roleAt(i.state);
+    return (role === "implementing" && !waits(ctx, i)) || role === "review" || (["merged", "live", "done"].includes(role ?? "") && recent(i.completed_at));
+  });
+  const reviewId = ctx.roleId("review");
+  const read = await pool(seen, 8, async (i) => {
+    const role = ctx.roleAt(i.state) as Role;
+    const k = i.updated_at ? `holder:${i.id}@${i.updated_at}` : null;
+    let have = k ? cache?.get(k) : undefined;
+    if (have === undefined) {
+      const c = claimOf(await board.comments(ctx.project, i.id));
+      have = c ? `${c.session} ${c.at}` : "-";
+      const settling = have === "-" && role === "implementing" && now.getTime() - Date.parse(i.updated_at ?? "") < SETTLE_MS;
+      if (k && !settling) cache?.set(k, have);
+    }
+    const [session, at] = have.split(" ");
+    if (!at) return null;
+    let since = i.completed_at ?? i.updated_at ?? at;
+    if (role === "review" && board.stateMoves) {
+      const e = i.updated_at ? `entered:${i.id}@${i.updated_at}` : null;
+      let kept = e ? cache?.get(e) : undefined;
+      if (kept === undefined) {
+        const moves = (await board.stateMoves(ctx.project, i.id)).filter((m) => m.to === reviewId && Number.isFinite(Date.parse(m.at))).map((m) => Date.parse(m.at));
+        kept = moves.length ? new Date(Math.max(...moves)).toISOString() : since;
+        if (e) cache?.set(e, kept);
+      }
+      since = kept;
+    }
+    return { key: ctx.key(i), role, lane: ctx.laneOf(i), session, at, since };
+  });
+  return read.filter((c) => c !== null);
+}
+
+/** `idle: local_x (PRONTO-n in Review) → next PRONTO-m` for each idle session, `→ nothing Ready` when its lane's queue has no
+ * more and `→ queue unavailable` when the queue could not be read (`queueOk` false). */
+export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null }[], flow: DevFlow, queueOk = true) =>
+  idle.map((s) => `idle: ${s.session} (${s.key} in ${nameOf(flow.roles, s.role)}) → ${!queueOk ? "queue unavailable" : s.next ? `next ${s.next}` : "nothing Ready"}`);
 
 /** The flip issues waiting for a release: `waiting for release: PRONTO-238 3d, PRONTO-228 3d`; none when none wait. */
 export const waitingLine = (s: OpenStatus) => (s.waiting.length ? [`waiting for release: ${s.waiting.map((w) => `${w.key} ${w.age}`).join(", ")}`] : []);
@@ -340,6 +403,8 @@ export interface StatusIO {
   now: () => Date;
   cache: ReadCache;
   inbox?: string;
+  /** The summary line `flow` wrote last and when (an ISO time), or null: status prints it and makes no board call for it. */
+  flowLine?: () => { line: string; at: string } | null;
   pr: (url: string) => Promise<{ ci: "pass" | "fail" | "pending"; auto: boolean } | null>;
   lastCommit: (key: string) => Promise<string | null>;
   print: (line: string) => void;
@@ -367,11 +432,25 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   const now = io.now();
   const live = new Set(all.map((i) => i.id));
   const open = openStatus(ctx, all, now);
-  io.print(slotsLine(open));
-  for (const l of waitingLine(open)) io.print(l);
-  const ready = await phase("ready to pull", () => readyStatus(board, ctx, all, now, io.cache));
+  // Who holds each key is read beside the queue: the slots line names them. A read that fails is said after the line, and the line stands without names.
+  const [claims, ready] = await Promise.all([
+    phase("holders", () => claimsOf(board, ctx, all, now, io.cache)),
+    phase("ready to pull", () => readyStatus(board, ctx, all, now, io.cache)),
+  ]);
   io.cache.save(live);
+  const holders: Record<string, string | null> = {};
+  if (claims.ok) {
+    const byKey = new Map(claims.value.map((c) => [c.key, c]));
+    for (const k of Object.values(open.slots).flatMap((v) => v.on)) holders[k] = byKey.get(k)?.session ?? null;
+  }
+  io.print(slotsLine(open, holders));
+  if (!claims.ok) io.print(claims.error);
+  for (const l of waitingLine(open)) io.print(l);
   for (const l of ready.ok ? readyLines(ready.value, flow) : [ready.error]) io.print(l);
+  // A session whose last key is in review or done and that holds no key is idle: it is paired with the head of its lane's queue.
+  const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
+  const idle = claims.ok ? pairIdle(idleSessions(claims.value, now), queues) : [];
+  for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
   // Issues holding a slot (Implementing, or in Review) that no work is moving (flow.js stuckOf). A
   // board that cannot list an issue's links fails the phase: it is not "no pull request".
   // A flip waiting for its release holds no slot and no work moves it: it is not stuck.
@@ -391,6 +470,9 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   io.cache.save(live);
   io.print(merged.ok ? mergedLine(merged.value, flow) : merged.error);
   for (const l of openLines(open, flow)) io.print(l);
+  // The last `flow` run's summary, as it was written: status makes no board call to refresh it.
+  const flowRead = io.flowLine?.() ?? null;
+  if (flowRead) io.print(`${flowRead.line} (read ${ageOf(flowRead.at, now)} ago)`);
   // The inbox's lines come last, so the lines above are what they were without one.
   const suggestions = await inboxStatus(board, flow, io.inbox, all.map((i) => i.name), now);
   if (suggestions) for (const l of suggestionLines(suggestions, flow)) io.print(l);
@@ -398,6 +480,9 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
     failures,
     json: {
       slots: open.slots,
+      holders: claims.ok ? holders : bad(claims),
+      idle: claims.ok ? idle : bad(claims),
+      ...(flowRead ? { flow: flowRead } : {}),
       featureLanes: open.featureLanes,
       waiting: open.waiting,
       queue: ready.ok ? ready.value.queue : bad(ready),
@@ -410,4 +495,25 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
       ...(suggestions ? { suggestions } : {}),
     },
   };
+}
+
+/** How the flow ran in the last `days` (`flow` verb): the issues completed in the window (Merged, Live or Done, by
+ * `completed_at`, which is never earlier than the merge), their state moves read with a pool of 8 and kept in `cache`
+ * while an issue is unchanged (`updated_at`), and flow.js `flowStats` over them. `transitions` is every move of those
+ * issues, for the dashboard: `{key, from, to, at}` by state name, `from` null for the first (the board does not say). */
+export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache) {
+  if (!board.stateMoves) throw new Error("this board gives no state moves");
+  const since = now.getTime() - days * DAY;
+  const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);
+  const issues = await pool(done, 8, async (i) => {
+    const k = i.updated_at ? `moves:${i.id}@${i.updated_at}` : null;
+    const kept = k ? cache?.get(k) : undefined;
+    const moves: { to: string; at: string }[] = kept !== undefined ? JSON.parse(kept) : (await board.stateMoves!(ctx.project, i.id)).map((m) => ({ to: m.to, at: m.at }));
+    if (k && kept === undefined) cache?.set(k, JSON.stringify(moves));
+    return { key: ctx.key(i), createdAt: i.created_at ?? "", moves };
+  });
+  const roleOfState = Object.fromEntries(ctx.states.map((s) => [s.id, ctx.roleAt(s.id)]));
+  const stats = flowStats(issues, now, days, roleOfState);
+  const transitions = issues.flatMap((i) => [...i.moves].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((m, n, ms) => ({ key: i.key, from: n ? ctx.stateName(ms[n - 1].to) : null, to: ctx.stateName(m.to), at: m.at })));
+  return { window: days, stats, transitions, lines: flowLines(stats, days) };
 }

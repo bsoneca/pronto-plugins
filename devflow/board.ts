@@ -3,8 +3,9 @@
 // moves an issue by hand. There are no sprints (PRONTO-658): Ready is a queue, pulled in the flow's queue.order (ready: first in first out; filed: oldest filed first),
 // and a bug at a queue.jump priority (P1 or P0) jumps it.
 //   board.ts status <repo> [--json]                     the slots busy, what is stuck, each lane's Ready queue with ages, what starves, merges by day (from each issue's completed_at; today's from its history), the open issues by state
-//   board.ts start <repo> <KEY>                         Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always)
-//   board.ts pull <repo> [--lane engineer|SRE|architect|feature]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
+//   board.ts start <repo> <KEY> [--session <id>]        Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always); the claim comment names the session (else env PRONTO_SESSION), so status shows who holds the key
+//   board.ts pull <repo> [--lane engineer|SRE|architect|feature] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
+//   board.ts flow <repo> [--days N] [--json]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
@@ -19,7 +20,7 @@ import { cmd, flagsOf } from "../intents/shell.ts";
 import { esc } from "./board/board.ts";
 import { doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, waitPlan } from "./flow.js";
 import { move as hookMove } from "./hook.ts";
-import { contextOf, file as fileIssue, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
+import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
@@ -53,7 +54,7 @@ if (verb === "prstate") {
 const repo = repoArg ? await Deno.realPath(repoArg) : "";
 const flow = repo ? await devflowOf(repo) : null;
 if (!verb || !flow) {
-  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|prs|prstate|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
+  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
   Deno.exit(2);
 }
 if (verb === "prs") {
@@ -138,8 +139,24 @@ async function openPr(url: string): Promise<{ ci: "pass" | "fail" | "pending"; a
   return { ci: failed ? "fail" : pending ? "pending" : "pass", auto: !!p.autoMergeRequest };
 }
 
+/** Whether a kept answer is well formed for its kind (`<kind>:<issue id>@<time>`): a time (ready, merged), the session
+ * that holds an issue and when it claimed it, or `-` (holder), or a list of `{to, at}` moves (moves). */
+function cached(key: string, v: string): boolean {
+  const kind = key.slice(0, key.indexOf(":"));
+  if (kind === "holder") return v === "-" || /^[\w.-]{1,64} \S+$/.test(v) && Number.isFinite(Date.parse(v.split(" ")[1]));
+  if (kind === "moves") {
+    try {
+      const m = JSON.parse(v);
+      return Array.isArray(m) && m.every((x) => x && typeof x.to === "string" && Number.isFinite(Date.parse(x.at)));
+    } catch {
+      return false;
+    }
+  }
+  return Number.isFinite(Date.parse(v));
+}
+
 /** The Ready and merge times status has read, kept between runs (queue.ts): one small JSON file, read
- * only if it is a plain object of times, written whole to a temporary file and renamed. */
+ * only if it is a plain object of well formed answers, written whole to a temporary file and renamed. */
 function readCache(): ReadCache {
   const dir = `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow`;
   const file = `${dir}/reads-${flow!.board.workspace}-${id}.json`;
@@ -147,7 +164,7 @@ function readCache(): ReadCache {
   try {
     const read = JSON.parse(Deno.readTextFileSync(file));
     if (read && typeof read === "object" && !Array.isArray(read)) {
-      for (const [k, v] of Object.entries(read)) if (typeof v === "string" && Number.isFinite(Date.parse(v))) kept.set(k, v);
+      for (const [k, v] of Object.entries(read)) if (typeof v === "string" && cached(k, v)) kept.set(k, v);
     }
   } catch { /* no cache yet, or an unreadable one: read afresh */ }
   let dirty = false;
@@ -169,11 +186,25 @@ function readCache(): ReadCache {
   };
 }
 
+/** Where `flow` keeps its last summary line, next to the read cache. */
+const flowFile = () => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/flow-${flow!.board.workspace}-${id}.json`;
+
+/** The summary line `flow` last wrote and when, or null: no file, or one that is not `{line, at}`. */
+function flowLine(): { line: string; at: string } | null {
+  try {
+    const r = JSON.parse(Deno.readTextFileSync(flowFile()));
+    return typeof r?.line === "string" && !r.line.includes("\n") && Number.isFinite(Date.parse(r.at)) ? { line: r.line, at: r.at } : null;
+  } catch {
+    return null;
+  }
+}
+
 async function statusVerb() {
   const json = rest.includes("--json");
   const r = await status(board, flow!, project, {
     now: () => new Date(),
     cache: readCache(),
+    flowLine,
     inbox,
     pr: openPr,
     lastCommit,
@@ -207,18 +238,56 @@ async function statusVerb() {
   if (failures) Deno.exit(1);
 }
 
-async function start(k: string) {
-  const r = await startIssue(board, await contextOf(board, flow!, project), own(k), { now: () => new Date() });
+/** The session a start or pull names in its claim: `--session`, else the environment's PRONTO_SESSION. A bare `--session` is
+ * an error (exit 2); an environment value that is no session id is ignored, with a warning. */
+function sessionOf(f: Record<string, string>): string | undefined {
+  if (f.session === "true") {
+    console.error("--session needs a session id");
+    Deno.exit(2);
+  }
+  if (f.session) return f.session;
+  const env = Deno.env.get("PRONTO_SESSION");
+  if (env && !/^[\w.-]{1,64}$/.test(env)) {
+    console.error("PRONTO_SESSION ignored: a session id is letters, digits, _ . - (at most 64)");
+    return undefined;
+  }
+  return env || undefined;
+}
+
+async function start(k: string, f: Record<string, string>) {
+  const r = await startIssue(board, await contextOf(board, flow!, project), own(k), { now: () => new Date(), session: sessionOf(f) });
   console.log(r.message);
   if (r.outcome === "waits") Deno.exit(1);
 }
 
 /** The lane's first Ready issue in the queue, started. What a session does when its pull request
  * opens (review holds no slot), or when it finishes an issue. */
-async function pull(lane: string) {
-  const r = await pullIssue(board, await contextOf(board, flow!, project), lane, { now: () => new Date() });
+async function pull(f: Record<string, string>) {
+  const r = await pullIssue(board, await contextOf(board, flow!, project), f.lane ?? "engineer", { now: () => new Date(), session: sessionOf(f) });
   for (const l of r.lines) console.log(l);
   if (r.outcome === "waits") Deno.exit(1);
+}
+
+/** How the flow ran over the last `--days` (7): its lines, or with `--json` `{window, stats, transitions}`. The summary
+ * line is written to the cache, where status finds it. */
+async function flowVerb() {
+  const f = flagsOf(rest);
+  const days = Number(f.days ?? 7);
+  if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
+  const now = new Date();
+  const cache = readCache();
+  const all = await board.issues(project, true);
+  const r = await flowStatus(board, await contextOf(board, flow!, project), all, now, days, cache);
+  cache.save(new Set(all.map((i) => i.id)));
+  try {
+    const file = flowFile();
+    Deno.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+    const tmp = `${file}.${Deno.pid}.tmp`;
+    Deno.writeTextFileSync(tmp, JSON.stringify({ line: r.lines[0], at: now.toISOString() }));
+    Deno.renameSync(tmp, file);
+  } catch { /* a summary that cannot be kept is not shown by status */ }
+  if (f.json === "true") console.log(JSON.stringify({ window: r.window, stats: r.stats, transitions: r.transitions }, null, 2));
+  else for (const l of r.lines) console.log(l);
 }
 
 async function move(k: string, want: string, why: string) {
@@ -286,8 +355,9 @@ async function wait(k: string, url: string) {
 
 switch (verb) {
   case "status": await statusVerb(); break;
-  case "start": await start(rest[0]); break;
-  case "pull": await pull(flagsOf(rest).lane ?? "engineer"); break;
+  case "start": await start(rest[0], flagsOf(rest.slice(1))); break;
+  case "pull": await pull(flagsOf(rest)); break;
+  case "flow": await flowVerb(); break;
   case "move": await move(rest[0], rest[1], flagsOf(rest.slice(2)).why ?? ""); break;
   case "file": await file(); break;
   case "wait": await wait(rest[0], flagsOf(rest.slice(1)).pr ?? ""); break;

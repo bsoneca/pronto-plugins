@@ -30,6 +30,7 @@ import "list"
 _owner: {
 	freshBranch: {owner: "2026-11-16", says: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."}
 	flagsFifo: {owner: "2026-11-15", says: "I want to keep a FIFO policy for flags: oldest first, one at a time."}
+	stages: {owner: "2026-12-04", says: "measure each stage; never idle engineers"}
 	onHold: {owner: "2026-12-04", says: "the queue skips an issue labelled on-hold; lifting the label returns it to its place"}
 }
 
@@ -178,7 +179,30 @@ workflow: {
 				says: "flags are flipped oldest first, one at a time"
 				src:  _owner.flagsFifo
 			},
+			{
+				says: "pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head"
+				src:  _owner.flagsFifo
+			},
+			{
+				says: "the claim names the session, so status sees who holds each key and who is idle"
+				src:  _owner.stages
+			},
 		]
+	}
+
+	// Where an issue's time goes (flow.js stagesOf and flowStats; `board.ts flow`). Each role but done is
+	// work, an issue being built or refined, or a wait, the issue sitting in a queue, a review or a
+	// release. Work and wait together cover every role but done, and no role is both.
+	measure: {
+		work: ["refine", "implementing"]
+		wait: ["backlog", "ready", "review", "merged", "live"]
+
+		_measured: list.Concat([work, wait])
+		_unmeasured: [for r in issue.roles if !list.Contains(_measured, r) {r}]
+		// Disjoint: no role appears twice; with done, they are exactly the issue's roles.
+		_disjoint: list.UniqueItems(_measured) & true
+		_covers: _unmeasured & ["done"]
+		_known: [for r in _measured {issue.#Role & r}]
 	}
 
 	// What an engineer's session is doing, as states: `next` are the states it may go to. A lane

@@ -4,6 +4,20 @@
 // repository's names for its states are mapped to roles and back (roleOf, nameOf).
 package unit
 
+// The state ids of the stage cases and the role each plays; `s-gone` plays none.
+_stateRoles: {"s-refine": "refine", "s-ready": "ready", "s-impl": "implementing", "s-review": "review", "s-merged": "merged", "s-live": "live", "s-done": "done"}
+
+// Two issues done in the first week of November (A: 4.5d, B: 2.5d), and one sent back from Merged.
+_flowA: {key: "A-1", createdAt: "2026-11-01T00:00:00Z", moves: [
+	{to: "s-ready", at: "2026-11-01T12:00:00Z"}, {to: "s-impl", at: "2026-11-02T00:00:00Z"}, {to: "s-review", at: "2026-11-03T00:00:00Z"}, {to: "s-merged", at: "2026-11-03T12:00:00Z"}, {to: "s-done", at: "2026-11-05T12:00:00Z"},
+]}
+_flowB: {key: "A-2", createdAt: "2026-11-04T00:00:00Z", moves: [
+	{to: "s-refine", at: "2026-11-04T00:00:00Z"}, {to: "s-ready", at: "2026-11-04T06:00:00Z"}, {to: "s-impl", at: "2026-11-04T12:00:00Z"}, {to: "s-review", at: "2026-11-05T12:00:00Z"}, {to: "s-merged", at: "2026-11-06T00:00:00Z"}, {to: "s-done", at: "2026-11-06T12:00:00Z"},
+]}
+_flowBounced: {key: "A-3", createdAt: "2026-11-03T00:00:00Z", moves: [
+	{to: "s-impl", at: "2026-11-04T00:00:00Z"}, {to: "s-merged", at: "2026-11-04T12:00:00Z"}, {to: "s-impl", at: "2026-11-05T00:00:00Z"}, {to: "s-merged", at: "2026-11-05T12:00:00Z"},
+]}
+
 cases: {
 	"a pull request's issue is the key in its title, else its branch, written the board's way": {suite: "devflow", steps: [
 		{call: "devflow.keyOf", args: ["PRONTO", "PRONTO-123: army pick lists usable armies", "fix/x"], expect: "PRONTO-123"},
@@ -375,6 +389,109 @@ cases: {
 			{html: "<p>Ready → Implementing (claim newnewne-0000)</p>", at: "2026-11-11T22:00:00Z"},
 		], "2026-11-11T22:00:02Z"], expect: "newnewne-0000", why: "a claim from an earlier pull, long past, does not count"},
 		{call: "devflow.claimWinner", args: [[{html: "<p>Refine → Ready: refined</p>", at: "2026-11-11T22:00:00Z"}], "2026-11-11T22:00:02Z"], expect: null},
+		{call: "devflow.claimText", args: ["5f0c2a9e-1111-4222-8333-944455556666", "local_x"], expect: "claim 5f0c2a9e-1111-4222-8333-944455556666 by local_x", why: "a pull that knows its session names it"},
+		{call: "devflow.claimWinner", args: [[
+			{html: "<p>(claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-11T22:00:05Z"},
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+		], "2026-11-11T22:00:06Z"], expect: "aaaaaaaa-0000", why: "a claim that names its session is still read for its nonce, and the first still wins"},
+		{call: "devflow.claimWinner", args: [[
+			{html: "<p>(claim bbbbbbbb-0000)</p>", at: "2026-11-11T22:00:05Z"},
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+		], "2026-11-11T22:00:06Z"], expect: "aaaaaaaa-0000", why: "claims with and without a session race as before"},
+	]}
+	"the holder of a key is the session its latest claim names; a key started by hand has none": {suite: "devflow", steps: [
+		{call: "devflow.holderOf", args: [[{html: "<p>Ready → Implementing (claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"}]], expect: "local_x"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>Ready → Implementing (claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"},
+			{html: "<p>Implementing → Ready: refined</p>", at: "2026-11-11T23:00:00Z"},
+			{html: "<p>Ready → Implementing (claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-12T09:00:00Z"},
+		]], expect: "local_y", why: "the later claim, whatever order the board lists them in"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>(claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-12T09:00:00Z"},
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"},
+		]], expect: "local_y"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"},
+			{html: "<p>(claim bbbbbbbb-0000)</p>", at: "2026-11-12T09:00:00Z"},
+		]], expect: null, why: "the latest claim is of a pull with no session: nobody is named, and the older one is not the holder"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>Ready → Implementing (claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-11T22:00:05Z"},
+			{html: "<p>Ready → Implementing (claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+		]], expect: "local_x", why: "two pulls raced: the first claim keeps the issue (as claimWinner says), and the pull that lost is not its holder, though its claim is the latest"},
+		{call: "devflow.holderOf", args: [[
+			{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:03Z"},
+			{html: "<p>(claim bbbbbbbb-0000 by local_y)</p>", at: "2026-11-11T22:30:00Z"},
+		]], expect: "local_y", why: "claims more than ten minutes apart are not a race: the later pull took it after the first was given up"},
+		{call: "devflow.holderOf", args: [[{html: "<p>(claim aaaaaaaa-0000)</p>", at: "2026-11-11T22:00:00Z"}]], expect: null, why: "a claim with no session names nobody"},
+		{call: "devflow.holderOf", args: [[{html: "<p>Refine → Ready: refined</p>", at: "2026-11-11T22:00:00Z"}]], expect: null},
+		{call: "devflow.holderOf", args: [[]], expect: null},
+		{call: "devflow.claimOf", args: [[{html: "<p>(claim aaaaaaaa-0000 by local_x)</p>", at: "2026-11-11T22:00:00Z"}]], expect: {session: "local_x", at: "2026-11-11T22:00:00.000Z"}},
+	]}
+	"a session is idle when its latest key is in review or done and it holds no Implementing key, and each idle session gets the next of its lane's queue (the owner, 2026-12-04)": {suite: "devflow", steps: [
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-17T10:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [{session: "local_y", key: "ACME-2", role: "review", lane: "engineer"}]},
+		{call: "devflow.idleSessions", args: [[
+			{key: "ACME-5", role: "review", lane: "engineer", session: "local_z", at: "2026-11-16T10:00:00Z"},
+			{key: "ACME-6", role: "implementing", lane: "engineer", session: "local_z", at: "2026-11-17T10:00:00Z"},
+		], "2026-11-17T15:00:00Z"], expect: [], why: "an Implementing key holds the session"},
+		{call: "devflow.idleSessions", args: [[
+			{key: "ACME-5", role: "review", lane: "engineer", session: "local_v", at: "2026-11-17T10:00:00Z"},
+			{key: "ACME-6", role: "implementing", lane: "engineer", session: "local_v", at: "2026-11-10T10:00:00Z"},
+		], "2026-11-17T15:00:00Z"], expect: [], why: "an old claim on an Implementing key still holds it"},
+		{call: "devflow.idleSessions", args: [[
+			{key: "ACME-3", role: "review", lane: "engineer", session: "local_w", at: "2026-11-16T10:00:00Z"},
+			{key: "ACME-7", role: "done", lane: "engineer", session: "local_w", at: "2026-11-17T09:00:00Z"},
+			{key: "ACME-8", role: "live", lane: "SRE", session: "local_a", at: "2026-11-16T09:00:00Z"},
+		], "2026-11-17T15:00:00Z"], expect: [{session: "local_a", key: "ACME-8", role: "live", lane: "SRE"}, {session: "local_w", key: "ACME-7", role: "done", lane: "engineer"}], why: "the latest claim is the key it left last; sessions in order"},
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-14T10:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [], why: "a claim of more than two days ago is a session that is gone, not one that is idle"},
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-14T10:00:00Z", since: "2026-11-17T14:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [{session: "local_y", key: "ACME-2", role: "review", lane: "engineer"}], why: "a claim three days old whose pull request opened an hour ago: idle, the window is from when the key entered its role"},
+		{call: "devflow.idleSessions", args: [[{key: "ACME-2", role: "review", lane: "engineer", session: "local_y", at: "2026-11-17T10:00:00Z", since: "2026-11-14T14:00:00Z"}], "2026-11-17T15:00:00Z"], expect: [], why: "a recent claim on a key that has been in Review for three days is not idle"},
+		{call: "devflow.pairIdle", args: [[
+			{session: "a", key: "K-1", role: "review", lane: "engineer"}, {session: "b", key: "K-2", role: "done", lane: "engineer"},
+			{session: "c", key: "K-3", role: "review", lane: "engineer"}, {session: "d", key: "K-4", role: "live", lane: "SRE"},
+		], {engineer: ["K-10", "K-11"], SRE: []}], expect: [
+			{session: "a", key: "K-1", role: "review", lane: "engineer", next: "K-10"}, {session: "b", key: "K-2", role: "done", lane: "engineer", next: "K-11"},
+			{session: "c", key: "K-3", role: "review", lane: "engineer", next: null}, {session: "d", key: "K-4", role: "live", lane: "SRE", next: null},
+		], why: "each idle session of a lane takes the next of its queue; none left is null"},
+	]}
+	"a stage is the time an issue spent in a role, measured from its state moves, work apart from waiting (the owner, 2026-12-04: measure each stage)": {suite: "devflow", steps: [
+		{call: "devflow.stagesOf", args: [[
+			{to: "s-refine", at: "2026-11-10T12:00:00Z"}, {to: "s-ready", at: "2026-11-11T00:00:00Z"}, {to: "s-impl", at: "2026-11-12T00:00:00Z"}, {to: "s-review", at: "2026-11-13T00:00:00Z"}, {to: "s-merged", at: "2026-11-14T00:00:00Z"},
+		], _stateRoles, "2026-11-10T00:00:00Z", "2026-11-15T00:00:00Z"], expect: {backlog: 43200000, refine: 43200000, ready: 86400000, implementing: 86400000, review: 86400000, merged: 86400000}, why: "the stay before the first move counts from creation in backlog; the last stay ends at doneAt"},
+		{call: "devflow.stagesOf", args: [[
+			{to: "s-review", at: "2026-11-12T00:00:00Z"}, {to: "s-impl", at: "2026-11-11T00:00:00Z"}, {to: "s-impl", at: "2026-11-13T00:00:00Z"}, {to: "s-review", at: "2026-11-14T00:00:00Z"},
+		], _stateRoles, "2026-11-10T00:00:00Z", "2026-11-15T00:00:00Z"], expect: {backlog: 86400000, implementing: 86400000 + 86400000 + 0, review: 86400000 + 86400000}, why: "moves in any order are read in time order; a role visited twice adds up (impl 11th-12th is the first, 13th-14th the second)"},
+		{call: "devflow.stagesOf", args: [[{to: "s-impl", at: "2026-11-09T00:00:00Z"}, {to: "s-gone", at: "2026-11-11T00:00:00Z"}, {to: "s-review", at: "2026-11-20T00:00:00Z"}], _stateRoles, "2026-11-10T00:00:00Z", "2026-11-15T00:00:00Z"], expect: {implementing: 86400000}, why: "a move before creation starts at creation; a state of no role is not counted; a move after doneAt adds nothing"},
+		{call: "devflow.stagesOf", args: [[], _stateRoles, "2026-11-10T00:00:00Z", "2026-11-12T00:00:00Z"], expect: {backlog: 172800000}, why: "an issue with no moves was in backlog throughout"},
+		{call: "devflow.stagesOf", args: [[], _stateRoles, "?", "2026-11-12T00:00:00Z"], expect: {}, why: "no creation time, no stages"},
+		{call: "devflow.stagesOf", args: [[], _stateRoles, "2026-11-10T00:00:00Z", null], expect: {}},
+	]}
+	"flow stats count the issues that reached Merged, Live or Done in the window: lead time, each stage's share, throughput, efficiency and the biggest wait": {suite: "devflow", steps: [
+		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-07T00:00:00Z", 7, _stateRoles], expect: {
+			count:         2
+			lead:          {p50: 216000000, p85: 388800000, count: 2}
+			leadToMerged:  null
+			perDay:     0.286
+			efficiency: 0.321
+			roles: {
+				refine:       {p50: 21600000, p85: 21600000, share: 0.036}
+				implementing: {p50: 86400000, p85: 86400000, share: 0.286}
+				backlog:      {p50: 43200000, p85: 43200000, share: 0.071}
+				ready:        {p50: 21600000, p85: 43200000, share: 0.107}
+				review:       {p50: 43200000, p85: 43200000, share: 0.143}
+				merged:       {p50: 43200000, p85: 172800000, share: 0.357}
+				live:         {p50: 0, p85: 0, share: 0}
+			}
+			biggestWait: {role: "merged", share: 0.357}
+		}, why: "leads 4.5d and 2.5d: p50 is the nearest rank, the smaller, p85 the larger; work is implementing 1d twice and refine 6h of 7d in all"},
+		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-07T00:00:00Z", 7, _stateRoles, {work: ["implementing"], wait: ["backlog", "ready", "review", "merged", "live", "refine"]}]}, {pick: ["efficiency", "biggestWait"], expect: [0.286, {role: "merged", share: 0.357}], why: "the measure is the caller's: refine as a wait is no work"},
+		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-04T00:00:00Z", 7, _stateRoles]}, {pick: ["count"], expect: [1], why: "the window ends at now: an issue first merged after it is not yet counted (B merged on the 6th, A on the 3rd)"},
+		{call: "devflow.flowStats", args: [[_flowA, _flowB], "2026-11-15T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "perDay", "efficiency", "biggestWait"], expect: [0, null, 0, null, null], why: "both merged before the window: none, never a zero lead time"},
+		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "leadToMerged"], expect: [1, null, {p50: 216000000, p85: 216000000, count: 1}], why: "an issue sent back from Merged and merged again counts from its last entry; it is not Done, so it is no lead time, and its time stops where it reached Merged (created the 3rd, merged the 5th at noon)"},
+		{call: "devflow.flowStats", args: [[_flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["roles.merged", "roles.implementing", "efficiency"], expect: [{p50: 43200000, p85: 43200000, share: 0.2}, {p50: 86400000, p85: 86400000, share: 0.4}, 0.4], why: "no wait runs to now: Merged is the 12 hours before it was sent back"},
+		{call: "devflow.flowStats", args: [[_flowA, _flowBounced], "2026-11-07T00:00:00Z", 7, _stateRoles]}, {pick: ["count", "lead", "leadToMerged"], expect: [2, {p50: 388800000, p85: 388800000, count: 1}, {p50: 216000000, p85: 216000000, count: 1}], why: "the Done issue alone is the lead time; the one still Merged has its own figure"},
+		{call: "devflow.flowLines", args: [{count: 2, lead: {p50: 388800000, p85: 388800000, count: 1}, leadToMerged: {p50: 216000000, p85: 216000000, count: 1}, perDay: 0.286, efficiency: null, roles: {}, biggestWait: null}, 7], expect: ["flow 7d: lead p50 4.5d p85 4.5d · lead to merged p50 2.5d p85 2.5d (1 not done) · throughput 0.286/day · efficiency n/a"], why: "unfinished issues have their own figure and an efficiency with no time reads n/a"},
+		{call: "devflow.flowLines", args: [{count: 1, lead: null, leadToMerged: {p50: 216000000, p85: 216000000, count: 1}, perDay: 0.143, efficiency: 0.4, roles: {}, biggestWait: {role: "merged", share: 0.2}}, 7], expect: ["flow 7d: lead n/a (none Done) · lead to merged p50 2.5d p85 2.5d (1 not done) · throughput 0.143/day · efficiency 40% · biggest wait: merged (20%)"]},
+		{call: "devflow.flowLines", args: [{count: 0}, 7], expect: ["flow 7d: nothing reached Merged, Live or Done"]},
 	]}
 
 	// An issue holding a slot that no work is moving is stuck (2026-11-14: 5 of 6 slots busy for two days, every session ended).
@@ -433,7 +550,12 @@ cases: {
 		{call: "devflow.pendingFlags", args: [[{app: "studio", flags: {c: {default: false}}, live: {}, added: {c: "2026-11-22T09:30:00Z"}, cases: {}}], [], "2026-11-22T12:00:00Z"], expect: [{app: "studio", flag: "c", age: "2h", note: "", cases: false}], why: "a flag missing from the live answers is pending; a case missing is none"},
 		{call: "devflow.pendingFlags", args: [[{app: "brawl-chess", flags: {capture_fights: {default: false, note: "boring fights"}, ads: {default: false}}, live: {capture_fights: false, ads: false}, added: {capture_fights: "2026-11-10T00:00:00Z", ads: "2026-11-10T00:00:00Z"}, cases: {}}], [{app: "brawl-chess", flag: "capture_fights", why: "the owner holds it"}], "2026-11-22T12:00:00Z"], expect: [{app: "brawl-chess", flag: "ads", age: "12d", note: "", cases: false}], why: "capture_fights is held and never listed"},
 		{call: "devflow.pendingFlags", args: [[{app: "studio", flags: {capture_fights: {default: false}}, live: {}, added: {}, cases: {}}], [{app: "brawl-chess", flag: "capture_fights", why: "x"}], "2026-11-22T12:00:00Z"], expect: [{app: "studio", flag: "capture_fights", age: "?", note: "", cases: false}], why: "a hold is of one app's flag, not of the name"},
-		{call: "devflow.pendingFlags", args: [[{app: "studio", flags: {n: {default: "x"}, z: {default: false}, m: {default: false}}, live: {}, added: {}, cases: {}}], [], "2026-11-22T12:00:00Z"], expect: [{app: "studio", flag: "m", age: "?", note: "", cases: false}, {app: "studio", flag: "z", age: "?", note: "", cases: false}], why: "a flag whose default is not false is never pending; the others are by name"},
+		{call: "devflow.pendingFlags", args: [[{app: "studio", flags: {n: {default: "x"}, z: {default: false}, m: {default: false}}, live: {}, added: {}, cases: {}}], [], "2026-11-22T12:00:00Z"], expect: [{app: "studio", flag: "m", age: "?", note: "", cases: false}, {app: "studio", flag: "z", age: "?", note: "", cases: false}], why: "a flag whose default is not false is never pending; undated flags tie by app, then by name"},
+		{call: "devflow.pendingFlags", args: [[
+			{app: "aprende", flags: {obmep: {default: false}}, live: {}, added: {obmep: "2026-11-20T00:00:00Z"}, cases: {}},
+			{app: "brawl-chess", flags: {zeta: {default: false}, alpha: {default: false}, ads: {default: false}}, live: {}, added: {zeta: "2026-11-10T00:00:00Z", alpha: "2026-11-20T00:00:00Z", ads: null}, cases: {}},
+			{app: "studio", flags: {late: {default: false}}, live: {}, added: {late: "2026-11-25T00:00:00Z"}, cases: {}},
+		], [], "2026-11-26T00:00:00Z"]}, {map: {get: "flag"}, expect: ["zeta", "obmep", "alpha", "late", "ads"], why: "oldest added first, whatever the app or name: brawl-chess/zeta (the 10th) before aprende/obmep; obmep and alpha were added together, so the app decides; the undated ads last (the owner, 2026-11-15: flags FIFO)"},
 		{call: "devflow.pendingFlags", args: [[], [], "2026-11-22T12:00:00Z"], expect: []},
 		{call: "devflow.driftFlags", args: [[{app: "brawl-chess", flags: {seek_notify: {default: false}, daily_notify: {default: false}, ads: {default: false}, premium: {default: true}}, live: {seek_notify: true, daily_notify: true, ads: false, premium: true, birosca_army: true, roman_army: true}, added: {}, cases: {}}]], expect: [{app: "brawl-chess", flag: "daily_notify"}, {app: "brawl-chess", flag: "seek_notify"}], why: "live true over a spec's default false is drift; live keys that are no flag of the spec (armiesLive rows) and a default true are not"},
 		{call: "devflow.driftFlags", args: [[{app: "studio", flags: {a: {default: false}}, live: {a: false}, added: {}, cases: {}}]], expect: []},
