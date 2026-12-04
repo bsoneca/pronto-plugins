@@ -39,10 +39,11 @@ export function fakeServer(moves = SCRIPT, shown = 0, own = {}, at, gate, also =
     row,
     async move(step, token) {
       await gate?.promise;
-      if (step !== r.step || r.step >= moves.length) return row();
-      if (token === moves[step] || also[step]?.includes(token)) r = { ...r, step: advance(step + 1), step_wrongs: 0 };
+      if (step !== r.step || r.step >= moves.length) return { ...row(), accepted: false };
+      const ok = token === moves[step] || also[step]?.includes(token);
+      if (ok) r = { ...r, step: advance(step + 1), step_wrongs: 0 };
       else r = { ...r, wrongs: r.wrongs + 1, step_wrongs: r.step_wrongs + 1, pool_said: r.pool_said + (r.step_wrongs + 1 > (own[step]?.length ?? 0) ? 1 : 0) };
-      return row();
+      return { ...row(), accepted: ok };
     },
   };
 }
@@ -190,6 +191,17 @@ export async function alsoRun(gestures, told = true) {
   const kinds = [];
   for (const g of gestures) kinds.push((await l.play(g)).kind);
   return { kinds, board: l.board(), state: l.state() };
+}
+
+/** A page at the ply that has `also` tokens while another tab has already finished the chapter: what its late move (a token no ply takes) is. */
+export async function staleAlsoRun(token = "zz") {
+  const c = course(8);
+  c.parts[0].chapters[0].steps = { 0: { also: true } };
+  const server = fakeServer(SCRIPT, 0, {}, undefined, undefined, { 0: ["alt"] });
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  await server.move(0, "alt"); // the other tab's answer
+  const r = await l.play(token);
+  return { kind: r.kind, board: l.board(), state: l.state() };
 }
 
 export { fnv1a };

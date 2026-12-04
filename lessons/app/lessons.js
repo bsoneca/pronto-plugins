@@ -138,9 +138,11 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       // Right: the server took the token at this ply and went on to the player's next ply (or the end).
       let next = ply + 1;
       while (next < chapter.plies && next % 2 !== part.player) next++;
-      // A step with `also` may be answered by a token other than the script's (the page knows only that it has some), whose
-      // reply is the row's own plies.
-      if (row.step === next && (played[ply] === token || chapter.steps?.[ply]?.also === true)) {
+      // Right is the server's word: `accepted` says that it took this call's token (the script's or one of a step's `also`), so a stale submission,
+      // which the server answers with the row as it stands and never judges, is not right even when that row has moved on. A server that sends none
+      // (an older one) is read as it was: the token is the script's.
+      const accepted = row.accepted ?? played[ply] === token;
+      if (accepted && row.step === next) {
         board = adapter.start(chapter.setup);
         for (const t of played) board = adapter.apply(board, t);
         s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, done: row.over === true };

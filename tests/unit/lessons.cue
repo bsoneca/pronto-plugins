@@ -106,7 +106,7 @@ cases: {
 	]}
 	"a move at a step the server has left judges nothing: the page adopts the server's row and says it is stale": {suite: "lessons", steps: [
 		{call: "toy.stale", args: [[[0, "a1"]], "zz"], holds: {kind: "stale", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "a wrong move at a step already passed counts for nothing"},
-		{call: "toy.stale", args: [[[0, "a1"]], "a1"], holds: {kind: "right", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "the same move the other tab played: its outcome is what the server says"},
+		{call: "toy.stale", args: [[[0, "a1"]], "a1"], holds: {kind: "stale", state: {step: 2, wrongs: 0}, board: "a1 b1"}, why: "the same move the other tab played, sent late: the server took none this call, so the page adopts the row it has (the same board)"},
 	]}
 	"a lesson resumed at the server's row keeps the complaint sequence going, as after a reload": {suite: "lessons", steps: [
 		{call: "toy.resume", args: [{step: 2, wrongs: 6, step_wrongs: 0, pool_said: 6}], holds: {board: "a1 b1", after: {wrongs: 7, pool_said: 7}}},
@@ -181,7 +181,11 @@ cases: {
 	"a step told to have other answers draws the server's plies when the server took one, and the others stay wrong": {suite: "lessons", steps: [
 		{call: "toy.alsoRun", args: [["alt"]], holds: {kinds: ["right"], board: "a1 b1", state: {step: 2, wrongs: 0}}, why: "the board is the script's: the answer the player gave is not drawn"},
 		{call: "toy.alsoRun", args: [["zz", "alt"]], holds: {kinds: ["wrong", "right"], state: {step: 2, wrongs: 1}}},
-		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["stale"]}, why: "a ply the page was not told has others takes none: the row it adopts is the server's"},
+		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["right"]}, why: "right is the server's word (`accepted`), whether or not the page was told the ply has others"},
+	]}
+	"a late move from another tab is stale whatever the row has become, never right: the server says whether it took this call's token": {suite: "lessons", steps: [
+		{call: "toy.staleAlsoRun", args: ["zz"], holds: {kind: "stale", state: {step: 2}}, why: "another tab answered the ply that has `also`; the row has moved on, which the old reading took for this move being right"},
+		{call: "toy.staleAlsoRun", args: ["alt"], holds: {kind: "stale"}, why: "even the other tab's own answer, sent again late, was not taken this time"},
 	]}
 
 	// ---- the database half ----
@@ -878,6 +882,14 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], expect: {refused: "23514: lessons: not started"}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], holds: {state: {step: 0, wrongs: 1}}, why: "a chapter with no also takes none"},
+	]])}
+	"lesson_move says whether it took this call's token: yes for the script's and an also token, no for a wrong one and for a stale call, which leaves the row as it is": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsFresh], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1z"]], holds: {state: {accepted: false, step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1y"]], holds: {state: {accepted: true, step: 2}}, why: "an also token"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1"]], holds: {state: {accepted: false, step: 2}}, why: "the script's own token, but at a step the row has left: stale"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2"]], holds: {state: {accepted: true, done: true}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "zz"]], holds: {state: {accepted: false, done: true}}, why: "after the end nothing is taken"},
 	]])}
 	"the emitted page tells that a ply has other answers and never which, hands the chapter its setup, and says a course takes guests": {suite: "lessons", steps: [
 		{call: "lessonsdb.freshPage", expect: {guests: true, setup: "pos one", steps: {"0": {also: true}, "2": {also: true}}, leaks: []}},
