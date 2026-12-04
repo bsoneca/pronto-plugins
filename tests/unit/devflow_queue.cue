@@ -155,6 +155,7 @@ cases: {
 			[{key: "ACME-3", age: "4d"}],
 			[
 				"1 of 6 engineer slots busy (ACME-1), 0 of 1 SRE slots busy, 0 of 1 architect slots busy",
+				"queue order: ready, jump: P0/P1 bugs",
 				"  ready to pull, engineer: ACME-5 fix crash (P1 bug, 1d); ACME-3 old thing (4d); ACME-8 new thing (3h)",
 				"  ready to pull, SRE: none",
 				"  ready to pull, architect: none",
@@ -182,7 +183,7 @@ cases: {
 			{seq: 5, state: "Done", module: "aprende", completed: "2026-11-05T14:00:00Z"},
 			{seq: 6, state: "Done", module: "aprende", completed: "2026-11-17T13:00:00Z", moves: [{state: "Merged", at: "2026-11-10T10:00:00Z"}, {state: "Review", at: "2026-11-14T10:00:00Z"}, {state: "Merged", at: "2026-11-15T10:00:00Z"}, {state: "Done", at: "2026-11-17T13:00:00Z"}]},
 		]}]}, {pick: ["0.json.merged", "0.writes"], expect: [{today: 1, week: 4, byDay: [{day: "2026-11-17", count: 1}, {day: "2026-11-16", count: 1}, {day: "2026-11-15", count: 1}, {day: "2026-11-12", count: 1}]}, []], why: "4 merged on the 10th and was flipped Done today: not this week's; 6 was sent back and merged again on the 15th; 5 is older than a week"},
-		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", issues: [{seq: 1, state: "Merged", module: "aprende", completed: "2026-11-17T12:00:00Z"}]}]}, {pick: ["0.lines.4"], expect: ["merged: 1 today, 1 in 7 days (2026-11-17 1); days before today by completed_at"], why: "the line names the window queue.mergedDays sets"},
+		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", issues: [{seq: 1, state: "Merged", module: "aprende", completed: "2026-11-17T12:00:00Z"}]}]}, {pick: ["0.lines.5"], expect: ["merged: 1 today, 1 in 7 days (2026-11-17 1); days before today by completed_at"], why: "the line names the window queue.mergedDays sets"},
 	]}
 	"a Ready issue the board cannot date, or whose moves cannot be read, is an error and nothing is written": {suite: "devflow", steps: [
 		{call: "queue.pulls", args: [{issues: [{seq: 1, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}], failMoves: true}, "engineer", 1]}, {pick: ["started", "error", "writes"], expect: [[], "plane GET activities: 500", []]},
@@ -208,6 +209,32 @@ cases: {
 			{seq: 6, state: "Ready", module: "aprende", ready: "2026-11-13T12:00:00Z"},
 			{seq: 4, state: "Ready", module: "aprende", ready: "2026-11-13T12:00:00Z"},
 		]}, "engineer", 2]}, {pick: ["started"], expect: [["ACME-4", "ACME-6"]], why: "the same Ready time: the number decides"},
+	]}
+	"a direct start of an on-hold Ready issue writes nothing and says so, claimed or not": {suite: "devflow", steps: [
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"}]}, "ACME-2"]}, {pick: ["outcome", "message", "writes"], expect: ["waits", "ACME-2 is on hold: lift the on-hold label first", []]},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", true]}, {pick: ["outcome", "writes"], expect: ["waits", []]},
+	]}
+	"the queue skips an on-hold issue and status lists it; lifting the label returns it to its place (the owner, 2026-12-04)": {suite: "devflow", steps: [
+		{call: "queue.pulls", args: [{issues: [
+			{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"},
+			{seq: 3, name: "next", state: "Ready", module: "aprende", ready: "2026-11-11T10:00:00Z"},
+		]}, "engineer", 2]}, {pick: ["started", "writes"], expect: [["ACME-3", "empty"], ["moveIssue ACME-3 Implementing", "comment i-acme-3"]], why: "the older issue is on hold: only the other is pulled, and the held one is never started"},
+		{call: "queue.pulls", args: [{issues: [
+			{seq: 2, name: "head", state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},
+			{seq: 3, name: "next", state: "Ready", module: "aprende", ready: "2026-11-11T10:00:00Z"},
+			{seq: 9, name: "held elsewhere", state: "Backlog", module: "aprende", hold: true},
+		]}, "engineer", 2]}, {pick: ["started"], expect: [["ACME-2", "ACME-3"]], why: "the label exists on the board but is on no Ready issue: the order is as it was, and lifted, the issue is back at its place"},
+		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", issues: [
+			{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"},
+			{seq: 3, name: "next", state: "Ready", module: "aprende", ready: "2026-11-17T12:00:00Z"},
+			{seq: 4, name: "held too", state: "Ready", module: "aprende", hold: true, ready: "2026-11-11T10:00:00Z"},
+		]}]}, {pick: ["0.json.queue.engineer.length", "0.json.queue.engineer.0.key", "0.json.starving", "0.json.held", "0.lines.1", "0.lines.2", "0.lines.5"], expect: [
+			1, "ACME-3", [], ["ACME-2", "ACME-4"],
+			"queue order: ready, jump: P0/P1 bugs",
+			"  ready to pull, engineer: ACME-3 next (3h)",
+			"held: ACME-2, ACME-4",
+		], why: "a held issue is no part of the queue and never starves, but status says it waits, in the order of the board"},
+		{call: "queue.statusRuns", args: [{order: "filed", childrenAtUmbrella: true, jump: ["P0"], issues: [{seq: 3, state: "Ready", module: "aprende", created: "2026-11-03T10:00:00Z", ready: "2026-11-03T10:00:00Z"}]}]}, {pick: ["0.lines.1"], expect: ["queue order: filed (children at umbrella), jump: P0 bugs"], why: "status prints the order in force"},
 	]}
 	"status reads merges from completed_at, and the history only of what was completed today": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{now: "2026-11-17T15:00:00Z", issues: [

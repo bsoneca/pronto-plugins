@@ -152,6 +152,9 @@ devFlow: #DevFlow
 	waitLabel: *"waits-release" | string
 	// The board label of a feature issue: one of the slots the team reserves for them (team.featureEngineers).
 	featureLabel: *"feature" | string
+	// The board label of an issue the queue skips (the owner, 2026-12-04): a Ready issue carrying it is
+	// never pulled, `status` lists it apart, and lifting the label returns it to its place in the queue.
+	holdLabel: *"on-hold" | string
 	// An inbox project beside the board's, where an app files what its players suggest (PRONTO-544).
 	// Nothing in the loop reads it: the owner approves a suggestion by moving it to Refine, or rejects
 	// it by moving it to Cancelled, and `pronto-devflow approve` files an approved one as an issue of

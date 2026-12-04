@@ -6,7 +6,7 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, ageOf, bugPlace, dayOf, claimText, claimWinner, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
+import { featureOf, heldOf, ageOf, bugPlace, dayOf, claimText, claimWinner, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
@@ -34,6 +34,8 @@ export interface Ctx {
   bugLabel: string | null;
   /** The id of the feature label, when the board has it. */
   featureLabel: string | null;
+  /** The id of the on-hold label, when the board has it: the queue skips an issue that carries it. */
+  holdLabel: string | null;
   /** The engineer slots only feature issues take: the flow's, as many as the engineers at most, none while the board has no feature label. */
   reserved: number;
   /** The id of the label of a flip issue waiting for a release (flow.waitLabel), when the board has it. */
@@ -69,6 +71,7 @@ export async function contextOf(board: Board, flow: DevFlow, project: string, la
     // At least one slot always takes any issue: a small team never reserves all of them for features.
     reserved: featureLabel ? Math.max(0, Math.min(flow.team.featureEngineers, flow.team.engineers - 1)) : 0,
     waitLabel: labels.find((l) => l.name === flow.waitLabel)?.id ?? null,
+    holdLabel: labels.find((l) => l.name === flow.holdLabel)?.id ?? null,
     lanes,
     stateId,
     roleId: (r) => stateId(nameOf(flow.roles, r)),
@@ -108,7 +111,8 @@ export interface Queued {
 export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache): Promise<Queued[]> {
   if (!ctx.lanes) throw new Error("readyQueue needs a context read with its lanes (contextOf(..., true))");
   // The lane "feature" is the engineer lane's feature issues alone (the session of a slot reserved for them).
-  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && (!lane || (lane === "feature" ? ctx.laneOf(i) === "engineer" && featureOf(i.labels, ctx.featureLabel) : ctx.laneOf(i) === lane)));
+  // An on-hold issue is skipped (the owner, 2026-12-04); it keeps its place for when the label is lifted.
+  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || (lane === "feature" ? ctx.laneOf(i) === "engineer" && featureOf(i.labels, ctx.featureLabel) : ctx.laneOf(i) === lane)));
   const readyId = ctx.roleId("ready");
   const q = ctx.flow.queue;
   const urgent = (q.jump ?? ["P0", "P1"]).map((p) => ctx.priorities[p]);
@@ -149,6 +153,7 @@ export interface Outcome { outcome: "started" | "lost" | "waits"; message: strin
 export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: boolean; now: () => Date; nonce?: string }): Promise<Outcome> {
   const claim = opts.claim ?? false;
   const [issue, all] = await Promise.all([board.issue(k), board.issues(ctx.project, true)]);
+  if (heldOf(issue.labels, ctx.holdLabel)) return { outcome: "waits", message: `${k} is on hold: lift the on-hold label first` };
   if (claim && ctx.roleAt(issue.state) !== "ready") return { outcome: "lost", message: `${k} is no longer Ready (${ctx.stateName(issue.state)}): another pull took it` };
   const l = ctx.laneOf(issue);
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;
@@ -211,6 +216,8 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
 export type ReadyStatus = {
   queue: Record<string, { key: string; title: string; age: string; readyAt: string | null; jump: boolean; priority: string | null; starving: boolean }[]>;
   starving: { key: string; age: string }[];
+  /** The Ready issues the queue skips: they carry the hold label. */
+  held: string[];
 };
 export type OpenStatus = { slots: Record<string, { of: number; on: string[] }>; featureLanes: { of: number; on: string[] }; waiting: { key: string; age: string }[]; issues: Record<string, string[]>; backlog: number };
 export type Merged = {
@@ -273,6 +280,7 @@ export async function readyStatus(board: Board, ctx: Ctx, all: Issue[], now: Dat
   return {
     queue: Object.fromEntries([...Object.keys(ctx.slots), ...(ctx.reserved ? ["feature"] : [])].map((l) => [l, queued.filter((q) => (l === "feature" ? q.lane === "engineer" && q.feature : q.lane === l)).map((q) => ({ key: q.key, title: q.name, age: q.age, readyAt: q.readyAt, jump: q.jump, priority: q.priority, starving: q.starving }))])),
     starving: queued.filter((q) => q.starving).map((q) => ({ key: q.key, age: q.age })),
+    held: all.filter((i) => ctx.roleAt(i.state) === "ready" && heldOf(i.labels, ctx.holdLabel)).map(ctx.key),
   };
 }
 
@@ -305,10 +313,12 @@ export const waitingLine = (s: OpenStatus) => (s.waiting.length ? [`waiting for 
 
 /** Each lane's queue and what starves, easy to grep. */
 export function readyLines(s: ReadyStatus, flow: DevFlow): string[] {
-  const out: string[] = [];
+  const q = flow.queue;
+  const out: string[] = [`queue order: ${q.order ?? "ready"}${(q.order ?? "ready") === "filed" && q.childrenAtUmbrella ? " (children at umbrella)" : ""}, jump: ${(q.jump ?? ["P0", "P1"]).join("/")} bugs`];
   for (const [l, is] of Object.entries(s.queue)) {
     out.push(`  ready to pull, ${l}: ${is.length ? is.map((i) => `${i.key} ${i.title} (${i.jump ? `${i.priority} bug, ` : ""}${i.age})`).join("; ") : "none"}`);
   }
+  if (s.held.length) out.push(`held: ${s.held.join(", ")}`);
   if (s.starving.length) out.push(`starving: ${s.starving.map((q) => `${q.key} Ready ${q.age} (over ${flow.queue.starvingDays}d)`).join("; ")}`);
   return out;
 }
@@ -392,6 +402,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
       waiting: open.waiting,
       queue: ready.ok ? ready.value.queue : bad(ready),
       starving: ready.ok ? ready.value.starving : bad(ready),
+      held: ready.ok ? ready.value.held : bad(ready),
       merged: merged.ok ? merged.value : bad(merged),
       issues: open.issues,
       backlog: open.backlog,

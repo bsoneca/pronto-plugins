@@ -49,6 +49,8 @@ export interface DevFlow {
   waitLabel: string;
   /** The board label of a feature issue (schema.cue). */
   featureLabel: string;
+  /** The board label of an issue the queue skips (schema.cue). */
+  holdLabel: string;
   /** The inbox project beside the board's, when the repository names one (schema.cue #Suggestions). */
   suggestions?: { project: string; name: string; from: string[]; staleDays: number; label: string; states: { name: string; group: string; color: string; means: string }[] };
   states: { name: string; group: string; color: string; means: string }[];

@@ -64,6 +64,12 @@ export function moveFor(event, state, done = "flip") {
   }
 }
 
+/** Whether an issue carries the hold label (`holdId`, the board's id for it, null when the board has none): the queue
+ * skips it until the label is lifted (the owner, 2026-12-04). */
+export function heldOf(labels, holdId) {
+  return !!holdId && (labels ?? []).includes(holdId);
+}
+
 /** The flag an issue names, on its own `Flag: <name>` line, in its description (HTML or text);
  * null when it names none. */
 export function flagOf(description) {

@@ -17,9 +17,9 @@ replaced them and exit 2.
 
 ## The loop
 
-`pronto-devflow status .` is the lead's whole view: the slots busy, `stuck:` issues, each lane's
+`pronto-devflow status .` is the lead's whole view: the `queue order:` in force, the slots busy, `stuck:` issues, each lane's
 queue (`ready to pull, <lane>: KEY title (age); ...`, a jumping bug marked `P1 bug`), `starving:`
-issues, `merged:` by day, the open issues by state, the Backlog's size and the inbox, and a
+issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the open issues by state, the Backlog's size and the inbox, and a
 `forgotten PRs:` line.
 
 1. **Keep every lane's queue stocked.** An engineer that finds its lane's queue empty has nothing to
