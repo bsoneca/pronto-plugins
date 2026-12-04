@@ -143,13 +143,14 @@ cases: {
 		_want: [true]
 	}
 	// PRONTO-2323: pronto 1.19's generated database stage names mecha-database 0.36.2, and the previous runtimes' 0.36.1 stays approved (N and N-1)
-	// pronto 1.21's names 0.37.0 (PG_MAJOR 18), and 0.36.2 stays approved
-	"the approved database bases are mecha-database 0.36.1, 0.36.2 and 0.37.0, each by digest, PostgreSQL 18": {
+	// pronto 1.21's names 0.37.0 (PG_MAJOR 18), and 0.36.2 stays approved; pronto 1.28's names 0.44.0 (PG_MAJOR 18), and 0.37.0 stays approved
+	"the approved database bases are mecha-database 0.36.1, 0.36.2, 0.37.0 and 0.44.0, each by digest, PostgreSQL 18": {
 		_got: [for a in schema.#TenantDatabaseImages {{name: a.name, digest: a.digest, major: a.major}}]
 		_want: [
 			{name: "bonitao/mecha-database:0.36.1", digest: "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598", major: "18"},
 			{name: "bonitao/mecha-database:0.36.2", digest: "sha256:85aa9cd6aa1124570b33e2138fd7f505ea0189592bb7de8f9dcb14c1e3101f58", major: "18"},
 			{name: "bonitao/mecha-database:0.37.0", digest: "sha256:40a92d385259c82108de4c56d819b3846eedc6047f135e6d20add650468c42e5", major: "18"},
+			{name: "bonitao/mecha-database:0.44.0", digest: "sha256:7c92f9ae1fbf77fd540c7dfe440e65f23e91df8be49db7fe8006f02dd765b9c6", major: "18"},
 		]
 	}
 	"a tenant's build is the tenants' buildkitd by default": {
