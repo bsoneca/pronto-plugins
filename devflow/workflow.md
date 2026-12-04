@@ -128,7 +128,7 @@ Bisect of a failed release:
 - **cloud-only**: the check passes on the failing commit: a release failure only the cloud shows, nothing is bisected and the range is told to the lead (pronto-plugins:release-cron/README.md: "A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead.")
 - **inconclusive**: a check that judged nothing is written down and the run stays open for the next bisect, twice. Next: running | stopped. (pronto-plugins:release-cron/README.md: "the third inconclusive check records the bisect as stopped, no commit named.")
 - **stopped**: the third inconclusive check of a run: the bisect is stopped and no commit is named (pronto-plugins:release-cron/release-cron.ts: "the third inconclusive check of run")
-- **culprit**: a merge is named and its pull request told once per culprit (pronto-plugins:release-cron/README.md: "The culprit is mapped to its pull request (`Merge pull request #N from …`)")
+- **culprit**: a merge is named and its pull request told once per culprit (pronto-plugins:release-cron/README.md: "The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`)")
 
 - a culprit is told once on its pull request (pronto-plugins:release-cron/README.md: "Once per culprit.")
 - a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected (pronto-plugins:release-cron/README.md: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as")

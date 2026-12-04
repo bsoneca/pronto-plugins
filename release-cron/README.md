@@ -251,7 +251,7 @@ own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>
      bisect, twice; the third inconclusive check records the bisect as stopped, no commit named.
    - A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as `the rehearsal gave no verdict`: it is never
      bisected.
-4. The culprit is mapped to its pull request (`Merge pull request #N from …`). The pull request gets a
+4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`). The pull request gets a
    comment; a notes file goes to the author session when the PR body names one (`local_<uuid>`) and
    its notes folder exists, else to `notify.lead`'s
    (`~/Library/Application Support/Claude/side-session-notes/<session>/`); a macOS notification is

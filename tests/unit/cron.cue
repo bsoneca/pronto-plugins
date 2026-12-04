@@ -287,6 +287,13 @@ cases: {
 			{sha: "ccc", subject: "Merge pull request #12 from bsoneca/fix/x", pr: 12, branch: "fix/x"},
 		]},
 	]}
+	"a squash subject's trailing (#N) maps to its pull request with no branch, a mid-subject one does not": {suite: "cron", steps: [
+		{call: "cron.merges", args: [["ccc PRONTO-2693: release claims (#2209)", "bbb PRONTO-1: see (#5) for why", "aaa Merge pull request #11 from o/feat/y"]], expect: [
+			{sha: "aaa", subject: "Merge pull request #11 from o/feat/y", pr: 11, branch: "feat/y"},
+			{sha: "bbb", subject: "PRONTO-1: see (#5) for why", pr: null, branch: null},
+			{sha: "ccc", subject: "PRONTO-2693: release claims (#2209)", pr: 2209, branch: null},
+		]},
+	]}
 	"the records say whether a commit is good or bad for the failure's kind, the newest evidence counting, a dirty tree none": {suite: "cron", steps: [
 		{call: "cron.verdict", args: ["c1", {kind: "release", names: []}, {releases: [{commit: "c1", dirty: false, outcome: "live", started: "1"}]}], expect: "good"},
 		{call: "cron.verdict", args: ["c1", {kind: "rehearsal", names: []}, {rehearsals: [{commit: "c1", dirty: false, outcome: "passed", queued: "1"}]}], expect: "good", why: "an app whose records say no mode keeps every clean record"},
