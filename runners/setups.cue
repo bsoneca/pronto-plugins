@@ -61,6 +61,12 @@ setups: "bsoneca-mac": {
 			DEVELOPER_DIR: "/Library/Developer/CommandLineTools"
 			STACK_HOLD_POOL:        "/tmp/pronto-stacks"
 			STACK_HOLD_UID:         "501"
+			// The other release account's pool, which slot.ts reads to count its live releases against the budget (PRONTO-2693, PRONTO-2701): one release jobs alone
+			// write, never STACK_HOLD_POOL's (bruno's /tmp/pronto-stacks, which PR jobs write too: a record there proves only its account). A folder root made
+			// (root:wheel /Library/pronto-pools, then this one owned by bruno, 755, group and others unable to write); bruno's release-cron session and release jobs
+			// claim in it (their STACK_POOL, set on the bruno side: nothing here writes it, and a missing pool counts as none), never bruno's PR runners. bruno's PR runners run as the same uid, though, so the pool is only as trusted as bruno: PR code could forge a live record and stall a Studio release (availability only; the age key and pronto-cd-1's files stay out of reach). The trust comes with Bonk Chess releasing from an account of its own (PRONTO-2573), whose pool then replaces this one.
+			STACK_RELEASE_HOLD_POOL: "/Library/pronto-pools/bruno-release"
+			STACK_RELEASE_HOLD_UID:  "501"
 			PRONTO_CD_AGE_KEY_FILE: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"
 		}
 	}
