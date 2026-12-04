@@ -19,9 +19,10 @@ export const ACCOUNTS = {
   POOR: '0c0c0c0c-0000-4000-8000-00000000000d',
   BANNED: '0c0c0c0c-0000-4000-8000-00000000000e',
   OTHER: '0c0c0c0c-0000-4000-8000-00000000000f',
+  GUEST: '0c0c0c0c-0000-4000-8000-000000000010',
 };
-const PLANS = { PAID: 0, PLUS: 5, FREE: 10, POOR: 10, BANNED: null, OTHER: 10 };
-const GOLD = { PAID: 0, PLUS: 7, FREE: 100, POOR: 3, BANNED: 100, OTHER: 100 };
+const PLANS = { PAID: 0, PLUS: 5, FREE: 10, POOR: 10, BANNED: null, OTHER: 10, GUEST: 10 };
+const GOLD = { PAID: 0, PLUS: 7, FREE: 100, POOR: 3, BANNED: 100, OTHER: 100, GUEST: 100 };
 const nameOf = (uuid) => Object.keys(ACCOUNTS).find((k) => ACCOUNTS[k] === uuid) ?? uuid;
 const uuidOf = (who) => ACCOUNTS[who] ?? who;
 
@@ -48,7 +49,7 @@ let built;
 /** What the plugin makes of the fixture course: the migration's SQL, the emitted files and the table's fields. */
 function make() {
   if (!built) {
-    const dir = pkg();
+    const dir = pkg(undefined, Deno.readTextFileSync(`${here}fixtures/lessons_course_fresh.cue`));
     try {
       built = JSON.parse(cue(['export', '.', '-e', '{up: _lessonsUp, out: _lessonsOut, fields: code.state.entities.LessonProgress.fields}', '--out', 'json'], dir));
     } finally {
@@ -98,15 +99,25 @@ CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL)
 `;
 
 // The app's hooks as its migration defines them: dropped and created, then revoked again (a DROP and a CREATE leave
-// the default EXECUTE for PUBLIC). The price is the account's plan's, a charge is refused when the wallet is short.
+// the default EXECUTE for PUBLIC). The price is the account's plan's (half of it for the course `fresh`, so that a case sees the
+// hook is asked for the course); a charge is refused when the wallet is short. The price's migration drops the signature it had
+// before (`price(uuid)`) and its own.
 const HOOK_PRICE = `
 CREATE SCHEMA IF NOT EXISTS lessons_app;
 REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 DROP FUNCTION IF EXISTS lessons_app.price(uuid);
+DROP FUNCTION IF EXISTS lessons_app.price(uuid, text);
+CREATE FUNCTION lessons_app.price(who uuid, course text) RETURNS int LANGUAGE sql STABLE AS $h$ SELECT CASE WHEN course = 'fresh' THEN p.price / 2 ELSE p.price END FROM test.plan p WHERE p.account = who $h$;
+REVOKE ALL ON FUNCTION lessons_app.price(uuid, text) FROM PUBLIC;
+`;
+// An app's price hook before the course was an argument.
+const HOOK_PRICE_OLD = `
+CREATE SCHEMA IF NOT EXISTS lessons_app;
+REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 CREATE FUNCTION lessons_app.price(who uuid) RETURNS int LANGUAGE sql STABLE AS $h$ SELECT p.price FROM test.plan p WHERE p.account = who $h$;
 REVOKE ALL ON FUNCTION lessons_app.price(uuid) FROM PUBLIC;
 `;
-const HOOKS = HOOK_PRICE + `
+const HOOK_REST = `
 DROP FUNCTION IF EXISTS lessons_app.pay(uuid, text, int);
 CREATE FUNCTION lessons_app.pay(who uuid, entry text, amount int) RETURNS void LANGUAGE plpgsql AS $h$
 BEGIN
@@ -126,6 +137,7 @@ END $h$;
 REVOKE ALL ON FUNCTION lessons_app.pay(uuid, text, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION lessons_app.reward(uuid, text, int) FROM PUBLIC;
 `;
+const HOOKS = HOOK_PRICE + HOOK_REST;
 
 const functions = () => Deno.readTextFileSync(`${root}lessons/app/lessons.sql`);
 
@@ -184,12 +196,18 @@ export async function db({ hooks = true, flagged = true, hooksFirst = false } = 
     await pg.query('INSERT INTO test.wallet VALUES ($1, $2)', [ACCOUNTS[who], GOLD[who]]);
   }
   if (flagged) await pg.exec("INSERT INTO test.flags (flag) VALUES ('toy')");
-  const app = hooks === 'price' ? HOOK_PRICE : HOOKS;
+  const app = hooks === 'price' ? HOOK_PRICE : hooks === 'old' ? HOOK_PRICE_OLD + HOOK_REST : HOOKS;
   if (hooks && hooksFirst) await pg.exec(app);
   await release(pg);
   if (hooks && !hooksFirst) await pg.exec(app);
   await release(pg);
   return pg;
+}
+
+/** The app's hook migration of today (the price taking the course), run over a database that had the older one. */
+export async function upgradeHooks(pg) {
+  await pg.exec(HOOKS);
+  return 'upgraded';
 }
 
 /** The plugin's three files run again over the database, as the next release does. */
@@ -379,6 +397,14 @@ export async function pageHolds() {
   const plies = {};
   for (const p of courses.toy.parts) for (const c of p.chapters) plies[c.id] = { plies: c.plies, hasMoves: 'moves' in c, hasClaim: 'claim' in c };
   return { leaked: moves.filter((m) => text.includes(JSON.stringify(m))), plies };
+}
+
+/** The emitted page's course `fresh`: its guests flag, its chapter's setup and steps, and which of its tokens are in its text. */
+export async function freshPage() {
+  const fresh = (await page()).fresh;
+  const text = JSON.stringify(fresh);
+  const ch = fresh.parts[0].chapters[0];
+  return { guests: fresh.guests, setup: ch.setup, steps: Object.fromEntries(Object.entries(ch.steps).map(([k, v]) => [k, { also: v.also }])), leaks: ['a1', 'b1', 'a2', 'a1x', 'a1y', 'a2x'].filter((t) => text.includes(JSON.stringify(t))) };
 }
 
 /** Whether every key of the emitted page has its line in each locale's entries, and the keys of each locale. */

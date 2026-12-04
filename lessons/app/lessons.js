@@ -1,9 +1,9 @@
 // pronto-lessons' step engine: pure, no DOM, no network (lessons/README.md). A lesson is one chapter of a course's
 // part played on an opaque board that the app's adapter owns:
 //
-//   adapter = { start(), legal(board, gesture), token(gesture), apply(board, token), render(board) }
+//   adapter = { start(setup), legal(board, gesture), token(gesture), apply(board, token), render(board) }
 //
-// `start()` is the board before any ply; `legal` says whether a gesture may be tried at all; `token(gesture)` is the
+// `start(setup)` is the board before any ply, from the chapter's opaque `setup` (absent: `start()` as ever); `legal` says whether a gesture may be tried at all; `token(gesture)` is the
 // move's token (an opaque string the server compares); `apply` returns the board after a token, never changing the one
 // it was given (so a take-back is keeping the old one); `render` draws a board.
 //
@@ -90,13 +90,13 @@ export function pick(course, part, chapter, step, stepWrongs, poolSaid) {
  * Methods: `state()`, `board()`, `busy()`, `play(gesture)` (async), `reconcile(row)`.
  */
 export function createLesson({ course, part, chapter, adapter, server, state }) {
-  let board = adapter.start();
+  let board = adapter.start(chapter.setup);
   let s = { step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, done: false };
   let inflight = false;
 
   // Put the lesson at the server's row: the board from the plies it says were played, the counters its own.
   const adopt = (row) => {
-    board = adapter.start();
+    board = adapter.start(chapter.setup);
     for (const token of row.played ?? []) board = adapter.apply(board, token);
     s = { step: row.step ?? 0, wrongs: row.wrongs ?? 0, step_wrongs: row.step_wrongs ?? 0, pool_said: row.pool_said ?? 0, done: row.over === true };
     adapter.render(board);
@@ -138,8 +138,10 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       // Right: the server took the token at this ply and went on to the player's next ply (or the end).
       let next = ply + 1;
       while (next < chapter.plies && next % 2 !== part.player) next++;
-      if (row.step === next && played[ply] === token) {
-        board = adapter.start();
+      // A step with `also` may be answered by a token other than the script's (the page knows only that it has some), whose
+      // reply is the row's own plies.
+      if (row.step === next && (played[ply] === token || chapter.steps?.[ply]?.also === true)) {
+        board = adapter.start(chapter.setup);
         for (const t of played) board = adapter.apply(board, t);
         s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, done: row.over === true };
         adapter.render(board);

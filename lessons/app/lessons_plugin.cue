@@ -22,6 +22,7 @@ lessons: courses: [string]~(ID,_): #Course & {
 		chapters: [...{
 			id:    strings.MaxRunes(60)
 			moves: [...(string & strings.MaxRunes(64) & !~"[$]spec[$]")]
+			steps: [string]: also?: [...(string & strings.MaxRunes(64) & !~"[$]spec[$]")]
 		}]
 	}]
 }
@@ -104,10 +105,10 @@ _lessonsUp: """
 	REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 	DO $do$
 	BEGIN
-	  IF to_regprocedure('lessons_app.price(uuid)') IS NULL THEN
-	    EXECUTE $stub$CREATE FUNCTION lessons_app.price(who uuid) RETURNS int LANGUAGE plpgsql AS $b$
+	  IF to_regprocedure('lessons_app.price(uuid, text)') IS NULL THEN
+	    EXECUTE $stub$CREATE FUNCTION lessons_app.price(who uuid, course text) RETURNS int LANGUAGE plpgsql AS $b$
 	      BEGIN RAISE EXCEPTION 'lessons: the app defines lessons_app.price' USING ERRCODE = 'feature_not_supported'; END $b$$stub$;
-	    EXECUTE 'REVOKE ALL ON FUNCTION lessons_app.price(uuid) FROM PUBLIC';
+	    EXECUTE 'REVOKE ALL ON FUNCTION lessons_app.price(uuid, text) FROM PUBLIC';
 	  END IF;
 	  IF to_regprocedure('lessons_app.pay(uuid, text, int)') IS NULL THEN
 	    EXECUTE $stub$CREATE FUNCTION lessons_app.pay(who uuid, entry text, amount int) RETURNS void LANGUAGE plpgsql AS $b$
@@ -162,6 +163,7 @@ _lessonsSpec: courses: {for cid, c in lessons.courses {
 	(cid): {
 		flag: c.flag
 		hint: price: c.hint.price
+		if c.guests {guests: true}
 		parts: [for p in c.parts {
 			id:     p.id
 			player: p.player
@@ -172,6 +174,9 @@ _lessonsSpec: courses: {for cid, c in lessons.courses {
 				moves: ch.moves
 				shown: ch.shown
 				own:   {for k, s in ch.steps if s.wrong != _|_ {(k): len(s.wrong)}}
+				// The other tokens each ply accepts, only where there are some.
+				let alsoOf = {for k, s in ch.steps if s.also != _|_ {(k): s.also}}
+				if len(alsoOf) > 0 {also: alsoOf}
 			}]
 		}]
 	}
@@ -184,6 +189,7 @@ _lessonsPage: {for cid, c in lessons.courses {
 		flag:    c.flag
 		locales: c.locales
 		hint:    c.hint
+		if c.guests {guests: true}
 		parts: [for p in c.parts {
 			id:         p.id
 			teacher:    p.teacher
@@ -198,10 +204,13 @@ _lessonsPage: {for cid, c in lessons.courses {
 				// How many plies the script has, never the moves: the database judges, and tells the page the plies played.
 				plies: len(ch.moves)
 				shown: ch.shown
+				if ch.setup != _|_ {setup: ch.setup}
 				intro: "lesson_\(cid)_ch_\(ch.id)_intro"
 				outro: "lesson_\(cid)_ch_\(ch.id)_outro"
 				steps: {for k, s in ch.steps {
 					(k): {
+						// Only that a ply has other answers, never which: the database judges.
+						if s.also != _|_ {also: true}
 						if s.say != _|_ {say: "lesson_\(cid)_ch_\(ch.id)_\(k)_say"}
 						if s.wrong != _|_ {wrong: [for i, _ in s.wrong {"lesson_\(cid)_ch_\(ch.id)_\(k)_wrong_\(i)"}]}
 					}

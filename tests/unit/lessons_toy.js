@@ -25,9 +25,9 @@ const SCRIPT = ["a1", "b1", "a2", "b2", "a3"];
  * The database's judgement as lessons.sql makes it, for the script `moves` (the player moves the plies of parity `player`),
  * `own` wrong lines per ply: `row()` is the row as lessons.view returns it (`played` the plies up to the step), `move(step,
  * token)` a promise of the row after a move. `at` is a row to stand at instead of the chapter's start. With `gate`, a move
- * waits for `gate.release()` before it answers.
+ * waits for `gate.release()` before it answers. `also` are the other tokens each ply takes (by ply), as the spec's.
  */
-export function fakeServer(moves = SCRIPT, shown = 0, own = {}, at, gate) {
+export function fakeServer(moves = SCRIPT, shown = 0, own = {}, at, gate, also = {}) {
   const player = 0;
   const advance = (p) => {
     while (p < moves.length && p % 2 !== player) p++;
@@ -40,7 +40,7 @@ export function fakeServer(moves = SCRIPT, shown = 0, own = {}, at, gate) {
     async move(step, token) {
       await gate?.promise;
       if (step !== r.step || r.step >= moves.length) return row();
-      if (token === moves[step]) r = { ...r, step: advance(step + 1), step_wrongs: 0 };
+      if (token === moves[step] || also[step]?.includes(token)) r = { ...r, step: advance(step + 1), step_wrongs: 0 };
       else r = { ...r, wrongs: r.wrongs + 1, step_wrongs: r.step_wrongs + 1, pool_said: r.pool_said + (r.step_wrongs + 1 > (own[step]?.length ?? 0) ? 1 : 0) };
       return row();
     },
@@ -168,6 +168,30 @@ export async function failed() {
   return { error, busy: l.busy(), same: JSON.stringify(before) === JSON.stringify({ state: l.state(), board: l.board() }) };
 }
 
+/** A chapter with a `setup`: what the adapter's start was handed (each time the board was made: at the start, on adopting the row, after a right move), and the board after one right move. */
+export async function setupRun(setup) {
+  const starts = [];
+  const rec = { ...adapter, start: (x) => (starts.push(x), x === undefined ? "" : `[${x}]`) };
+  const c = course(8);
+  if (setup !== undefined) c.parts[0].chapters[0].setup = setup;
+  const server = fakeServer();
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter: rec, server, state: server.row() });
+  const before = l.board();
+  await l.play("a1");
+  return { before, after: l.board(), starts: [...new Set(starts)], made: starts.length };
+}
+
+/** A ply that has `also` tokens (the server takes "alt" there): the page's kinds and board for the gestures, and, for a ply the page was told has none, the same. */
+export async function alsoRun(gestures, told = true) {
+  const c = course(8);
+  c.parts[0].chapters[0].steps = { 0: told ? { also: true } : {} };
+  const server = fakeServer(SCRIPT, 0, {}, undefined, undefined, { 0: ["alt"] });
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  const kinds = [];
+  for (const g of gestures) kinds.push((await l.play(g)).kind);
+  return { kinds, board: l.board(), state: l.state() };
+}
+
 export { fnv1a };
 
 // The schema's refusals: the example's JSON changed in one way, vetted as a #Course by the module's cue.
@@ -208,6 +232,17 @@ const mutations = {
   otherChapterNamesToken: (c) => (c.parts[0].chapters[0].outro.es = "Bien: b2 sigue."),
   otherCaseNamesToken: (c) => (c.parts[0].chapters[0].intro.en = "Begin with A1."),
   unrelatedSquare: (c) => (c.parts[0].chapters[0].intro.en = "Mind c9."),
+  // The setup of a chapter (opaque, at most 128 characters), a step's other answers, and a course's guests.
+  setupAtLimit: (c) => (c.parts[0].chapters[0].setup = "x".repeat(128)),
+  setupTooLong: (c) => (c.parts[0].chapters[0].setup = "x".repeat(129)),
+  alsoTokens: (c) => (c.parts[0].chapters[0].steps["0"] = { also: ["a1x", "a1y"] }),
+  alsoIsTheMove: (c) => (c.parts[0].chapters[0].steps["0"] = { also: ["a1"] }),
+  alsoRepeats: (c) => (c.parts[0].chapters[0].steps["0"] = { also: ["q", "q"] }),
+  alsoEmptyToken: (c) => (c.parts[0].chapters[0].steps["0"] = { also: [""] }),
+  alsoSpoken: (c) => ((c.parts[0].chapters[0].steps["0"] = { also: ["q"] }), (c.parts[0].chapters[0].intro.en = "Try Q.")),
+  alsoOnOtherSide: (c) => (c.parts[0].chapters[0].steps["1"] = { also: ["q"] }),
+  guestsOn: (c) => (c.guests = true),
+  guestsNotBool: (c) => (c.guests = "yes"),
   duplicateChapterAcrossParts: (c) => (c.parts[1].chapters[0].id = "one"),
   duplicateChapterWithinPart: (c) => c.parts[0].chapters.push({ ...c.parts[0].chapters[0] }),
 };
