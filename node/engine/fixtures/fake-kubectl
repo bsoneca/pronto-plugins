@@ -8,7 +8,7 @@
 # bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
-# read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error) and
+# read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
 # read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
@@ -83,7 +83,9 @@ def dep_json(name):
     if exists("quiesced/" + name):
         ann["pronto.dev/quiesced-replicas"] = read("quiesced/" + name)
     return {"metadata": {"name": name, "generation": int(read("generation/" + name, "1")), "annotations": ann},
-            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})}}}
+            "spec": {"replicas": int(read("replicas/" + name, "3")), "selector": {"matchLabels": ({} if read("no_selector") == name else {"fake-quiesce": name})},
+                     # rolling/<deployment>: an older client-side apply's RollingUpdate strategy, which a forced server-side apply leaves
+                     **({"strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "25%", "maxUnavailable": "25%"}}} if exists("rolling/" + name) else {})}}
 
 # `auth can-i`: yes, but for what auth_deny names (a line of it that the question holds), and `create namespaces`, which only an
 # operator may (auth_operator makes the KUBECONFIG one).
@@ -221,6 +223,14 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
     if not exists("revision/" + name):
         fail(f'Error from server (NotFound): deployments.apps "{name}" not found')
     body = json.loads(opt("-p"))
+    # a JSON patch (--type=json) that replaces the strategy: the Deployment's rollingUpdate goes, unless it is a server dry run
+    if isinstance(body, list):
+        if any(op.get("path") == "/spec/strategy" and op.get("value") == {"type": "Recreate"} for op in body):
+            if "--dry-run=server" not in args and exists("rolling/" + name):
+                os.remove(d + "/rolling/" + name)
+            print(f"deployment.apps/{name} patched")
+            sys.exit(0)
+        fail("Error from server (BadRequest): the fake takes only the strategy's JSON patch")
     if read("patch_fail_restore") == name and body.get("metadata", {}).get("annotations", {}).get("pronto.dev/quiesced-replicas", "x") is None:
         fail("Unable to connect to the server: net/http: TLS handshake timeout")
     os.makedirs(d + "/replicas", exist_ok=True)
@@ -306,6 +316,10 @@ if verb == "apply":
                 json.dump(cmo, open(d + "/cm/" + name, "w"))
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
+                if "parameters" in o["spec"].get("postgresql", {}):
+                    open(d + "/cluster_params_before", "w").write(read("cluster_params"))
+                    open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
+                open(d + "/cluster_applied", "w").write("")
                 open(d + "/cluster_instances", "w").write(str(o["spec"].get("instances", 1)))
             if kind == "Cluster" and o.get("_yaml"):
                 m = __import__("re").search(r"(?m)^  imageName:\s*(\S+)", o["_raw"])
@@ -331,6 +345,29 @@ if verb == "port-forward":
     signal.signal(signal.SIGTERM, stop)
     time.sleep(60)
     stop()
+
+# an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
+# `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,
+# keep its restart pending, or keep it on the configuration it had before. Its loaded configuration is the Cluster's parameters as last applied (cluster_params)
+if verb == "get" and args[1:2] == ["--raw"] and args[2].endswith("/proxy/pg/status"):
+    if exists("status_fail"):
+        fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+    import hashlib
+    pod = args[2].split("/pods/https:")[1].split(":")[0]
+    def spend(what):
+        # <what>/<pod>: a count of the reads after a real apply of the Cluster that still answer so; each read spends one
+        if not exists("cluster_applied") or not exists(what + "/" + pod):
+            return False
+        n = int(read(what + "/" + pod, "0"))
+        if n <= 0:
+            return False
+        open(d + "/" + what + "/" + pod, "w").write(str(n - 1))
+        return True
+    if spend("unreadable"):
+        fail("Error from server (ServiceUnavailable): the instance manager of " + pod + " is restarting")
+    pending = exists("pending_restart") or spend("pending")
+    params = read("cluster_params_before") if spend("stale") else read("cluster_params")
+    out({"pendingRestart": pending, "loadedConfigurationHash": "" if exists("empty_hash") else hashlib.sha256(params.encode()).hexdigest()})
 
 if verb == "get":
     what = args[1]
@@ -491,6 +528,14 @@ if verb == "get":
         cluster = {"metadata": {"annotations": ({"pronto.dev/schema-from": read("schema_from/" + (ns or ""))} if exists("schema_from/" + (ns or "")) else {})}, "spec": {"bootstrap": {"initdb": {"database": "app"}}}, "status": {"currentPrimary": "db-1", "managedRolesStatus": {"byStatus": {"reconciled": ["authenticator"], "pending-reconciliation": []}}}}
         if exists("previous_image"):
             cluster["spec"]["imageName"] = read("previous_image")
+        # cluster_params: its postgresql.parameters (JSON), as last applied; cluster_phase: its status.phase (healthy by default)
+        if exists("cluster_params"):
+            cluster["spec"]["postgresql"] = {"parameters": json.loads(read("cluster_params"))}
+        n = int(read("cluster_instances", "1"))
+        cluster["spec"]["instances"] = n
+        # instance_names_after: the instances' names once the Cluster was applied (a pod replaced under a new name)
+        names = read("instance_names_after").split() if exists("cluster_applied") and exists("instance_names_after") else ["db-%d" % i for i in range(1, n + 1)]
+        cluster["status"].update({"phase": read("cluster_phase", "Cluster in healthy state"), "readyInstances": int(read("cluster_instances_ready", str(n))), "instanceNames": names})
         if exists("pg_major/" + (ns or "")):
             cluster["status"]["pgDataImageInfo"] = {"majorVersion": int(read("pg_major/" + ns).strip())}
         if exists("no_cluster/" + (ns or "")):

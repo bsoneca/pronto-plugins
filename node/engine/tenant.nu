@@ -1003,6 +1003,13 @@ def --wrapped can-i [...args: string]: nothing -> bool {
 	($r.stdout | str trim) == "yes"
 }
 
+# A database whose image and parameters both change is applied in two steps, and the wait between them reads each instance's status through
+# the pod proxy (release.nu wait-cluster-config). A publisher's Role is not widened for it (pods/proxy on the namespace would also reach each
+# pod's Dapr API): a publisher that may not read it is refused here, before anything is written, in a check too.
+export def check-proxy-right [ns: string] {
+	if not (can-i get pods --subresource=proxy -n $ns) { error make {msg: $"the database's image and parameters both change, and the wait between its two applies reads each instance's status through pods/proxy, which this publisher may not get in ($ns): change the parameters and the image in separate releases"} }
+}
+
 # Whether the publisher may hold the namespace's release Lease (nslease.nu): the five verbs on it. A Role that lacks them leaves the
 # release without the Lease (the caller says so), as the Roles the provisioner made before PRONTO-2273 do.
 export def lease-rights [ns: string]: nothing -> bool {

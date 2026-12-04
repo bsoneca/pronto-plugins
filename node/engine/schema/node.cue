@@ -950,6 +950,10 @@ import (
 	services:       {[=~"^[a-z]([-a-z0-9]{0,22}[a-z0-9])?$" & !~"-clock$"]: #Service}
 	blobs?:         #Blobs
 	metricsExport?: #MetricsExport
+	// The door (caddy) proxies to https upstreams past the cluster (a Caddyfile's `reverse_proxy https://...`: Bonk's umami and errors
+	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc, 2026-12-03): true adds
+	// `<app>-caddy-egress`, caddy's TCP 443 to the internet and nothing private, link-local or the metadata address.
+	doorEgress: *false | bool
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
 	// A preview ignores this and refuses it set: it reads only `secrets.<preview>.enc.yaml` (PRONTO-2271).
 	secrets?: string
@@ -1234,6 +1238,23 @@ import (
 				podSelector: {}
 				policyTypes: ["Egress"]
 				egress:      release.tenant.egress
+			}
+		}],
+		[if release.doorEgress if !publisher {
+			apiVersion: "networking.k8s.io/v1"
+			kind:       "NetworkPolicy"
+			metadata: {
+				name:      "\(release.name)-caddy-egress"
+				namespace: release.namespace
+				labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/instance": release.name, "app.kubernetes.io/managed-by": "cue"}
+			}
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "caddy", "app.kubernetes.io/name": release.name}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to: [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
 			}
 		}],
 		// A sign-in broker past the cluster (Node.auth.oidc's ISSUER or INTERNAL, Bonk's id.bonkchess.com): auth fetches its discovery

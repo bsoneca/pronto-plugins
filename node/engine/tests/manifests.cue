@@ -178,6 +178,33 @@ cases: {
 		}
 		_want: {none: [], noIssuer: []}
 	}
+	// The rc's /e/ and analytics answered 502 (2026-12-03): upstream's caddy policy has no egress past the cluster.
+	"a door with https upstreams gives caddy, alone, TCP 443 to the internet and nothing private": {
+		_t: schema.#Manifests & {
+			release:  schema.#Release & _base & {doorEgress: true}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got: [for o in _t.objects if o.kind == "NetworkPolicy" {{name: o.metadata.name, spec: o.spec}}]
+		_want: [{
+			name: "app-caddy-egress"
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "caddy", "app.kubernetes.io/name": "app"}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to:    [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
+			}
+		}]
+	}
+	"a door without https upstreams gets no egress of its own": {
+		_t: schema.#Manifests & {
+			release:  schema.#Release & _base
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got:  [for o in _t.objects if o.kind == "NetworkPolicy" && o.metadata.name == "app-caddy-egress" {o}]
+		_want: []
+	}
 	"retire names a kind and a name, never a Cluster": {
 		_ok:   schema.#Release & _base & {retire: [{kind: "Deployment", name: "app-old"}]}
 		_got:  len(_ok.retire)
