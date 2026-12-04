@@ -840,7 +840,7 @@ export const requireOwnDir = (path: string, uid: number | null = Deno.uid()) => 
 };
 const kindOf = (st: Deno.FileInfo) => st.isSymlink ? "symlink" : st.isDirectory ? "dir" : st.isFile ? "file" : "other";
 // A file of the hold pool read without following a link: lstat, open, fstat the handle (dev and ino as lstat's), at most 4 KB.
-const readNoFollow = async (path: string): Promise<{ kind: string; uid: number; mode: number; text: string; mtime: number } | undefined> => {
+const readNoFollow = async (path: string, strict = false): Promise<{ kind: string; uid: number; mode: number; text: string; mtime: number } | undefined> => {
   try {
     const l = await Deno.lstat(path);
     const base = { uid: l.uid ?? -1, mode: l.mode ?? 0o777 };
@@ -853,7 +853,7 @@ const readNoFollow = async (path: string): Promise<{ kind: string; uid: number; 
       const n = (await f.read(buf)) ?? 0;
       return { kind: "file", ...base, text: new TextDecoder().decode(buf.subarray(0, n)).replace(/[\u0000-\u001f\u007f]/g, " "), mtime: st.mtime?.getTime() ?? 0 };
     } finally { f.close(); }
-  } catch { return undefined; }
+  } catch (e) { if (strict && !(e instanceof Deno.errors.NotFound)) throw e; return undefined; }
 };
 // When a process started, in ms since the epoch (0 when it cannot be read). On Linux from /proc (field 22 of /proc/<pid>/stat, in clock ticks
 // after the boot time of /proc/stat: no ps needed, and the same value at every read); elsewhere, and where /proc cannot be read, from
@@ -882,7 +882,7 @@ const readForeignRecords = async (dir: string, want: number, self: number | null
     const top = await Deno.lstat(dir);
     if (!top.isDirectory || top.isSymlink || top.uid !== want || ((top.mode ?? 0o777) & 0o022) !== 0) return undefined;
     const records: ForeignRecord[] = [];
-    const dirOf = async (path: string) => { const d = await Deno.lstat(path).catch(() => undefined); return d ? { kind: kindOf(d), uid: d.uid ?? -1, mode: d.mode ?? 0o777 } : undefined; };
+    const dirOf = async (path: string) => { const d = await Deno.lstat(path).catch((e) => { if (strict && !(e instanceof Deno.errors.NotFound)) throw e; return undefined; }); return d ? { kind: kindOf(d), uid: d.uid ?? -1, mode: d.mode ?? 0o777 } : undefined; };
     const tickets = async () => {
       for (const q of ["queue", "cue-queue"]) {
         const d = await dirOf(`${dir}/${q}`);
@@ -892,7 +892,7 @@ const readForeignRecords = async (dir: string, want: number, self: number | null
         for (const name of names) {
           const m = name.match(/^([0-9]+)-([0-9]+)(?:-w)?$/);
           if (!m) continue;
-          const f = await readNoFollow(`${dir}/${q}/${name}`);
+          const f = await readNoFollow(`${dir}/${q}/${name}`, strict);
           if (!f) continue;
           const pid = Number(m[2]), live = await alive(pid);
           if (!releaseTicketOf(f.text)) continue;
@@ -909,7 +909,7 @@ const readForeignRecords = async (dir: string, want: number, self: number | null
       if (!/^(slot|job)-[0-9]+$/.test(e.name)) continue;
       const d = await dirOf(`${dir}/${e.name}`);
       if (!d || d.kind !== "dir") continue;
-      const [pidFile, weight, owner] = await Promise.all(["pid", "weight", "owner"].map((n) => readNoFollow(`${dir}/${e.name}/${n}`)));
+      const [pidFile, weight, owner] = await Promise.all(["pid", "weight", "owner"].map((n) => readNoFollow(`${dir}/${e.name}/${n}`, strict)));
       if (!pidFile || !weight || !owner || pidFile.kind !== "file" || pidFile.uid !== want || owner.uid !== want || (pidFile.mode & 0o022) !== 0 || (owner.mode & 0o022) !== 0) continue;
       const pid = Number(pidFile.text.trim());
       if (!Number.isInteger(pid) || pid <= 0 || !releaseOf(weight.text, pid)) continue;
@@ -953,14 +953,15 @@ export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: n
 // The same, read from STACK_RELEASE_HOLD_POOL: both it and STACK_RELEASE_HOLD_UID (digits, not this account's) set, read-only; zeros
 // without them. A pool of its own, never STACK_HOLD_POOL: that one may belong to an account that runs pull-request code, whose
 // records a release must not wait on (a record proves only which account wrote it). Name here only a pool that release jobs alone write.
-// A pool that exists and cannot be read throws, and the claim waits with the cause.
-const foreignReleaseRoom = async (queued: number) => {
+// A pool that exists and cannot be read (listed, searched or opened) throws, and the claim waits with the cause. A release waiting only on
+// another pool still counts as a release in its own pool, so that pool's other claims are held as for any waiting release.
+const foreignReleaseRoom = async (queued: number, pid: number) => {
   const dir = Deno.env.get("STACK_RELEASE_HOLD_POOL"), self = Deno.build.os === "windows" ? null : Deno.uid();
   const want = holdUid(Deno.env.get("STACK_RELEASE_HOLD_UID"), self);
   if (!dir || want === undefined) return { held: 0, ahead: 0 };
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
   const records = await readForeignRecords(dir, want, self, true);
-  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, Deno.pid) : { held: 0, ahead: 0 };
+  return records ? foreignReleaseLoad(records, want, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid) : { held: 0, ahead: 0 };
 };
 // The live release in STACK_HOLD_POOL, if any: both variables set (STACK_HOLD_UID digits, not this account's), read-only.
 const foreignHold = async (): Promise<{ what: string; pid: number } | undefined> => {
@@ -1365,7 +1366,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       // this pool's budget, so two releases of different pools queue when together they exceed it, and fit side by side when not.
       let other = { held: 0, ahead: 0 };
       if (release && weight > 0 && !nested) {
-        try { other = await foreignReleaseRoom(queued); } catch (e) { return waiting(`another pool's releases cannot be read: ${e instanceof Error ? e.message : e}`); }
+        try { other = await foreignReleaseRoom(queued, pid); } catch (e) { return waiting(`another pool's releases cannot be read: ${e instanceof Error ? e.message : e}`); }
       }
       const usedAdm = used + other.held;
       const ahead0 = backfill ? backfill.ahead : aheadOf(coresOlder, release, hold && !beside);
