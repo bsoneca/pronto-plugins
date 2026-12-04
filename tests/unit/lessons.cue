@@ -162,6 +162,27 @@ cases: {
 		{call: "toy.vets", args: ["otherCaseNamesToken"], expect: false, why: "case does not hide a token"},
 		{call: "toy.vets", args: ["unrelatedSquare"], expect: true, why: "a square no player ply moves to is no answer"},
 	]}
+	"a chapter's setup is at most 128 characters, a step's also tokens are distinct, differ from the ply's own, are not spoken, and guests is a bool": {suite: "lessons", steps: [
+		{call: "toy.vets", args: ["setupAtLimit"], expect: true},
+		{call: "toy.vets", args: ["setupTooLong"], expect: false},
+		{call: "toy.vets", args: ["alsoTokens"], expect: true},
+		{call: "toy.vets", args: ["alsoIsTheMove"], expect: false, why: "the ply's own token is already accepted"},
+		{call: "toy.vets", args: ["alsoRepeats"], expect: false},
+		{call: "toy.vets", args: ["alsoEmptyToken"], expect: false},
+		{call: "toy.vets", args: ["alsoSpoken"], expect: false, why: "an also token is an answer, as unspoken as the move: the intro names Q"},
+		{call: "toy.vets", args: ["alsoEmptyList"], expect: false, why: "a ply with no other answers says nothing"},
+		{call: "toy.vets", args: ["guestsOn"], expect: true},
+		{call: "toy.vets", args: ["guestsNotBool"], expect: false},
+	]}
+	"a chapter's setup reaches the adapter's start every time the board is made, and none is `start()` as ever": {suite: "lessons", steps: [
+		{call: "toy.setupRun", args: ["pos one"], holds: {before: "[pos one]", after: "[pos one] a1 b1", starts: ["pos one"], made: 3}},
+		{call: "toy.setupRun", args: [], holds: {before: "", after: "a1 b1", starts: [null], made: 3}, why: "no setup: the adapter is called as it was, with nothing"},
+	]}
+	"a step told to have other answers draws the server's plies when the server took one, and the others stay wrong": {suite: "lessons", steps: [
+		{call: "toy.alsoRun", args: [["alt"]], holds: {kinds: ["right"], board: "a1 b1", state: {step: 2, wrongs: 0}}, why: "the board is the script's: the answer the player gave is not drawn"},
+		{call: "toy.alsoRun", args: [["zz", "alt"]], holds: {kinds: ["wrong", "right"], state: {step: 2, wrongs: 1}}},
+		{call: "toy.alsoRun", args: [["alt"], false], holds: {kinds: ["stale"]}, why: "a ply the page was not told has others takes none: the row it adopts is the server's"},
+	]}
 
 	// ---- the database half ----
 	"a guest and the anonymous role are refused before anything is read, and leave no row, no ledger entry and no call": {suite: "lessons", steps: list.Concat([_lsDb, [
@@ -384,7 +405,7 @@ cases: {
 		{get: "refused", matches: "^42501: "},
 		{call: "lessonsdb.as", args: ["$pg", "FREE", "SELECT lessons_app.reward('0c0c0c0c-0000-4000-8000-00000000000c', 'x', 1000)"]},
 		{get: "refused", matches: "^42501: "},
-		{call: "lessonsdb.as", args: ["$pg", "FREE", "SELECT lessons_app.price('0c0c0c0c-0000-4000-8000-00000000000c')"]},
+		{call: "lessonsdb.as", args: ["$pg", "FREE", "SELECT lessons_app.price('0c0c0c0c-0000-4000-8000-00000000000c', 'toy')"]},
 		{get: "refused", matches: "^42501: "},
 		{call: "lessonsdb.as", args: ["$pg", "FREE", "SELECT * FROM lessons.paid"]},
 		{get: "refused", matches: "^42501: "},
@@ -415,7 +436,20 @@ cases: {
 	"lessons.spec() holds the tokens, plies, flag, prices and rewards and no word a player reads; a token with a quote and a dollar sign comes back as it was": {suite: "lessons", steps: [
 		{call: "lessonsdb.db"}, {keep: "pg"},
 		// Keys in alphabetical order, as the probe gives them: exactly what is here, nothing else.
-		{call: "lessonsdb.spec", args: ["$pg"], expect: {courses: toy: {
+		{call: "lessonsdb.spec", args: ["$pg"], expect: {courses: {
+		fresh: {
+			// `guests` and `also` appear only where a course has them, so a course that has neither is as it was; `setup` is the page's alone.
+			flag:   "toy"
+			guests: true
+			hint: price: 10
+			parts: [{
+				bonus: 5
+				chapters: [{also: {"0": ["a1x", "a1y"], "2": ["a2x"]}, id: "f1", moves: ["a1", "b1", "a2"], own: {}, shown: 0}]
+				id:     "only"
+				player: 0
+				reward: 5
+			}]
+		}, toy: {
 			flag: "toy"
 			hint: price: 10
 			parts: [{
@@ -434,7 +468,7 @@ cases: {
 				player: 1
 				reward: 20
 			}]
-		}}},
+		}}}},
 	]}
 	"the page's lesson and the database's count the same, wrong move by wrong move": {suite: "lessons", steps: [
 		{call: "lessonsdb.db"}, {keep: "pg"},
@@ -447,7 +481,7 @@ cases: {
 		{get: "0", expect: "lesson_toy_ch_one_2_wrong_0", why: "the ply's own line first"},
 		{call: "lessonsdb.pickedKeys", args: [3]},
 		{get: "1", matches: "^lesson_toy_part_first_complaint_[0-7]$", why: "then the part's pool"},
-		{call: "lessonsdb.catalogues", holds: {keys: 25, missing: {en: [], "pt-BR": [], es: []}, count: {en: 25, "pt-BR": 25, es: 25}}},
+		{call: "lessonsdb.catalogues", holds: {keys: 35, missing: {en: [], "pt-BR": [], es: []}, count: {en: 35, "pt-BR": 35, es: 35}}},
 	]}
 	"a catalogue is rewritten by replacing the courses' entries alone, and again changes nothing": {suite: "lessons", steps: [
 		{value: "{\n  \"a\": \"1\",\n  \"lesson_toy_old\": \"x\",\n  \"lesson_other_k\": \"y\",\n  \"z\": \"2\"\n}\n"}, {keep: "text"},
@@ -783,4 +817,64 @@ cases: {
 		_lsDone,
 	]])
 	}
+}
+
+// ---- the PL1 additions: the course as the hook's argument, guests, and a step's other answers ----
+
+_lsFresh: ["fresh", "f1"]
+_lsGuestRefused: "42501: lessons: a guest has no lessons"
+
+cases: {
+	"the price hook is asked for the course: the fixture's halves a plan's price for the course fresh": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsFresh], holds: {state: {step: 0, chapter: "f1"}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "pay FREE lesson/toy/one/open 10"]},
+	]])}
+	"an app's price(uuid) of before is left where it is, the plugin makes its own stub of the new signature, which refuses until the app's migration has dropped the old and created the new": {suite: "lessons", steps: [
+		{call: "lessonsdb.db", args: [{hooks: "old"}]}, {keep: "pg"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
+		{get: "refused", matches: "^0A000: lessons: the app defines lessons_app.price$"},
+		{call: "lessonsdb.rows", args: ["$pg"], expect: []},
+		{call: "lessonsdb.upgradeHooks", args: ["$pg"], expect: "upgraded"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname = 'price'"], expect: [{n: 1}], why: "one price, the new one"},
+	]}
+	"a course that says guests lets a guest in, and the app's price hook decides: a guest of a plan that may not is refused as that plan is": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", _lsFresh, {guest: true}], holds: {state: {step: 0, played: []}}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "move", ["fresh", "f1", 0, "a1"], {guest: true}], holds: {state: {step: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "hint", ["fresh", "f1", 2], {guest: true}], holds: {state: {token: "a2"}}},
+		{call: "lessonsdb.call", args: ["$pg", "BANNED", "start", _lsFresh, {guest: true}], expect: {refused: "42501: lessons: not for this plan"}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", _lsFresh, {claims: {guest: "maybe"}}], holds: {state: {step: 2}}, why: "a claim that is no boolean is a guest, and this course takes guests"},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay GUEST lesson/fresh/f1/open 5", "pay GUEST lesson/fresh/f1/2 10"]},
+	]])}
+	"a course that does not say guests keeps refusing them, whichever claim names one, and an unknown course says the same to a guest": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {guest: true}], expect: {refused: _lsGuestRefused}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}, why: "the upstream runtime's guest"},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "move", ["toy", "one", 0, "a1"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "hint", ["toy", "one", 0], {claims: {acr: "0", guest: false}}], expect: {refused: _lsGuestRefused}, why: "an explicit guest false does not outvote acr 0"},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {guest: null}}], expect: {refused: _lsGuestRefused}, why: "a guest claim that is null is no explicit false"},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["nope", "x"], {guest: true}], expect: {refused: _lsGuestRefused}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["nope", "x"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}},
+		{call: "lessonsdb.call", args: ["$pg", "GUEST", "start", ["toy", "one"], {claims: {acr: "1"}}], holds: {state: {step: 0}}, why: "any other acr is an account"},
+		{call: "lessonsdb.rows", args: ["$pg"], expect: [{account: "GUEST", chapter: "one", step: 0}]},
+	]])}
+	"acr 0 is a guest to a course of guests too, and one of an account is not": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "PAID", "start", _lsFresh, {claims: {acr: "0"}}], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "PAID", "start", ["toy", "one"], {claims: {acr: "2"}}], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "PAID", "start", ["toy", "one_b"], {claims: {acr: "0"}}], expect: {refused: _lsGuestRefused}},
+	]])}
+	"an also token is right where the script's own is, the script goes on as written, and a token that is neither is wrong": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsFresh], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1z"]], holds: {state: {step: 0, wrongs: 1, step_wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 0, "a1y"]], holds: {state: {step: 2, wrongs: 1, step_wrongs: 0, played: ["a1", "b1"]}}, why: "the row's played is the script's, not the token the player gave"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a1x"]], holds: {state: {step: 2, wrongs: 2}}, why: "an also token of another ply is wrong here"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["fresh", "f1", 2, "a2x"]], holds: {state: {step: 3, done: true, over: true}}},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/fresh/f1/open 5", "reward FREE lesson/fresh/f1/done 5", "reward FREE lesson/fresh/only/bonus 5"]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], expect: {refused: "23514: lessons: not started"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1x"]], holds: {state: {step: 0, wrongs: 1}}, why: "a chapter with no also takes none"},
+	]])}
+	"the emitted page tells that a ply has other answers and never which, hands the chapter its setup, and says a course takes guests": {suite: "lessons", steps: [
+		{call: "lessonsdb.freshPage", expect: {guests: true, setup: "pos one", steps: {"0": {also: true}, "2": {also: true}}, leaks: []}},
+	]}
 }

@@ -8,7 +8,7 @@ SET statement_timeout = '30s';
 -- (public.auth_uid()), never of an argument, so nobody plays as another. The tables are written by these functions
 -- only (the lesson_progress_read_only trigger, lessons_plugin.cue).
 -- The courses are read from lessons.spec() (the generated _lessonsOut.sql), the prices from the app's hooks
--- lessons_app.price, pay and reward.
+-- lessons_app.price(who, course), pay and reward.
 
 CREATE SCHEMA IF NOT EXISTS lessons;
 REVOKE ALL ON SCHEMA lessons FROM PUBLIC;
@@ -101,27 +101,34 @@ CREATE FUNCTION lessons.gate(p_course text, p_chapter text) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
 DECLARE
   v_who uuid := public.auth_uid();
-  v_claim text := nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'guest';
+  v_claims jsonb := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
+  v_claim text := v_claims ->> 'guest';
   v_course jsonb;
   v_price int;
   v_pi int;
   v_ci int;
 BEGIN
-  -- A guest claim is read as text and anything but an explicit false counts: a claim that is no boolean is a refusal too.
-  IF v_who IS NULL OR (v_claim IS NOT NULL AND v_claim <> 'false') THEN
+  IF v_who IS NULL THEN
+    RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  v_course := CASE WHEN p_course IS NOT NULL AND char_length(p_course) <= 64 THEN lessons.spec() -> 'courses' -> p_course END;
+  -- A guest is the fork's `guest` claim (read as text: anything but an explicit false counts, a claim that is no boolean or is null is a
+  -- refusal too) or the upstream runtime's `acr` of "0". A course that says `guests` leaves them to the app's price hook; any other
+  -- (an unknown one too) refuses them before anything else is read.
+  IF (jsonb_exists(v_claims, 'guest') AND v_claim IS DISTINCT FROM 'false' OR v_claims ->> 'acr' = '0')
+     AND NOT coalesce((v_course ->> 'guests')::boolean, false) THEN
     RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF p_course IS NULL OR p_chapter IS NULL OR char_length(p_course) > 64 OR char_length(p_chapter) > 64 THEN
     RAISE EXCEPTION 'lessons: no such chapter' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  v_course := lessons.spec() -> 'courses' -> p_course;
   IF v_course IS NULL THEN
     RAISE EXCEPTION 'lessons: no such chapter' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF NOT coalesce(pronto_flags.flag_on_strict(v_course ->> 'flag', v_who), false) THEN
     RAISE EXCEPTION 'lessons: unavailable' USING ERRCODE = 'insufficient_privilege';
   END IF;
-  v_price := lessons_app.price(v_who);
+  v_price := lessons_app.price(v_who, p_course);
   IF v_price IS NULL OR v_price < 0 THEN
     RAISE EXCEPTION 'lessons: not for this plan' USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -228,7 +235,8 @@ BEGIN
     RETURN lessons.view(r, v_moves)::json;
   END IF;
 
-  IF token = v_moves ->> v_step THEN
+  -- Right: the script's token, or one the ply's `also` lists (the script goes on as written).
+  IF token = v_moves ->> v_step OR jsonb_exists(coalesce(v_ch -> 'also' -> v_step::text, '[]'::jsonb), token) THEN
     v_next := lessons.advance(v_step + 1, v_n, v_player);
     v_was_done := r.done;
     UPDATE public.lesson_progress lp

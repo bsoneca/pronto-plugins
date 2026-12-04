@@ -5,9 +5,12 @@ schema and the step engine; L2 (below) is the database half and the emitter; L3 
 
 ## Shape (`schema.cue`, package `lessons`)
 
-`#Course{id, flag, locales, hint.price, parts}`, `#Part{id, teacher, army, side, player: 0|1, reward, bonus,
-complaints (>= 8), chapters}`, `#Chapter{id, moves, shown, claim, intro, outro, steps}`. A move is an opaque string
-token; `steps` is keyed by ply (`"2": {say, wrong}`). Every line is a `#Line`, closed over the course's `locales`: a
+`#Course{id, flag, locales, hint.price, guests (default false), parts}`, `#Part{id, teacher, army, side, player: 0|1, reward, bonus,
+complaints (>= 8), chapters}`, `#Chapter{id, moves, shown, setup?, claim, intro, outro, steps}`. A move is an opaque string
+token; `steps` is keyed by ply (`"2": {say, wrong, also}`). `setup` is an opaque string of at most 128 characters that the page hands the
+adapter's `start`. `also` is a list of other tokens the ply accepts as right, none the ply's own nor repeated: the database judges the token
+or any of `also`, and the script goes on as written (the row's `played` is the script's plies, not the token the player gave). An `also`
+token is an answer, so it is as unspoken as the move (`_noTokenSpoken`). Every line is a `#Line`, closed over the course's `locales`: a
 missing or extra translation fails `cue vet`. `example.cue` is a small valid course.
 
 **No line names a move the player has yet to find** (PRONTO-1736). The page holds no answer, but every line of every chapter ships
@@ -20,7 +23,7 @@ players read moves in another notation (Bonk Chess: SAN) adds its own check of t
 
 The app supplies five functions over an opaque board:
 
-- `start()` the board before any ply
+- `start(setup)` the board before any ply, from the chapter's `setup` (absent: called with nothing, the old `start()`)
 - `legal(board, gesture)` may this gesture be tried
 - `token(gesture)` the move's token, compared as a string
 - `apply(board, token)` the board after the token (never mutates)
@@ -38,7 +41,7 @@ server's step is not the page's): nothing is judged and the row is adopted. A mo
 a failed call throws and leaves the lesson as it was. `pick` gives the line: the ply's own `wrong` lines in order, then
 `pool[perm[(wrongs-1) mod N]]`, `perm` a Fisher-Yates shuffle seeded by FNV-1a of `course/chapter` per cycle, with the
 boundary fixed so no line repeats before all N were said or twice in a row (algorithm in the code's comments).
-`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A hint is the one place
+`reconcile(row)`: when the row's step differs, it wins and the board is rebuilt from its `played`. A step the page is told has `also` (`steps[ply].also === true`, never which tokens) is right whenever the server went on, whatever token was sent; the board is then the server's plies. A known limit: a wrong token sent while another tab answers the same ply shows `right` (the board is still the server's), where a ply without `also` says `stale`. A hint is the one place
 a token reaches the page (`lesson_hint`, paid).
 
 ## Cases
@@ -62,7 +65,7 @@ emitter's outputs), `lessons.sql` (the functions, a raw migration replayed at ev
   argument), each returning json `{course, chapter, part, step, wrongs, step_wrongs, pool_said, hinted, done, over}`:
   `lesson_start(course, chapter)`, `lesson_move(course, chapter, step, token)`, `lesson_hint(course, chapter, step)` (adds
   `token`). A move at a step other than the row's, or after the end, changes nothing and returns the row.
-- **Refusals**, in this order: a guest (no account, or a `guest` claim that is anything but `false`) `42501 lessons: a guest has no lessons`; unknown course or chapter,
+- **Refusals**, in this order: a guest (no account, or a `guest` claim that is anything but `false`, or the upstream runtime's `acr` claim of `"0"`) `42501 lessons: a guest has no lessons`, unless the course says `guests: true` (and an account exists): then the gate lets a guest through and the app's price hook decides (NULL or negative: `not for this plan`). A course that does not say it, or does not exist, refuses a guest as before. The hooks are not told the caller is a guest (they may read `request.jwt.claims`): an app that sets `guests: true` on a course that pays a reward keeps guests from farming it in its own `price` and `reward`; unknown course or chapter,
   a name over 64 characters `22023 lessons: no such chapter`; the course's flag off for the account `42501 lessons:
   unavailable`; the plan's price NULL or negative `42501 lessons: not for this plan`; `lesson_start` of a locked chapter
   (the one before in its part, or for a part's first, every chapter of the part before, not done) `23514 lessons: locked`;
@@ -73,13 +76,13 @@ emitter's outputs), `lessons.sql` (the functions, a raw migration replayed at ev
   (the tier's price, at a chapter's first start), `lesson/<course>/<chapter>/<step>` (a hint, the course's `hint.price`; bought
   for good, a replay included), `lesson/<course>/<chapter>/done` (the part's `reward`), `lesson/<course>/<part>/bonus` (the
   part's `bonus`, when its last chapter is done). An amount of 0 is recorded and calls nothing.
-- **The app's hooks**, schema `lessons_app` (revoked from PUBLIC, never granted to a session): `price(who uuid) returns int`
-  (NULL or negative: this tier may not open lessons), `pay(who uuid, entry text, amount int) returns void` (raises when the
+- **The app's hooks**, schema `lessons_app` (revoked from PUBLIC, never granted to a session): `price(who uuid, course text) returns int`
+  (NULL or negative: this tier may not open lessons; the course is the one asked for, so a price may differ by course), `pay(who uuid, entry text, amount int) returns void` (raises when the
   account is short; the raise rolls the whole call back), `reward(who uuid, entry text, amount int) returns int`. The plugin's
   migration creates stubs that raise `0A000 lessons: the app defines lessons_app.<name>` only where no hook exists, so the
   app's own are never replaced, whichever migration runs first. The app's hook migration is `DROP FUNCTION IF EXISTS` then
-  `CREATE FUNCTION`, then `REVOKE ALL ... FROM PUBLIC` again (a CREATE gives PUBLIC its EXECUTE back), for each of the three.
-- **Emitter**: `lessons write` writes `lessons.spec()` (a raw migration: tokens, plies, flag, prices, rewards; no words), the
+  `CREATE FUNCTION` (the price's also drops the one it had before the course was an argument: `DROP FUNCTION IF EXISTS lessons_app.price(uuid);` before creating the new one, a changed signature as pronto's AGENTS.md says, #619), then `REVOKE ALL ... FROM PUBLIC` again (a CREATE gives PUBLIC its EXECUTE back), for each of the three.
+- **Emitter**: `lessons write` writes `lessons.spec()` (a raw migration: tokens, plies, flag, prices, rewards, and `guests` and each ply's `also` where a course has them; no words), the
   page's `courses` (every line a message key `lesson_<course>_ch_<chapter>_intro|_outro|_<ply>_say|_<ply>_wrong_<i>`,
   `lesson_<course>_part_<part>_complaint_<i>`) and those keys' lines in each `messages/<locale>.json`: every `lesson_<course>_*`
   entry dropped and written again as the file's last, the rest untouched. A course id that begins another's (`toy`,
@@ -150,7 +153,7 @@ steps or counters nobody played) and decide what to do with them.
    (no `moves`, no `claim`), but the lines of the message catalogues ship whole: no line may name a move the player moves
    (`cue vet` checks the tokens as written, not other notations: add a unit case for those).
 4. Defines the three SQL hooks in a raw migration of its own, named after the plugin's two, in schema `lessons_app`:
-   `price(who uuid) returns int`, `pay(who uuid, entry text, amount int) returns void`, `reward(who uuid, entry text, amount
+   `price(who uuid, course text) returns int` (an app that had `price(who uuid)` first does `DROP FUNCTION IF EXISTS lessons_app.price(uuid);` and `DROP FUNCTION IF EXISTS lessons_app.price(uuid, text);` before the `CREATE`: until it does, the plugin's stub of the new signature refuses with `0A000`, and on a database where the plugin's pgroll migration already ran there is no stub and the gate fails with `42883`: either way no lesson runs unpriced), `pay(who uuid, entry text, amount int) returns void`, `reward(who uuid, entry text, amount
    int) returns int`; each `DROP FUNCTION IF EXISTS` then `CREATE FUNCTION`, then `REVOKE ALL ... FROM PUBLIC` again (a CREATE gives
    PUBLIC its EXECUTE back).
 5. Flips the course's flag with pronto-flags when it is to go live; the plugin changes nothing a player sees before.
