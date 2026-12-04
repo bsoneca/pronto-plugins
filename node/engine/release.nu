@@ -467,10 +467,11 @@ def wait-primary [app: string, namespace: string, image: string, seconds: int, n
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
 	loop {
-		let primary = (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/instanceRole=primary" | get items
-			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) })
+		# a read that fails is a poll that saw nothing: a lasting outage ends in the timeout, one API error does not abort the wait
+		let primary = (try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/instanceRole=primary" | get items
+			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) } } catch {|e| print -e $"node: (stamp) warning: reading the primary of ($app)-db failed: ($e.msg)"; [] })
 		if ($primary | is-not-empty) { return {outcome: "ready", msg: ""} }
-		let pods = (kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items)
+		let pods = (try { kubectl-json get pods -n $namespace -l $"cnpg.io/cluster=($app)-db,cnpg.io/podRole=instance" | get items } catch {|e| print -e $"node: (stamp) warning: reading the instances of ($app)-db failed: ($e.msg)"; [] })
 		let stopping = ($pods | where {|p| $p.metadata.deletionTimestamp? != null and ($p.spec.containers | where name == "postgres" | first | get image) != $image })
 		if ($stopping | is-not-empty) {
 			# the new image has not had a chance to start on the primary: its time begins when the old pod is gone
@@ -1494,8 +1495,10 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
 						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
 						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+					} else if $verdict == "taken" {
+						print -e $"node: (stamp) the database did not come up on the new image, and another release holds the pronto-release Lease of ($ns): the image is not put back"
 					} else {
-						print -e $"node: (stamp) the database did not come up on the new image, and the pronto-release Lease of ($ns) is not this release's \(($verdict)\): the image is not put back"
+						print -e $"node: (stamp) the database did not come up on the new image, and the pronto-release Lease of ($ns) could not be read: the image is not put back"
 					}
 				}
 				error make {msg: $waited.msg}

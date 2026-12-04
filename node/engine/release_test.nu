@@ -335,6 +335,8 @@ def main [] {
 	test_a_lease_lost_while_waiting_for_the_primary_never_puts_the_image_back
 	test_a_lease_taken_before_the_put_back_is_not_put_back_over
 	test_an_old_pod_stopping_in_its_grace_resets_the_primary_deadline
+	test_a_new_image_pod_stopping_never_resets_the_primary_deadline
+	test_an_unreadable_lease_before_the_put_back_is_not_put_back_over
 	test_a_database_of_standbys_is_waited_for_whole
 	test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar
 	test_a_service_secret_must_be_in_the_sops_file_or_the_namespace
@@ -1884,6 +1886,34 @@ def test_an_old_pod_stopping_in_its_grace_resets_the_primary_deadline [] {
 	let r = (in-world $w -c (script $w $body))
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "nothing was put back"
+	rm -rf $w.dir
+}
+
+def test_a_new_image_pod_stopping_never_resets_the_primary_deadline [] {
+	print "test a pod on the new image stopping again and again does not extend the primary wait: the image is put back at the deadline..."
+	let w = (sandbox)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"" | save -f ($w.state | path join new_pod_stopping)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "has no ready primary on") $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 1
+	rm -rf $w.dir
+}
+
+def test_an_unreadable_lease_before_the_put_back_is_not_put_back_over [] {
+	print "test a readiness timeout puts nothing back while the Lease cannot be read..."
+	let w = (sandbox)
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"" | save -f ($w.state | path join noprimary)
+	"" | save -f ($w.state | path join lease_get_fail_pods)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let r = (in-world $w -c (script $w $body))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "could not be read: the image is not put back") $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0
 	rm -rf $w.dir
 }
 
