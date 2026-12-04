@@ -128,7 +128,7 @@ sharing runners with ci.
 
 **Knobs.** `STACK_PRIORITY=release`, `STACK_HOLD_LOAD`, `STACK_RELEASE_HOLD_MAX`. For a release run
 by another account, `STACK_HOLD_POOL` and `STACK_HOLD_UID` (read-only and cooperative, no security
-boundary). Runner labels are each job's `runs-on`.
+boundary). A release also counts another account's live releases through `STACK_RELEASE_HOLD_POOL` and `STACK_RELEASE_HOLD_UID`: a pool meant for release jobs alone, never `STACK_HOLD_POOL`'s (PRONTO-2701; `pronto-release` in `runners/setups.cue` sets both). Its writer side is the other account's `STACK_POOL`, set there; until that account is not also the one that runs PR code (PRONTO-2573) the pool is only as trusted as it, and a forged record can stall a release. Runner labels are each job's `runs-on`.
 
 **Adopt.** Put each kind of work on its own runner label; `runners/README.md` registers runners
 (`hostRunners` in `runners/setups.cue`). Have the release run claim with `STACK_PRIORITY=release`.

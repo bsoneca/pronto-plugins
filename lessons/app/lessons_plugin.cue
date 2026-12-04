@@ -105,10 +105,10 @@ _lessonsUp: """
 	REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 	DO $do$
 	BEGIN
-	  IF to_regprocedure('lessons_app.price(uuid, text)') IS NULL THEN
-	    EXECUTE $stub$CREATE FUNCTION lessons_app.price(who uuid, course text) RETURNS int LANGUAGE plpgsql AS $b$
+	  IF to_regprocedure('lessons_app.price(uuid)') IS NULL THEN
+	    EXECUTE $stub$CREATE FUNCTION lessons_app.price(who uuid) RETURNS int LANGUAGE plpgsql AS $b$
 	      BEGIN RAISE EXCEPTION 'lessons: the app defines lessons_app.price' USING ERRCODE = 'feature_not_supported'; END $b$$stub$;
-	    EXECUTE 'REVOKE ALL ON FUNCTION lessons_app.price(uuid, text) FROM PUBLIC';
+	    EXECUTE 'REVOKE ALL ON FUNCTION lessons_app.price(uuid) FROM PUBLIC';
 	  END IF;
 	  IF to_regprocedure('lessons_app.pay(uuid, text, int)') IS NULL THEN
 	    EXECUTE $stub$CREATE FUNCTION lessons_app.pay(who uuid, entry text, amount int) RETURNS void LANGUAGE plpgsql AS $b$

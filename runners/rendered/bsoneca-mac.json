@@ -793,7 +793,9 @@
             "PRONTO_CD_AGE_KEY_FILE": "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key",
             "STACK_HOLD_POOL": "/tmp/pronto-stacks",
             "STACK_HOLD_UID": "501",
-            "STACK_POOL": "/Library/pronto-pools/pronto-cd-1"
+            "STACK_POOL": "/Library/pronto-pools/pronto-cd-1",
+            "STACK_RELEASE_HOLD_POOL": "/Library/pronto-pools/bruno-release",
+            "STACK_RELEASE_HOLD_UID": "501"
           },
           "GroupName": "pronto-cd-1",
           "Label": "actions.runner.bsoneca-pronto.pronto-release",
@@ -808,8 +810,8 @@
           "UserName": "pronto-cd-1",
           "WorkingDirectory": "/Library/pronto-runners/pronto-release/runner"
         },
-        "sha256": "3b8116bf677ff02100de4648450def268fc1b7f30dfd5fc719d95c441963d6d1",
-        "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>actions.runner.bsoneca-pronto.pronto-release</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/Library/pronto-runners/pronto-release/runner/bin/runsvc.sh</string>\n\t</array>\n\t<key>WorkingDirectory</key><string>/Library/pronto-runners/pronto-release/runner</string>\n\t<key>RunAtLoad</key><true/>\n\t<key>StandardOutPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stdout.log</string>\n\t<key>StandardErrorPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stderr.log</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>ACTIONS_RUNNER_SVC</key><string>1</string>\n\t\t<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/Library/pronto-runners/pronto-release/job-started.sh</string>\n\t\t<key>HOME</key><string>/Users/pronto-cd-1</string>\n\t\t<key>PRONTO_AMD64</key><string>cloud-build</string>\n\t\t<key>STACK_POOL</key><string>/Library/pronto-pools/pronto-cd-1</string>\n\t\t<key>DEVELOPER_DIR</key><string>/Library/Developer/CommandLineTools</string>\n\t\t<key>STACK_HOLD_POOL</key><string>/tmp/pronto-stacks</string>\n\t\t<key>STACK_HOLD_UID</key><string>501</string>\n\t\t<key>PRONTO_CD_AGE_KEY_FILE</key><string>/Users/pronto-cd-1/.config/pronto/cd-sops-age.key</string>\n\t</dict>\n\t<key>UserName</key><string>pronto-cd-1</string>\n\t<key>GroupName</key><string>pronto-cd-1</string>\n\t<key>Nice</key><integer>10</integer>\n</dict>\n</plist>\n"
+        "sha256": "bcc7c6ea18859e5c04fc8c9d549039dc2ba0775a3a94301a111523e0989b2449",
+        "xml": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>actions.runner.bsoneca-pronto.pronto-release</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/bin/bash</string>\n\t\t<string>/Library/pronto-runners/pronto-release/runner/bin/runsvc.sh</string>\n\t</array>\n\t<key>WorkingDirectory</key><string>/Library/pronto-runners/pronto-release/runner</string>\n\t<key>RunAtLoad</key><true/>\n\t<key>StandardOutPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stdout.log</string>\n\t<key>StandardErrorPath</key><string>/Library/Logs/pronto-runners/actions.runner.bsoneca-pronto.pronto-release/stderr.log</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>ACTIONS_RUNNER_SVC</key><string>1</string>\n\t\t<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/Library/pronto-runners/pronto-release/job-started.sh</string>\n\t\t<key>HOME</key><string>/Users/pronto-cd-1</string>\n\t\t<key>PRONTO_AMD64</key><string>cloud-build</string>\n\t\t<key>STACK_POOL</key><string>/Library/pronto-pools/pronto-cd-1</string>\n\t\t<key>DEVELOPER_DIR</key><string>/Library/Developer/CommandLineTools</string>\n\t\t<key>STACK_HOLD_POOL</key><string>/tmp/pronto-stacks</string>\n\t\t<key>STACK_HOLD_UID</key><string>501</string>\n\t\t<key>STACK_RELEASE_HOLD_POOL</key><string>/Library/pronto-pools/bruno-release</string>\n\t\t<key>STACK_RELEASE_HOLD_UID</key><string>501</string>\n\t\t<key>PRONTO_CD_AGE_KEY_FILE</key><string>/Users/pronto-cd-1/.config/pronto/cd-sops-age.key</string>\n\t</dict>\n\t<key>UserName</key><string>pronto-cd-1</string>\n\t<key>GroupName</key><string>pronto-cd-1</string>\n\t<key>Nice</key><integer>10</integer>\n</dict>\n</plist>\n"
       },
       "tools": {
         "dir": "/usr/local/pronto-cd-1/bin",
@@ -1258,7 +1260,9 @@
           "PRONTO_CD_AGE_KEY_FILE": "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key",
           "STACK_HOLD_POOL": "/tmp/pronto-stacks",
           "STACK_HOLD_UID": "501",
-          "STACK_POOL": "/Library/pronto-pools/pronto-cd-1"
+          "STACK_POOL": "/Library/pronto-pools/pronto-cd-1",
+          "STACK_RELEASE_HOLD_POOL": "/Library/pronto-pools/bruno-release",
+          "STACK_RELEASE_HOLD_UID": "501"
         },
         "labels": [
           "pronto-release"
