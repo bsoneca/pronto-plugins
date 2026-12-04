@@ -210,6 +210,10 @@ cases: {
 			{seq: 4, state: "Ready", module: "aprende", ready: "2026-11-13T12:00:00Z"},
 		]}, "engineer", 2]}, {pick: ["started"], expect: [["ACME-4", "ACME-6"]], why: "the same Ready time: the number decides"},
 	]}
+	"a direct start of an on-hold Ready issue writes nothing and says so, claimed or not": {suite: "devflow", steps: [
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"}]}, "ACME-2"]}, {pick: ["outcome", "message", "writes"], expect: ["waits", "ACME-2 is on hold: lift the on-hold label first", []]},
+		{call: "queue.starts", args: [{issues: [{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"}]}, "ACME-2", true]}, {pick: ["outcome", "writes"], expect: ["waits", []]},
+	]}
 	"the queue skips an on-hold issue and status lists it; lifting the label returns it to its place (the owner, 2026-12-04)": {suite: "devflow", steps: [
 		{call: "queue.pulls", args: [{issues: [
 			{seq: 2, name: "held head", state: "Ready", module: "aprende", hold: true, ready: "2026-11-10T10:00:00Z"},

@@ -3,7 +3,7 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
-import { contextOf, file as fileIssue, pull as pullIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 
@@ -243,6 +243,25 @@ export async function pulls(seed, lane, n) {
     error = e.message;
   }
   return { started, error, writes: f.take() };
+}
+
+/** `start` of one issue on the seed's board: what it answered and every write the board logged. */
+export async function starts(seed, key, claim = false) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const o = await startIssue(f.board, ctx, key, { claim, now: () => new Date(seed.now), nonce: 'nonce-aaaa' });
+  return { outcome: o.outcome, message: o.message, writes: f.take() };
+}
+
+/** The quotes of `sources` `[{file, quote}]` that their file does not hold word for word: a `pronto:` file is
+ * another repository's and is not read; the others are read from this repository's root. */
+export function quotesMissing(sources) {
+  const root = new URL('../../', import.meta.url);
+  return sources
+    .filter((s) => !s.file.startsWith('pronto:'))
+    .filter((s) => !Deno.readTextFileSync(new URL(s.file, root)).includes(s.quote))
+    .map((s) => ({ file: s.file, quote: s.quote }));
 }
 
 /** `file` on the seed's board: what it answered, its writes, and the state and labels of what it made. */

@@ -13,7 +13,21 @@ import (
 // Every role an issue may be in, and Cancelled, which no event moves.
 _roles: list.Concat([df.workflow.issue.roles, ["cancelled"]])
 
+// The words Plane gives each priority (the flow's `priorities`).
+_board: {P0: "urgent", P1: "high", P2: "medium", P3: "low", none: "none"}
+
+// Every source of the workflow that quotes a file, held to the file it quotes.
+_quotes: [
+	for r in df.workflow.issue.rules if r.src.quote != _|_ {r.src},
+	for r in df.workflow.queue.rules if r.src.quote != _|_ {r.src},
+	for _, st in df.workflow.lane.states if st.src.quote != _|_ {st.src},
+	for r in df.workflow.lane.forbid if r.src.quote != _|_ {r.src},
+]
+
 cases: {
+	"devflow workflow: every quote is in the file it names, word for word": {suite: "devflow", steps: [
+		{call: "queue.quotesMissing", args: [[for s in _quotes {file: s.file, quote: s.quote}]], expect: []},
+	]}
 	for e in df.workflow.issue.events {
 		"devflow workflow: \(e) moves an issue as workflow.cue says, for each role and way to end": {suite: "devflow", steps: [
 			for r in _roles for d in df.workflow.issue.dones {
@@ -38,6 +52,9 @@ cases: {
 			},
 			if c.want.order != _|_ {
 				{map: {get: "key"}, expect: c.want.order}
+			},
+			for q in c.in.ready {
+				{call: "devflow.jumps", args: [_board[q.priority], q.bug, [for j in c.in.jump {_board[j]}]], expect: q.bug && list.Contains(c.in.jump, q.priority)}
 			},
 			for q in c.in.ready {
 				{call: "devflow.mayStart", args: [c.in.lane.busy, c.in.lane.slots, q.priority, "engineer", "P0", {reserved: c.in.lane.reserved, featureBusy: c.in.lane.featureBusy, feature: q.feature}], holds: {ok: (df.#Next & {in: c.in}).may[q.key]}}

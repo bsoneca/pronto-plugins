@@ -153,6 +153,7 @@ export interface Outcome { outcome: "started" | "lost" | "waits"; message: strin
 export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: boolean; now: () => Date; nonce?: string }): Promise<Outcome> {
   const claim = opts.claim ?? false;
   const [issue, all] = await Promise.all([board.issue(k), board.issues(ctx.project, true)]);
+  if (heldOf(issue.labels, ctx.holdLabel)) return { outcome: "waits", message: `${k} is on hold: lift the on-hold label first` };
   if (claim && ctx.roleAt(issue.state) !== "ready") return { outcome: "lost", message: `${k} is no longer Ready (${ctx.stateName(issue.state)}): another pull took it` };
   const l = ctx.laneOf(issue);
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;

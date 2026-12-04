@@ -257,6 +257,8 @@ workflow: {
 // own), then by number. The next is the first of them the lane may start: a P0 starts past the slots; a
 // lane with no slots, or with all busy, starts nothing else; and where `reserved` slots take only
 // features, any other issue needs one of the slots left open, those not reserved.
+// `umbrella` is set by the caller only when queue.childrenAtUmbrella is on (queue.ts filedPlace), so the
+// spec reads it as given.
 #NextIn: {
 	order: *"ready" | "filed"
 	jump: *["P0", "P1"] | [...("P0" | "P1" | "P2" | "P3")]
@@ -270,13 +272,14 @@ workflow: {
 }
 
 #Queued: {
-	key:       string
-	sequence:  int
-	bug:       bool
-	feature:   *false | bool
-	priority:  "P0" | "P1" | "P2" | "P3" | "none"
-	readyAt:   string
-	filedAt:   string
+	key:      string
+	sequence: int
+	bug:      bool
+	feature:  *false | bool
+	priority: "P0" | "P1" | "P2" | "P3" | "none"
+	// ISO times of one length: string order is time order only in this shape.
+	readyAt:   =~"^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+	filedAt:   =~"^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
 	umbrella?: int
 }
 
