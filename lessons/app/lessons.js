@@ -113,8 +113,8 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
      * flight makes the next one busy, a finished chapter is done), else {kind: 'right', say, replies, done},
      * {kind: 'wrong', line, tried, board} or {kind: 'stale'}. Right: the move and the replies from the row's `played`
      * are applied. Wrong: the board stays (`tried` is the one after the move, only to be shown), the counters are the
-     * server's. Stale: the move was at another step than the server's, nothing is judged and the server's row is adopted.
-     * A failed call throws, the lesson as it was.
+     * server's. Stale (the server's verdict: a step that is not the row's, or a chapter already over): nothing is judged and the server's row is adopted.
+     * The grade is the row's `verdict` alone; a failed call, or an answer with no verdict, throws, the lesson as it was.
      */
     async play(gesture) {
       if (inflight) return { kind: "busy" };
@@ -134,22 +134,22 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
         adopt(row);
         return { kind: "stale" };
       }
-      const played = row.played ?? [];
-      // Right: the server took the token at this ply and went on to the player's next ply (or the end).
-      let next = ply + 1;
-      while (next < chapter.plies && next % 2 !== part.player) next++;
-      // A step with `also` may be answered by a token other than the script's (the page knows only that it has some), whose
-      // reply is the row's own plies.
-      if (row.step === next && (played[ply] === token || chapter.steps?.[ply]?.also === true)) {
+      // The server's verdict is the only grade: `right` (it took this call's token, the script's or a step's `also`), `wrong`, or `stale` (the step was not
+      // the row's, or the chapter was over: nothing judged, the row as it stands, so no token, a mate included, is right there). The page infers nothing
+      // from the row having moved on, and a row with no verdict is an error, never a guess.
+      if (row.verdict === "stale") {
+        adopt(row);
+        return { kind: "stale" };
+      }
+      if (row.verdict !== "right" && row.verdict !== "wrong") throw new Error("lessons: the server gave no verdict");
+      if (row.verdict === "right") {
+        // The server took the token at this ply and went on to the player's next ply (or the end): the row's own plies are the board.
+        const played = row.played ?? [];
         board = adapter.start(chapter.setup);
         for (const t of played) board = adapter.apply(board, t);
         s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, done: row.over === true };
         adapter.render(board);
         return { kind: "right", say: chapter.steps?.[ply]?.say ?? null, replies: played.slice(ply + 1), done: s.done };
-      }
-      if (row.step !== ply) {
-        adopt(row);
-        return { kind: "stale" };
       }
       // Wrong: the server counted it, so the line comes from its counters (a pool line was said when step_wrongs went past the ply's own).
       const own = chapter.steps?.[ply]?.wrong?.length ?? 0;
