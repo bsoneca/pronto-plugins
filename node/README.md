@@ -366,7 +366,7 @@ helpers run for real (register-clients, which runs deno and writes to an issuer,
 data, its objects and its kubectl order equal upstream `main -e gke`'s, except the engine's declared patches
 and extra steps; a new pin is validated by adding it to `validated_pins` and fixing the engine before an app moves its own. `CONTRACT_PIN` picks the module under test (default: the newest pin),
 and ci runs it once for each shape of upstream's release: runtime 1.21.1's (the providers' names `auth-provider-environment` takes) and 1.28's (the deployment of `config.json`, named by `PRONTO_DEPLOYMENT`, or the only one on k8s;
-the release data then carries `auth.deployment`). Both shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`).
+the release data then carries `auth.deployment`). Both shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`). On 1.28 the deployment's broker (`identity.broker`) is where the clients are registered, so it is held to a tenant's issuer list as an `IDENTITY_BROKER_ISSUER`; a dev-tier deployment is never inferred; and the broker of the deployment's section is the one registered even where `Node.auth.oidc` names an issuer (the service reads its broker from the configuration its image holds, which the engine cannot read, so the two must agree: generate writes both).
 
 ### The cluster's admission policies for tenant namespaces (PRONTO-1941)
 

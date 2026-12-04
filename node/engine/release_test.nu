@@ -443,6 +443,7 @@ def main [] {
 	test_a_tenants_build_include_stays_under_the_app
 	test_a_tenants_namespace_is_a_studio_one
 	test_a_tenants_issuers_are_the_engines_list
+	test_a_tenants_deployment_broker_is_held_to_the_engines_list_on_1_28
 	test_a_tenants_node_auth_oidc_is_held_to_the_engines_list_too
 	test_the_tenant_door_check_in_the_pod_dials_the_service_and_forwards_to_nothing
 	test_a_tenants_compose_files_name_nothing_outside_the_app
@@ -1671,6 +1672,8 @@ def test_the_deployment_the_release_runs_as [] {
 	print "test the deployment is PRONTO_DEPLOYMENT's, else the only one on k8s, and is refused where it is none, ambiguous or on another target..."
 	let rt = (runtime-dir-1-28)
 	let deployment = {|w: record, name: string|
+		# a variable the caller's shell exports must not decide a case that names none
+		hide-env -i PRONTO_DEPLOYMENT
 		let named = if ($name | is-empty) { {} } else { {PRONTO_DEPLOYMENT: $name} }
 		with-env $named { in-world $w --runtime $rt -c (script $w "runtime deployment . | to json --raw") }
 	}
@@ -1691,7 +1694,14 @@ def test_the_deployment_the_release_runs_as [] {
 	assert (has $ambiguous.stderr "config.json has 2 deployments on k8s: name one of a, b") $ambiguous.stderr
 	let named_two = (do $deployment $two "b")
 	assert equal ($named_two.stdout | from json | get name) "b"
-	rm -rf $w.dir $two.dir
+	# a dev-tier deployment is never inferred, only named
+	let dev_only = (sandbox-1-28 --config {deployments: {only: {tier: "dev", target: "k8s", identity: {providers: []}}}})
+	let inferred = (do $deployment $dev_only "")
+	assert ($inferred.exit_code != 0)
+	assert (has $inferred.stderr "the only deployment on k8s, only, is dev-tier: name it to release it") $inferred.stderr
+	let named_dev = (do $deployment $dev_only "only")
+	assert equal $named_dev.exit_code 0 $named_dev.stderr
+	rm -rf $w.dir $two.dir $dev_only.dir
 }
 
 def test_the_lake_passwords_never_reach_the_migrate_job [] {
@@ -5013,6 +5023,42 @@ def test_a_tenants_issuers_are_the_engines_list [] {
 	$base | upsert services.auth.environment ($base.services.auth.environment | merge {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com"}) | to json | save -f $compose_file
 	let ok = (tenant-release $w --check)
 	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	rm -rf $w.dir
+}
+
+# From 1.28 the deployment's broker is the tenant's own (its section of config.json), and the clients are registered there: it is an issuer, held to the engine's list like every other.
+def test_a_tenants_deployment_broker_is_held_to_the_engines_list_on_1_28 [] {
+	print "test a tenant's release whose config.json names a broker off the engine's list (http, an IP and a port, a look-alike host) is refused before anything is registered, and the engine's broker passes (runtime 1.28)..."
+	let rt = (runtime-dir-1-28)
+	let w = (tenant-world)
+	let mod = ($w.app | path join cue.mod module.cue)
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' 'pronto@v1": v: "v1.28.3"' | save -f $mod
+	let compose_file = ($w.dir | path join compose.json)
+	let base = (open $compose_file)
+	$base | upsert services.auth {environment: {PRONTO_CONFIG: "/auth/config.json"}} | to json | save -f $compose_file
+	let release = {|broker: string, ...rest|
+		deployments-config --k8s {tier: "production", target: "k8s", identity: {providers: ["google"], broker: $broker}} | to json | save -f ($w.app | path join config.json)
+		hide-env -i PRONTO_DEPLOYMENT
+		let path = ([($w.dir | path join bin)] | append $env.PATH)
+		with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: $rt, SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE", KUBECONFIG: $w.publisher} {
+			do { cd $w.app; ^$nu.current-exe --no-config-file $release_nu --app $w.app --tenant $tenant_ns --host $tenant_host --push-kubeconfig $w.pusher ...$rest } | complete
+		}
+	}
+	let cases = [
+		{broker: "http://10.43.0.1:8080", says: "IDENTITY_BROKER_ISSUER is refused: an issuer is an https origin"}
+		{broker: "https://10.43.0.1", says: "IDENTITY_BROKER_ISSUER is refused: an issuer is a name, never an IP address"}
+		{broker: "https://id.bonkchess.com.evil.example", says: "IDENTITY_BROKER_ISSUER is refused: it is not an issuer a tenant may use"}
+	]
+	for c in $cases {
+		let r = (do $release $c.broker)
+		assert ($r.exit_code != 0) $"($c.broker) was not refused"
+		assert (has $r.stderr $c.says) $"($c.broker): ($r.stderr)"
+		assert (not (has $r.stderr "evil")) $"the error repeats the broker: ($r.stderr)"
+		assert equal (writes $w) []
+		assert (not ($w.dir | path join deno.log | path exists)) "nothing was registered or fetched"
+	}
+	let ok = (do $release "https://id.bonkchess.com" --check)
+	assert (not (has $ok.stderr "IDENTITY_BROKER_ISSUER")) $"the engine's broker was refused: ($ok.stderr)"
 	rm -rf $w.dir
 }
 

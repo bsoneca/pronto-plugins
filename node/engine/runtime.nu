@@ -139,9 +139,13 @@ export def has-deployments []: nothing -> bool {
 export def deployment [app_dir: string]: nothing -> record {
 	let config = ((call read-config 'read-config $p | to json' $app_dir).stdout | from json)
 	let named = ($env.PRONTO_DEPLOYMENT? | default "")
-	let on_k8s = ($config.deployments | items {|n, d| {n: $n, target: $d.target} } | where target == "k8s" | get n)
-	let name = if $named != "" { $named } else if ($on_k8s | length) == 1 { $on_k8s.0 } else {
-		error make {msg: $"PRONTO_DEPLOYMENT is not set and config.json has ($on_k8s | length) deployments on k8s: name one of ($on_k8s | str join ', ')"}
+	let on_k8s = ($config.deployments | items {|n, d| {n: $n, target: $d.target, tier: ($d.tier? | default "")} } | where target == "k8s")
+	let name = if $named != "" { $named } else if ($on_k8s | length) == 1 {
+		# a dev-tier deployment reaches stand-ins and turns sign-in off: never inferred for a release to the node
+		if $on_k8s.0.tier == "dev" { error make {msg: $"PRONTO_DEPLOYMENT is not set and the only deployment on k8s, ($on_k8s.0.n), is dev-tier: name it to release it"} }
+		$on_k8s.0.n
+	} else {
+		error make {msg: $"PRONTO_DEPLOYMENT is not set and config.json has ($on_k8s | length) deployments on k8s: name one of ($on_k8s | get n | str join ', ')"}
 	}
 	with-env {PRONTO_DEPLOYMENT: $name} { (call release-deployment 'release-deployment $p.config "k8s" | to json' {config: $config}).stdout | from json }
 }
@@ -155,7 +159,7 @@ export def has-release-1-20-fields []: nothing -> bool {
 
 # upstream's registered-clients (1.28 on): the settings `auth-provider-environment` answered, with the clients registered for its providers at `broker`.
 export def registered-clients [provided: record, origin: string, app_dir: string]: nothing -> record {
-	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: $provided, origin: $origin, app_dir: $app_dir}).stdout | from json
+	(call registered-clients 'registered-clients $p.provided $p.origin $p.app_dir | to json' {provided: ($provided | reject -o secretValues), origin: $origin, app_dir: $app_dir}).stdout | from json
 }
 
 # upstream's register-clients: the OIDC settings with the client ids an issuer registered for `origin`, for each provider

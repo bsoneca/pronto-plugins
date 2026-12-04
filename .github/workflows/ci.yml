@@ -340,6 +340,7 @@ jobs:
         env:
           PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
+          MECHA_VERSION_1_28: 0.44.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -373,7 +374,11 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/engine/tests
           for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
           # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0) and the deployment (module v1.28.3, runtime 1.28.2)
+          # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
+          # (0.37.0 at 1.21, 0.44.0 at 1.28).
           CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
