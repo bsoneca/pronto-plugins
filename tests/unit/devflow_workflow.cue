@@ -182,6 +182,139 @@ _prViews: {
 	}
 }
 
+_prOpts: {repo: "bsoneca/pronto", now: "2026-12-04T12:00:00Z", checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}
+
+_sha:  "abcdef0123456789abcdef0123456789abcdef01"
+_sha2: "0badc0de00000000000000000000000000000000"
+
+// A pull request of the owner's, as `gh pr view` and `gh api .../comments` give it, that departs from `_clean`.
+_clean: {
+	state:       "OPEN"
+	isDraft:     false
+	mergeable:   *"MERGEABLE" | string
+	baseRefName: *"main" | string
+	headRefOid:  *_sha | string
+	labels: *[] | [...]
+	author: *{login: "bsoneca"} | {...}
+	files: *[{path: ".github/workflows/automerge.yml"}, {path: ".github/gcp-engine.pin"}] | [...]
+	changedFiles:      *2 | int
+	isCrossRepository: *false | bool
+	autoMergeRequest: *{mergeMethod: "SQUASH"} | null
+	statusCheckRollup: *[
+		{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+		{name: "gate", status: "COMPLETED", conclusion: "SKIPPED", completedAt: "2026-12-04T10:30:00Z"},
+		{name: "review (security)", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+		{name: "review (practices)", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+	] | [...]
+	comments: *[] | [...]
+}
+
+// `gh` exports the completion of a run that has not finished as the year 1.
+_zero: "0001-01-01T00:00:00Z"
+
+// `gh pr view` output as fixtures, and the facts flow.js prFactsOf reads from each (prs.ts prFacts only calls gh).
+_prViews: {
+	"the owner's .github change, green for 90 minutes, held for its head by the owner's merge token, reviewed by Opus": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "automerge: changes .github/workflows.\n<!-- automerge: gate-changed-abcdef01 -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+				{body: "<!-- opus-review: \(_sha) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			]
+		}
+		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+	}
+	"a rerun of ci that has not finished (gh's zero completion) beats the old pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			statusCheckRollup: [
+				{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
+				{name: "ci", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-04T11:50:00Z", completedAt: _zero},
+				{name: "gate", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:30:00Z"},
+				{name: "review (security)", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-04T11:50:00Z", completedAt: _zero},
+			]
+		}
+		facts: {ci: "pending", gate: "success", codexSecurity: "none", codexPractices: "none", greenMin: 0}
+	}
+	"commit statuses: ci passed, the gate is pending, a failed lint status is red, its older pass is not": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			statusCheckRollup: [
+				{context: "ci", state: "SUCCESS", startedAt: "2026-12-04T10:00:00Z"},
+				{context: "gate", state: "PENDING", startedAt: "2026-12-04T11:00:00Z"},
+				{context: "lint", state: "ERROR", startedAt: "2026-12-04T08:00:00Z"},
+				{context: "lint", state: "SUCCESS", startedAt: "2026-12-04T09:00:00Z"},
+				{context: "lint", state: "FAILURE", startedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {ci: "success", gate: "pending", redOther: true, greenMin: 0}
+	}
+	"a stacked pull request: Codex round 3 from the bot, a cancelled review is none, only the newest run of a name counts, Opus pass revoked by a later fail": {
+		opts: _prOpts
+		head: "0badc0de"
+		view: _clean & {
+			mergeable:   "CONFLICTING"
+			baseRefName: "pronto-1/base"
+			headRefOid:  _sha2
+			labels: [{name: "no-automerge"}]
+			author: {login: "someone"}
+			files: [{path: ".github/a.yml"}, {path: "apps/x/y.cue"}]
+			changedFiles:     2
+			autoMergeRequest: null
+			statusCheckRollup: [
+				{name: "ci", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T09:00:00Z"},
+				{name: "gate", status: "IN_PROGRESS", conclusion: "", startedAt: "2026-12-04T11:10:00Z", completedAt: _zero},
+				{name: "review (security)", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "review (practices)", status: "COMPLETED", conclusion: "CANCELLED", completedAt: "2026-12-04T11:00:00Z"},
+				{name: "semgrep", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T10:00:00Z"},
+				{name: "semgrep", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T11:00:00Z"},
+				{context: "lint", state: "FAILURE", startedAt: "2026-12-04T11:00:00Z"},
+				{name: "older", status: "COMPLETED", conclusion: "CANCELLED", completedAt: "2026-12-04T11:00:00Z"},
+			]
+			comments: [
+				{body: "<!-- codex-review: security -->\n<!-- codex-state: head=\(_sha2) round=2 -->\n- **P2** `a.ts:1` old", author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T09:10:00Z", updatedAt: "2026-12-04T09:10:00Z"},
+				{body: "<!-- codex-review: security -->\n<!-- codex-state: head=\(_sha2) round=3 -->\n- **P1** `a.ts:1` bad\n- **P2** `b.ts:2` meh\n- **P2** `c.ts:3` meh too\n- **P3** `d.ts:4` nit", author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T09:10:00Z", updatedAt: "2026-12-04T11:01:00Z"},
+				{body: "<!-- codex-review: practices -->\n- **P2** `d.ts:4` practice", author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T11:01:00Z"},
+				{body: "p2: PRONTO-12 security: b.ts:2", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:05:00Z", updatedAt: "2026-12-04T11:05:00Z"},
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:06:00Z", updatedAt: "2026-12-04T11:06:00Z"},
+				{body: "<!-- opus-review: \(_sha2) code=fail security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:08:00Z", updatedAt: "2026-12-04T11:08:00Z"},
+				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
+			]
+		}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
+	}
+	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- codex-review: security -->\n<!-- codex-state: head=\(_sha) round=2 -->\n- **P2** `b.ts:2` real", author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+				{body: "<!-- codex-state: head=\(_sha) round=9 -->", author: {login: "evil"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:01:00Z", updatedAt: "2026-12-04T10:01:00Z"},
+				{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "evil"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:02:00Z", updatedAt: "2026-12-04T10:02:00Z"},
+				{body: "p2: PRONTO-13 security: b.ts:2", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:03:00Z", updatedAt: "2026-12-04T10:03:00Z"},
+				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:04:00Z", updatedAt: "2026-12-04T10:04:00Z"},
+			]
+		}
+		facts: {round: 2, held: false, opusCode: false, opusSecurity: false, p2Unfiled: 1}
+	}
+	"the owner's .github change is not owner-only when gh listed fewer files than changed": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {changedFiles: 130}
+		facts: {ownerOnlyGithub: false}
+	}
+	"the owner's .github change from a fork is not owner-only": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {isCrossRepository: true}
+		facts: {ownerOnlyGithub: false}
+	}
+}
+
 cases: {
 	"devflow workflow: every quote of every machine is in the file it names, word for word (the pronto: ones are checked by `workflow --check-quotes`)": {suite: "devflow", steps: [
 		{call: "queue.workflowQuotesMissing", expect: []},
