@@ -360,6 +360,9 @@ cases: {
 	"devflow workflow: flow.js measures the work and wait roles workflow.cue says": {suite: "devflow", steps: [
 		{call: "devflow.measureOf", args: [], expect: df.workflow.measure},
 	]}
+	"devflow workflow: flow.js measures the work and wait roles workflow.cue says": {suite: "devflow", steps: [
+		{call: "devflow.measureOf", args: [], expect: df.workflow.measure},
+	]}
 	for e in df.workflow.issue.events {
 		"devflow workflow: \(e) moves an issue as workflow.cue says, for each role and way to end": {suite: "devflow", steps: [
 			for r in _roles for d in df.workflow.issue.dones {
