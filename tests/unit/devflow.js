@@ -3,7 +3,7 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
-import { contextOf, file as fileIssue, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 
@@ -226,7 +226,7 @@ const DEFAULT_NOW = '2026-11-17T15:00:00Z';
 
 /** `pull` run `n` times for a lane on the seed's board: the key each run started (or what it said when
  * it started none), and every write the board logged. */
-export async function pulls(seed, lane, n) {
+export async function pulls(seed, lane, n, session = undefined) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
   const flow = flowOf(seed);
@@ -236,22 +236,48 @@ export async function pulls(seed, lane, n) {
   let error = null;
   try {
     for (let r = 0; r < n; r++) {
-      const o = await pullIssue(f.board, ctx, lane, { now: () => now, nonce: 'nonce-aaaa' });
+      const o = await pullIssue(f.board, ctx, lane, { now: () => now, nonce: 'nonce-aaaa', session });
       started.push(o.outcome === 'started' ? o.lines[o.lines.length - 1].split(' ')[0] : o.outcome);
     }
   } catch (e) {
     error = e.message;
   }
-  return { started, error, writes: f.take() };
+  const said = Object.values(f.comments).flat().map((c) => c.html).filter((h) => h.includes('→'));
+  return { started, error, said, writes: f.take() };
 }
 
 /** `start` of one issue on the seed's board: what it answered and every write the board logged. */
-export async function starts(seed, key, claim = false) {
+export async function starts(seed, key, claim = false, session = undefined) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
   const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
-  const o = await startIssue(f.board, ctx, key, { claim, now: () => new Date(seed.now), nonce: 'nonce-aaaa' });
-  return { outcome: o.outcome, message: o.message, writes: f.take() };
+  let error = null;
+  let o = {};
+  try {
+    o = await startIssue(f.board, ctx, key, { claim, now: () => new Date(seed.now), nonce: 'nonce-aaaa', session });
+  } catch (e) {
+    error = e.message;
+  }
+  const said = Object.values(f.comments).flat().map((c) => c.html).filter((h) => h.includes('→'));
+  return { outcome: o.outcome, message: o.message, error, said, writes: f.take() };
+}
+
+/** The flow verb's work (devflow/queue.ts flowStatus) `runs` times on the seed's board with a read cache kept between runs:
+ * each run's lines, stats and transitions, and the activity reads it made (the cache's saving). `days` is the window. */
+export async function flowRuns(seed, days = 7, runs = 1) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const kept = new Map();
+  const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
+  const out = [];
+  for (let r = 0; r < runs; r++) {
+    delete f.served.stateMoves;
+    const all = await f.board.issues('p-acme', true);
+    const res = await flowStatus(f.board, ctx, all, new Date(seed.now), days, cache);
+    out.push({ ...res, activity: f.served.stateMoves ?? 0 });
+  }
+  return out;
 }
 
 /** The quotes of `sources` `[{file, quote}]` that their file does not hold word for word: a `pronto:` file is
@@ -288,7 +314,7 @@ export async function statusRuns(seed, runs = 1) {
     for (const k of Object.keys(f.served)) delete f.served[k];
     const lines = [];
     const res = await statusOf(f.board, flow, 'p-acme', {
-      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, inbox: f.inboxId(), pr: () => Promise.resolve(null), lastCommit: () => Promise.resolve(null), print: (l) => lines.push(l),
+      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), pr: () => Promise.resolve(null), lastCommit: () => Promise.resolve(null), print: (l) => lines.push(l),
     });
     for (const t of (seed.touches ?? []).filter((x) => x.after === r)) {
       const i = f.issues['p-acme'].find((x) => x.sequence_id === t.seq);
@@ -296,7 +322,7 @@ export async function statusRuns(seed, runs = 1) {
       i.updated_at = t.updated;
       if (t.move) f.moves[i.id].push({ to: `s-acme-${t.move.state}`, at: t.move.at });
     }
-    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, writes: f.take() });
+    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, reads: f.served.comments ?? 0, writes: f.take() });
   }
   return out;
 }
