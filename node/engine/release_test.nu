@@ -409,6 +409,9 @@ def main [] {
 	test_the_programs_release_refusals_stop_a_release
 	test_a_program_with_realms_is_refused
 	test_release_data_renders_on_the_older_runtimes_schema
+	test_release_data_on_the_deployments_runtime
+	test_release_data_on_the_providers_runtime_has_no_deployment
+	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
@@ -1593,6 +1596,102 @@ def test_release_data_renders_on_the_older_runtimes_schema [] {
 	let r = (in-world $w --runtime $old -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) ''\); if \(\($data.App | get -o realms\) != null or \($data.App.database | get -o applied\) != null\) { error make {msg: 'the 1.19 data carries applied or realms'} }; render objects $app_info.cue_path $data '' | length"))
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	rm -rf $w.dir
+}
+
+# What the 1.28 runtime's k8s release reads (config.json's deployments), as the generated app holds it: a dev one on compose and the live one on k8s.
+def deployments-config [--k8s: record = {tier: "production", target: "k8s", identity: {providers: ["google"], broker: "https://id.example.com"}}]: nothing -> record {
+	{deployments: {dev: {tier: "dev", target: "compose", identity: {providers: []}}, k8s: $k8s}}
+}
+
+# The 1.28 runtime and module (module x.y.3 names the x.y.2 tool): PRONTO_RUNTIME_1_28 (ci installs it), else mise's.
+def runtime-dir-1-28 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_28? | is-not-empty) { $env.PRONTO_RUNTIME_1_28 } else { ^mise where "github:bonisoft3/pronto@1.28.2" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.28.2 at ($d): set PRONTO_RUNTIME_1_28 or install github:bonisoft3/pronto@1.28.2"
+	$d
+}
+
+# An app on module v1.28.3: config.json, and an auth service whose environment is the one 1.28's generate writes (the deployment's configuration, no OIDC_PROVIDERS).
+def sandbox-1-28 [--config: record = {}, --auth-env: record = {}]: nothing -> record {
+	let w = (sandbox)
+	let mod = ($w.app | path join cue.mod module.cue)
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' 'pronto@v1": v: "v1.28.3"' | save -f $mod
+	(if ($config | is-empty) { deployments-config } else { $config }) | to json | save -f ($w.app | path join config.json)
+	let compose = (open ($w.dir | path join compose.json) | update services.auth {environment: ({PRONTO_CONFIG: "{\"deployments\":{}}", OIDC_GOOGLE_CLIENT_ID: "client-1", OIDC_GOOGLE_CLIENT_SECRET: "client-secret-value"} | merge $auth_env)})
+	$compose | to json | save -f ($w.dir | path join compose.json)
+	$w
+}
+
+# Release data on the 1.28 runtime is a new shape: the providers are the deployment's, `auth-provider-environment` answers `providers` and `broker` beside the settings (neither is release data),
+# the clients are registered at the deployment's broker, and the data names the deployment the auth service reads its providers from (`auth.deployment`).
+def test_release_data_on_the_deployments_runtime [] {
+	print "test release data on runtime 1.28 names the deployment, registers the clients at its broker, and renders on module v1.28.3..."
+	let rt = (runtime-dir-1-28)
+	let w = (sandbox-1-28 --auth-env {SECURITY_NOTIFY_URL: "https://notify.example.com/hook", SECURITY_NOTIFY_SECRET: "notify-secret-value"})
+	let pushed = (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ("a" | fill -c "a" -w 64))}] } | into record)
+	let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) 'https://aprende.example.test'\); {data: $data, objects: \(render objects $app_info.cue_path $data ''\), secrets: \(render oidc-secrets $compose $app_info.dir\)} | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let out = ($r.stdout | from json)
+	let auth = $out.data.App.auth
+	assert equal $auth.deployment {name: "k8s", config: "{\"deployments\":{}}"} "the data names the deployment and the configuration the image holds"
+	assert ("providers" not-in ($auth | columns)) "providers are not release data"
+	assert ("broker" not-in ($auth | columns)) "the broker is not release data"
+	assert ("secretValues" not-in ($auth | columns)) "no secret value is release data"
+	assert equal $auth.oidc {OIDC_GOOGLE_CLIENT_ID: "client-1"} "the settings are the compose project's, the secret apart"
+	assert equal $auth.oidcSecrets ["OIDC_GOOGLE_CLIENT_SECRET"]
+	assert equal $auth.env {SECURITY_NOTIFY_URL: "https://notify.example.com/hook"} "the notify URL is a plain setting"
+	assert equal $auth.secrets ["SECURITY_NOTIFY_SECRET"] "its secret is a Secret key"
+	assert equal ($out.secrets | get OIDC_GOOGLE_CLIENT_SECRET) "client-secret-value" "the Secret the release writes holds the client secret"
+	assert equal ($out.secrets | get SECURITY_NOTIFY_SECRET) "notify-secret-value" "the Secret the release writes holds the notify secret"
+	assert (not ($out.data | to json --raw | str contains "notify-secret-value")) "the notify secret is not in the data"
+	assert (not ($out.data | to json --raw | str contains "client-secret-value")) "the client secret is not in the data"
+	assert ((open --raw ($w.dir | path join deno.log)) | str contains "--broker https://id.example.com") "the clients are registered at the deployment's broker"
+	let vars = ($out.objects | where kind == "Deployment" and metadata.name == "aprende-auth" | first | get spec.template.spec.containers | first | get env | each {|e| [$e.name ($e.value? | default "")] } | into record)
+	assert equal $vars.PRONTO_DEPLOYMENT "k8s"
+	assert equal $vars.PRONTO_CONFIG "{\"deployments\":{}}"
+	assert equal $vars.SECURITY_NOTIFY_URL "https://notify.example.com/hook"
+	rm -rf $w.dir
+}
+
+# The shape the runtimes before 1.28 take, still: `auth-provider-environment` takes the providers, and the release data has no deployment (the closed schema of 1.21 refuses one).
+def test_release_data_on_the_providers_runtime_has_no_deployment [] {
+	print "test release data on runtime 1.21 is the providers shape: no auth.deployment, whatever config.json holds..."
+	let w = (sandbox)
+	deployments-config | to json | save -f ($w.app | path join config.json)
+	let r = (in-world $w -c (script $w $"(inputs $w) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test'\); $data.App.auth | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let auth = ($r.stdout | from json)
+	assert ("deployment" not-in ($auth | columns)) "no deployment"
+	assert ("providers" not-in ($auth | columns)) "no providers"
+	assert (not ((open --raw ($w.dir | path join deno.log)) | str contains "--broker")) "no broker"
+	rm -rf $w.dir
+}
+
+# The deployment a release runs as is the one PRONTO_DEPLOYMENT names, or the only one config.json has on k8s; none, two, or one on another target is refused, saying which.
+def test_the_deployment_the_release_runs_as [] {
+	print "test the deployment is PRONTO_DEPLOYMENT's, else the only one on k8s, and is refused where it is none, ambiguous or on another target..."
+	let rt = (runtime-dir-1-28)
+	let deployment = {|w: record, name: string|
+		let named = if ($name | is-empty) { {} } else { {PRONTO_DEPLOYMENT: $name} }
+		with-env $named { in-world $w --runtime $rt -c (script $w "runtime deployment . | to json --raw") }
+	}
+	let w = (sandbox-1-28)
+	let one = (do $deployment $w "")
+	assert equal $one.exit_code 0 $one.stderr
+	assert equal ($one.stdout | from json | get name) "k8s" "the only deployment on k8s"
+	let named = (do $deployment $w "k8s")
+	assert equal ($named.stdout | from json | get name) "k8s"
+	let other = (do $deployment $w "dev")
+	assert ($other.exit_code != 0)
+	assert (has $other.stderr "PRONTO_DEPLOYMENT names dev, which runs on compose, not k8s") $other.stderr
+	let unknown = (do $deployment $w "nope")
+	assert (has $unknown.stderr "PRONTO_DEPLOYMENT names nope, which config.json does not") $unknown.stderr
+	let two = (sandbox-1-28 --config {deployments: {a: {tier: "production", target: "k8s", identity: {providers: []}}, b: {tier: "production", target: "k8s", identity: {providers: []}}}})
+	let ambiguous = (do $deployment $two "")
+	assert ($ambiguous.exit_code != 0)
+	assert (has $ambiguous.stderr "config.json has 2 deployments on k8s: name one of a, b") $ambiguous.stderr
+	let named_two = (do $deployment $two "b")
+	assert equal ($named_two.stdout | from json | get name) "b"
+	rm -rf $w.dir $two.dir
 }
 
 def test_the_lake_passwords_never_reach_the_migrate_job [] {

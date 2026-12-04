@@ -4,7 +4,7 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
-use runtime.nu [has-release-1-20-fields runtime-services auth-provider-environment program-providers-expr register-clients]
+use runtime.nu [has-release-1-20-fields has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
 	let dirs = ($dirs | each {|d| $d | path expand })
@@ -128,7 +128,9 @@ def runtime-names [compose: record]: nothing -> list<string> {
 
 # The providers compose gives the auth service, and each one's client: as upstream's main reads them
 # from the program. An app that declares none gives an empty record; an export that fails is an error.
+# From pronto 1.28 the deployment's section of config.json names them, and what upstream reads is the deployment's record.
 export def release-providers [dir: string]: nothing -> any {
+	if (has-deployments) { return (deployment $dir) }
 	# From pronto 1.10 the runtime names the expression (the providers are a list of names).
 	let expr = (program-providers-expr | default `{if code.capabilities.auth != _|_ {if code.capabilities.auth.provider != _|_ {v: code.capabilities.auth.provider}, if code.capabilities.auth.provider == _|_ {v: {}}}, if code.capabilities.auth == _|_ {v: {}}}.v`)
 	let r = (do { cd $dir; ^cue export . -e $expr --out json } | complete)
@@ -151,7 +153,15 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
 	if ($bad | is-not-empty) { error make {msg: $"Node.auth.oidc names ($bad | str join ', '): only OIDC_* settings, never a client secret"} }
 	let provided = ($derived | update oidc ($derived.oidc | merge $auth_oidc))
-	let oidc = if ($origin | is-empty) { $provided } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
+	# From 1.28 the clients are registered for the deployment's providers at its broker, and the answer carries them beside the settings: the release data takes neither,
+	# but the deployment the auth service reads its providers from (its name, and the configuration the compose project's image holds).
+	let from_deployment = (has-deployments)
+	let oidc = if ($origin | is-empty) { $provided } else if $from_deployment { $provided | update oidc (registered-clients $provided $origin $dir) } else { $provided | update oidc (register-clients $provided.oidc $origin $dir) }
+	let auth_deployment = if $from_deployment {
+		let config = ($compose.services.auth.environment?.PRONTO_CONFIG? | default "")
+		if $config == "" { error make {msg: "the compose project's auth service reads no deployment's configuration, PRONTO_CONFIG: generate the app before releasing it"} }
+		{deployment: {name: (deployment $dir).name, config: $config}}
+	} else { {} }
 	let migrate = if "migrate" in ($compose.services | columns) {
 		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)}}
 	} else { {} }
@@ -166,7 +176,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		replays: ($facts.replays? | default [])
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
-		auth: ($oidc | reject secretValues | merge $auth_door)
+		auth: ($oidc | reject -o secretValues providers broker | merge $auth_deployment | merge $auth_door)
 	} | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
