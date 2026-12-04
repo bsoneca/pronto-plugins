@@ -69,6 +69,13 @@ export function emptySpecSql(text) {
   }
 }
 
+/** The SHA-256 of the plugin's pgroll migration text (`_lessonsUp`): what an app's `services/database/pgroll/<name>.json` holds. Once an app has applied it,
+ * it never changes (a release replays migrations over production's database), so a case pins it. */
+export async function upDigest() {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(make().up));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** The files `lessons write` writes: sql, js and messages (a text per locale), and the courses' ids. */
 export const emit = () => make().out;
 
@@ -114,6 +121,7 @@ REVOKE ALL ON FUNCTION lessons_app.price(uuid, text) FROM PUBLIC;
 const HOOK_PRICE_OLD = `
 CREATE SCHEMA IF NOT EXISTS lessons_app;
 REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
+DROP FUNCTION IF EXISTS lessons_app.price(uuid);
 CREATE FUNCTION lessons_app.price(who uuid) RETURNS int LANGUAGE sql STABLE AS $h$ SELECT p.price FROM test.plan p WHERE p.account = who $h$;
 REVOKE ALL ON FUNCTION lessons_app.price(uuid) FROM PUBLIC;
 `;
