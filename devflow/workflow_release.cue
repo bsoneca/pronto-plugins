@@ -52,9 +52,9 @@ workflow: release: {
 			src: {file: "pronto:docs/release-cron.md", quote: "Its exit status gates the production release"}
 		}
 		releasing: {
-			says: "release, then confirm: the app's release command is run by the loop alone"
+			says: "release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it"
 			next: ["released", "failed"]
-			src: {file: "pronto:AGENTS.md", quote: "An app with a `release_cron.cue` is released only by its release-cron run"}
+			src: {file: "pronto:AGENTS.md", quote: "main and its run releases it."}
 		}
 		released: {
 			says: "production serves the commit: the release's record is made, and the gap starts"
@@ -62,14 +62,14 @@ workflow: release: {
 			src: {file: "release-cron/README.md", quote: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)"}
 		}
 		failed: {
-			says: "nothing was released: the failure's fix is the first work of the agent that fixes it, and the next gap starts"
-			next: ["waiting-gap"]
+			says: "nothing was released: the failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
+			next: ["waiting-gap", "fetching"]
 			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
 		}
 		paused: {
 			says: "the owner paused release-cron (the file `paused`): a run that starts skips, and says so"
 			next: ["waiting-gap", "fetching"]
-			src: {file: "pronto:docs/release-cron.md", quote: "A release that must not wait is the user's call, made by pausing release-cron, never"}
+			src: {file: "pronto:docs/release-cron.md", quote: "a paused run started by `cd` skips, and says so in the job's summary."}
 		}
 	}
 
@@ -114,8 +114,8 @@ workflow: release: {
 			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
 		},
 		{
-			says: "a failed release's fix is filed as a P1 bug and jumps the queue"
-			src: {owner: "2026-12-04", says: "a failed release's fix is filed as a P1 bug and jumps the queue"}
+			says: "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue"
+			src: {file: "pronto:AGENTS.md", quote: "Fixes from production deploy must be high priority for"}
 		},
 		{
 			says: "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it"
@@ -127,7 +127,7 @@ workflow: release: {
 		},
 		{
 			says: "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again"
-			src: {file: "pronto:docs/release-cron.md", quote: "retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass"}
+			src: {file: "pronto:docs/release-cron.md", quote: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"}
 		},
 	]
 
@@ -202,6 +202,9 @@ workflow: release: {
 		// The exit codes of a rehearsal that judged no tree.
 		noVerdictExits: [3, 124]
 		noVerdictFrom: 128
+		// The causes release-cron records for a run that says nothing of a commit (cron.js noVerdictRun): a rehearsal
+		// that gave no verdict, one stopped because the preview failed first, a signal, a tree that moved.
+		noVerdictCauses: ["noVerdict", "rehearsalStopped", "signal", "treeMoved"]
 		noVerdict: #PRule & {
 			says: "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected"
 			src: {file: "release-cron/README.md", quote: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as"}
@@ -273,54 +276,78 @@ workflow: release: {
 	}
 }
 
-// What the loop is doing, from the facts its state holds. `phase` is release-active's (`slot`, `rehearse`,
-// `android`, `preview`, `rehearse+preview`, `release` or `confirm`), `fetch` before it is written, `ended` once the run
-// has ended and its outcome is not yet handled, and "" with no run. `pidAlive` is whether release-active's pid answers
-// `kill -0` (a file whose pid is gone is stale and read as none). Times are epoch milliseconds; `exit` is the run's own
-// exit code (0 released, any other failed); `rehearsalExit` is the rehearsal's.
+// What the loop is doing, from the facts release-cron's state holds. A run is going while the pid in
+// `<state>/lock` answers `kill -0` (`running`). `active` is `~/.cache/pronto/release-active`'s line, one file for the
+// whole machine, so it names the phase of a run of this app only when its `app` is this one (the run writes it at its
+// slot and updates it at each step, never `rehearse+preview`; a cloud rehearsal has none until `release`). `lastRun` is the
+// last line of `runs.jsonl`: its outcome (causes.js) and cause (`cause`, "" for none), which decide everything about an
+// ended run; the process's exit code decides nothing (a released run exits 1 when its flags bookkeeping failed, a skip
+// exits 0, a signal 130), so `exit` is carried and never read. `unhandled` is whether the lead's loop has not yet filed
+// the failure's fix-first issue or made the release's record. Times are epoch milliseconds: `lastEnd` the end of the last
+// run that released or failed (`last`). `mainMovedConcerning`: main moved past the failed commit by a change that
+// concerns what failed (release-cron.ts early()); `forceNow` is RELEASE_CRON_NOW.
 #ReleaseIn: {
-	now:           int
-	pidAlive:      *false | bool
-	phase:         *"" | "fetch" | "slot" | "rehearse" | "android" | "preview" | "rehearse+preview" | "release" | "confirm" | "ended"
-	lastEnd:       *null | int
-	gapMin:        *workflow.release.gapMin | (int & >0)
-	exit:          *0 | int
-	rehearsalExit: *0 | int
-	paused:        *false | bool
-	driverTouched: *null | int
+	app:     string
+	now:     int
+	running: *false | bool
+	active: *null | {
+		app:   string
+		phase: "slot" | "rehearse" | "android" | "preview" | "release" | "confirm"
+	}
+	lastRun: *null | {
+		outcome: "released" | "failed" | "skipped" | "dry" | "bisect" | "stopped"
+		cause:   *"" | "noVerdict" | "rehearsalFailed" | "rehearsalStopped" | "previewFailed" | "previewStopped" | "endedBeforeSlot" | "signal" | "treeMoved" | "androidFailed"
+	}
+	unhandled:           *false | bool
+	lastEnd:             *null | int
+	gapMin:              *workflow.release.gapMin | (int & >0)
+	exit:                *0 | int
+	paused:              *false | bool
+	mainMovedConcerning: *false | bool
+	forceNow:            *false | bool
+	driverTouched:       *null | int
 }
 
 #Release: {
 	in: #ReleaseIn
 
+	// A run is due after the gap; at once for the first run, for a CD job's commit (RELEASE_CRON_NOW), and after a failed
+	// run once main moved past its commit by a change that concerns the failure.
+	_failed: [if in.lastRun != null if in.lastRun.outcome == "failed" {true}, false][0]
 	_due: [
 		if in.lastEnd == null {true},
+		if in.forceNow {true},
+		if in.mainMovedConcerning && _failed {true},
 		in.now >= in.lastEnd+in.gapMin*60000,
 	][0]
 
+	// The phase of this app's run, from release-active only when the line is this app's.
+	_phase: [
+		if in.active != null if in.active.app == in.app {in.active.phase},
+		"",
+	][0]
+
 	top: [
-		if in.pidAlive && in.phase == "" {"fetching"},
-		if in.pidAlive && in.phase == "fetch" {"fetching"},
-		if in.pidAlive && list.Contains(["slot", "rehearse", "android", "preview", "rehearse+preview"], in.phase) {"rehearsing"},
-		if in.pidAlive && list.Contains(["release", "confirm"], in.phase) {"releasing"},
-		if !in.pidAlive && in.phase == "ended" && in.exit == 0 {"released"},
-		if !in.pidAlive && in.phase == "ended" {"failed"},
+		if in.running && list.Contains(["slot", "rehearse", "android", "preview"], _phase) {"rehearsing"},
+		if in.running && list.Contains(["release", "confirm"], _phase) {"releasing"},
+		if in.running {"fetching"},
+		if in.unhandled && in.lastRun != null if in.lastRun.outcome == "released" {"released"},
+		if in.unhandled && in.lastRun != null if in.lastRun.outcome == "failed" {"failed"},
 		if in.paused {"paused"},
 		if _due {"fetching"},
 		"waiting-gap",
 	][0]
 
-	// The lead while its lease is fresh, else cd.
+	// The lead while its lease is fresh (touched strictly less than 30 min ago: cd's `find -mmin -30`), else cd.
 	driver: [
-		if in.driverTouched != null if in.now-in.driverTouched <= workflow.release.driverLeaseMin*60000 {"lead"},
+		if in.driverTouched != null if in.now-in.driverTouched < workflow.release.driverLeaseMin*60000 {"lead"},
 		"cd",
 	][0]
 
-	// A failed release is bisected unless its rehearsal gave no verdict, and always files its fix-first
-	// issue; a released one has its record to make.
+	// A failed release always files its fix-first issue and is bisected unless it says nothing of a commit
+	// (cron.js noVerdictRun); a released one has its record to make. A run stopped by a signal, skipped or dry is none of these.
+	_noVerdict: [if in.lastRun != null if list.Contains(workflow.release.bisect.noVerdictCauses, in.lastRun.cause) {true}, false][0]
 	bisects:  top == "failed" && !_noVerdict
 	fixFirst: top == "failed"
 	record:   top == "released"
-
-	_noVerdict: list.Contains(workflow.release.bisect.noVerdictExits, in.rehearsalExit) || in.rehearsalExit >= workflow.release.bisect.noVerdictFrom
 }

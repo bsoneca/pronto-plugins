@@ -30,3 +30,19 @@ export const alreadyFiled = (issues, key) => {
   const re = new RegExp(`${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![0-9A-Za-z])`);
   return issues.some((i) => i.open && re.test(`${i.name ?? ""}\n${i.description_html ?? ""}`));
 };
+
+/** Whether `revision` names a commit: 8 to 40 hex characters (the key takes its first 8). */
+export const revisionOk = (revision) => /^[0-9a-f]{8,40}$/i.test(String(revision));
+
+/** What a failed release does on a board holding `issues` (`{name?, description_html?, open}`): `known` when an open issue
+ * carries this release's key, `comment` on the first open issue of another release of the same app (P1s do not pile up,
+ * one failing release after another: the new revision and phase are added to it), else `file`. */
+export const fixFirstPlan = (issues, issue) => {
+  const app = issue.dedupKey.split(":")[1];
+  const text = (i) => `${i.name ?? ""}\n${i.description_html ?? ""}`;
+  const known = issues.find((i) => alreadyFiled([i], issue.dedupKey));
+  if (known) return { action: "known", issue: known };
+  const sameApp = issues.find((i) => i.open && text(i).includes(`release-failed:${app}:`));
+  if (sameApp) return { action: "comment", issue: sameApp, text: `${issue.name}\nDedup key: ${issue.dedupKey}` };
+  return { action: "file" };
+};

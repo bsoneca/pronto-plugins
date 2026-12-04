@@ -46,7 +46,6 @@ cases: {
 	]}
 	"devflow release: the key is the app and the commit's first 8 characters": {suite: "devflow", steps: [
 		{call: "fixfirst.fixFirstKey", args: ["brawl-chess", "c9ecd1f7a0b1"], expect: "release-failed:brawl-chess:c9ecd1f7"},
-		{call: "fixfirst.fixFirstKey", args: ["brawl-chess", "c9ecd1f7"], expect: "release-failed:brawl-chess:c9ecd1f7", why: "a short revision is its own key"},
 	]}
 	"devflow release: an open issue with the key is on the board; a closed one, another release's or none is not": {suite: "devflow", steps: [
 		{call: "fixfirst.alreadyFiled", args: [[{name: "fix-first: x", description_html: "<p>Dedup key: release-failed:brawl-chess:c9ecd1f7</p>", open: true}], "release-failed:brawl-chess:c9ecd1f7"], expect: true},
@@ -54,5 +53,23 @@ cases: {
 		{call: "fixfirst.alreadyFiled", args: [[{name: "other", description_html: "<p>Dedup key: release-failed:brawl-chess:c9ecd1f8</p>", open: true}], "release-failed:brawl-chess:c9ecd1f7"], expect: false},
 		{call: "fixfirst.alreadyFiled", args: [[{name: "other", description_html: "<p>Dedup key: release-failed:brawl-chess:c9ecd1f7a</p>", open: true}], "release-failed:brawl-chess:c9ecd1f7"], expect: false, why: "a key is a whole word"},
 		{call: "fixfirst.alreadyFiled", args: [[], "release-failed:brawl-chess:c9ecd1f7"], expect: false},
+	]}
+	"devflow release: a revision is 8 to 40 hex characters, else it is refused": {suite: "devflow", steps: [
+		{call: "fixfirst.revisionOk", args: ["c9ecd1f7"], expect: true},
+		{call: "fixfirst.revisionOk", args: ["c9ecd1f7a0b1d2e3f4a5b6c7d8e9f00112233445"], expect: true},
+		{call: "fixfirst.revisionOk", args: ["c9ecd1f"], expect: false, why: "7 characters"},
+		{call: "fixfirst.revisionOk", args: ["c9ecd1f7a0b1d2e3f4a5b6c7d8e9f001122334455"], expect: false, why: "41 characters"},
+		{call: "fixfirst.revisionOk", args: ["main"], expect: false},
+		{call: "fixfirst.revisionOk", args: ["zzzzzzzz"], expect: false},
+	]}
+	"devflow release: one failing release after another comments on the open issue instead of filing again": {suite: "devflow", steps: [
+		{call: "fixfirst.fixFirstPlan", args: [[], {name: "fix-first: brawl-chess release 11111111 failed at release", dedupKey: "release-failed:brawl-chess:11111111"}], expect: {action: "file"}},
+		{call: "fixfirst.fixFirstPlan", args: [[{name: "fix-first: brawl-chess release 00000000 failed at rehearse", description_html: "<p>Dedup key: release-failed:brawl-chess:00000000</p>", open: true}], {name: "fix-first: brawl-chess release 11111111 failed at release", dedupKey: "release-failed:brawl-chess:11111111"}], holds: {
+			action: "comment"
+			text:   "fix-first: brawl-chess release 11111111 failed at release\nDedup key: release-failed:brawl-chess:11111111"
+		}},
+		{call: "fixfirst.fixFirstPlan", args: [[{name: "fix-first: brawl-chess release 11111111 failed at release", description_html: "<p>Dedup key: release-failed:brawl-chess:11111111</p>", open: true}], {name: "fix-first: brawl-chess release 11111111 failed at release", dedupKey: "release-failed:brawl-chess:11111111"}], holds: {action: "known"}, why: "the same release again: nothing at all"},
+		{call: "fixfirst.fixFirstPlan", args: [[{name: "fix-first: studio release 00000000 failed at rehearse", description_html: "<p>Dedup key: release-failed:studio:00000000</p>", open: true}], {name: "fix-first: brawl-chess release 11111111 failed at release", dedupKey: "release-failed:brawl-chess:11111111"}], expect: {action: "file"}, why: "another app's issue covers nothing"},
+		{call: "fixfirst.fixFirstPlan", args: [[{name: "fix-first: brawl-chess release 00000000 failed at rehearse", description_html: "<p>Dedup key: release-failed:brawl-chess:00000000</p>", open: false}], {name: "fix-first: brawl-chess release 11111111 failed at release", dedupKey: "release-failed:brawl-chess:11111111"}], expect: {action: "file"}, why: "a closed issue covers nothing"},
 	]}
 }

@@ -264,7 +264,8 @@ and `report` ends with them; it never reverts, never releases and never calls `r
 A failed release's fix is filed as a P1 bug that jumps the dev flow's queue (the owner, 2026-12-04), once:
 `deno run -A <this repo>/devflow/fixfirst_cli.ts <pronto checkout> <app> <commit> <phase> [--notes <url>] [--culprit <PR>]`
 (`fixFirstIssue` in `devflow/fixfirst.js`) files it on the flow's board when it has one, unless an open issue already
-carries the release's key. It is not wired into the driver yet: a session that sees a failed run runs it, and the driver
+carries the release's key (an open issue of another release of the app gets a comment instead, so P1s do not pile up).
+A flow with a board but no token exits 1, never as if it had no board. It is not wired into the driver yet: a session that sees a failed run runs it, and the driver
 may call it as a `failed` hook once `#Hook` names that event. The loop's states and these rules are specified in
 [`devflow/workflow_release.cue`](../devflow/workflow_release.cue).
 
