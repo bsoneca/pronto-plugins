@@ -45,6 +45,22 @@ workflow: {
 		// When an issue ends (flow.js doneAt): its flag is on for everyone, its fix is released, or its
 		// pull request merged. It decides where `merged` and `released` take an issue, and nothing else.
 		dones: ["flip", "release", "merge"]
+		// What each way to end means, for whoever reads `moves`.
+		doneKinds: {
+			[#Done]: #Rule
+			flip: {
+				says: "the issue names a flag: it ends when the flag is on for everyone"
+				src: {file: "devflow/flow.js", quote: "When an issue is Done. With a flag: when the flag is on for everyone"}
+			}
+			release: {
+				says: "a flagless fix: it ends when it is released"
+				src: {file: "devflow/dev-flow.md", quote: "it is released: the release that holds its pull request takes it Merged → Done"}
+			}
+			merge: {
+				says: "an infra, design or plugins issue: it ends when its pull request merges"
+				src: {file: "devflow/dev-flow.md", quote: "its pull request merges (Review → Done): release-cron ships nothing of it"}
+			}
+		}
 
 		#Event: or(events)
 		#Role:  or(roles)

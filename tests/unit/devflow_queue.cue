@@ -375,6 +375,17 @@ cases: {
 		], why: "only the two issues completed in the window count (3 is October's, 4 is not done); the second run reads no history; transitions are every move of the counted issues, by state name"},
 		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: []}, 7]}, {pick: ["0.lines", "0.stats.lead", "0.transitions"], expect: [["flow 7d: nothing reached Merged, Live or Done"], null, []], why: "nothing completed is said so, never a zero lead time"},
 	]}
+	"flow lists the open issues in each wait state with when they entered it, the second run reading no history again (PRONTO-2786)": {suite: "devflow", steps: [
+		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: [
+			{seq: 1, state: "Review", module: "aprende", created: "2026-11-01T00:00:00Z", updated: "2026-11-05T00:00:00Z", moves: [{state: "Ready", at: "2026-11-01T12:00:00Z"}, {state: "Implementing", at: "2026-11-02T00:00:00Z"}, {state: "Review", at: "2026-11-04T00:00:00Z"}, {state: "Implementing", at: "2026-11-04T12:00:00Z"}, {state: "Review", at: "2026-11-05T00:00:00Z"}]},
+			{seq: 2, state: "Ready", module: "aprende", created: "2026-11-02T00:00:00Z", updated: "2026-11-03T00:00:00Z", moves: [{state: "Ready", at: "2026-11-02T06:00:00Z"}]},
+			{seq: 3, state: "Implementing", module: "aprende", created: "2026-11-02T00:00:00Z", updated: "2026-11-03T00:00:00Z", moves: [{state: "Implementing", at: "2026-11-03T00:00:00Z"}]},
+		]}, 7, 2]}, {pick: ["0.waiting", "0.activity", "1.activity"], expect: [
+			[{key: "ACME-2", state: "Ready", role: "ready", since: "2026-11-02T06:00:00Z"}, {key: "ACME-1", state: "Review", role: "review", since: "2026-11-05T00:00:00Z"}],
+			2, 0,
+		], why: "an issue in Review again since its latest move into it; Implementing is work, not listed; the cache keeps the second run from reading"
+		},
+	]}
 	"file puts a bug where its priority says and joins no cycle": {suite: "devflow", steps: [
 		{call: "queue.filed", args: [{}, {title: "crash", app: "aprende", bug: true, priority: "P1"}]}, {pick: ["key", "state", "module", "madeState", "priority", "labels.length", "writes"], expect: [
 			"ACME-100", "Refine", "aprende", "Refine", "high", 1,

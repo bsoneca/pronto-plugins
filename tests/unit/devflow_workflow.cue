@@ -16,7 +16,8 @@ _roles: list.Concat([df.workflow.issue.roles, ["cancelled"]])
 // The words Plane gives each priority (the flow's `priorities`).
 _board: {P0: "urgent", P1: "high", P2: "medium", P3: "low", none: "none"}
 
-// A small `flow --json` output: one issue Done, one still Merged, one in Review.
+// A small `flow --json` output as flowStatus gives it: PRONTO-1 completed in the window (moves in `transitions`, still
+// Merged), and the open issues in each wait state in `waiting`.
 _flowData: {
 	window: 7
 	stats: {
@@ -40,8 +41,11 @@ _flowData: {
 		{key: "PRONTO-1", from: null, to: "Implementing", at: "2026-12-03T12:00:00Z"},
 		{key: "PRONTO-1", from: "Implementing", to: "Review", at: "2026-12-04T10:00:00Z"},
 		{key: "PRONTO-1", from: "Review", to: "Merged", at: "2026-12-05T20:00:00Z"},
-		{key: "PRONTO-2", from: null, to: "Review", at: "2026-12-05T08:00:00Z"},
-		{key: "PRONTO-3", from: null, to: "Review", at: "2026-12-05T20:00:00Z"},
+	]
+	waiting: [
+		{key: "PRONTO-2", state: "Review", role: "review", since: "2026-12-05T08:00:00Z"},
+		{key: "PRONTO-3", state: "Review", role: "review", since: "2026-12-05T20:00:00Z"},
+		{key: "PRONTO-1", state: "Merged", role: "merged", since: "2026-12-05T20:00:00Z"},
 	]
 }
 
@@ -195,6 +199,21 @@ cases: {
 	]}
 	"devflow workflow: quotesMissing says a file it cannot read and a quote it lacks, and leaves an unchecked file alone": {suite: "devflow", steps: [
 		{call: "queue.quotesMissingIn", args: [[{file: "a", quote: "x"}, {file: "b", quote: "x"}, {file: "c", quote: "x"}, {file: "d", quote: "y"}], {a: "has x", b: null, d: "has x"}], expect: [{file: "b", quote: "x", why: "file not found"}, {file: "d", quote: "y"}]},
+	]}
+	"devflow workflow: an AGENTS.md holding only the generated block satisfies none of its quotes, and text outside the block still does": {suite: "devflow", steps: [
+		{call: "queue.quotesInOwnBlock", args: ["a line outside the block"], expect: {quotes: true, allMissing: true, extraFound: true, blockHolds: true}},
+	]}
+	"devflow workflow: a marker counts only as a whole line, a second block is refused, and the block is cut out of the text": {suite: "devflow", steps: [
+		{call: "queue.blocksIn", args: ["a\n<!-- devflow:workflow begin -->\nx\n<!-- devflow:workflow end -->\nb\n"], expect: {first: "<!-- devflow:workflow begin -->", threw: false, rest: "a\nb\n"}},
+		{call: "queue.blocksIn", args: ["see `<!-- devflow:workflow begin -->` and <!-- devflow:workflow end --> inline\n"], expect: {first: null, threw: false, rest: "see `<!-- devflow:workflow begin -->` and <!-- devflow:workflow end --> inline\n"}},
+		{call: "queue.blocksIn", args: ["<!-- devflow:workflow begin -->\n<!-- devflow:workflow end -->\n<!-- devflow:workflow begin -->\n<!-- devflow:workflow end -->\n"], expect: {first: null, threw: true, rest: ""}},
+		{call: "queue.blocksIn", args: ["a\n<!-- devflow:workflow begin -->\nx\nb\n"], expect: {first: null, threw: true, rest: "a"}},
+	]}
+	"devflow workflow: a path with .. or a leading slash is not read": {suite: "devflow", steps: [
+		{call: "render.pathOk", args: ["../x"], expect: false},
+		{call: "render.pathOk", args: ["a/../x"], expect: false},
+		{call: "render.pathOk", args: ["/etc/passwd"], expect: false},
+		{call: "render.pathOk", args: ["docs/release-cron.md"], expect: true},
 	]}
 	"devflow workflow: workflowMd opens and closes with its markers and says where it comes from": {suite: "devflow", steps: [
 		{call: "queue.workflowMdShape", expect: {first: "<!-- devflow:workflow begin -->", second: "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->", last: "<!-- devflow:workflow end -->"}},

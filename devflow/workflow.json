@@ -415,6 +415,29 @@
             "release",
             "merge"
         ],
+        "doneKinds": {
+            "flip": {
+                "says": "the issue names a flag: it ends when the flag is on for everyone",
+                "src": {
+                    "file": "devflow/flow.js",
+                    "quote": "When an issue is Done. With a flag: when the flag is on for everyone"
+                }
+            },
+            "release": {
+                "says": "a flagless fix: it ends when it is released",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "it is released: the release that holds its pull request takes it Merged → Done"
+                }
+            },
+            "merge": {
+                "says": "an infra, design or plugins issue: it ends when its pull request merges",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "its pull request merges (Review → Done): release-cron ships nothing of it"
+                }
+            }
+        },
         "rules": [
             {
                 "says": "an issue never moves back past where it is, but for a pull request closed unmerged",

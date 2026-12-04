@@ -7,7 +7,7 @@ import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as s
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { workflowJson } from '../../devflow/flow.js';
-import { flowHtml, quotesMissing as renderQuotesMissing, quotesOf, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -286,7 +286,15 @@ export async function flowRuns(seed, days = 7, runs = 1) {
  * another repository's and is not read; the others are read from this repository's root. */
 export function quotesMissing(sources) {
   const root = new URL('../../', import.meta.url);
-  return renderQuotesMissing(sources, (file) => (file.startsWith('pronto:') ? undefined : Deno.readTextFileSync(new URL(file, root))));
+  return renderQuotesMissing(sources, (file) => {
+    if (file.startsWith('pronto:')) return undefined;
+    if (!pathOk(file)) return { why: 'a path must stay inside its repository' };
+    try {
+      return Deno.readTextFileSync(new URL(file, root));
+    } catch {
+      return null;
+    }
+  });
 }
 
 /** `renderQuotesMissing` over `files` `{file: text | null}`; a file not in it is left unchecked. */
@@ -316,6 +324,28 @@ export function workflowMdDrift() {
 export function workflowMdShape() {
   const lines = workflowMd(workflowJson()).trimEnd().split('\n');
   return { first: lines[0], second: lines[1], last: lines[lines.length - 1] };
+}
+
+/** The `pronto:AGENTS.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
+ * block (which quotes them all), plus `extra`: how many there are, how many are missing, and the block's own checks. */
+export function quotesInOwnBlock(extra) {
+  const block = workflowMd(workflowJson());
+  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:AGENTS.md');
+  const missing = renderQuotesMissing(mine, () => block);
+  const withExtra = renderQuotesMissing([{ file: 'pronto:AGENTS.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
+  return { quotes: mine.length > 0, allMissing: missing.length === mine.length, extraFound: withExtra.length === 0, blockHolds: block.includes(mine[0].quote) };
+}
+
+/** `blockOf` and `withoutBlock` on a text: the block's first line (or null), whether it throws, and what is left. */
+export function blocksIn(text) {
+  let block;
+  let threw = false;
+  try {
+    block = blockOf(text);
+  } catch {
+    threw = true;
+  }
+  return { first: block ? block.split('\n')[0] : null, threw, rest: withoutBlock(text) };
 }
 
 /** The strings of `needles` that `flowHtml(data, opts)` does not hold, and whether it holds a script or an external asset. */

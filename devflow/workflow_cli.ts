@@ -3,9 +3,10 @@
 //   workflow_cli.ts --check-md <pronto-checkout>  exit 1 unless the block between its markers in <checkout>/AGENTS.md is --md's output
 //   workflow_cli.ts --check-quotes <pronto-checkout>  every `pronto:<path>` quote is in <checkout>/<path>, every other in this repository; the missing are printed, exit 1 if any
 import { workflowJson } from "./flow.js";
-import { blockOf, MD_BEGIN, quotesMissing, quotesOf, workflowMd } from "./render.js";
+import { fileURLToPath } from "node:url";
+import { blockOf, MD_BEGIN, pathOk, quotesMissing, quotesOf, workflowMd } from "./render.js";
 
-const root = new URL("../", import.meta.url);
+const root = fileURLToPath(new URL("../", import.meta.url));
 const [mode, checkout] = Deno.args;
 const usage = () => {
   console.error("usage: workflow --md | --check-md <pronto-checkout> | --check-quotes <pronto-checkout>");
@@ -22,7 +23,13 @@ if (mode === "--md" && !checkout) {
     console.log(`workflow: ${checkout}/AGENTS.md cannot be read`);
     Deno.exit(1);
   }
-  const block = blockOf(text);
+  let block: string | null;
+  try {
+    block = blockOf(text);
+  } catch (e) {
+    console.log(`workflow: AGENTS.md: ${(e as Error).message}`);
+    Deno.exit(1);
+  }
   if (block === null) {
     console.log(`workflow: AGENTS.md has no ${MD_BEGIN} ... end markers`);
     Deno.exit(1);
@@ -37,7 +44,8 @@ if (mode === "--md" && !checkout) {
   console.log("workflow: AGENTS.md's block is the generated one");
 } else if (mode === "--check-quotes" && checkout) {
   const read = (file: string) => {
-    const [base, path] = file.startsWith("pronto:") ? [checkout + "/", file.slice(7)] : [root.pathname, file];
+    const [base, path] = file.startsWith("pronto:") ? [checkout + "/", file.slice(7)] : [root, file];
+    if (!pathOk(path)) return { why: "a path must stay inside its repository" };
     try {
       return Deno.readTextFileSync(base + path);
     } catch {

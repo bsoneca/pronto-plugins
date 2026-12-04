@@ -22,29 +22,37 @@ export function quotesOf(workflow) {
 }
 
 /** The sources whose quote their file does not hold word for word. `read(file)` answers the file's text,
- * `undefined` to leave the source unchecked, or `null` for a file that cannot be read (then every quote of it
- * is missing, with `why`). `[{file, quote}]`. */
+ * `undefined` to leave the source unchecked, `null` for a file that cannot be read, or `{why}` for a path that
+ * must not be read (then every quote of it is missing, with `why`). The generated block of an AGENTS.md is cut
+ * out first: it holds every quote, so it would satisfy the check by itself. `[{file, quote, why?}]`. */
 export function quotesMissing(sources, read) {
   const out = [];
   for (const s of sources) {
     const text = read(s.file);
     if (text === undefined) continue;
     if (text === null) out.push({ file: s.file, quote: s.quote, why: "file not found" });
-    else if (!text.includes(s.quote)) out.push({ file: s.file, quote: s.quote });
+    else if (typeof text === "object") out.push({ file: s.file, quote: s.quote, why: text.why });
+    else if (!withoutBlock(text).includes(s.quote)) out.push({ file: s.file, quote: s.quote });
   }
   return out;
 }
+
+/** Whether a `file` of a source may be read under a root: a relative path that never leaves it. */
+export const pathOk = (file) => file !== "" && !file.startsWith("/") && !file.split("/").includes("..");
 
 // ---- AGENTS.md section ----
 
 const cite = (src) => {
   if (!src) return "";
-  if (src.owner) return ` (owner, ${src.owner})`;
-  return ` (${src.file.replace(/^pronto:/, "")}: "${src.quote}")`;
+  if (src.owner) return ` (owner, ${src.owner}: "${src.says}")`;
+  // The section sits in bsoneca/pronto's AGENTS.md: its own files are bare, this repository's are named.
+  return ` (${src.file.startsWith("pronto:") ? src.file.slice(7) : `pronto-plugins:${src.file}`}: "${src.quote}")`;
 };
 const stop = (t) => (/[.!?:]$/.test(t) ? t : `${t}.`);
 const rule = (r) => `- ${r.says}${cite(r.src)}`;
 const rules = (title, list) => (list?.length ? [`${title}`, ...list.map(rule), ""] : []);
+/** A `forbid` list without the entries a rule of `ruled` already says. */
+const never = (forbid, ...ruled) => rules("Never:", (forbid ?? []).filter((f) => !ruled.flat().some((r) => r.says === f.says)));
 
 /** `states`, an object `{name: {says, next, src}}` or a list `[{name, says, steps, src}]`, as bullets. */
 function statesMd(states) {
@@ -71,11 +79,27 @@ function movesMd(issue) {
   return out;
 }
 
+/** The moves that take an issue to a role ranked before its own: `event: from -> to`, derived from the table. */
+function waysBack(issue) {
+  const rank = Object.fromEntries(issue.roles.map((r, n) => [r, n]));
+  const out = [];
+  for (const [event, byRole] of Object.entries(issue.moves)) {
+    for (const [from, byDone] of Object.entries(byRole)) {
+      for (const to of new Set(Object.values(byDone))) if (rank[to] < rank[from]) out.push(`${event}: ${from} -> ${to}`);
+    }
+  }
+  return out;
+}
+
 function issueMd(w) {
   const i = w.issue;
   return [
     "### Issue",
-    `States, in order: ${i.roles.join(" -> ")} (and cancelled, which no event moves). An event never takes an issue back past where it is, but for closed and rolledback. Where an event takes an issue in each state, by how the issue ends (${i.dones.join(", ")}):`,
+    `States, in order: ${i.roles.join(" -> ")}.`,
+    `Ways back: ${waysBack(i).join("; ") || "none"}.`,
+    "How an issue ends:",
+    ...i.dones.map((d) => `- **${d}**: ${i.doneKinds[d].says}${cite(i.doneKinds[d].src)}`),
+    "Where each event takes an issue, by state and how it ends:",
     ...movesMd(i),
     "",
     `Time is work in ${w.measure.work.join(", ")}; wait in ${w.measure.wait.join(", ")}.`,
@@ -86,17 +110,17 @@ function issueMd(w) {
 
 const queueMd = (w) => ["### Queue", ...rules("Rules:", w.queue.rules)];
 
-const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...rules("Never:", w.lane.forbid)];
+const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...never(w.lane.forbid)];
 
 const prMd = (w) => [
   "### Pull request",
-  "A pull request is in the first state whose guard holds on the facts read for its head, in this order:",
+  "States, in the order their guards are tried:",
   ...statesMd(w.pr.states),
   "",
   "Before it merges:",
   ...w.pr.before.map((b) => `- **${b.name}**: ${b.says}${cite(b.src)}`),
   "",
-  ...rules("Never:", w.pr.forbid),
+  ...never(w.pr.forbid),
 ];
 
 function releaseMd(w) {
@@ -104,21 +128,21 @@ function releaseMd(w) {
   const b = r.bisect;
   return [
     "### Release",
-    `A release runs ${r.gapMin} min after the last one ended; the driver lease is ${r.driverLeaseMin} min.`,
+    `gap: ${r.gapMin} min · driver lease: ${r.driverLeaseMin} min`,
     ...statesMd(r.states),
     "",
     `- Driver: ${r.driver.says}${cite(r.driver.src)}`,
     "",
     ...rules("Rules:", r.rules),
-    ...rules("Never:", r.forbid),
+    ...never(r.forbid, r.rules),
     "Bisect of a failed release:",
     ...statesMd(b.states),
     "",
     rule(b.toldOnce),
     rule(b.noVerdict),
     "",
-    ...rules("Never:", b.forbid),
-    "Record steps after a release (none changes its outcome):",
+    ...never(b.forbid, b.toldOnce, b.noVerdict),
+    "Record steps after a release:",
     ...Object.entries(r.record.steps).map(([n, s]) => `- **${n}**: ${stop(s.says)} Ends: ${s.ends.join(" | ")}.${cite(s.src)}`),
     "",
     ...rules("Rules:", r.record.rules),
@@ -130,9 +154,9 @@ function notifyMd(w) {
   const a = n.ownerAsk;
   return [
     "### Notify routes",
-    ...Object.entries(n.routes).map(([name, r]) => `- **${name}**: when ${r.event}, ${r.audience} is told by ${r.channel}; ${r.dedup}; closed by ${r.closedBy}.${cite(r.src)}`),
+    ...Object.entries(n.routes).map(([name, r]) => `- **${name}**: event: ${r.event} · told: ${r.audience} · via: ${r.channel} · once per: ${r.dedup} · closed by: ${r.closedBy}${cite(r.src)}`),
     "",
-    `Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`. Kinds: ${[...a.kinds].sort().join(", ")}. Never asked: ${a.never.join(", ")}.`,
+    `Owner ask: marker \`${a.marker}\` · settled by \`${a.settle}\` · kinds: ${[...a.kinds].sort().join(", ")} · never asked: ${a.never.join(", ")}`,
     ...rules("Rules:", a.rules),
   ];
 }
@@ -142,11 +166,11 @@ const alertsMd = (w) => [
   "Incident (Cloud Monitoring):",
   ...statesMd(w.alerts.incident.states),
   "",
-  ...rules("Never:", w.alerts.incident.forbid),
+  ...never(w.alerts.incident.forbid),
   "Fingerprint (production error logs):",
   ...statesMd(w.alerts.fingerprint.states),
   "",
-  ...rules("Never:", w.alerts.fingerprint.forbid),
+  ...never(w.alerts.fingerprint.forbid),
 ];
 
 /** The section of bsoneca/pronto's AGENTS.md the workflow generates: between MD_BEGIN and MD_END, a first
@@ -171,12 +195,47 @@ export function workflowMd(w) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n\n(<!-- devflow:workflow end -->)/, "\n$1") + "\n";
 }
 
-/** The generated block of an AGENTS.md text: what lies between the markers (markers included), or null. */
+/** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */
+function pairsOf(lines) {
+  const pairs = [];
+  let open = -1;
+  lines.forEach((l, n) => {
+    if (l.trimEnd() === MD_BEGIN) {
+      if (open >= 0) throw new Error("a begin marker inside a block");
+      open = n;
+    } else if (l.trimEnd() === MD_END) {
+      if (open < 0) throw new Error("an end marker with no begin");
+      pairs.push([open, n]);
+      open = -1;
+    }
+  });
+  if (open >= 0) throw new Error("a begin marker with no end");
+  return pairs;
+}
+
+/** The generated block of an AGENTS.md text (markers included), or null with no markers. Throws for more than
+ * one pair or an unpaired marker. */
 export function blockOf(text) {
-  const a = text.indexOf(MD_BEGIN);
-  const b = text.indexOf(MD_END);
-  if (a < 0 || b < a) return null;
-  return text.slice(a, b + MD_END.length) + "\n";
+  const lines = text.split("\n");
+  const pairs = pairsOf(lines);
+  if (pairs.length > 1) throw new Error(`${pairs.length} generated blocks, one expected`);
+  return pairs.length ? lines.slice(pairs[0][0], pairs[0][1] + 1).join("\n") + "\n" : null;
+}
+
+/** `text` without its generated block(s). */
+export function withoutBlock(text) {
+  const lines = text.split("\n");
+  let pairs;
+  try {
+    pairs = pairsOf(lines);
+  } catch {
+    // Unpaired markers: everything from the first begin marker to the last end marker (or the end) is the block.
+    const a = lines.findIndex((l) => l.trimEnd() === MD_BEGIN);
+    if (a < 0) return text;
+    const z = lines.findLastIndex((l) => l.trimEnd() === MD_END);
+    return lines.filter((_, n) => n < a || (z > a && n > z)).join("\n");
+  }
+  return lines.filter((_, n) => !pairs.some(([a, b]) => n >= a && n <= b)).join("\n");
 }
 
 // ---- Flow dashboard ----
@@ -195,7 +254,8 @@ const brt = (at) => {
 };
 
 /** The flow dashboard as one self-contained page (no script, no external asset). `data` is what `flow --json`
- * prints, `{window, stats, transitions}`; `opts.now` (an ISO time) adds the page's time and each waiting
+ * prints, `{window, stats, transitions, waiting}` (`waiting`: the open issues in each wait state, `{key, state, role,
+ * since}`); `opts.now` (an ISO time) adds the page's time and each waiting
  * item's age; `opts.roleOf` maps a state's name to its role (default: its name in lower case). */
 export function flowHtml(data, opts = {}) {
   const { window: win, stats, transitions = [] } = data;
@@ -236,7 +296,7 @@ export function flowHtml(data, opts = {}) {
   for (const t of transitions) if (!stateNames.includes(t.to)) stateNames.push(t.to);
   const rank = (n) => (ORDER.includes(roleOf(n)) ? ORDER.indexOf(roleOf(n)) : ORDER.length);
   stateNames.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  let cfd = "<p>No transitions in the window.</p>";
+  let cfd = "<p>No completed item in the window.</p>";
   if (times.length) {
     const first = Date.parse(`${brtDay(Math.min(...times))}T00:00:00-03:00`);
     const last = Date.parse(`${brtDay(Math.max(...times))}T00:00:00-03:00`);
@@ -254,15 +314,16 @@ export function flowHtml(data, opts = {}) {
     cfd = `<table><thead><tr><th>day (BRT, end of day)</th>${stateNames.map((n) => `<th>${esc(n)}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>`;
   }
 
-  // The ten oldest in each wait state: the items whose last move landed there.
+  // The ten oldest in each wait state: the open issues `flow` read, by when they entered it.
   const nowMs = opts.now ? Date.parse(opts.now) : NaN;
   const waitRoles = roleList.filter((r) => !isWork(r) && r !== "done");
+  const waiting = data.waiting ?? [];
   const stuck = waitRoles.map((r) => {
-    const items = [...byKey.values()].map((ts) => ts[ts.length - 1]).filter((t) => roleOf(t.to) === r).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(0, 10);
+    const items = waiting.filter((x) => x.role === r).sort((a, b) => Date.parse(a.since) - Date.parse(b.since)).slice(0, 10);
     if (!items.length) return "";
-    const li = items.map((t) => `<tr><td>${esc(t.key)}</td><td>${brt(t.at)}</td><td>${Number.isFinite(nowMs) ? days(Math.max(0, nowMs - Date.parse(t.at))) : ""}</td></tr>`).join("");
+    const li = items.map((x) => `<tr><td>${esc(x.key)}</td><td>${brt(x.since)}</td><td>${Number.isFinite(nowMs) ? days(Math.max(0, nowMs - Date.parse(x.since))) : ""}</td></tr>`).join("");
     return `<h3>${esc(r)}</h3><table><thead><tr><th>item</th><th>since</th><th>age</th></tr></thead><tbody>${li}</tbody></table>`;
-  }).join("") || "<p>Nothing is waiting in a state the transitions show.</p>";
+  }).join("") || "<p>No open issue waits in a wait state.</p>";
 
   const style = `:root{--bg:#fff;--fg:#1d2330;--mut:#5b6475;--line:#d7dbe3;--work:#2f6fdb;--wait:#9db8ea;--card:#f4f6fa}
 @media (prefers-color-scheme:dark){:root{--bg:#14171f;--fg:#e6e9f0;--mut:#9aa3b5;--line:#2c3342;--work:#6ea0ff;--wait:#3a5a96;--card:#1c212c}}
@@ -286,7 +347,8 @@ text.seg{fill:var(--fg);font:12px system-ui,sans-serif}
 ${bar}
 <p class="key">Solid: work. Dashed, lighter: wait.</p>
 <table><thead><tr><th>role</th><th>kind</th><th>p50</th><th>p85</th><th>share of time</th></tr></thead><tbody>${rows}</tbody></table>
-<h2>Cumulative flow</h2>
+<h2>Completed items by day and state</h2>
+<p class="key">Only the items completed in the window: their state at the end of each day. Open work is not counted, so this is not a cumulative flow with WIP.</p>
 <div class="cfd">${cfd}</div>
 <h2>Oldest in each wait state</h2>
 ${stuck}

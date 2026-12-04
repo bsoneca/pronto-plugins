@@ -4,7 +4,13 @@
 ## The dev flow's rules
 
 ### Issue
-States, in order: backlog -> refine -> ready -> implementing -> review -> merged -> live -> done (and cancelled, which no event moves). An event never takes an issue back past where it is, but for closed and rolledback. Where an event takes an issue in each state, by how the issue ends (flip, release, merge):
+States, in order: backlog -> refine -> ready -> implementing -> review -> merged -> live -> done.
+Ways back: closed: review -> implementing; rolledback: done -> live.
+How an issue ends:
+- **flip**: the issue names a flag: it ends when the flag is on for everyone (pronto-plugins:devflow/flow.js: "When an issue is Done. With a flag: when the flag is on for everyone")
+- **release**: a flagless fix: it ends when it is released (pronto-plugins:devflow/dev-flow.md: "it is released: the release that holds its pull request takes it Merged → Done")
+- **merge**: an infra, design or plugins issue: it ends when its pull request merges (pronto-plugins:devflow/dev-flow.md: "its pull request merges (Review → Done): release-cron ships nothing of it")
+Where each event takes an issue, by state and how it ends:
 - `opened`: backlog/refine/ready/implementing -> review
 - `reopened`: backlog/refine/ready/implementing -> review
 - `ready_for_review`: backlog/refine/ready/implementing -> review
@@ -17,49 +23,49 @@ States, in order: backlog -> refine -> ready -> implementing -> review -> merged
 Time is work in refine, implementing; wait in backlog, ready, review, merged, live.
 
 Rules:
-- an issue never moves back past where it is, but for a pull request closed unmerged (devflow/flow.js: "but for the two ways back the flow names: a pull request closed unmerged (back to")
-- a flip rolled back puts a Done issue back to Live (devflow/flow.js: "and a flip rolled back (back to Live)")
-- a cancelled issue is never moved (devflow/flow.js: "A cancelled issue is never moved.")
-- hooks and verbs move issues, never a hand on the board (skills/pronto-sprint-plan/SKILL.md: "never move an issue on the board by hand")
-- a blocked issue goes back to the Backlog with its question, out of the queue (skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
-- an issue with a flag is Done when the flag is on for everyone (devflow/flow.js: "When an issue is Done. With a flag: when the flag is on for everyone")
-- a flagless fix is Done when it is released (devflow/dev-flow.md: "it is released: the release that holds its pull request takes it Merged → Done")
-- an infra, design or plugins issue is Done when its pull request merges (devflow/dev-flow.md: "its pull request merges (Review → Done): release-cron ships nothing of it")
+- an issue never moves back past where it is, but for a pull request closed unmerged (pronto-plugins:devflow/flow.js: "but for the two ways back the flow names: a pull request closed unmerged (back to")
+- a flip rolled back puts a Done issue back to Live (pronto-plugins:devflow/flow.js: "and a flip rolled back (back to Live)")
+- a cancelled issue is never moved (pronto-plugins:devflow/flow.js: "A cancelled issue is never moved.")
+- hooks and verbs move issues, never a hand on the board (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "never move an issue on the board by hand")
+- a blocked issue goes back to the Backlog with its question, out of the queue (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
+- an issue with a flag is Done when the flag is on for everyone (pronto-plugins:devflow/flow.js: "When an issue is Done. With a flag: when the flag is on for everyone")
+- a flagless fix is Done when it is released (pronto-plugins:devflow/dev-flow.md: "it is released: the release that holds its pull request takes it Merged → Done")
+- an infra, design or plugins issue is Done when its pull request merges (pronto-plugins:devflow/dev-flow.md: "its pull request merges (Review → Done): release-cron ships nothing of it")
 
 ### Queue
 Rules:
-- one queue for everyone, and no sprints (devflow/dev-flow.md: "**One queue, no sprints** (the owner, 2026-11-17, PRONTO-658).")
+- one queue for everyone, and no sprints (pronto-plugins:devflow/dev-flow.md: "**One queue, no sprints** (the owner, 2026-11-17, PRONTO-658).")
 - the order in force is the flow's queue.order, filed in this repository, never readiness (devflow/devflow.cue: "We are not making features readiness a FIFO")
-- only a bug at a priority of queue.jump jumps; no other issue is ordered by priority (devflow/dev-flow.md: "Priority orders nothing else: a P1 feature waits its turn like any other.")
-- a P0 starts past the slots, so a full lane still starts it (devflow/flow.js: "P0: starts past the slots")
-- some engineer slots take only feature issues; the rest take any (devflow/schema.cue: "How many of the engineer slots take only feature issues")
-- one issue at a time in Implementing for each person (devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
-- when an engineer's pull request opens, its session pulls the next issue (devflow/dev-flow.md: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,")
-- an engineer is never idle while the queue holds work (skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
-- an issue that waits longer than queue.starvingDays in Ready is starving, and status says so (devflow/dev-flow.md: "`queue.starvingDays` (default 3) is how long an issue may wait in Ready before `starving:` names it.")
-- an on-hold issue is skipped by the queue and returns to its place when the label is lifted (owner, 2026-12-04)
-- a session starts its next key in a fresh branch while its pull request waits on checks (owner, 2026-11-16)
-- flags are flipped oldest first, one at a time (owner, 2026-11-15)
-- pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head (owner, 2026-11-15)
-- the claim names the session, so status sees who holds each key and who is idle (owner, 2026-12-04)
+- only a bug at a priority of queue.jump jumps; no other issue is ordered by priority (pronto-plugins:devflow/dev-flow.md: "Priority orders nothing else: a P1 feature waits its turn like any other.")
+- a P0 starts past the slots, so a full lane still starts it (pronto-plugins:devflow/flow.js: "P0: starts past the slots")
+- some engineer slots take only feature issues; the rest take any (pronto-plugins:devflow/schema.cue: "How many of the engineer slots take only feature issues")
+- one issue at a time in Implementing for each person (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
+- when an engineer's pull request opens, its session pulls the next issue (pronto-plugins:devflow/dev-flow.md: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,")
+- an engineer is never idle while the queue holds work (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
+- an issue that waits longer than queue.starvingDays in Ready is starving, and status says so (pronto-plugins:devflow/dev-flow.md: "`queue.starvingDays` (default 3) is how long an issue may wait in Ready before `starving:` names it.")
+- an on-hold issue is skipped by the queue and returns to its place when the label is lifted (owner, 2026-12-04: "the queue skips an issue labelled on-hold; lifting the label returns it to its place")
+- a session starts its next key in a fresh branch while its pull request waits on checks (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+- flags are flipped oldest first, one at a time (owner, 2026-11-15: "I want to keep a FIFO policy for flags: oldest first, one at a time.")
+- pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head (owner, 2026-11-15: "I want to keep a FIFO policy for flags: oldest first, one at a time.")
+- the claim names the session, so status sees who holds each key and who is idle (owner, 2026-12-04: "measure each stage; never idle engineers")
 
 ### Lane (one session's turn)
-- **idle**: a free slot and no key: the session pulls the first issue of its queue. Next: implementing. (skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
-- **implementing**: one key being built in a branch named for it, its slot taken. Next: prWaiting | blocked | stuck. (devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
-- **prWaiting**: key K is in Review on its checks and the next key K2 is Implementing in a fresh branch. Next: prRed | implementing | prWaiting. (owner, 2026-11-16)
-- **prRed**: a check of K failed: the session returns to K's pull request until it is green. Next: prWaiting | implementing. (owner, 2026-11-16)
-- **blocked**: the key waits on the owner: it goes back to the Backlog with the question, and the session pulls again. Next: idle. (skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
-- **stuck**: a key holding a slot that no work moves: no pull request and no recent commit, or a red or unarmed pull request. Next: implementing | prRed. (devflow/flow.js: "Why an issue holding a slot (Implementing or Review) is stuck")
+- **idle**: a free slot and no key: the session pulls the first issue of its queue. Next: implementing. (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
+- **implementing**: one key being built in a branch named for it, its slot taken. Next: prWaiting | blocked | stuck. (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
+- **prWaiting**: key K is in Review on its checks and the next key K2 is Implementing in a fresh branch. Next: prRed | implementing | prWaiting. (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+- **prRed**: a check of K failed: the session returns to K's pull request until it is green. Next: prWaiting | implementing. (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+- **blocked**: the key waits on the owner: it goes back to the Backlog with the question, and the session pulls again. Next: idle. (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
+- **stuck**: a key holding a slot that no work moves: no pull request and no recent commit, or a red or unarmed pull request. Next: implementing | prRed. (pronto-plugins:devflow/flow.js: "Why an issue holding a slot (Implementing or Review) is stuck")
 
 Never:
-- starting a newer key while an older one waits at the head of the queue (devflow/dev-flow.md: "pulls the oldest filed")
-- two keys Implementing at once for one person (devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
-- idling with Ready work in the queue and a free slot (skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
-- waiting for the owner to start work (skills/pronto-sprint-plan/SKILL.md: "Never leave a slot empty")
-- next and close: there are no sprints to advance or end (skills/pronto-sprint-plan/SKILL.md: "`next` and `close` are gone: they print what")
+- starting a newer key while an older one waits at the head of the queue (pronto-plugins:devflow/dev-flow.md: "pulls the oldest filed")
+- two keys Implementing at once for one person (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
+- idling with Ready work in the queue and a free slot (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
+- waiting for the owner to start work (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "Never leave a slot empty")
+- next and close: there are no sprints to advance or end (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "`next` and `close` are gone: they print what")
 
 ### Pull request
-A pull request is in the first state whose guard holds on the facts read for its head, in this order:
+States, in the order their guards are tried:
 - **merged**: merged: nothing left to do (AGENTS.md: "requests are never reverted on their own.")
 - **closed**: closed without merging (AGENTS.md: "automerge, or closes the pull request with the reason")
 - **draft**: a draft holds it: automerge never takes it. Next: ready. (AGENTS.md: "A draft or a `no-automerge` label")
@@ -70,26 +76,26 @@ A pull request is in the first state whose guard holds on the facts read for its
 - **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup. (AGENTS.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
 - **red**: a check failed on this head. Next: push-fix | allowlist-with-reason. (AGENTS.md: "and fixes what fails: a conflict")
 - **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge | ask-owner. (AGENTS.md: "is held by automerge, except one that only moves")
-- **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason. (owner, 2026-12-04)
+- **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason. (owner, 2026-12-04: "automerge-stuck after 60 minutes of green")
 - **green**: ci and gate passed the head: automerge merges it. Next: wait. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
 
 Before it merges:
-- **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides) (owner, 2026-12-04)
-- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line> (owner, 2026-12-04)
-- **auto-merge-unarmed**: auto-merge is not armed: gh pr merge <n> --auto --squash (owner, 2026-12-04)
-- **round-warn**: Codex round 5 or more: this pull request keeps going round (owner, 2026-12-04)
+- **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides) (owner, 2026-12-04: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides")
+- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line> (owner, 2026-12-04: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>")
+- **auto-merge-unarmed**: auto-merge is not armed: gh pr merge <n> --auto --squash (owner, 2026-12-04: "merge method --auto --squash")
+- **round-warn**: Codex round 5 or more: this pull request keeps going round (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
 
 Never:
 - admin-merge unless the held guard holds: the owner's own pull request touching only .github/, ci and gate success, base main, Opus code and security passes (AGENTS.md: "An agent never merges by hand with `--admin`, not even while")
 - reverting a merged pull request: it is fixed forward (AGENTS.md: "requests are never reverted on their own.")
 
 ### Release
-A release runs 120 min after the last one ended; the driver lease is 30 min.
+gap: 120 min · driver lease: 30 min
 - **waiting-gap**: 2 h after the last run ended, released or failed, and no run is due: nothing starts. Next: fetching | paused. (docs/release-cron.md: "the next, for ever (`gap: 120`")
 - **fetching**: a run is due: it releases main as it fetches it, never an older commit. Next: rehearsing | failed | waiting-gap | fetching. (docs/release-cron.md: "which releases main as it fetches it (never an older commit)")
 - **rehearsing**: the rehearsal runs on a slot of the pool (and the preview beside it); its exit status gates the release. Next: releasing | failed. (docs/release-cron.md: "Its exit status gates the production release")
 - **releasing**: release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it. Next: released | failed. (AGENTS.md: "main and its run releases it.")
-- **released**: production serves the commit: the release's record is made, and the gap starts. Next: waiting-gap. (release-cron/README.md: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)")
+- **released**: production serves the commit: the release's record is made, and the gap starts. Next: waiting-gap. (pronto-plugins:release-cron/README.md: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)")
 - **failed**: nothing was released: the failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure. Next: waiting-gap | fetching. (AGENTS.md: "A failed release's fix is the first work of")
 - **paused**: the owner paused release-cron (the file `paused`): a run that starts skips, and says so. Next: waiting-gap | fetching. (docs/release-cron.md: "a paused run started by `cd` skips, and says so in the job's summary.")
 
@@ -119,82 +125,82 @@ Never:
 Bisect of a failed release:
 - **skipped**: flags, time or the machine's load decide the failure: no commit is named, and why is recorded before the first check (docs/release-cron.md: "It records why in `bisects.jsonl` and stops, before its first check.")
 - **running**: checks run at the lowest priority, one bisect at a time; it yields to any release-cron run that takes the run's lock, keeping its verdicts. Next: skipped | running | cloud-only | inconclusive | culprit. (docs/release-cron.md: "it yields to any release-cron run that takes the run's lock")
-- **cloud-only**: the check passes on the failing commit: a release failure only the cloud shows, nothing is bisected and the range is told to the lead (release-cron/README.md: "A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead.")
-- **inconclusive**: a check that judged nothing is written down and the run stays open for the next bisect, twice. Next: running | stopped. (release-cron/README.md: "the third inconclusive check records the bisect as stopped, no commit named.")
-- **stopped**: the third inconclusive check of a run: the bisect is stopped and no commit is named (release-cron/release-cron.ts: "the third inconclusive check of run")
-- **culprit**: a merge is named and its pull request told once per culprit (release-cron/README.md: "The culprit is mapped to its pull request (`Merge pull request #N from …`)")
+- **cloud-only**: the check passes on the failing commit: a release failure only the cloud shows, nothing is bisected and the range is told to the lead (pronto-plugins:release-cron/README.md: "A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead.")
+- **inconclusive**: a check that judged nothing is written down and the run stays open for the next bisect, twice. Next: running | stopped. (pronto-plugins:release-cron/README.md: "the third inconclusive check records the bisect as stopped, no commit named.")
+- **stopped**: the third inconclusive check of a run: the bisect is stopped and no commit is named (pronto-plugins:release-cron/release-cron.ts: "the third inconclusive check of run")
+- **culprit**: a merge is named and its pull request told once per culprit (pronto-plugins:release-cron/README.md: "The culprit is mapped to its pull request (`Merge pull request #N from …`)")
 
-- a culprit is told once on its pull request (release-cron/README.md: "Once per culprit.")
-- a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected (release-cron/README.md: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as")
+- a culprit is told once on its pull request (pronto-plugins:release-cron/README.md: "Once per culprit.")
+- a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected (pronto-plugins:release-cron/README.md: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as")
 
 Never:
-- reverting a merged pull request, from a bisect or on its own (release-cron/README.md: "bisect never reverts a merged")
-- releasing from a bisect (release-cron/README.md: "it never reverts, never releases and never calls `release@gcp`.")
-- release@gcp from a bisect (release-cron/README.md: "it never reverts, never releases and never calls `release@gcp`.")
+- reverting a merged pull request, from a bisect or on its own (pronto-plugins:release-cron/README.md: "bisect never reverts a merged")
+- releasing from a bisect (pronto-plugins:release-cron/README.md: "it never reverts, never releases and never calls `release@gcp`.")
+- release@gcp from a bisect (pronto-plugins:release-cron/README.md: "it never reverts, never releases and never calls `release@gcp`.")
 - holding a release up: the bisect yields to any run (docs/release-cron.md: "A bisect never holds a release up")
 
-Record steps after a release (none changes its outcome):
-- **notes**: the app's release notes are published as a GitHub Release (`published` or `failed (exit N)`). Ends: published | failed. (release-cron/README.md: "records `notes` (`published` or `failed (exit N)`) and its outcome never changes with it.")
-- **maps**: when the app has pronto-errors, its source maps are sent to GlitchTip (`sent` or `failed (exit N)`). Ends: sent | failed. (release-cron/README.md: "The run records `maps` (`sent` or `failed (exit N)`)")
+Record steps after a release:
+- **notes**: the app's release notes are published as a GitHub Release (`published` or `failed (exit N)`). Ends: published | failed. (pronto-plugins:release-cron/README.md: "records `notes` (`published` or `failed (exit N)`) and its outcome never changes with it.")
+- **maps**: when the app has pronto-errors, its source maps are sent to GlitchTip (`sent` or `failed (exit N)`). Ends: sent | failed. (pronto-plugins:release-cron/README.md: "The run records `maps` (`sent` or `failed (exit N)`)")
 - **board**: the dev flow's board is told: the app's Merged issues the release holds go Live, a flagless fix Done (`board told` or `board failed`). Ends: told | failed. (docs/release-cron.md: "The run's line says `board told` or `board failed")
 - **announced**: the GitHub Release tagged <app>/<revision> on the released commit. Ends: announced. (docs/release-cron.md: "Each release that goes live gets a GitHub Release, tagged `brawl-chess/<revision>` on the released")
 
 Rules:
 - no record step changes the release's outcome: a board that cannot be reached, notes or maps that fail leave it released (docs/release-cron.md: "a board that cannot be reached never changes the run's outcome")
-- a tag or a Release is never deleted or moved (release-notes/README.md: "A tag or a Release is never deleted or moved.")
-- a failed record is repaired by hand: re-running publish is safe, and an existing Release is edited, not remade (release-notes/README.md: "A re-run is safe: a")
+- a tag or a Release is never deleted or moved (pronto-plugins:release-notes/README.md: "A tag or a Release is never deleted or moved.")
+- a failed record is repaired by hand: re-running publish is safe, and an existing Release is edited, not remade (pronto-plugins:release-notes/README.md: "A re-run is safe: a")
 
 ### Notify routes
-- **automerge**: when automerge holds, conflicts or retargets a pull request, the PR's agent is told by PR comment `<!-- automerge: key-sha8 -->`; once per head; closed by a new head or the merge. (owner, 2026-12-04)
-- **codex**: when Codex finds a P1 or a P2 on a pull request, the PR's agent is told by the one Codex comment; edited each push; closed by P1 fixed; P2 replied with its key. (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
-- **releaseCulprit**: when a release fails on a culprit, a flake or a new feature, the author's session, else the lead is told by PR comment and notes file, with a toast; once per culprit; closed by the fix PR merged. (owner, 2026-12-04)
-- **releaseFailed**: when a release fails with no culprit, the lead is told by notes file; once per run; closed by the fix-first issue. (owner, 2026-12-04)
-- **criticalAlert**: when a CRITICAL alert opens or closes, the owner's phone is told by ntfy, `<display name>: <state>` only; once per id:state; closed by none. (alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
-- **alertBug**: when an alert is classified as a bug, the lanes is told by board bug; once per policy and class; closed by the issue is Done. (devflow/README.md: "each is filed once as a bug")
-- **stuck**: when an idle session, a forgotten PR or a stuck issue, that session, else a new session is told by SendMessage; once per status pass; closed by a pull, a push or a move. (owner, 2026-12-04)
-- **loopReport**: when a loop pass reports, the owner is told by chat, "Do not wait for an answer."; once per pass; closed by none. (owner, 2026-12-04)
-- **ownerAsk**: when the owner must say yes, the owner is told by chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->`; once per ask and head; closed by a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it. (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+- **automerge**: event: automerge holds, conflicts or retargets a pull request · told: the PR's agent · via: PR comment `<!-- automerge: key-sha8 -->` · once per: once per head · closed by: a new head or the merge (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+- **codex**: event: Codex finds a P1 or a P2 on a pull request · told: the PR's agent · via: the one Codex comment · once per: edited each push · closed by: P1 fixed; P2 replied with its key (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
+- **releaseCulprit**: event: a release fails on a culprit, a flake or a new feature · told: the author's session, else the lead · via: PR comment and notes file, with a toast · once per: once per culprit · closed by: the fix PR merged (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+- **releaseFailed**: event: a release fails with no culprit · told: the lead · via: notes file · once per: once per run · closed by: the fix-first issue (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+- **criticalAlert**: event: a CRITICAL alert opens or closes · told: the owner's phone · via: ntfy, `<display name>: <state>` only · once per: once per id:state · closed by: none (pronto-plugins:alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
+- **alertBug**: event: an alert is classified as a bug · told: the lanes · via: board bug · once per: once per policy and class · closed by: the issue is Done (pronto-plugins:devflow/README.md: "each is filed once as a bug")
+- **stuck**: event: an idle session, a forgotten PR or a stuck issue · told: that session, else a new session · via: SendMessage · once per: once per status pass · closed by: a pull, a push or a move (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+- **loopReport**: event: a loop pass reports · told: the owner · via: chat, "Do not wait for an answer." · once per: once per pass · closed by: none (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+- **ownerAsk**: event: the owner must say yes · told: the owner · via: chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->` · once per: once per ask and head · closed by: a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
 
-Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->`, settled by `<!-- owner-yes: <kind> <sha40> -->`. Kinds: collaborator-merge, delete-secret, framework-pin, held-file, live-waived, node-first-apply, pause-release, unpark-app. Never asked: flips, starting work, held flags.
+Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->` · settled by `<!-- owner-yes: <kind> <sha40> -->` · kinds: collaborator-merge, delete-secret, framework-pin, held-file, live-waived, node-first-apply, pause-release, unpark-app · never asked: flips, starting work, held flags
 Rules:
-- the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04)
+- the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
 - a push after the yes needs a new one (AGENTS.md: "a push after the yes needs a new one.")
 - the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head (AGENTS.md: "yes is standing for the owner's own pull requests held only because they change files under .github/")
 
 ### Alerts and errors
 Incident (Cloud Monitoring):
-- **unavailable**: the read failed (a 401, a 403, a 5xx): nothing is known, which is not that nothing is wrong. Next: none | open. (devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
-- **none**: the read answered and holds no incident. Next: open. (devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
-- **open**: an incident Cloud Monitoring opened, one line an id and state in the inbox. Next: noise | bug | filed | fixed | closed. (alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
-- **noise**: classified as no bug: nothing is filed. Next: closed. (devflow/README.md: "`alerts.ignore` lists `app` or `owner` labels whose policies are never filed.")
-- **bug**: classified as a bug (stale, outage or flapping) and not on the board: it is filed, once. Next: filed. (devflow/README.md: "each is filed once as a bug")
-- **filed**: a board issue holds it; its incident closing does not close the issue (owner question 7, open). Next: fixed | filed. (devflow/README.md: "and a board check comes before every filing.")
-- **fixed**: the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts). Next: open | bug. (devflow/README.md: "each is filed once as a bug")
-- **closed**: the incident closed before anything was filed for it: only a fact (alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
+- **unavailable**: the read failed (a 401, a 403, a 5xx): nothing is known, which is not that nothing is wrong. Next: none | open. (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
+- **none**: the read answered and holds no incident. Next: open. (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
+- **open**: an incident Cloud Monitoring opened, one line an id and state in the inbox. Next: noise | bug | filed | fixed | closed. (pronto-plugins:alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
+- **noise**: classified as no bug: nothing is filed. Next: closed. (pronto-plugins:devflow/README.md: "`alerts.ignore` lists `app` or `owner` labels whose policies are never filed.")
+- **bug**: classified as a bug (stale, outage or flapping) and not on the board: it is filed, once. Next: filed. (pronto-plugins:devflow/README.md: "each is filed once as a bug")
+- **filed**: a board issue holds it; its incident closing does not close the issue (owner question 7, open). Next: fixed | filed. (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
+- **fixed**: the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts). Next: open | bug. (pronto-plugins:devflow/README.md: "each is filed once as a bug")
+- **closed**: the incident closed before anything was filed for it: only a fact (pronto-plugins:alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
 
 Never:
-- reading a 401 or a 403 as none (devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
-- filing without a board check first (devflow/README.md: "and a board check comes before every filing.")
-- filing an incident's bug twice (devflow/README.md: "each is filed once as a bug")
-- telling the phone more than the display name and the state (alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
-- counting a redelivered line twice (alerts/README.md: "the readers keep one per `id:state`")
+- reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
+- filing without a board check first (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
+- filing an incident's bug twice (pronto-plugins:devflow/README.md: "each is filed once as a bug")
+- telling the phone more than the display name and the state (pronto-plugins:alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
+- counting a redelivered line twice (pronto-plugins:alerts/README.md: "the readers keep one per `id:state`")
 - the watcher fixing what it finds (AGENTS.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
 
 Fingerprint (production error logs):
-- **seen**: prod-watch's report holds it, new, regressed or rising, and nobody has judged it. Next: noise | filed. (prod-watch/README.md: "or **rising** (open, 5 times or more this run and over twice its rate so far)")
-- **noise**: not a bug: a CUE rule with its reason and a case, or a one-off marked with its reason (prod-watch/README.md: "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was")
-- **filed**: a bug with an issue on the board, once; its reproducing case is not written yet. Next: testFirst. (skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
-- **testFirst**: its case is written and fails; the fix is not merged. Next: fixMerged. (skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
-- **fixMerged**: the fix is merged and no release since has carried it: never fixed before a release. Next: fixed | regressed. (skills/pronto-prod-watch/SKILL.md: "never release; release-cron does")
-- **fixed**: a release at or after the fix merged (the release time stands in for "the release's revision contains the fix"), and the fingerprint's last is before the release. Next: regressed. (skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
-- **regressed**: seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix). Next: testFirst. (prod-watch/README.md: "A fingerprint whose **last** is after that time and whose revisions are the running ones")
+- **seen**: prod-watch's report holds it, new, regressed or rising, and nobody has judged it. Next: noise | filed. (pronto-plugins:prod-watch/README.md: "or **rising** (open, 5 times or more this run and over twice its rate so far)")
+- **noise**: not a bug: a CUE rule with its reason and a case, or a one-off marked with its reason (pronto-plugins:prod-watch/README.md: "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was")
+- **filed**: a bug with an issue on the board, once; its reproducing case is not written yet. Next: testFirst. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
+- **testFirst**: its case is written and fails; the fix is not merged. Next: fixMerged. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
+- **fixMerged**: the fix is merged and no release since has carried it: never fixed before a release. Next: fixed | regressed. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "never release; release-cron does")
+- **fixed**: a release at or after the fix merged (the release time stands in for "the release's revision contains the fix"), and the fingerprint's last is before the release. Next: regressed. (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
+- **regressed**: seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix). Next: testFirst. (pronto-plugins:prod-watch/README.md: "A fingerprint whose **last** is after that time and whose revisions are the running ones")
 
 Never:
 - the watcher fixing what it finds (AGENTS.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
-- a noise mark without its reason (prod-watch/README.md: "is marked in the ledger with its reason.")
-- a noise rule without a case that proves it (prod-watch/README.md: "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was")
-- a fix before the case that reproduces it (skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
-- calling it fixed before a release, or while its last is after the release (skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
-- releasing from the watch (skills/pronto-prod-watch/SKILL.md: "never release; release-cron does")
+- a noise mark without its reason (pronto-plugins:prod-watch/README.md: "is marked in the ledger with its reason.")
+- a noise rule without a case that proves it (pronto-plugins:prod-watch/README.md: "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was")
+- a fix before the case that reproduces it (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
+- calling it fixed before a release, or while its last is after the release (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "stopped (its `last` is before that time, or the new revision never has it)")
+- releasing from the watch (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "never release; release-cron does")
 <!-- devflow:workflow end -->

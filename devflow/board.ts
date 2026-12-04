@@ -5,7 +5,7 @@
 //   board.ts status <repo> [--json]                     the slots busy, what is stuck, each lane's Ready queue with ages, what starves, merges by day (from each issue's completed_at; today's from its history), the open issues by state
 //   board.ts start <repo> <KEY> [--session <id>]        Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always); the claim comment names the session (else env PRONTO_SESSION), so status shows who holds the key
 //   board.ts pull <repo> [--lane engineer|SRE|architect|feature] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
-//   board.ts flow <repo> [--days N] [--json] [--html <file>]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status; --html writes the flow dashboard (devflow/render.js flowHtml: KPIs, p50 per role, cumulative flow, the oldest in each wait state, in BRT) as one self-contained page
+//   board.ts flow <repo> [--days N] [--json] [--html <file>]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status; --html writes the flow dashboard (devflow/render.js flowHtml: KPIs, p50 per role, the completed items by day and state, the oldest open issues in each wait state, in BRT) as one self-contained page
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
@@ -273,6 +273,10 @@ async function pull(f: Record<string, string>) {
  * line is written to the cache, where status finds it. */
 async function flowVerb() {
   const f = flagsOf(rest);
+  if (f.html === "true") {
+    console.error("flow: --html needs a file");
+    Deno.exit(2);
+  }
   const days = Number(f.days ?? 7);
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
   const now = new Date();
@@ -290,10 +294,10 @@ async function flowVerb() {
   } catch { /* a summary that cannot be kept is not shown by status */ }
   if (f.html) {
     const roleOf = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]));
-    Deno.writeTextFileSync(f.html, flowHtml({ window: r.window, stats: r.stats, transitions: r.transitions }, { now: now.toISOString(), roleOf, work: new Set(measureOf().work) }));
+    Deno.writeTextFileSync(f.html, flowHtml({ window: r.window, stats: r.stats, transitions: r.transitions, waiting: r.waiting }, { now: now.toISOString(), roleOf, work: new Set(measureOf().work) }));
     console.log(`flow: dashboard written to ${f.html}`);
   }
-  if (f.json === "true") console.log(JSON.stringify({ window: r.window, stats: r.stats, transitions: r.transitions }, null, 2));
+  if (f.json === "true") console.log(JSON.stringify({ window: r.window, stats: r.stats, transitions: r.transitions, waiting: r.waiting }, null, 2));
   else for (const l of r.lines) console.log(l);
 }
 
