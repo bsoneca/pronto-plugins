@@ -6,6 +6,8 @@
 // (#NSource): a line quoted word for word, or the owner's decision recorded here alone.
 package devflow
 
+import "encoding/json"
+
 // A route's source: #Source's, or a line quoted from one more file; `pronto:AGENTS.md` is bsoneca/pronto's own,
 // a repository this one does not hold, so its quotes are not read by the unit cases.
 #NSource: #Source | {
@@ -13,8 +15,8 @@ package devflow
 	quote!: string & =~"^.{10,240}$"
 }
 
-// A route's words: never empty, and no time of the day in UTC (a time is BRT).
-#Text: string & !="" & !~"(?i)\\b(utc|gmt)\\b|\\d{2}:\\d{2}(:\\d{2})?Z\\b"
+// A route's words: never empty, no time of the day in UTC, and every HH:MM followed by " BRT".
+#Text: string & !="" & !~"(?i)\\b(utc|gmt)\\b|\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z\\b|\\d{2}:\\d{2}($|[^ ]| ([^B]|B[^R]|BR[^T]))"
 
 #NRule: {
 	says!: string
@@ -106,24 +108,28 @@ workflow: notify: {
 		}
 		ownerAsk: {
 			event:    "the owner must say yes"
-			channel:  "chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha8> -->`"
+			channel:  "chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->`"
 			audience: "the owner"
 			dedup:    "once per ask and head"
-			closedBy: "the owner's yes for that head; a push voids it"
+			closedBy: "a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it"
 			src: {file: "pronto:AGENTS.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
 		}
 	}
 
-	// What the owner is asked, and what the owner is never asked. An ask is a PR comment carrying the
-	// marker; it is pending until a later comment of the owner says yes for its sha8, and a push (a
-	// different head) voids it. notify.js `ownerAsksOf` reads the marker.
+	// What the owner is asked, and what the owner is never asked. An ask is a PR comment line carrying the ask
+	// marker with the head's full 40-hex SHA. On GitHub the agents and the owner are one account (bsoneca), so no
+	// comment proves the owner said yes: the yes is given in chat. A session records it afterwards with the settle
+	// marker and, on the next line, `> <the owner's exact words>`. The marker is a record, not proof: merging code
+	// never treats "no pending ask" as approval. A push (another head) voids an ask; one settle marker settles its
+	// own kind only. notify.js `ownerAsksOf` lists `{pending, settled}`.
 	ownerAsk: {
-		marker: "<!-- owner-ask: <kind> <sha8> -->"
+		marker: "<!-- owner-ask: <kind> <sha40> -->"
+		settle: "<!-- owner-yes: <kind> <sha40> -->"
 		kinds: ["held-file", "collaborator-merge", "node-first-apply", "live-waived", "pause-release", "delete-secret", "unpark-app", "framework-pin"]
 		never: ["flips", "starting work", "held flags"]
 		#Ask: {
 			kind: or(kinds)
-			sha8: =~"^[0-9a-f]{8}$"
+			sha:  =~"^[0-9a-f]{40}$"
 		}
 		rules: [...#NRule] & [
 			{
@@ -138,19 +144,27 @@ workflow: notify: {
 				says: "a push after the yes needs a new one"
 				src: {file: "pronto:AGENTS.md", quote: "a push after the yes needs a new one."}
 			},
+			{
+				says: "the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head"
+				src: {file: "pronto:AGENTS.md", quote: "yes is standing for the owner's own pull requests held only because they change files under .github/"}
+			},
 		]
 	}
 }
 
-// What the routes must refuse: a route with no dedup key, an empty one, a time in UTC, a quote too short.
+// What the routes must refuse, each by the one rule under test. `json.Marshal` fails on a required field that is
+// not set, and succeeds if that field is only optional (`dedup?`), so noDedup stops being a refusal when its rule
+// is loosened; okRoute proves the same object, complete, marshals.
 notifyRefusals: {
-	_ok: {event: "e", channel: "c", audience: "a", dedup: *"once per head" | string, closedBy: *"x" | string, src: _told}
-	emptyDedup: ((#Route & _ok & {dedup: ""}).dedup == _|_) & true
-	noDedup: ((#Route & {event: "e", channel: "c", audience: "a", closedBy: "x", src: _told}).dedup == _|_) & true
-	utcTime: ((#Route & _ok & {closedBy: "the next pass at 13:00 UTC"}).closedBy == _|_) & true
-	zuluTime: ((#Route & _ok & {closedBy: "the pass of 2026-12-04T16:00:00Z"}).closedBy == _|_) & true
-	brtTime: (#Route & _ok & {closedBy: "the next pass at 13:00 BRT"}).closedBy == "the next pass at 13:00 BRT"
-	shortQuote: ((#Route & _ok & {src: {file: "alerts/README.md", quote: "short"}}).src == _|_) & true
-	unknownKind: ((workflow.notify.ownerAsk.#Ask & {kind: "flip", sha8: "0123abcd"}).kind == _|_) & true
-	badSha: ((workflow.notify.ownerAsk.#Ask & {kind: "held-file", sha8: "xyz"}).sha8 == _|_) & true
+	_ok: {event: "e", channel: "c", audience: "a", dedup: "once per head", closedBy: *"x" | string, src: _told}
+	emptyDedup: ((#Route & {event: "e", channel: "c", audience: "a", dedup: "", closedBy: "x", src: _told}).dedup == _|_) & true
+	noDedup: (json.Marshal(#Route & {event: "e", channel: "c", audience: "a", closedBy: "x", src: _told}) == _|_) & true
+	okRoute: (json.Marshal(#Route & _ok) == _|_) & false
+	utcTime: ((#Route & {_ok, closedBy: "the next pass at 13:00 UTC"}).closedBy == _|_) & true
+	zuluTime: ((#Route & {_ok, closedBy: "the pass of 2026-12-04T16:00:00.5Z"}).closedBy == _|_) & true
+	bareTime: ((#Route & {_ok, closedBy: "the next pass at 13:00"}).closedBy == _|_) & true
+	brtTime: (#Route & {_ok, closedBy: "the next pass at 13:00 BRT"}).closedBy == "the next pass at 13:00 BRT"
+	shortQuote: ((#Route & {event: "e", channel: "c", audience: "a", dedup: "once", closedBy: "x", src: {file: "alerts/README.md", quote: "short"}}).src == _|_) & true
+	unknownKind: ((workflow.notify.ownerAsk.#Ask & {kind: "flip", sha: "0123456789abcdef0123456789abcdef01234567"}).kind == _|_) & true
+	shortSha: ((workflow.notify.ownerAsk.#Ask & {kind: "held-file", sha: "0123abcd"}).sha == _|_) & true
 }

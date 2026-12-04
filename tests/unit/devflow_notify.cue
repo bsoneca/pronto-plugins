@@ -1,14 +1,16 @@
 // The dev flow's notification routes and the owner's asks (devflow/workflow_notify.cue; the pure rules in
 // devflow/notify.js) held to cases: every route of the table is the one routeFor answers, every line the
-// routes quote is in the file it names, and ownerAsksOf keeps an ask pending until the owner's yes for that
-// head and drops it when the head moves.
+// routes quote is in the file it names, and ownerAsksOf lists the asks of a head as pending until a settle
+// marker, posted after the owner's yes in chat, records it. The agents and the owner share one GitHub login, so
+// no case lets a comment's author or free text settle anything; a settled list is a record, not approval.
 package unit
 
 import (
 	df "github.com/bsoneca/pronto-plugins/devflow"
 )
 
-_ask: {kind: string, sha: string, body: "<!-- owner-ask: \(kind) \(sha) -->"}
+_head:  "0123456789abcdef0123456789abcdef01234567"
+_head2: "fedcba9876543210fedcba9876543210fedcba98"
 
 // Every source of the routes and the asks that quotes a file.
 _notifyQuotes: [
@@ -30,84 +32,130 @@ cases: {
 		{call: "notify.routeFor", args: ["toString"], expect: null},
 	]}
 	"devflow notify: the kinds the marker takes are workflow_notify.cue's": {suite: "devflow", steps: [
-		{value: df.workflow.notify.ownerAsk.kinds},
-		{call: "notify.ownerAsksOf", args: [[for k in df.workflow.notify.ownerAsk.kinds {{body: "<!-- owner-ask: \(k) 0123abcd -->"}}], "0123abcdef0123456789"], expect: [for k in df.workflow.notify.ownerAsk.kinds {{kind: k, sha8: "0123abcd"}}]},
+		{call: "notify.ownerAsksOf", args: [[for k in df.workflow.notify.ownerAsk.kinds {{body: "<!-- owner-ask: \(k) \(_head) -->"}}], _head], expect: {pending: [for k in df.workflow.notify.ownerAsk.kinds {{kind: k, sha: _head}}], settled: []}},
 	]}
-	"devflow notify: an ask of the head is pending": {suite: "devflow", steps: [
+	"devflow notify: an ask of the head is pending, said on its own line among other words": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "Held: .github/workflows/ci.yml changed.\n<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "Held: .github/workflows/ci.yml changed.\n<!-- owner-ask: held-file \(_head) -->\nAsked in chat."},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: the owner's yes for that sha8 settles it": {suite: "devflow", steps: [
+	"devflow notify: a settle marker with the owner's quoted words settles its ask, and records the words": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{owner: true, body: "Yes, 0123abcd"},
-		], "0123abcdef0123456789"], expect: []},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes, merge it"},
+		], _head], expect: {pending: [], settled: [{kind: "held-file", sha: _head, words: "yes, merge it"}]}},
 	]}
-	"devflow notify: a yes that names another sha8 settles nothing": {suite: "devflow", steps: [
+	"devflow notify: the agent and the owner share a login: a comment signed as the owner settles nothing": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{owner: true, body: "yes 99999999"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "<!-- owner-ask: held-file \(_head) -->", user: "bsoneca"},
+			{body: "yes", user: "bsoneca", owner: true},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: an owner comment with no yes settles nothing": {suite: "devflow", steps: [
+	"devflow notify: free text settles nothing: yes, yes with the sha, yes?, not yes": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{owner: true, body: "not yet, 0123abcd"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "yes"},
+			{body: "yes 0123abcd"},
+			{body: "yes \(_head)"},
+			{body: "yes?"},
+			{body: "not yes"},
+			{body: "yes held-file"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: a yes before the ask does not settle it": {suite: "devflow", steps: [
+	"devflow notify: a settle marker with no quote line of the owner's words settles nothing": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{owner: true, body: "yes 0123abcd"},
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\nyes, merge it"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n>"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: a push voids the ask: a new head has none pending": {suite: "devflow", steps: [
+	"devflow notify: a settle marker before its ask settles nothing": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "fedcba9876543210"], expect: []},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes"},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
+	]}
+	"devflow notify: one settle marker settles only its own kind: two asks, one settle, one stays pending": {suite: "devflow", steps: [
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-ask: pause-release \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes the held file"},
+		], _head], expect: {pending: [{kind: "pause-release", sha: _head}], settled: [{kind: "held-file", sha: _head, words: "yes the held file"}]}},
+	]}
+	"devflow notify: a settle marker for another head settles nothing": {suite: "devflow", steps: [
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head2) -->\n> yes"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
+	]}
+	"devflow notify: a push voids the ask: a new head has none pending, settled or not": {suite: "devflow", steps: [
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes"},
+		], _head2], expect: {pending: [], settled: []}},
 	]}
 	"devflow notify: the yes of a head is not the yes of the next: the new head's ask is pending": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{owner: true, body: "yes 0123abcd"},
-			{body: "<!-- owner-ask: held-file fedcba98 -->"},
-		], "fedcba9876543210"], expect: [{kind: "held-file", sha8: "fedcba98"}]},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes"},
+			{body: "<!-- owner-ask: held-file \(_head2) -->"},
+		], _head2], expect: {pending: [{kind: "held-file", sha: _head2}], settled: []}},
 	]}
-	"devflow notify: two kinds on one head are two asks, each settled by its own yes": {suite: "devflow", steps: [
+	"devflow notify: the same ask posted twice is one ask, and a settled one is not asked again by a repost": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{body: "<!-- owner-ask: pause-release 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}, {kind: "pause-release", sha8: "0123abcd"}]},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "<!-- owner-yes: held-file \(_head) -->\n> yes"},
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+		], _head], expect: {pending: [], settled: [{kind: "held-file", sha: _head, words: "yes"}]}},
 	]}
-	"devflow notify: the same ask posted twice is one ask": {suite: "devflow", steps: [
+	"devflow notify: a quote-reply of an ask is no new ask, and a quoted settle marker settles nothing": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "> <!-- owner-ask: held-file \(_head) -->\nI will look."},
+		], _head], expect: {pending: [], settled: []}},
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+			{body: "> <!-- owner-yes: held-file \(_head) -->\n> > yes"},
+		], _head], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: an ask settled is not asked again by a repost": {suite: "devflow", steps: [
+	"devflow notify: a marker in code is no ask: a fenced block or an inline span": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-			{owner: true, body: "yes 0123abcd"},
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: []},
+			{body: "Write it as\n```\n<!-- owner-ask: held-file \(_head) -->\n```"},
+			{body: "or `<!-- owner-ask: held-file \(_head) -->` inline"},
+		], _head], expect: {pending: [], settled: []}},
+	]}
+	"devflow notify: a marker in the middle of a line is no ask": {suite: "devflow", steps: [
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "see <!-- owner-ask: held-file \(_head) --> there"},
+		], _head], expect: {pending: [], settled: []}},
 	]}
 	"devflow notify: a kind the flow does not ask is no ask, flips and held flags among them": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: flip 0123abcd -->"},
-			{body: "<!-- owner-ask: held-flag 0123abcd -->"},
-			{body: "<!-- owner-ask: start-work 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: []},
+			{body: "<!-- owner-ask: flip \(_head) -->"},
+			{body: "<!-- owner-ask: held-flag \(_head) -->"},
+			{body: "<!-- owner-ask: start-work \(_head) -->"},
+		], _head], expect: {pending: [], settled: []}},
 	]}
-	"devflow notify: a marker in the owner's own comment is no ask": {suite: "devflow", steps: [
+	"devflow notify: the hex is read in either case, and the sha comes back in lower case": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{owner: true, body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123abcdef0123456789"], expect: []},
+			{body: "<!-- owner-ask: held-file 0123456789ABCDEF0123456789ABCDEF01234567 -->"},
+		], "0123456789abcdef0123456789abcdef01234567"], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
+		{call: "notify.ownerAsksOf", args: [[
+			{body: "<!-- owner-ask: held-file \(_head) -->"},
+		], "0123456789ABCDEF0123456789ABCDEF01234567"], expect: {pending: [{kind: "held-file", sha: _head}], settled: []}},
 	]}
-	"devflow notify: a head given in capitals is the same head": {suite: "devflow", steps: [
+	"devflow notify: a head that is not 40 hex is an error, never an empty list": {suite: "devflow", steps: [
+		{call: "notify.ownerAsksOf", args: [[], "0123abcd"], throws: "40 hex"},
+		{call: "notify.ownerAsksOf", args: [[], ""], throws: "40 hex"},
+		{call: "notify.ownerAsksOf", args: [[], "0123456789abcdef0123456789abcdef0123456g"], throws: "40 hex"},
+	]}
+	"devflow notify: an ask that carries only 8 hex is no ask for the head": {suite: "devflow", steps: [
 		{call: "notify.ownerAsksOf", args: [[
-			{body: "<!-- owner-ask: held-file 0123abcd -->"},
-		], "0123ABCDEF"], expect: [{kind: "held-file", sha8: "0123abcd"}]},
+			{body: "<!-- owner-ask: held-file 01234567 -->"},
+		], _head], expect: {pending: [], settled: []}},
 	]}
 }

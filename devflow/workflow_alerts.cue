@@ -3,12 +3,17 @@
 // machine must never do quotes the line that forbids it, and `#Incident` and `#Fingerprint` derive a state
 // from what was read, held to cases by workflow_alerts_cases.cue.
 //
-// Two open questions are not decided here, and the machines say so:
-//   - the prod-watch skill (skills/pronto-prod-watch/SKILL.md) tells the watcher to "open the PR and merge it
-//     yourself"; AGENTS.md says a watcher never fixes what it finds. These machines follow AGENTS.md: the
-//     watcher reports and files, the fixer fixes (`fixedBy` is "fixer" and nothing else).
-//   - owner question 7: whether an alert's bug closes when its incident closes. Open. `incidentClosed` is
-//     modelled as a fact and `autoClose` is false: nothing closes the bug on its own.
+// Three owner questions are not decided here, and the machines say so:
+//   - question 6: the prod-watch skill (skills/pronto-prod-watch/SKILL.md) tells the watcher to "open the PR and
+//     merge it yourself"; AGENTS.md says a watcher never fixes what it finds. These machines follow AGENTS.md.
+//     That a watcher never fixes is a `forbid` (a rule about who acts), not a derived state: a state is derived
+//     from what was read, and nothing read says who fixed.
+//   - question 7: whether an alert's bug closes when its incident closes. Open. `incidentClosed` is modelled as
+//     a fact and `autoClose` is false: nothing closes the bug on its own.
+//   - question 3: "one-off noise needs no case; keep?". A fingerprint judged noise one at a time, with its
+//     reason and no CUE rule (prod-watch/README.md), is kept as `oneoff`; a CUE rule needs its reason and a case.
+// The `next` lists name the usual paths and document them; the derivations (#Incident, #Fingerprint) are what
+// hold, and a case checks every state they give is a state here.
 package devflow
 
 // A source of these machines: #NSource's, or a line quoted from the prod-watch README or its skill.
@@ -48,7 +53,7 @@ workflow: alerts: {
 			}
 			open: {
 				says: "an incident Cloud Monitoring opened, one line an id and state in the inbox"
-				next: ["noise", "bug", "closed"]
+				next: ["noise", "bug", "filed", "fixed", "closed"]
 				src: {file: "alerts/README.md", quote: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops."}
 			}
 			noise: {
@@ -67,8 +72,8 @@ workflow: alerts: {
 				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
 			}
 			fixed: {
-				says: "the bug's issue is Done"
-				next: []
+				says: "the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts)"
+				next: ["open", "bug"]
 				src: {file: "devflow/README.md", quote: "each is filed once as a bug"}
 			}
 			closed: {
@@ -137,12 +142,12 @@ workflow: alerts: {
 				src: {file: "skills/pronto-prod-watch/SKILL.md", quote: "never release; release-cron does"}
 			}
 			fixed: {
-				says: "a release after the fix, and the fingerprint's last is before the release"
+				says: "a release at or after the fix merged (the release time stands in for \"the release's revision contains the fix\"), and the fingerprint's last is before the release"
 				next: ["regressed"]
 				src: {file: "skills/pronto-prod-watch/SKILL.md", quote: "stopped (its `last` is before that time, or the new revision never has it)"}
 			}
 			regressed: {
-				says: "seen again after the release, on the running revisions: still there, the fix goes again through its case"
+				says: "seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix)"
 				next: ["testFirst"]
 				src: {file: "prod-watch/README.md", quote: "A fingerprint whose **last** is after that time and whose revisions are the running ones"}
 			}
@@ -181,19 +186,20 @@ workflow: alerts: {
 // What an incident's read and the incident say, and the state that follows. `read` is the HTTP status of the
 // read (the inbox is read as 200 while its heartbeat is fresh); `count` the incidents it returned; `class` what
 // flow.js alertClass said (stale, outage and flapping are bugs; an ignored policy is noise); `onBoard` that the
-// board check found an issue for this policy and class; `issue` the state of the issue filed for it.
+// board check found an issue for this policy and class; `issue` the state of the issue filed for it; `recurred`
+// that the policy fired again after that issue was Done. A CRITICAL incident has a display name, the phone's text.
 #IncidentIn: {
 	read:     *200 | (int & >=100 & <600)
 	count:    int & >=0
 	class:    *"unclassified" | "noise" | "bug"
 	onBoard:  *false | bool
 	issue:    *"none" | "open" | "done"
+	recurred: *false | bool
 	closed:   *false | bool
 	severity: *"ERROR" | "CRITICAL" | "WARNING"
 	display:  *"" | string
 	incident: *"OPEN" | "CLOSED"
-	// Only the fixer fixes: a watcher that fixes is not a state, so it is refused.
-	fixedBy: "fixer"
+	if severity == "CRITICAL" {display: !=""}
 }
 
 #Incident: {
@@ -202,7 +208,7 @@ workflow: alerts: {
 	state: [
 		if !_ok {"unavailable"},
 		if in.count == 0 {"none"},
-		if in.issue == "done" {"fixed"},
+		if in.issue == "done" && !in.recurred {"fixed"},
 		if in.issue == "open" || in.onBoard {"filed"},
 		if in.class == "bug" {"bug"},
 		if in.closed {"closed"},
@@ -224,8 +230,12 @@ workflow: alerts: {
 // case, a one-off its reason; `filed` and `onBoard` that an issue holds it (the board check); `testCase` that
 // the case reproducing it is written; `fixMergedAt`, `releaseAt` (the release that carried the fix) and `last`
 // (the fingerprint's latest line) are times, "" for none; `running` that its last lines are of the running revisions.
+#NoiseRule: {kind: "rule", reason!: string & !="", caseNamed!: true}
+#NoiseOneoff: {kind: "oneoff", reason!: string & !=""}
+
+// A fix cannot be merged before its case is written: with no `testCase`, no `fixMergedAt` is accepted.
 #FingerprintIn: {
-	noise?: {kind: "rule", reason: string & !="", caseNamed: true} | {kind: "oneoff", reason: string & !=""}
+	noise?:      #NoiseRule | #NoiseOneoff
 	filed:       *false | bool
 	onBoard:     *false | bool
 	testCase:    *false | bool
@@ -233,7 +243,7 @@ workflow: alerts: {
 	releaseAt:   *"" | #Time
 	last:        *"" | #Time
 	running:     *true | bool
-	fixedBy:     "fixer"
+	if !testCase {fixMergedAt: ""}
 }
 
 #Fingerprint: {

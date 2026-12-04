@@ -3,6 +3,8 @@
 // answer, and refusals says what the inputs must not accept.
 package devflow
 
+import "encoding/json"
+
 incidentCases: [string]: {
 	in: #IncidentIn
 	want: {
@@ -52,6 +54,18 @@ incidentCases: {
 	"a bug whose issue is Done is fixed": {
 		in: {count: 1, class: "bug", issue: "done", closed: true}
 		want: {state: "fixed", file: false}
+	}
+	"the policy fires again after its issue is Done: open again, not fixed": {
+		in: {count: 1, issue: "done", recurred: true}
+		want: {state: "open", file: false}
+	}
+	"a recurrence classified as a bug is filed again": {
+		in: {count: 1, class: "bug", issue: "done", recurred: true}
+		want: {state: "bug", file: true}
+	}
+	"a recurrence whose new issue the board check finds is filed, not filed again": {
+		in: {count: 1, class: "bug", issue: "done", recurred: true, onBoard: true}
+		want: {state: "filed", file: false}
 	}
 	"an unclassified incident that closed is closed": {
 		in: {count: 1, closed: true, incident: "CLOSED"}
@@ -103,10 +117,6 @@ fingerprintCases: {
 	"its case written, no fix merged, is testFirst": {
 		in: {filed: true, testCase: true}
 		want: {state: "testFirst"}
-	}
-	"a fix merged without the case first stays filed": {
-		in: {filed: true, fixMergedAt: "2026-12-04T10:00:00Z"}
-		want: {state: "filed"}
 	}
 	"a fix merged and no release since is fixMerged, not fixed": {
 		in: {filed: true, testCase: true, fixMergedAt: "2026-12-04T10:00:00Z"}
@@ -168,18 +178,25 @@ _fingerprintChecks: {
 _incidentStates: {for n, c in incidentCases {((#Incident & {in: c.in}).state): workflow.alerts.incident.states[(#Incident & {in: c.in}).state].says}}
 _fingerprintStates: {for n, c in fingerprintCases {((#Fingerprint & {in: c.in}).state): workflow.alerts.fingerprint.states[(#Fingerprint & {in: c.in}).state].says}}
 
-// What the inputs must refuse: noise with no reason, a rule with no case, a watcher that fixes, a state that
-// is not a machine's, and none for a read that failed.
+// What the inputs must refuse, each by the one rule under test. `json.Marshal` fails on a required field that is
+// not set and succeeds when it is only optional, so noiseMissingReason stops being a refusal when `reason!`
+// becomes `reason?`; the ok* lines show the same input, complete, passes. That a watcher never fixes is a
+// `forbid`, not an input: nothing read says who fixed.
 alertRefusals: {
-	noiseNoReason: ((#FingerprintIn & {noise: {kind: "oneoff", reason: ""}}).noise == _|_) & true
-	noiseMissingReason: ((#FingerprintIn & {noise: {kind: "oneoff"}}).noise.reason == _|_) & true
-	ruleNoReason: ((#FingerprintIn & {noise: {kind: "rule", reason: "", caseNamed: true}}).noise == _|_) & true
-	ruleNoCase: ((#FingerprintIn & {noise: {kind: "rule", reason: "a reason", caseNamed: false}}).noise == _|_) & true
-	watcherFixesFingerprint: ((#FingerprintIn & {fixedBy: "watcher"}).fixedBy == _|_) & true
-	watcherFixesIncident: ((#IncidentIn & {count: 1, fixedBy: "watcher"}).fixedBy == _|_) & true
+	noiseMissingReason: (json.Marshal(#NoiseOneoff & {kind: "oneoff"}) == _|_) & true
+	okNoise: (json.Marshal(#NoiseOneoff & {kind: "oneoff", reason: "a probe's own request"}) == _|_) & false
+	noiseEmptyReason: ((#NoiseOneoff & {kind: "oneoff", reason: ""}).reason == _|_) & true
+	ruleMissingReason: (json.Marshal(#NoiseRule & {kind: "rule", caseNamed: true}) == _|_) & true
+	ruleEmptyReason: ((#NoiseRule & {kind: "rule", reason: "", caseNamed: true}).reason == _|_) & true
+	ruleNoCase: ((#NoiseRule & {kind: "rule", reason: "a reason", caseNamed: false}).caseNamed == _|_) & true
+	ruleMissingCase: (json.Marshal(#NoiseRule & {kind: "rule", reason: "a reason"}) == _|_) & true
+	fixMergedBeforeItsCase: ((#FingerprintIn & {filed: true, testCase: false, fixMergedAt: "2026-12-04T10:00:00Z"}).fixMergedAt == _|_) & true
+	fixMergedAfterItsCase: (#FingerprintIn & {filed: true, testCase: true, fixMergedAt: "2026-12-04T10:00:00Z"}).fixMergedAt == "2026-12-04T10:00:00Z"
 	unreadableNeverNone: ((#Incident & {in: {read: 403, count: 0}, state: "none"}).state == _|_) & true
 	badTime: ((#FingerprintIn & {releaseAt: "yesterday"}).releaseAt == _|_) & true
 	autoCloseRefused: ((#Incident & {in: {count: 1, class: "bug", issue: "open", closed: true}, autoClose: true}).autoClose == _|_) & true
+	criticalNeedsDisplay: ((#IncidentIn & {count: 1, severity: "CRITICAL", display: ""}).display == _|_) & true
+	criticalWithDisplay: (#IncidentIn & {count: 1, severity: "CRITICAL", display: "API down"}).display == "API down"
 	unknownIncidentState: ((workflow.alerts.incident & {states: filed: next: ["nowhere"]}).states == _|_) & true
 	shortQuote: ((#ARule & {says: "x", src: {file: "prod-watch/README.md", quote: "too short"}}).src == _|_) & true
 	unknownFile: ((#ARule & {says: "x", src: {file: "docs/nowhere.md", quote: "a quote long enough to be found"}}).src == _|_) & true
