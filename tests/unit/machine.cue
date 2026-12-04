@@ -112,6 +112,20 @@ cases: "slot.ts backfills: a lighter claim passes the head of the line when the 
 		{get: "e2eDrains", expect: true, why: "end to end: with no release and the head past STACK_HEAD_WAIT the claim waits (it is still waiting when the timeout stops it, so it does not exit 0)"},
 	]
 }
+cases: "a release's strict read of another pool skips an entry or queue folder it cannot read, and says so, instead of waiting for ever (PRONTO-2701)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.foreignSkip"},
+		{keep: "r"},
+		{get: "threw", expect: false, why: "an unreadable job entry and an unlistable cue-queue do not throw"},
+		{use: "r"},
+		{get: "strictCount", expect: 1, why: "the readable ordinary claim is still counted (a live gate of weight 3)"},
+		{use: "r"},
+		{get: "skippedEntry", expect: true, why: "the unreadable entry is named on stderr"},
+		{use: "r"},
+		{get: "skippedQueue", expect: true, why: "so is the unlistable queue folder"},
+	]
+}
 cases: "slot.ts holds a claim for a live release in another account's pool, and only for that, and trusts only its own pool (PRONTO-762)": {
 	suite: "machine"
 	steps: [

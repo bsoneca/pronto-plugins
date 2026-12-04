@@ -115,13 +115,12 @@ cases: {
 		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
 		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true]},
 	]}
-	"the release runner reads a release-only pool for the other release account's live releases, never the PR-writable hold pool (PRONTO-2701)": {suite: "runners", steps: [
-		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL, expect: "/Library/pronto-pools/bruno-release"},
+	"the release runner reads bruno's pool for the other release account's live releases, the one Bonk Chess and the gates share (PRONTO-2701)": {suite: "runners", steps: [
+		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL, expect: "/tmp/pronto-stacks"},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_UID, expect: "501"},
-		// Not the pool PR jobs write (bruno's /tmp/pronto-stacks), nor one under sticky /tmp, nor the account's own (slot.ts refuses its own uid), and the uid is the owner's own.
-		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOL, expect: false},
+		// The same pool as the hold pool (one pool for the gates, Bonk Chess and Studio): this must flip when Bonk Chess releases from an account of its own (PRONTO-2573). Not the account's own (slot.ts refuses its own uid), and the uid is the owner's own.
+		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOL, expect: true},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_POOL, expect: false},
-		{call: "probe.includes", args: [_rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOL, "/tmp/"], expect: false},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_UID == "\(_rnReal.setup.accounts["pronto-cd-1"].uid)", expect: false},
 		// No other runner reads it: a pr runner's code never names a release pool, and the applier's own runners take no env.
 		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables, ["STACK_RELEASE_HOLD_POOL", "STACK_RELEASE_HOLD_UID"]], expect: true},
