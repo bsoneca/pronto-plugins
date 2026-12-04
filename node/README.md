@@ -122,6 +122,10 @@ The app's own services, the blob plane and the metrics export are Deployments th
   Managed Service for Prometheus, signed in the same way (`<app>-metrics-export`). The collector's and the clock's images are
   the engine's own constants, pinned by digest and pulled from where they are published (`#External`); every other image is
   the registry's and pinned.
+- `doorEgress: true` (default false): a NetworkPolicy `<app>-caddy-egress` that lets the door's caddy pods, alone, reach TCP 443 on the
+  internet (`0.0.0.0/0` but 10/8, 172.16/12, 192.168/16 and 169.254/16), for a door that proxies https upstreams past the cluster (Bonk
+  Chess's umami and errors hosts): upstream's caddy policy has no egress past the cluster. The schema has no list of the door's upstreams,
+  so it is a flag. A tenant's release that sets it is refused.
 
 After the Deployments the release waits for each of the services' rollouts and checks their sidecars. A service that leaves
 `Node.services` leaves its objects behind until `retire` names them (a Deployment, Service, CronJob, ConfigMap, ServiceAccount or
@@ -135,7 +139,7 @@ preflight (the operators' versions equal `#Operators`, the CRDs, GatewayClass `e
 Secret; the node's builder and registry running and answering through the tunnel); build (`push.nu`, below); the release data (upstream's own helpers,
 `runtime.nu`) and CUE's render; the Namespace, then a server dry run of the rest, which stops the release
 on a rejection; SOPS Secrets and the OIDC Secret (extra); every object but the Deployments and Jobs; wait for
-the database's primary on its image; `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder` (the initdb Job, on a database it already built, replays upstream's 005 to 008 and then every raw migration of the app's `rawMigrations`, by name from `.pronto/check-inputs.json`: `Node.replays`, filled by `render.nu`, each idempotent by the rule; PRONTO-2251); `hooks.afterJobs` (extra); the database's roles
+the database's primary on its image (below: a database whose image and parameters both change is applied in two steps); `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder` (the initdb Job, on a database it already built, replays upstream's 005 to 008 and then every raw migration of the app's `rawMigrations`, by name from `.pronto/check-inputs.json`: `Node.replays`, filled by `render.nu`, each idempotent by the rule; PRONTO-2251); `hooks.afterJobs` (extra); the database's roles
 reconciled and the service token; the Deployments (crud always rolls) and their rollouts; the Dapr sidecar of
 every pod; `retire` (extra); the ConfigMap `pronto-release` with `sha` (extra, what release-cron's `serving`
 reads). A failure at or after the objects puts back the quiesced Deployments' replicas, then, with `rollout undo`, only the Deployments whose revision
@@ -242,6 +246,27 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 (production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
 backup now, restores it into the namespace `restore-drill` and compares every table's rows; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
+
+#### Two engine steps the server-side apply needs
+
+- **A Recreate Deployment with an older `rollingUpdate`.** A field another manager wrote (an older client-side apply's `rollingUpdate`) stays
+  through a forced server-side apply, and the apiserver refuses `rollingUpdate` beside `type: Recreate`. Before the objects are applied, each
+  rendered `Recreate` Deployment whose node object still carries one gets one JSON patch, `replace /spec/strategy` with `{type: Recreate}`; its
+  pod template is untouched, so nothing rolls. Under `--check` the patch is a server dry run, and that Deployment is asked as the patch
+  alone. A Deployment that names no namespace, with none given, is refused.
+- **The database's image and parameters together.** CloudNativePG's webhook refuses a change of `imageName` and of the configuration in
+  one request while `primaryUpdateMethod` is `switchover`. When the node's Cluster runs another image and a rendered
+  `postgresql.parameters` value differs from the node's (only the render's keys: CloudNativePG fills its defaults into the node's list),
+  the Cluster is applied twice: first the render with the node's image, with the other objects; then, once it settles, the render whole,
+  the image alone. Settled is, on two reads in a row: phase `Cluster in healthy state`, `readyInstances` equal to `instances`, and every
+  instance reporting `pendingRestart: false` and a `loadedConfigurationHash` it did not have before the first apply (each instance's own
+  status, read through the API server's pod proxy as `kubectl cnpg status` does; an instance under a new name is on the new
+  configuration). The hashes are read before the first write: a status that cannot be read, or one with no hash, stops the release with
+  nothing written. The wait is bounded by `waits.primary + waits.standbys` (600 s by default), polled every 3 s; its error names what it
+  still waits on, and says the new parameters are applied and stay and the image was not changed. Under `--check` the first apply is the
+  server dry run and the second is printed as planned. A tenant's publisher needs `get pods/proxy` in its namespace for the wait: a
+  two-step release of a publisher without it is refused (in a check too), and the provisioner's Role is not widened for it, since
+  `pods/proxy` would also reach each pod's Dapr API.
 
 ### A tenant's release
 
@@ -350,6 +375,8 @@ that carry `label`. Every rule is built from the definitions check-objects reads
 `label`, `name`, `registry`, `operators` (the database operator's account), `controllers` (the kube-system controllers that make pods, named one by one) and
 `actions`: `["Warn", "Audit"]` while the violations are read, then `["Deny", "Audit"]`. Apply them with the node:
 `cue export ./node/schema -e '(#TenantAdmission & {label: "studio.bsoneca.com/tenant", name: "studio-tenant"}).objects'`.
+
+`#GeneratedFrozen` (PRONTO-2624) is the one policy that is not the tenants': it freezes an ExternalSecret that draws from a generator (an UPDATE of its labels, annotations or spec is refused; DELETE, the status subresource and external-secrets' own account pass) in every namespace, since an app's own (`studio`, `aprende`, `brawl-chess`) holds them too. It is applied once per node, with the node, like `#TenantAdmission` ("Apply them with the node"), as `(#GeneratedFrozen & {name: "<node>"}).objects`, never from an app's cluster part: one policy covers every namespace, and a copy per app would collide on its name.
 
 A Cluster policy reads what the API server stores, so it allows the fields the CRD defaults (`#TenantClusterDefaults`); the engine's own check sees the
 rendered object before them. A request that changes nothing of a Cluster's `spec` is not judged again. Until `actions` has Deny, count the violations with the

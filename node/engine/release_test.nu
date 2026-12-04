@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -71,6 +71,15 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
+if [ -f "$d/ssh_dies" ]; then
+  # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives.
+  # The trap is set and the markers are gone before ssh_started shows, so the test never kills it before it can answer.
+  [ ! -f "$d/ssh_dies_once" ] || rm -f "$d/ssh_dies" "$d/ssh_dies_once"
+  sleep 60 & s=$!
+  trap 'kill $s; echo "Timeout, server not responding." >&2; exit 255' TERM
+  touch "$d/ssh_started"
+  wait
+fi
 touch "$d/ssh_started"
 exec sleep 60
 '# | str trim --left | save -f ($d | path join bin ssh)
@@ -255,9 +264,26 @@ def pushed-json [...extra: string]: nothing -> string {
 def main [] {
 	print "Running node release tests...\n"
 	test_check_makes_no_write
+	test_generator_objects_are_created_once_and_never_applied
+	test_a_held_generator_object_is_in_no_apply_or_dry_run_and_its_drift_is_said
+	test_secret_hashes_roll_the_readers_of_a_changed_secret_alone
+	test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready
 	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
+	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
+	test_a_database_changing_image_and_parameters_gets_two_applies_in_order
+	test_a_database_changing_only_its_image_gets_one_apply
+	test_a_database_whose_restart_stays_pending_keeps_its_image
+	test_a_database_on_its_old_configuration_keeps_its_image
+	test_a_database_not_healthy_keeps_its_image
+	test_a_database_short_of_ready_instances_keeps_its_image
+	test_a_database_settles_past_a_pending_restart_and_an_unreadable_status
+	test_a_database_instance_under_a_new_name_is_on_the_new_configuration
+	test_a_database_whose_configuration_cannot_be_read_is_not_touched
+	test_a_tenant_two_step_database_needs_the_pod_proxy
+	test_a_tenant_may_not_ask_for_door_egress
+	test_a_release_patches_a_recreate_strategy_before_its_apply
 	test_a_failed_rollout_undoes_only_the_changed_deployments
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
@@ -294,6 +320,9 @@ def main [] {
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
+	test_a_failed_external_command_is_named_in_the_release_error
+	test_a_tunnel_that_dies_mid_release_is_named
+	test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died
 	test_refusals
 	test_retire_is_deleted_as_kind_dot_group
 	test_dry_run_leaves_jobs_an_earlier_release_left_alone
@@ -506,6 +535,249 @@ def test_check_on_a_missing_namespace_asks_in_default [] {
 	rm -rf $w.dir
 }
 
+# brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
+# forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
+def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
+	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
+	let w = (sandbox)
+	# metrics-export is the Recreate Deployment production carried the older rollingUpdate on
+	with-services $w
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let rec = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | uniq)
+	assert ($rec | is-not-empty) "the fixture renders a Recreate Deployment"
+	let name = ($rec | first)
+	mkdir ($w.state | path join rolling)
+	"" | save -f ($w.state | path join rolling $name)
+	"1" | save -f ($w.state | path join revision $name)
+	rm -f ($w.state | path join calls.jsonl)
+	# a check asks the patch as a server dry run and the strategy stays
+	let c = (in-world $w $release_nu --app $w.app --check)
+	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
+	assert ((calls $w) | any {|l| ($l | str starts-with $"patch deployment ($name)") and ($l | str contains "--type=json") and ($l | str contains "--dry-run=server") }) "the check asks the patch as a dry run"
+	assert (not ((calls $w) | any {|l| ($l | str contains "apply --dry-run=server") and ($l | str contains $"Deployment/($name)") })) "the migrating Deployment is asked as the patch, not the refused apply"
+	assert ($w.state | path join rolling $name | path exists) "a check changes nothing"
+	# a Deployment the render makes Recreate and the node already holds as Recreate is not patched
+	rm -f ($w.state | path join rolling $name)
+	rm -f ($w.state | path join calls.jsonl)
+	let quiet = (in-world $w $release_nu --app $w.app --check)
+	assert equal $quiet.exit_code 0
+	assert (not ((calls $w) | any {|l| $l | str starts-with "patch deployment" })) "nothing to migrate, nothing patched"
+	rm -rf $w.dir
+}
+
+# Each apply that carried the database Cluster, in order: whether it was a server dry run, and the image it named.
+def cluster-applies [w: record]: nothing -> list {
+	if not ($w.state | path join all_objects.jsonl | path exists) { return [] }
+	let calls = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json } | where {|c| ($c.objects | is-not-empty) })
+	let sent = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json })
+	$calls | zip $sent | where {|p| ($p.0.args | first) == "apply" and ($p.1 | any {|o| $o.kind? == "Cluster" }) } | each {|p|
+		{dry: ($p.0.args | any {|a| $a | str starts-with "--dry-run" }), image: ($p.1 | where kind == Cluster | first | get spec.imageName)}
+	}
+}
+
+# The rendered Cluster's postgresql.parameters, as a check sends them, written as the node's (cluster_params) with `change` applied.
+def seed-cluster-params [w: record, change: closure] {
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let c = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Cluster | last)
+	do $change $c.spec.postgresql.parameters | to json --raw | save -f ($w.state | path join cluster_params)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+}
+
+# A world whose database changes both its image and its parameters: the node's Cluster runs an older image, with max_wal_senders other than the render's.
+def two-step-world [--instances: int = 1]: nothing -> record {
+	let w = (sandbox)
+	if $instances > 1 { $"\nNode: database: instances: ($instances)\n" | save --append ($w.app | path join release.cue) }
+	seed-cluster-params $w {|p| $p | upsert max_wal_senders "1" }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	$w
+}
+
+def release-of [w: record, --waits: int = 0, ...extra: string]: nothing -> record {
+	let release = $"release-app $app_info $node $meta $compose $facts [] (pushed-json ...$extra)"
+	let body = if $waits > 0 { with-node $w $"upsert waits.primary ($waits) | upsert waits.standbys ($waits)" $release } else { $"(inputs $w) ($release)" }
+	in-world $w -c (script $w $body)
+}
+
+def status-reads [w: record]: nothing -> int { calls $w | where {|l| $l | str contains "/proxy/pg/status" } | length }
+
+# Per pod counts (unreadable, pending, stale) that the fake spends one a read, after the Cluster's first real apply.
+def seed-pod [w: record, what: string, pod: string, n: int] {
+	mkdir ($w.state | path join $what)
+	$"($n)" | save -f ($w.state | path join $what $pod)
+}
+
+# A configuration step that never settles: the release fails at its deadline naming `says`, with only the live-image apply made.
+def assert-never-settles [w: record, says: string] {
+	let r = (release-of $w --waits 1)
+	assert ($r.exit_code != 0) $"($says): the release passed"
+	assert (has $r.stderr "did not settle on its new parameters within 2 s") $r.stderr
+	assert (has $r.stderr $says) $r.stderr
+	assert (has $r.stderr "The new parameters are applied and stay; the database image was not changed") $r.stderr
+	assert equal (cluster-applies $w | where not dry | get image) ["reg/aprende-database:17@sha256:old"] $says
+}
+
+# brawl-chess-db, 2026-12-03: CloudNativePG refuses a new image and new parameters in one change (switchover), so the parameters go first, on the
+# live image, and the image only once every instance runs them.
+def test_a_database_changing_image_and_parameters_gets_two_applies_in_order [] {
+	print "test a database whose image and parameters both change is applied twice, parameters first on the live image, then the image..."
+	let w = (two-step-world)
+	# the namespace exists, the release's, so the check reads the node's Cluster
+	{"pronto.dev/release": "aprende"} | to json | save -f ($w.state | path join namespaces aprende)
+	# a check asks the first step, on the live image, and says the second
+	let c = (in-world $w $release_nu --app $w.app --check)
+	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
+	assert equal (cluster-applies $w | get image) ["reg/aprende-database:17@sha256:old"]
+	assert (has $c.stdout "a second apply of its image") $c.stdout
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let real = (cluster-applies $w | where not dry)
+	assert equal ($real | length) 2 ($real | to nuon)
+	assert equal $real.0.image "reg/aprende-database:17@sha256:old"
+	assert ($real.1.image != "reg/aprende-database:17@sha256:old") ($real | to nuon)
+	# one read before any write, then two settled reads in a row
+	assert ((status-reads $w) >= 3) $"status read (status-reads $w) times"
+	assert (has $r.stdout "its parameters are in effect; now its image") $r.stdout
+	rm -rf $w.dir
+}
+
+def test_a_database_changing_only_its_image_gets_one_apply [] {
+	print "test a database whose parameters are unchanged gets its new image in one apply, with no wait between..."
+	let w = (sandbox)
+	seed-cluster-params $w {|p| $p }
+	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let real = (cluster-applies $w | where not dry)
+	assert equal ($real | length) 1 ($real | to nuon)
+	assert ($real.0.image != "reg/aprende-database:17@sha256:old")
+	assert equal (status-reads $w) 0 "no configuration wait"
+	rm -rf $w.dir
+}
+
+def test_a_database_whose_restart_stays_pending_keeps_its_image [] {
+	print "test a configuration step whose restart stays pending fails before the image is applied, naming it..."
+	let w = (two-step-world)
+	seed-pod $w pending db-1 1000
+	assert-never-settles $w "db-1 pending a restart"
+	rm -rf $w.dir
+}
+
+def test_a_database_on_its_old_configuration_keeps_its_image [] {
+	print "test a configuration step whose instance keeps its old configuration fails before the image is applied, naming it..."
+	let w = (two-step-world)
+	seed-pod $w stale db-1 1000
+	assert-never-settles $w "db-1 still on its old configuration"
+	rm -rf $w.dir
+}
+
+def test_a_database_not_healthy_keeps_its_image [] {
+	print "test a configuration step whose Cluster never reports healthy fails before the image is applied, naming the phase..."
+	let w = (two-step-world)
+	"Applying configuration" | save -f ($w.state | path join cluster_phase)
+	assert-never-settles $w "phase 'Applying configuration'"
+	rm -rf $w.dir
+}
+
+def test_a_database_short_of_ready_instances_keeps_its_image [] {
+	print "test a configuration step with fewer ready instances than the Cluster's fails before the image is applied, naming the count..."
+	let w = (two-step-world --instances 3)
+	"2" | save -f ($w.state | path join cluster_instances_ready)
+	assert-never-settles $w "2 of 3 instances ready"
+	rm -rf $w.dir
+}
+
+def test_a_database_settles_past_a_pending_restart_and_an_unreadable_status [] {
+	print "test a configuration step waits through a pending restart and a status that cannot be read for a while, then applies the image..."
+	let w = (two-step-world)
+	seed-pod $w unreadable db-1 2
+	seed-pod $w pending db-1 1
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (cluster-applies $w | where not dry | length) 2
+	# one read before, two unreadable, one pending, two settled
+	assert ((status-reads $w) >= 6) $"status read (status-reads $w) times"
+	rm -rf $w.dir
+}
+
+def test_a_database_instance_under_a_new_name_is_on_the_new_configuration [] {
+	print "test an instance the configuration step replaced under a new name counts as on the new configuration..."
+	let w = (two-step-world)
+	"db-4" | save -f ($w.state | path join instance_names_after)
+	let r = (release-of $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (cluster-applies $w | where not dry | length) 2
+	rm -rf $w.dir
+}
+
+def test_a_database_whose_configuration_cannot_be_read_is_not_touched [] {
+	print "test an unreadable instance status, or one with no configuration hash, stops a two-step release before anything is written..."
+	for row in [{file: status_fail, says: "reading the status of db-1 (cluster/aprende-db) failed, so the database's configuration change cannot be waited for: Error from server (ServiceUnavailable)"} {file: empty_hash, says: "this CloudNativePG reports no loadedConfigurationHash"}] {
+		let w = (two-step-world)
+		"" | save -f ($w.state | path join $row.file)
+		let r = (release-of $w)
+		assert ($r.exit_code != 0) $row.file
+		assert (has $r.stderr $row.says) $r.stderr
+		assert equal (writes $w) [] $row.file
+		assert equal (cluster-applies $w | where not dry) [] $row.file
+		rm -rf $w.dir
+	}
+}
+
+def test_a_tenant_two_step_database_needs_the_pod_proxy [] {
+	print "test a tenant's database whose image and parameters both change is refused, in a check too, when its publisher may not get pods/proxy..."
+	let w = (tenant-world)
+	{x: "1"} | to json --raw | save -f ($w.state | path join cluster_params)
+	"reg/game-database:17@sha256:old" | save -f ($w.state | path join previous_image)
+	"get pods --subresource=proxy" | save -f ($w.state | path join auth_deny)
+	for flags in [[] [--check]] {
+		let r = (tenant-release $w ...$flags)
+		assert ($r.exit_code != 0) $"($flags) was not refused"
+		assert (has $r.stderr "which this publisher may not get in") $r.stderr
+		assert equal (writes $w) [] ($flags | to nuon)
+	}
+	rm -rf $w.dir
+}
+
+def test_a_tenant_may_not_ask_for_door_egress [] {
+	print "test a tenant's release that sets Node.doorEgress is refused, not ignored..."
+	let w = (tenant-world)
+	"\nNode: doorEgress: true\n" | save --append ($w.app | path join release.cue)
+	let r = (tenant-release $w --check)
+	assert ($r.exit_code != 0) "doorEgress was not refused"
+	assert (has $r.stderr "Node.doorEgress is the operator's") $r.stderr
+	assert equal (writes $w) []
+	rm -rf $w.dir
+}
+
+# The real release of a Recreate Deployment that still carries an older rollingUpdate: the patch, not a dry run, before its apply, and the field gone.
+def test_a_release_patches_a_recreate_strategy_before_its_apply [] {
+	print "test a release patches an older rollingUpdate off a Recreate Deployment before it applies it..."
+	let w = (sandbox)
+	with-services $w
+	let probe = (in-world $w $release_nu --app $w.app --check)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| where {|o| ($o | get -o spec.strategy.type) == "Recreate" } | get metadata.name | first)
+	mkdir ($w.state | path join rolling)
+	"" | save -f ($w.state | path join rolling $name)
+	"1" | save -f ($w.state | path join revision $name)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join all_objects.jsonl)
+	let r = (release-of $w flagd notifier rclone-s3 imgproxy)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w | enumerate)
+	let patch = ($log | where {|e| ($e.item | str starts-with $"patch deployment ($name)") and ($e.item | str contains "--type=json") and not ($e.item | str contains "--dry-run") })
+	let apply = ($log | where {|e| ($e.item | str starts-with "apply ") and not ($e.item | str contains "--dry-run") and ($e.item | str contains $"Deployment/($name)") })
+	assert ($patch | is-not-empty) "the release patched the strategy"
+	assert ($apply | is-not-empty) "the release applied the Deployment"
+	assert (($patch | first | get index) < ($apply | first | get index)) "the patch comes before the Deployment's apply"
+	assert (not ($w.state | path join rolling $name | path exists)) "the rollingUpdate is gone"
+	rm -rf $w.dir
+}
+
 def test_release_steps_in_order [] {
 	print "test a release applies the namespace, secrets, objects, jobs, roles, deployments and records, in upstream's order..."
 	let w = (sandbox)
@@ -516,10 +788,10 @@ def test_release_steps_in_order [] {
 	let log = (writes $w)
 	let kinds = ($log | each {|c| $c | split row " " | first })
 	# the first writes: the Namespace, then the SOPS Secret, then every object but Deployments and Jobs
-	assert ($log.0 | str starts-with "apply -f - <- Namespace/aprende") $log.0
+	assert ($log.0 | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende") $log.0
 	assert ($log.1 | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-sops") $log.1
 	assert (has $log.1 "Secret/aprende-secrets")
-	assert ($log.2 | str starts-with "apply -f -")
+	assert ($log.2 | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f -")
 	assert (not ($log.2 | str contains "Deployment/")) "no Deployment before the jobs"
 	assert (not ($log.2 | str contains "Job/"))
 	# jobs in jobOrder, each replacing the last release's
@@ -530,7 +802,7 @@ def test_release_steps_in_order [] {
 	let deployments = (do $at "Deployment/aprende-crud")
 	assert (($job_lines | last | get index) < $annotate) "jobs before the roles"
 	assert ($annotate < $deployments) "roles before the deployments"
-	assert (($log | last) | str starts-with "apply -f - <- ConfigMap/pronto-release") ($log | last)
+	assert (($log | last) | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f - <- ConfigMap/pronto-release") ($log | last)
 	assert ((calls $w) | any {|c| $c | str contains "rollout status deployment/aprende-crud" })
 	assert (has $r.stdout "[SUCCESS] Released aprende")
 	# the echo hook ran after the jobs: its output is in the log
@@ -746,10 +1018,10 @@ def test_the_cluster_part_is_applied_at_step_4b_and_checked_by_a_check [] {
 	let log = (calls $w)
 	assert equal $r.exit_code 1 "the fake cluster has no type check to wait on: the release stops there, after the policies"
 	assert (has $r.stderr "cluster part") $r.stderr
-	let dry = (at $log '^apply --dry-run=server -f - <- ')
+	let dry = (at $log '^apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f - <- ')
 	let policy = (at $log '^apply --server-side --field-manager=pronto-aprende -f - <- ValidatingAdmissionPolicy/')
 	let invalidated = (at $log '^patch configmap pronto-release')
-	let secrets = (at $log '^apply -f - <- Secret')
+	let secrets = (at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Secret')
 	assert ($dry >= 0 and $dry < $policy) $"the part comes after the render's dry run: ($log | to nuon)"
 	assert ($invalidated >= 0 and $invalidated < $policy) $"the record is invalidated before the part changes the cluster, so a release that stops at 4b leaves no record claiming the old cluster: ($log | to nuon)"
 	assert (($secrets < 0) or $policy < $secrets) "the part comes before step 5"
@@ -829,7 +1101,7 @@ def test_quiesce_stops_the_writers_between_copy_schema_and_the_jobs_and_step_12_
 	let jobs = (at $log '^delete job aprende-initdb|<- Job/aprende-initdb$')
 	let primary = (at $log 'cnpg.io/instanceRole=primary')
 	assert ($primary > $asked) $"the primary is waited for after the ask: ($log | to nuon)"
-	let first_write = (at $log '^apply -f - <- Namespace/aprende')
+	let first_write = (at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende')
 	let invalidated = (at $log '^patch configmap pronto-release')
 	assert ($asked >= 0 and $asked < $first_write and $asked < $invalidated) $"asked before the first write and the invalidation: ($log | to nuon)"
 	assert ($asked < $scale_crud and $scale_crud < $scale_auth) $"asked, then each scaled: ($log | to nuon)"
@@ -873,8 +1145,8 @@ def test_quiesce_skip_scales_nothing_but_the_hook_runs_and_busy_or_a_bad_answer_
 	assert equal (patches $w) []
 	assert ((calls $w) | any {|c| $c == "marker-before" }) "the hook runs on skip"
 	let log = (calls $w)
-	assert ((at $log '^marker-when$') < (at $log '^apply -f - <- Namespace/aprende')) "skip is asked before the first write"
-	assert ((at $log '^apply -f - <- Namespace/aprende') < (at $log '^marker-before$') and (at $log '^marker-before$') < (at $log '<- Job/aprende-initdb$|^delete job aprende-initdb')) "beforeJobs keeps its place, before the Jobs"
+	assert ((at $log '^marker-when$') < (at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende')) "skip is asked before the first write"
+	assert ((at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende') < (at $log '^marker-before$') and (at $log '^marker-before$') < (at $log '<- Job/aprende-initdb$|^delete job aprende-initdb')) "beforeJobs keeps its place, before the Jobs"
 	rm -rf $w.dir
 	for case in [{word: busy, says: "quiesce.when says busy"}, {word: "maybe", says: "answered 'maybe', not one of quiesce, skip or busy"}, {word: "quiesce; exit 4", says: "quiesce.when sh -c"}] {
 		let w = (quiesce-world)
@@ -1010,7 +1282,7 @@ def test_a_quiesced_deployment_the_apply_left_at_zero_is_put_back_before_the_rec
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal (replicas-of $w crud) "3"
 	let log = (calls $w)
-	assert ((at $log '^patch deployment aprende-crud -n aprende --type merge -p \{"spec":\{"replicas":3\}\}') > (at $log '^apply -f - <- .*Deployment/aprende-crud')) "put back after the apply"
+	assert ((at $log '^patch deployment aprende-crud -n aprende --type merge -p \{"spec":\{"replicas":3\}\}') > (at $log '^apply --server-side --force-conflicts --field-manager=pronto-release -f - <- .*Deployment/aprende-crud')) "put back after the apply"
 	assert (not (held-by $w crud)) "and the record is dropped after"
 	rm -rf $w.dir
 }
@@ -1191,6 +1463,84 @@ def test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again [] {
 	rm -rf $w.dir
 }
 
+def test_a_failed_external_command_is_named_in_the_release_error [] {
+	print "test a caught external failure keeps the command's name and reason (a command that never started) and its exit code, and a plain error stays as it was..."
+	let missing = (try { ^pronto-no-such-command-xyz arg1; "no error" } catch {|e| error-text $e })
+	assert (has $missing "External command failed") $missing
+	assert (has $missing "pronto-no-such-command-xyz") $missing
+	assert (has $missing "not found") $missing
+	let exited = (try { ^sh -c 'exit 4'; "no error" } catch {|e| error-text $e })
+	assert (has $exited "exited with code 4") $exited
+	assert equal (try { error make {msg: "the release failed"}; "no error" } catch {|e| error-text $e }) "the release failed"
+}
+
+def test_a_tunnel_that_dies_mid_release_is_named [] {
+	print "test a body that fails after its ssh died says the tunnel died, with ssh's message and the body's own error..."
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| ^kill $fwd.pid; loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }; error make {msg: "forwarding Ping: no such job"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $msg "the ssh tunnel to deploy@node.example died while it was in use") $msg
+	assert (has $msg "Timeout, server not responding.") $msg
+	assert (has $msg "forwarding Ping: no such job") $msg
+	# a body that fails with its ssh alive keeps its own error as it was
+	rm -f ($w.dir | path join ssh_dies)
+	let alive_msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| error make {msg: "the release failed"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert equal $alive_msg "the release failed"
+	rm -rf $w.dir
+}
+
+def test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died [] {
+	print "test a lease the dead tunnel could not delete is deleted over a second ssh, both failures are said, and a live tunnel's failure is left as it was..."
+	let node = {api: $api, build: ($build | upsert registry {port: 5000, namespace: "registry"}), context: "node"}
+	let lines = {|w| open --raw ($w.dir | path join ssh.log) | lines | length }
+	# the first ssh dies, the second lives: the delete is attempted again over the second
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	"" | save -f ($w.dir | path join ssh_dies_once)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd|
+			^kill $fwd.pid
+			loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }
+			release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused"
+		}
+	})
+	assert equal $out null
+	assert equal (do $lines $w) 2
+	assert ((calls $w) | any {|c| $c | str starts-with "delete lease pronto-release-x" }) "the lease was deleted"
+	rm -rf $w.dir
+	# both fail: the delete over the new tunnel fails too
+	let w = (sandbox)
+	"" | save -f ($w.dir | path join ssh_dies)
+	"" | save -f ($w.dir | path join ssh_dies_once)
+	"" | save -f ($w.state | path join lease_delete_fail)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd|
+			^kill $fwd.pid
+			loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }
+			release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused"
+		}
+	})
+	assert (has $out "connection refused; and over a new tunnel: ") $out
+	assert equal (do $lines $w) 2
+	rm -rf $w.dir
+	# a live tunnel: the original message, no second ssh
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let out = (with-env {PATH: $path, FAKE_DIR: $w.state} {
+		tunnel with-tunnel $api $build {|fwd| release-lease-after-tunnel-death $node $fwd "pronto-release-x" "connection refused" }
+	})
+	assert equal $out "connection refused"
+	assert equal (do $lines $w) 1
+	rm -rf $w.dir
+}
+
 def test_refusals [] {
 	print "test a release refuses what it does not do yet or what would hurt, before anything is built..."
 	let w = (sandbox)
@@ -1339,6 +1689,8 @@ def test_a_database_of_standbys_is_waited_for_whole [] {
 	print "test a release of a database with standbys waits for every instance, and fails when one is missing..."
 	let w = (sandbox)
 	"\nNode: database: instances: 3\n" | save --append ($w.app | path join release.cue)
+	# the node's parameters are the render's: only the image changes, in one apply
+	seed-cluster-params $w {|p| $p }
 	"2" | save -f ($w.state | path join cluster_instances_ready)
 	"reg/aprende-database:17@sha256:old" | save -f ($w.state | path join previous_image)
 	let body = (with-node $w "upsert waits.standbys 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
@@ -1385,7 +1737,7 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 	let at = {|pat| $log | enumerate | where {|e| $e.item =~ $pat } | get index }
 	# the seed: a create of the ConfigMap, once, before the objects that mount it
 	assert equal (do $at "^create -f - <- ConfigMap/aprende-flags$" | length) 1 "the ConfigMap is made once"
-	assert ((do $at "^create -f - <- ConfigMap/aprende-flags$" | first) < (do $at "^apply -f - <-.*Deployment/aprende-flagd" | first)) "the seed comes before the Deployments"
+	assert ((do $at "^create -f - <- ConfigMap/aprende-flags$" | first) < (do $at "^apply --server-side --force-conflicts --field-manager=pronto-release -f - <-.*Deployment/aprende-flagd" | first)) "the seed comes before the Deployments"
 	assert (has $r.stdout "seeding the ConfigMap aprende-flags from flags/flags.json")
 	# the service token, then every service's rollout and the sidecar check
 	assert ((do $at "Secret/aprende-service-token" | length) > 0) "the service token was applied"
@@ -1393,7 +1745,7 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 		assert ($log | any {|c| $c | str contains $"rollout status deployment/($d) " }) $"($d) was waited for"
 	}
 	assert ($log | any {|c| $c | str contains "app.kubernetes.io/component in (crud,electric,auth,caddy,flagd,notifier,rclone-s3,imgproxy)" }) ($log | str join "\n")
-	assert ($log | any {|c| ($c | str contains "apply -f - <-") and ($c | str contains "CronJob/aprende-flagd-clock") }) "the clock is applied"
+	assert ($log | any {|c| ($c | str contains "apply --server-side --force-conflicts --field-manager=pronto-release -f - <-") and ($c | str contains "CronJob/aprende-flagd-clock") }) "the clock is applied"
 	# a ConfigMap that is there is never written over
 	rm -f ($w.state | path join calls.jsonl)
 	mkdir ($w.state | path join cm)
@@ -2762,8 +3114,105 @@ def db-calls [w: record]: nothing -> list<record> {
 	open --raw $f | lines | each {|l| $l | from json }
 }
 
+# The generator-backed ExternalSecrets and Passwords the render of the fixture holds, as the calls of a release named them.
+def generated-in [w: record]: nothing -> list<string> {
+	open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json }
+		| where {|c| ($c.args | first) == "create" and not ($c.args | any {|a| $a | str starts-with "--dry-run" }) }
+		| each {|c| $c.objects | where kind in [ExternalSecret Password] | each {|o| $"($o.kind)/($o.name)" } } | flatten
+}
+
+# Every call that sends an object to the server as an apply (a dry run too), with the objects it named.
+def applied-names [w: record]: nothing -> list<string> {
+	open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json }
+		| where {|c| ($c.args | first) == "apply" } | each {|c| $c.objects | each {|o| $"($o.kind)/($o.name)" } } | flatten
+}
+
+def test_generator_objects_are_created_once_and_never_applied [] {
+	print "test a generator-backed ExternalSecret and its Password are created when the node lacks them, as pronto-release, and never applied..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let made = (generated-in $w)
+	assert ($made | any {|n| $n | str starts-with "ExternalSecret/" }) $"no ExternalSecret was created: ($made)"
+	assert ($made | any {|n| $n | str starts-with "Password/" }) $"no Password was created: ($made)"
+	# Passwords before the ExternalSecrets that draw them
+	assert (($made | enumerate | where item =~ '^Password/' | get index | last) < ($made | enumerate | where item =~ '^ExternalSecret/' | get index | first)) "a Password is created before the ExternalSecret that draws it"
+	assert ((calls $w) | any {|c| $c | str starts-with "create --field-manager=pronto-release -f -" }) "the create is not as pronto-release"
+	assert equal (applied-names $w | where {|n| $n in $made }) [] "a created object was also applied"
+	rm -rf $w.dir
+}
+
+def test_a_held_generator_object_is_in_no_apply_or_dry_run_and_its_drift_is_said [] {
+	print "test an existing generator-backed ExternalSecret and Password are in no apply, no dry run and no create of a release or a check, and a drifted one is reported..."
+	let w = (sandbox)
+	let first = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $first.exit_code 0 $"($first.stdout)\n($first.stderr)"
+	let held = (generated-in $w)
+	assert ($held | is-not-empty) "the first release created none"
+	# the second release, and a check, over a node that holds them
+	rm -f ($w.state | path join calls.jsonl)
+	let again = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
+	assert equal (generated-in $w) [] "a held object was created again"
+	assert equal (applied-names $w | where {|n| $n in $held }) [] $"a held object was sent to an apply or a dry run: ($held)"
+	for h in $held { assert ($again.stdout | str contains $"($h) exists: created once, not applied") $"($h) is not reported as held\n($again.stdout)" }
+	let check = (in-world $w $release_nu --app $w.app --check)
+	assert equal $check.exit_code 0 $"($check.stdout)\n($check.stderr)"
+	assert equal (generated-in $w) [] "a check created a held object"
+	assert equal (applied-names $w | where {|n| $n in $held }) [] "a check dry-run applied a held object"
+	# a drifted one: the node's spec says something the render does not
+	let es = ($held | where {|n| $n starts-with "ExternalSecret/" } | first | str replace "ExternalSecret/" "")
+	let f = ($w.state | path join live externalsecret $es)
+	open --raw $f | from json | upsert spec.refreshInterval "1h0m0s" | upsert spec.target.name "drifted-by-hand" | to json | save -f $f
+	rm -f ($w.state | path join calls.jsonl)
+	let drift = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $drift.exit_code 0 $"($drift.stdout)\n($drift.stderr)"
+	assert ($drift.stdout | str contains $"ExternalSecret/($es) exists and the render differs in spec: created once, not applied") $"drift is not reported\n($drift.stdout)"
+	assert equal (applied-names $w | where {|n| $n in $held }) [] "a drifted object was applied"
+	assert equal (generated-in $w) [] "a drifted object was created again"
+	assert equal (open --raw $f | from json | get spec.target.name) "drifted-by-hand" "the node's object was changed"
+	rm -rf $w.dir
+}
+
+def test_secret_hashes_roll_the_readers_of_a_changed_secret_alone [] {
+	print "test two Deployments that read one Secret get the same new hash when it changes, and one that does not read it keeps its own..."
+	let dep = {|name, secrets| {kind: "Deployment", metadata: {name: $name}, spec: {template: {metadata: {annotations: {keep: "me"}}, spec: {containers: [{name: "c", env: ($secrets | each {|s| {name: "X", valueFrom: {secretKeyRef: {name: $s, key: "k"}}} })}], volumes: []}}}} }
+	let deps = [(do $dep a [shared]) (do $dep b [shared other]) (do $dep c [mine])]
+	let hash = {|ds, name| $ds | where {|d| $d.metadata.name == $name } | first | get spec.template.metadata.annotations."pronto.dev/secrets" }
+	let before = (stamp-secret-hashes $deps {shared: "one", other: "o", mine: "m"})
+	let after = (stamp-secret-hashes $deps {shared: "two", other: "o", mine: "m"})
+	assert ((do $hash $before a) != (do $hash $after a)) "a changed Secret did not change its reader's hash"
+	assert ((do $hash $before b) != (do $hash $after b)) "a changed Secret did not change its second reader's hash"
+	assert equal (do $hash $before c) (do $hash $after c) "an unrelated Deployment's hash moved"
+	# two readers of the same Secret alone share the hash
+	let pair = (stamp-secret-hashes [(do $dep a [shared]) (do $dep b [shared])] {shared: "two"})
+	assert equal (do $hash $pair a) (do $hash $pair b) "two Deployments reading one Secret differ"
+	assert equal ($before | first | get spec.template.metadata.annotations.keep) "me" "an annotation of the template was dropped"
+	# a Deployment that reads no Secret is left as it is
+	let bare = {kind: "Deployment", metadata: {name: "d"}, spec: {template: {spec: {containers: [{name: "c"}]}}}}
+	assert equal (stamp-secret-hashes [$bare] {x: "y"}) [$bare] "a Deployment that reads no Secret was stamped"
+	# env, envFrom and volumes are all reads
+	let reads = (read-secrets {spec: {template: {spec: {containers: [{env: [{valueFrom: {secretKeyRef: {name: "e"}}}], envFrom: [{secretRef: {name: "f"}}]}], initContainers: [{envFrom: [{secretRef: {name: "i"}}]}], volumes: [{secret: {secretName: "v"}} {projected: {sources: [{secret: {name: "p"}}]}} {configMap: {name: "cm"}}]}}}})
+	assert equal $reads [e f i p v] "the Secrets a pod reads"
+}
+
+def test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready [] {
+	print "test a release waits for the ExternalSecrets to be Ready, then stamps pronto.dev/secrets on the Deployments it applies..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let waited = ($log | enumerate | where {|e| $e.item =~ '^wait --for=condition=Ready externalsecret.external-secrets.io/|^wait externalsecret.external-secrets.io/.*--for=condition=Ready' } | get index)
+	assert ($waited | is-not-empty) $"no wait for an ExternalSecret: ($log | where {|c| $c starts-with 'wait' })"
+	let rolled = ($log | enumerate | where {|e| $e.item =~ '^apply --server-side.* <- .*Deployment/' } | get index | last)
+	assert (($waited | last) < $rolled) "the Deployments were applied before the ExternalSecrets were Ready"
+	let sent = (open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment)
+	assert ($sent | any {|d| ($d | get -o spec.template.metadata.annotations."pronto.dev/secrets") != null }) "no Deployment carries pronto.dev/secrets"
+	rm -rf $w.dir
+}
+
 def test_adopt_applies_server_side_and_forced [] {
-	print "test --adopt applies every object server-side with force, as pronto-release, and a release without it does not..."
+	print "test every apply is server-side, forced, as pronto-release, with or without --adopt (which only takes a namespace)..."
 	let w = (sandbox)
 	mkdir ($w.state | path join namespaces)
 	"{}" | save -f ($w.state | path join namespaces aprende)
@@ -2773,21 +3222,32 @@ def test_adopt_applies_server_side_and_forced [] {
 	let applies = (writes $w | where {|c| ($c | str starts-with "apply ") and not ($c | str contains "<- Job/") and not ($c | str contains "ConfigMap/pronto-release") })
 	assert ($applies | is-not-empty)
 	for a in $applies {
-		assert ($a | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f -") $"an apply without the adopt flags: ($a)"
+		assert ($a | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f -") $"an apply without the server-side flags: ($a)"
 	}
-	# the namespace first, then the objects, then the Deployments: three applies, all adopted
+	# the namespace first, then the objects, then the Deployments: three applies
 	assert equal ($applies | length) 3 ($applies | str join "\n")
 	# the server's dry run is asked the same kind of apply
 	assert ((calls $w) | any {|c| $c | str starts-with "apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -" })
 	assert (not ((calls $w) | any {|c| $c | str starts-with "apply --dry-run=server -f -" }))
-	# --check --adopt: nothing is written, the dry run is the adopting one
+	# --check: nothing is written, the dry run is the same
 	let w2 = (sandbox)
-	let c = (in-world $w2 $release_nu --app $w2.app --check --adopt)
+	let c = (in-world $w2 $release_nu --app $w2.app --check)
 	assert equal $c.exit_code 0 $"($c.stdout)\n($c.stderr)"
 	assert equal (writes $w2) []
-	assert ((calls $w2) | any {|l| $l | str starts-with "apply --dry-run=server --server-side --force-conflicts" })
+	assert ((calls $w2) | any {|l| $l | str starts-with "apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release" })
+	# a release without --adopt, on a namespace of its own, applies the same way
+	let w3 = (sandbox)
+	let n = (in-world $w3 -c (script $w3 $"(inputs $w3) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $n.exit_code 0 $"($n.stdout)\n($n.stderr)"
+	let plain = (writes $w3 | where {|c| ($c | str starts-with "apply ") and not ($c | str contains "<- Job/") and not ($c | str contains "ConfigMap/pronto-release") })
+	assert ($plain | is-not-empty)
+	for a in $plain {
+		assert ($a | str starts-with "apply --server-side --force-conflicts --field-manager=pronto-release -f -") $"a release without --adopt applied client-side: ($a)"
+	}
+	assert (not ((calls $w3) | any {|c| $c | str starts-with "apply -f -" }))
 	rm -rf $w.dir
 	rm -rf $w2.dir
+	rm -rf $w3.dir
 }
 
 def test_schema_from_copies_the_live_schema_once_and_reads_only [] {
@@ -3394,6 +3854,10 @@ def test_a_tenant_release_runs_as_its_publisher_alone [] {
 	assert (not ($w.dir | path join ssh.log | path exists)) "no ssh tunnel was opened"
 	let mine = (calls-by $w publisher.kubeconfig)
 	assert ($mine | is-not-empty) "the publisher released"
+	# every apply and dry-run apply of a tenant's release (a Job is run by upstream's runtime, `apply -n <ns>`) is server-side as pronto-release, and its generator objects are created
+	let applies = ($mine | where {|c| ($c | str starts-with "apply ") and not ($c | str starts-with "apply -n ") })
+	assert ($applies | is-not-empty) "the publisher applied nothing"
+	for a in $applies { assert ($a | str contains "--server-side --force-conflicts --field-manager=pronto-release") $"a tenant's apply is not server-side as pronto-release: ($a)" }
 	# nothing the publisher asked is cluster-wide or outside its namespace
 	let outside = ($mine | where {|c| not ($c | str starts-with "auth can-i") and not ($c | str contains $"-n ($tenant_ns)") and not ($c | str contains "-f -") })
 	assert equal $outside [] $"a call outside the namespace: ($outside | str join '; ')"
@@ -4914,7 +5378,7 @@ def test_a_release_leaves_no_namespace_lease_and_a_failed_one_drops_its_own [] {
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w)
 	let at = {|pat| $log | enumerate | where {|e| $e.item =~ $pat } | get index }
-	assert ((do $at "create -f - <- Lease/pronto-release" | first) < (do $at "apply -f - <- Namespace/aprende" | first)) "the Lease is created before the first write"
+	assert ((do $at "create -f - <- Lease/pronto-release" | first) < (do $at "apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende" | first)) "the Lease is created before the first write"
 	assert ((do $at "patch lease pronto-release -n aprende" | is-not-empty)) "the Lease is renewed after the long phases"
 	assert ((do $at "ConfigMap/pronto-release" | last) < (do $at "delete --raw /apis/coordination.k8s.io/v1/namespaces/aprende/leases/pronto-release" | last)) "the Lease goes after the record"
 	assert (not (ns-lease-path $w | path exists)) "no Lease is left"
@@ -4987,7 +5451,7 @@ def test_a_fresh_namespace_takes_the_lease_once_its_namespace_exists [] {
 	let r = (lease-release-app $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let log = (calls $w)
-	let ns_at = ($log | enumerate | where {|e| $e.item =~ "apply -f - <- Namespace/aprende" } | get index | first)
+	let ns_at = ($log | enumerate | where {|e| $e.item =~ "apply --server-side --force-conflicts --field-manager=pronto-release -f - <- Namespace/aprende" } | get index | first)
 	let lease_at = ($log | enumerate | where {|e| $e.item =~ "create -f - <- Lease/pronto-release" } | get index)
 	assert equal ($lease_at | length) 2 "taken twice: once refused, once held"
 	assert (($lease_at | last) > $ns_at) "the Lease that is held comes after the Namespace"

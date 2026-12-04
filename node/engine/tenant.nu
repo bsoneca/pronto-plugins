@@ -1003,6 +1003,13 @@ def --wrapped can-i [...args: string]: nothing -> bool {
 	($r.stdout | str trim) == "yes"
 }
 
+# A database whose image and parameters both change is applied in two steps, and the wait between them reads each instance's status through
+# the pod proxy (release.nu wait-cluster-config). A publisher's Role is not widened for it (pods/proxy on the namespace would also reach each
+# pod's Dapr API): a publisher that may not read it is refused here, before anything is written, in a check too.
+export def check-proxy-right [ns: string] {
+	if not (can-i get pods --subresource=proxy -n $ns) { error make {msg: $"the database's image and parameters both change, and the wait between its two applies reads each instance's status through pods/proxy, which this publisher may not get in ($ns): change the parameters and the image in separate releases"} }
+}
+
 # Whether the publisher may hold the namespace's release Lease (nslease.nu): the five verbs on it. A Role that lacks them leaves the
 # release without the Lease (the caller says so), as the Roles the provisioner made before PRONTO-2273 do.
 export def lease-rights [ns: string]: nothing -> bool {
@@ -1016,6 +1023,8 @@ export def lease-rights [ns: string]: nothing -> bool {
 export def check-namespace [node: record] {
 	let ns = $node.namespace
 	if not (can-i create deployments.apps -n $ns) { error make {msg: $"this KUBECONFIG may not release into ($ns): a tenant's release runs as the namespace's publisher"} }
+	# every write of a release is a server-side apply, which is a PATCH (PRONTO-2624): a Role that only creates and updates cannot release
+	if not (can-i patch deployments.apps -n $ns) { error make {msg: $"this KUBECONFIG may not patch deployments in ($ns): a release applies server-side as pronto-release, which needs create and patch"} }
 	if (can-i create namespaces) { error make {msg: "this KUBECONFIG may create namespaces, so it is an operator's: release without --tenant"} }
 	let r = (^kubectl get configmap pronto-release -n $ns --ignore-not-found -o json | complete)
 	if $r.exit_code != 0 { error make {msg: $"reading the record of ($ns) failed: ($r.stderr | str trim)"} }

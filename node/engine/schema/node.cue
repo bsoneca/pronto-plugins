@@ -663,6 +663,45 @@ import (
 	}]])
 }
 
+// PRONTO-2624: a generator-backed ExternalSecret (dataFrom[].sourceRef.generatorRef) is frozen once it exists. A re-apply that touches its labels, annotations or spec makes
+// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03, the `studio` namespace itself).
+// Cluster-wide, not tenant-only: it names no namespace, because what it matches (an UPDATE of an ExternalSecret that already has a generatorRef) is the same in a tenant's namespace and in
+// an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
+// subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, applied once per node, with the node.
+#GeneratedFrozen: {
+	name: *"pronto" | (string & !="")
+	// Warn and Audit first: the CEL has not run against a busy cluster, and a wrong rule would block external-secrets' writes on every app. Deny is the later step, one change here
+	// (`["Deny", "Audit"]`), once the audit log shows no false refusal over a full cycle of releases.
+	// Kubernetes refuses a binding that asks for Deny and Warn together, so the list is of Warn and Audit or of Deny and Audit.
+	actions: ([...("Warn" | "Audit")] | [...("Deny" | "Audit")]) & [_, ...] | *["Warn", "Audit"]
+	externalSecretsAccount: *"system:serviceaccount:external-secrets:external-secrets" | string
+	// Ignore while the binding is Warn: whether an evaluation error under Fail denies despite Warn is unproven (PRONTO-2635). Deny is paired with Fail, set when it is wired.
+	failurePolicy:          *"Ignore" | "Fail"
+	if list.Contains(actions, "Deny") {
+		failurePolicy: "Fail"
+	}
+	_prefix:                name
+	_policy: {
+		metadata: name: "\(_prefix)-engine-generated-frozen"
+		spec: {
+			"failurePolicy": failurePolicy
+			matchConstraints: resourceRules: [{apiGroups: ["external-secrets.io"], apiVersions: ["*"], operations: ["UPDATE"], resources: ["externalsecrets"]}]
+			matchConditions: [
+				{name: "not-external-secrets", expression: "request.userInfo.username != '\(externalSecretsAccount)'"},
+				{name: "generator-backed", expression: "has(oldObject.spec) && has(oldObject.spec.dataFrom) && oldObject.spec.dataFrom.exists(d, has(d.sourceRef) && has(d.sourceRef.generatorRef))"},
+			]
+			validations: [{
+				expression: "dyn(has(object.metadata.labels) ? object.metadata.labels : {}) == dyn(has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) && dyn(has(object.metadata.annotations) ? object.metadata.annotations : {}) == dyn(has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) && object.spec == oldObject.spec"
+				message:    "an ExternalSecret that draws from a generator is not changed once it exists: its labels, annotations and spec are frozen, since external-secrets would generate a new password. Delete it to rotate on purpose"
+			}]
+		}
+	}
+	objects: [
+		{apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicy", metadata: _policy.metadata, spec: _policy.spec},
+		{apiVersion: "admissionregistration.k8s.io/v1", kind: "ValidatingAdmissionPolicyBinding", metadata: _policy.metadata, spec: {policyName: _policy.metadata.name, validationActions: actions}},
+	]
+}
+
 // The database's replicas and settings, as patches over upstream's CloudNativePG Cluster (`<app>-db`). Each field
 // is a patch: where `database` is not set, upstream's Cluster is applied as it renders.
 #Database: {
@@ -950,6 +989,10 @@ import (
 	services:       {[=~"^[a-z]([-a-z0-9]{0,22}[a-z0-9])?$" & !~"-clock$"]: #Service}
 	blobs?:         #Blobs
 	metricsExport?: #MetricsExport
+	// The door (caddy) proxies to https upstreams past the cluster (a Caddyfile's `reverse_proxy https://...`: Bonk's umami and errors
+	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc, 2026-12-03): true adds
+	// `<app>-caddy-egress`, caddy's TCP 443 to the internet and nothing private, link-local or the metadata address.
+	doorEgress: *false | bool
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
 	// A preview ignores this and refuses it set: it reads only `secrets.<preview>.enc.yaml` (PRONTO-2271).
 	secrets?: string
@@ -1234,6 +1277,45 @@ import (
 				podSelector: {}
 				policyTypes: ["Egress"]
 				egress:      release.tenant.egress
+			}
+		}],
+		[if release.doorEgress if !publisher {
+			apiVersion: "networking.k8s.io/v1"
+			kind:       "NetworkPolicy"
+			metadata: {
+				name:      "\(release.name)-caddy-egress"
+				namespace: release.namespace
+				labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/instance": release.name, "app.kubernetes.io/managed-by": "cue"}
+			}
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "caddy", "app.kubernetes.io/name": release.name}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to: [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
+			}
+		}],
+		// A sign-in broker past the cluster (Node.auth.oidc's ISSUER or INTERNAL, Bonk's id.bonkchess.com): auth fetches its discovery
+		// and keys, but upstream's backends policy gives auth no egress past the cluster, so the fetch is refused and Google's start answers
+		// 500 (the rc's preview, 2026-12-03 18:46 BRT). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
+		// address, under the name of production's live policy (PRONTO-6's, made by hand on 2026-11-09), which this adopts.
+		[if release.auth != _|_ if release.auth.oidc != _|_ if !publisher
+			if len([for k, _ in release.auth.oidc if k =~ "^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$" {k}]) > 0 {
+			apiVersion: "networking.k8s.io/v1"
+			kind:       "NetworkPolicy"
+			metadata: {
+				name:      "\(release.name)-auth-oidc-egress"
+				namespace: release.namespace
+				labels: {"app.kubernetes.io/name": release.name, "app.kubernetes.io/instance": release.name, "app.kubernetes.io/managed-by": "cue"}
+			}
+			spec: {
+				podSelector: matchLabels: {"app.kubernetes.io/component": "auth", "app.kubernetes.io/name": release.name}
+				policyTypes: ["Egress"]
+				egress: [{
+					ports: [{port: 443, protocol: "TCP"}]
+					to: [{ipBlock: {cidr: "0.0.0.0/0", except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"]}}]
+				}]
 			}
 		}],
 		[if withBackups {

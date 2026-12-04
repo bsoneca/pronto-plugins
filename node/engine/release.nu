@@ -78,14 +78,122 @@ def as-list [objects: list]: nothing -> string {
 	{apiVersion: "v1", kind: "List", items: $objects} | to json
 }
 
-# The objects applied. With `adopt` server-side and forced, as pronto-release, so the release takes the fields of an
-# object another manager (the old fork's engine, a hand's apply) set; without it a plain client-side apply.
-def apply-objects [objects: list, --adopt] {
-	if $adopt {
-		as-list $objects | kubectl-ok apply --server-side --force-conflicts --field-manager=pronto-release -f -
-	} else {
-		as-list $objects | kubectl-ok apply -f -
+# The objects applied, always server-side and forced as pronto-release (PRONTO-2624): one field manager for every object, so a release never
+# flips an object between client-side and server-side apply, and takes the fields of one another manager (the old fork's engine, a hand's apply) set.
+# `--adopt` is about a namespace's ownership alone (check-ownership), never about how objects are written.
+def apply-objects [objects: list, namespace: string = ""] {
+	recreate-strategies $objects $namespace
+	as-list $objects | kubectl-ok apply --server-side --force-conflicts --field-manager=pronto-release -f -
+}
+
+# The rendered Deployments whose strategy is Recreate and whose node object still carries `rollingUpdate` (an older apply's, client-side, which a
+# forced server-side apply leaves, as it is not this manager's): the apiserver refuses the apply, "rollingUpdate may not be specified when type is
+# Recreate" (brawl-chess-metrics-export, 2026-12-03). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
+export def recreate-migrations [objects: list, default_namespace: string]: nothing -> list {
+	$objects | where {|o| $o.kind? == "Deployment" and ($o | get -o spec.strategy.type) == "Recreate" } | each {|o|
+		let ns = ($o.metadata.namespace? | default $default_namespace)
+		if ($ns | is-empty) { error make {msg: $"deployment/($o.metadata.name) names no namespace and none was given: its strategy cannot be read"} }
+		let r = (^kubectl get deployment $o.metadata.name -n $ns --ignore-not-found -o json | complete)
+		if $r.exit_code != 0 { error make {msg: $"reading deployment/($o.metadata.name) in ($ns) failed: ($r.stderr | str trim)"} }
+		if ($r.stdout | str trim | is-empty) { null } else if (($r.stdout | from json | get -o spec.strategy.rollingUpdate) != null) { {name: $o.metadata.name, namespace: $ns} } else { null }
+	} | compact
+}
+
+# The JSON patch that makes a node Deployment's strategy Recreate alone: one request, so the object is never left with a type and a rollingUpdate
+# that disagree. The pod template is untouched, so nothing rolls.
+export def recreate-patch []: nothing -> string {
+	[{op: "replace", path: "/spec/strategy", value: {type: "Recreate"}}] | to json --raw
+}
+
+# Each migration patched (or, `--dry`, asked of the server), before the objects are applied.
+def recreate-strategies [objects: list, namespace: string, --dry] {
+	let flags = if $dry { ["--dry-run=server"] } else { [] }
+	for m in (recreate-migrations $objects $namespace) {
+		print $"node: (stamp) deployment/($m.name): strategy Recreate without the rollingUpdate an older apply left(if $dry { ' (server dry run)' } else { '' })"
+		kubectl-ok patch deployment $m.name -n $m.namespace --type=json -p (recreate-patch) ...$flags
 	}
+}
+
+# A generator-backed ExternalSecret (a dataFrom entry that draws a generator) or a Password generator: what the external-secrets controller draws a
+# password from. Applied again with a different label, annotation or manager, ESO 0.10.5 draws a new password (PRONTO-2624, the 2026-12-03 sign-in outage),
+# so these are created once and never sent again.
+def generator-backed [o: record]: nothing -> bool {
+	match ($o.kind? | default "") {
+		"Password" => true
+		"ExternalSecret" => ($o | get -o spec.dataFrom | default [] | any {|e| ($e | get -o sourceRef.generatorRef) != null })
+		_ => false
+	}
+}
+
+def generated-resource [o: record]: nothing -> string {
+	if $o.kind == "Password" { "password.generators.external-secrets.io" } else { "externalsecret.external-secrets.io" }
+}
+
+# The objects split by what the node holds (PRONTO-2624): `rest` is applied as ever; of the generator-backed ones, `fresh` are missing on the node
+# (created) and `held` exist there (`live` is the node's object): never applied, never dry-run applied. A tenant's publisher reads and creates them in its namespace.
+export def split-generated [objects: list, namespace: string, --no-namespace]: nothing -> record {
+	let generated = ($objects | where {|o| generator-backed $o })
+	let rest = ($objects | where {|o| not (generator-backed $o) })
+	mut fresh = []
+	mut held = []
+	for o in $generated {
+		let ns = ($o.metadata.namespace? | default $namespace)
+		let live = if not $no_namespace {
+			let r = (^kubectl get (generated-resource $o) $o.metadata.name -n $ns --ignore-not-found -o json | complete)
+			if $r.exit_code != 0 { error make {msg: $"reading ($o.kind)/($o.metadata.name) in ($ns) failed, so the release cannot tell whether it exists: ($r.stderr | str trim)"} }
+			if ($r.stdout | str trim | is-empty) { null } else { $r.stdout | from json }
+		} else { null }
+		if $live == null { $fresh = ($fresh | append $o) } else { $held = ($held | append {object: $o, live: $live}) }
+	}
+	# Passwords first: the ExternalSecret that draws one is created after it
+	{rest: $rest, fresh: ($fresh | sort-by {|o| if $o.kind == "Password" { 0 } else { 1 } }), held: $held}
+}
+
+# Whether everything `want` (the render) says, `have` (the node's object) says too: the node adds defaults the render never names, so extra keys there are no drift.
+def holds [want: any, have: any]: nothing -> bool {
+	let t = ($want | describe | split row "<" | first)
+	match $t {
+		"record" => { if ($have | describe | split row "<" | first) != "record" { return false }; $want | columns | all {|k| ($have | get -o $k) != null and (holds ($want | get $k) ($have | get $k)) } }
+		"list" | "table" => { if not (($have | describe | split row "<" | first) in ["list" "table"]) or ($have | length) != ($want | length) { return false }; $want | zip $have | all {|p| holds $p.0 $p.1 } }
+		_ => ($want == $have)
+	}
+}
+
+# Where a held object's render differs from the node's, said and never applied. Compared here, never asked of the server: nothing that
+# names a held object is sent to it at all, not even as a dry run.
+def held-drift [held: record]: nothing -> list<string> {
+	let o = $held.object
+	[{p: "spec", w: ($o.spec? | default {}), h: ($held.live.spec? | default {})}
+	 {p: "metadata.labels", w: ($o.metadata.labels? | default {}), h: ($held.live.metadata?.labels? | default {})}
+	 {p: "metadata.annotations", w: ($o.metadata.annotations? | default {}), h: ($held.live.metadata?.annotations? | default {})}]
+	| where {|c| not (holds $c.w $c.h) } | get p
+}
+
+def report-held [held: list, namespace: string] {
+	for h in $held {
+		let o = $h.object
+		let drift = (held-drift $h)
+		if ($drift | is-empty) {
+			print $"node: (stamp) ($o.kind)/($o.metadata.name) exists: created once, not applied"
+		} else {
+			print $"node: (stamp) ($o.kind)/($o.metadata.name) exists and the render differs in ($drift | str join ', '): created once, not applied; delete it to draw it again"
+		}
+	}
+}
+
+# Creates what the node lacks, as pronto-release.
+def create-fresh [objects: list, --dry] {
+	if ($objects | is-empty) { return }
+	let flags = if $dry { ["--dry-run=server"] } else { [] }
+	print $"node: (stamp) creating ($objects | each {|o| $'($o.kind)/($o.metadata.name)' } | str join ', ')(if $dry { ' (server dry run)' } else { '' })"
+	as-list $objects | kubectl-ok create --field-manager=pronto-release ...$flags -f -
+}
+
+# The rendered objects of a release's step 6: what is held is left alone, what is missing is created (first, as upstream's render orders them), the rest applied.
+def apply-rendered [objects: list, namespace: string] {
+	let s = (split-generated $objects $namespace)
+	create-fresh $s.fresh
+	apply-objects $s.rest $namespace
 }
 
 def of-kind [objects: list, kind: string]: nothing -> list { $objects | where kind == $kind }
@@ -246,22 +354,102 @@ def namespace-split [objects: list]: nothing -> record {
 
 # A server dry run of the objects, which stops the release on a rejection. Where the namespace does not
 # exist yet (a first release), they are asked in `default`: admission reads the objects, not where they go.
-export def dry-run [objects: list, namespace: string, --adopt, --tenant] {
+export def dry-run [objects: list, namespace: string, --tenant] {
 	# Absent is a successful, empty answer; a failed read (denied, API down) stops here, it is not "asked in default". A tenant's
 	# publisher cannot read a namespace: its namespace is its provisioner's, and exists.
 	let ns_read = if $tenant { {exit_code: 0, stdout: $namespace, stderr: ""} } else { ^kubectl get namespace $namespace --ignore-not-found -o name | complete }
 	if $ns_read.exit_code != 0 { error make {msg: $"reading namespace ($namespace) failed, so the server dry run cannot tell where to ask: ($ns_read.stderr | str trim)"} }
 	let there = ($ns_read.stdout | str trim | is-not-empty)
-	let items = if $there { $objects } else { $objects | each {|o| if $o.kind == "Namespace" { $o } else { $o | upsert metadata.namespace "default" } } }
+	# What the node holds is neither applied nor dry-run applied (PRONTO-2624): its drift is read and said, the missing are asked as creates
+	let s = (split-generated $objects $namespace --no-namespace=(not $there))
+	report-held $s.held $namespace
+	let items = if $there { $s.rest } else { $s.rest | each {|o| if $o.kind == "Namespace" { $o } else { $o | upsert metadata.namespace "default" } } }
+	let fresh = if $there { $s.fresh } else { $s.fresh | each {|o| $o | upsert metadata.namespace "default" } }
 	if not $there { print $"node: (stamp) namespace ($namespace) does not exist yet: the server dry run asks the objects in default" }
 	# A Job a release left holds its template immutably: the new one is asked under a name of its own, created, not applied.
 	let jobs = ($items | where kind == Job | each {|j| $j | upsert metadata.name $"($j.metadata.name)-dryrun" })
-	if $adopt {
-		as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
-	} else {
-		as-list ($items | where kind != Job) | kubectl-ok apply --dry-run=server -f -
-	}
+	# A Deployment whose strategy a release migrates first (recreate-strategies) is asked as that patch: the server cannot be asked the patch and
+	# the apply after it in one dry run, and the apply before it is refused for the rollingUpdate the patch removes.
+	let migrating = (recreate-migrations $items $namespace | get name)
+	recreate-strategies $items $namespace --dry
+	# A Cluster applied in two steps (cluster-steps) is asked as its first, on the live image; the second depends on the first having settled, so it is said, not asked.
+	let steps = (cluster-steps ($items | where kind == Cluster | get -o 0) (live-cluster $items $namespace $there))
+	if $tenant and ($steps | length) > 1 { tenant check-proxy-right $namespace }
+	let items = if ($steps | length) > 1 {
+		let c = ($steps | first)
+		print $"node: (stamp) cluster/($c.metadata.name): its parameters first, on its live image ($c.spec.imageName); then, once every instance runs them, a second apply of its image ($steps | last | get spec.imageName)"
+		$items | each {|o| if $o.kind == Cluster { $c } else { $o } }
+	} else { $items }
+	as-list ($items | where kind != Job | where {|o| not ($o.kind == "Deployment" and $o.metadata.name in $migrating) }) | kubectl-ok apply --dry-run=server --server-side --force-conflicts --field-manager=pronto-release -f -
+	create-fresh $fresh --dry
 	if ($jobs | is-not-empty) { as-list $jobs | kubectl-ok create --dry-run=server -f - }
+}
+
+# The node's database Cluster of the render, or null: none rendered, a namespace that does not exist yet, or none there. A failed read stops the check.
+def live-cluster [items: list, namespace: string, there: bool]: nothing -> any {
+	let c = ($items | where kind == Cluster | get -o 0)
+	if $c == null or not $there { return null }
+	let r = (^kubectl get $"cluster.postgresql.cnpg.io/($c.metadata.name)" -n $namespace --ignore-not-found -o json | complete)
+	if $r.exit_code != 0 { error make {msg: $"reading the database cluster ($c.metadata.name) failed: ($r.stderr | str trim)"} }
+	if ($r.stdout | str trim | is-empty) { null } else { $r.stdout | from json }
+}
+
+# --- secret hashes (PRONTO-2624) ---
+
+# The Secrets a Deployment's pods read, by env, envFrom or volume (init containers too), sorted.
+export def read-secrets [d: record]: nothing -> list<string> {
+	let spec = ($d | get -o spec.template.spec | default {})
+	let cs = (($spec.containers? | default []) | append ($spec.initContainers? | default []))
+	let envs = ($cs | each {|c| ($c.env? | default []) | each {|e| $e | get -o valueFrom.secretKeyRef.name } } | flatten)
+	let from = ($cs | each {|c| ($c.envFrom? | default []) | each {|e| $e | get -o secretRef.name } } | flatten)
+	let vols = (($spec.volumes? | default []) | each {|v| [($v | get -o secret.secretName)] | append (($v | get -o projected.sources | default []) | each {|p| $p | get -o secret.name }) } | flatten)
+	$envs | append $from | append $vols | where {|n| $n != null } | uniq | sort
+}
+
+# The Deployments with `pronto.dev/secrets` on their pod template: the digest of the Secrets they read, so a Secret that changed rolls the pods that read
+# it and no other (a Secret changed under a pod never restarts it by itself). `digests` is each Secret's name and the digest of what it holds.
+export def stamp-secret-hashes [deployments: list, digests: record]: nothing -> list {
+	$deployments | each {|d|
+		let names = (read-secrets $d)
+		if ($names | is-empty) { $d } else {
+			let hash = ($names | each {|n| $"($n)=($digests | get -o $n | default 'unknown')" } | str join "\n" | hash sha256)
+			let ann = ($d | get -o spec.template.metadata.annotations | default {} | upsert "pronto.dev/secrets" $hash)
+			$d | upsert spec.template.metadata.annotations $ann
+		}
+	}
+}
+
+def data-digest [o: record]: nothing -> string {
+	{data: ($o.data? | default {}), stringData: ($o.stringData? | default {})} | to json --raw | hash sha256
+}
+
+# The digest of each Secret the Deployments read. A Secret the release writes (the SOPS file's, the engine's own, a Secret object of the render) by its
+# data; one an ExternalSecret owns by what the controller says it synced (status.syncedResourceVersion and refreshTime), read once the ExternalSecret is
+# Ready, which is waited for first (no sleep: kubectl's own wait, to the deadline); any other by the Secret's resourceVersion, or `unreadable` with a warning.
+export def secret-digests [namespace: string, deployments: list, objects: list, written: list, wait: int]: nothing -> record {
+	let names = ($deployments | each {|d| read-secrets $d } | flatten | uniq | sort)
+	let own = ($written | append ($objects | where kind == Secret) | reduce --fold {} {|o, acc| $acc | upsert $o.metadata.name (data-digest $o) })
+	let owned = ($objects | where kind == ExternalSecret | each {|o| {es: $o.metadata.name, secret: ($o | get -o spec.target.name | default $o.metadata.name)} })
+	mut out = {}
+	for n in $names {
+		if $n in ($own | columns) { $out = ($out | upsert $n ($own | get $n)); continue }
+		let es = ($owned | where secret == $n)
+		if ($es | is-not-empty) {
+			let e = ($es | first).es
+			kubectl-ok wait $"externalsecret.external-secrets.io/($e)" -n $namespace --for=condition=Ready $"--timeout=($wait)s"
+			let st = (kubectl-json get externalsecret.external-secrets.io $e -n $namespace | get -o status | default {})
+			$out = ($out | upsert $n ({v: ($st.syncedResourceVersion? | default ""), t: ($st.refreshTime? | default "")} | to json --raw | hash sha256))
+			continue
+		}
+		let r = (^kubectl get secret $n -n $namespace -o json | complete)
+		if $r.exit_code != 0 {
+			print -e $"node: (stamp) warning: the Secret ($n) cannot be read, so a change to it will not roll the pods that read it: ($r.stderr | str trim)"
+			$out = ($out | upsert $n "unreadable")
+		} else {
+			$out = ($out | upsert $n ($r.stdout | from json | get -o metadata.resourceVersion | default "" | hash sha256))
+		}
+	}
+	$out
 }
 
 # Waits for the database's primary to run the image the release names and be ready: the cluster's
@@ -307,6 +495,80 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 			| where {|p| $p.metadata.deletionTimestamp? == null and ($p.spec.containers | where name == "postgres" | first | get image) == $image and ($p.status.conditions? | default [] | any {|c| $c.type == "Ready" and $c.status == "True" }) })
 		if ($ready | length) >= $instances { return }
 		if (date now) > $deadline { error make {msg: $"cluster/($app)-db has ($ready | length) of its ($instances) instances ready on ($image) after ($seconds) s; the primary is up, so the database image stays"} }
+		sleep 3sec
+	}
+}
+
+# The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
+# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", brawl-chess-db, 2026-12-03). When the live
+# Cluster's image differs from the render's and a rendered `postgresql.parameters` value differs from the live one (CloudNativePG fills its own
+# defaults into the live list, so only the render's keys are compared), the render is applied twice: first with the live image, then whole.
+# Otherwise once. No live Cluster (a first release) is one apply.
+export def cluster-steps [rendered: any, live: any]: nothing -> list {
+	if $rendered == null { return [] }
+	if $live == null { return [$rendered] }
+	let live_image = ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_differ = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	if $live_image == null or $live_image == ($rendered | get -o spec.imageName) or not $params_differ { return [$rendered] }
+	[($rendered | upsert spec.imageName $live_image) $rendered]
+}
+
+# One instance's own status, as CloudNativePG's instance manager reports it (`kubectl cnpg status` reads the same, through the API server's pod proxy):
+# `pendingRestart` and `loadedConfigurationHash` (CloudNativePG 1.30.1, read on the node 2026-12-03). {status, error}: a failed read answers its
+# trimmed stderr as `error` and a null status.
+def instance-status [namespace: string, pod: string]: nothing -> record {
+	let r = (^kubectl get --raw $"/api/v1/namespaces/($namespace)/pods/https:($pod):8000/proxy/pg/status" | complete)
+	if $r.exit_code != 0 { return {status: null, error: ($r.stderr | str trim)} }
+	try { {status: ($r.stdout | from json), error: ""} } catch { {status: null, error: "its status is not JSON"} }
+}
+
+# Each instance's loaded configuration hash, before the Cluster's configuration changes: what the wait after it compares against. A read that
+# fails, or an instance that reports no hash (a CloudNativePG that does not say it, against which the wait could never tell old from new), stops
+# the release here, before anything is written.
+export def config-hashes [app: string, namespace: string]: nothing -> record {
+	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
+	let pods = ($c | get -o status.instanceNames | default [])
+	if ($pods | is-empty) { error make {msg: $"cluster/($app)-db names no instances \(status.instanceNames\), so the database's configuration change cannot be waited for"} }
+	$pods | reduce --fold {} {|pod, acc|
+		let st = (instance-status $namespace $pod)
+		if $st.status == null { error make {msg: $"reading the status of ($pod) \(cluster/($app)-db\) failed, so the database's configuration change cannot be waited for: ($st.error)"} }
+		let hash = ($st.status | get -o loadedConfigurationHash | default "")
+		if $hash == "" { error make {msg: $"($pod) \(cluster/($app)-db\) reports no loadedConfigurationHash: this CloudNativePG reports no loadedConfigurationHash, so the database's configuration change cannot be waited for"} }
+		$acc | upsert $pod $hash
+	}
+}
+
+# What the configuration step still waits on, read once: [] when the Cluster is healthy, every instance ready, and each instance on a configuration
+# it had not loaded before (`before`; an instance that was not there then is new, so on the new one) with no restart pending.
+def cluster-config-waits [app: string, namespace: string, before: record]: nothing -> list<string> {
+	let c = (kubectl-json get $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace)
+	let phase = ($c | get -o status.phase | default "")
+	let want = ($c | get -o spec.instances | default 1)
+	let ready = ($c | get -o status.readyInstances | default 0)
+	let pods = ($c | get -o status.instanceNames | default [])
+	let per_pod = ($pods | each {|pod|
+		let st = (instance-status $namespace $pod)
+		if $st.status == null { $"($pod)'s status unreadable \(($st.error)\)" } else if ($st.status | get -o pendingRestart | default false) { $"($pod) pending a restart" } else if ($st.status | get -o loadedConfigurationHash | default "") in ["" ($before | get -o $pod | default "")] { $"($pod) still on its old configuration" } else { null }
+	} | compact)
+	[(if $phase != "Cluster in healthy state" { $"phase '($phase)'" }) (if $ready < $want or ($pods | length) < $want { $"($ready) of ($want) instances ready" })] | compact | append $per_pod
+}
+
+# After the configuration step, polled to a deadline: done when cluster-config-waits is empty on two reads in a row (one read can land between the
+# operator's restarts of two instances). The error names what it still waits on; the image step is never applied after it.
+def wait-cluster-config [app: string, namespace: string, before: record, seconds: int] {
+	print $"node: (stamp) waiting for cluster ($app)-db in ($namespace) to run its new parameters on every instance"
+	let deadline = ((date now) + ($seconds * 1sec))
+	mut settled = 0
+	loop {
+		let waiting = (cluster-config-waits $app $namespace $before)
+		$settled = if ($waiting | is-empty) { $settled + 1 } else { 0 }
+		if $settled >= 2 { return }
+		if (date now) > $deadline {
+			let what = if ($waiting | is-empty) { "a second settled read" } else { $waiting | str join ', ' }
+			error make {msg: $"cluster/($app)-db did not settle on its new parameters within ($seconds) s: waiting on ($what). The new parameters are applied and stay; the database image was not changed"}
+		}
 		sleep 3sec
 	}
 }
@@ -609,12 +871,12 @@ export def record-release [app_dir: string, node: record, pushed: record, --tena
 	let pin_dir = if ($pin | is-not-empty) { $pin | path dirname } else { "" }
 	let engine = if ($pin | is-not-empty) and ($pin_dir | path type) == "dir" and ($pin | path type) == "file" { (open --raw $pin | str trim) | if $in =~ '^[0-9a-f]{40}$' { $in } else { "" } } else { "" }
 	let images = ($pushed | items {|svc, p| [$svc $"($p.tag)@($p.digest)"] } | into record)
-	{
+	apply-objects [{
 		apiVersion: "v1", kind: "ConfigMap"
 		metadata: {name: "pronto-release", namespace: $node.namespace}
 		# a tenant's release says which app it is (`app`): the namespace's one app, which the next release of it checks (tenant.nu check-namespace)
 		data: ({sha: $sha, verified: "", pruned: "", prune_error: "", pin: (runtime version), enginePin: $engine, images: ($images | to json --raw), at: (date now | format date "%Y-%m-%dT%H:%M:%S%z")} | merge (if $tenant { {app: $node.name} } else { {} }))
-	} | to json | kubectl-ok apply -f -
+	}]
 }
 
 # `verified` emptied in the namespace's record before a release changes what serves; an absent record needs none.
@@ -1108,6 +1370,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# 3. data and render
 	# A tenant's issuers are the engine's list alone, said before release-data registers a client at any of them.
 	if $tenant { check-tenant-issuers $app_info.dir $compose ($node.auth?.oidc? | default {}) }
+	# the door's egress past the cluster is the operator's to give: a tenant's release that asks for it is refused, not ignored
+	if $tenant and ($node.doorEgress? | default false) { error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"} }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
 	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant))
@@ -1128,7 +1392,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
-		dry-run $objects $ns --adopt=$adopt --tenant=$tenant
+		dry-run $objects $ns --tenant=$tenant
 		# 4b, as a check: the same reads and refusals, every write a server dry run
 		if $clustered { cluster apply-cluster-part $node.clusterPart $app --check | ignore }
 		print $"node: (stamp) check passed: nothing was written"
@@ -1143,6 +1407,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let cluster_read = (^kubectl get $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --ignore-not-found -o json | complete)
 	if $cluster_read.exit_code != 0 { error make {msg: $"reading the database cluster ($app)-db failed, so its image to put back is unknown: ($cluster_read.stderr | str trim)"} }
 	let previous_image = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json | get -o spec.imageName }
+	# The Cluster's applies (cluster-steps): with two, each instance's configuration hash is read now, before any write, for the wait between them.
+	let live_cluster = if ($cluster_read.stdout | str trim | is-empty) { null } else { $cluster_read.stdout | from json }
+	let cluster_steps = (cluster-steps (of-kind $objects Cluster | get -o 0) $live_cluster)
+	if $tenant and ($cluster_steps | length) > 1 { tenant check-proxy-right $ns }
+	let config_before = if ($cluster_steps | length) > 1 { config-hashes $app $ns } else { {} }
 	# One release of a namespace at a time (nslease.nu): the Lease is taken before the first write, so a second release is refused with nothing written.
 	# A namespace that does not exist yet has none to take: its Namespace is applied (it is idempotent) and the Lease taken then. A tenant's Role that
 	# cannot hold the Lease releases without it (the Role is the provisioner's).
@@ -1150,7 +1419,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if not $leasing { print $"node: (stamp) the publisher may not hold the pronto-release Lease of ($ns): releasing without the per-namespace lock" }
 	let seconds = (nslease duration-for $node.waits $node.quiesce.seconds)
 	let first = if $leasing { nslease acquire $ns --seconds $seconds --fresh-ok=(not $tenant) } else { "" }
-	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace --adopt=$adopt; nslease acquire $ns --seconds $seconds } else { $first }
+	let ns_lease = if $leasing and $first == "" { apply-objects $parts.namespace; nslease acquire $ns --seconds $seconds } else { $first }
 	try {
 		# One a release that died left quiesced is put back before the Deployments' revisions are read and anything is applied: its replicas, not 0,
 		# are what this release starts from. Only the Node's own names; `--unquiesce` puts back every annotated one.
@@ -1166,8 +1435,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		if $ns_lease != "" { nslease renew $ns $ns_lease }
 		let before = (rollback revisions ($deployments | get metadata.name) $ns)
 		# A tenant's render has no Namespace: its provisioner made it.
-		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace --adopt=$adopt }
-		dry-run $parts.rest $ns --adopt=$adopt --tenant=$tenant
+		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace }
+		dry-run $parts.rest $ns --tenant=$tenant
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its
 		# superuser included, so a release that fails halfway can never leave an old commit marked verified over a cluster that no
@@ -1191,7 +1460,19 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		# 6. everything but the Deployments and Jobs, after the Deployments' revisions are recorded
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
-			apply-objects ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] }) --adopt=$adopt
+			let manifests = ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] })
+			if ($cluster_steps | length) > 1 {
+				# 8a. the database's parameters first, on its live image; its image only once every instance runs them (cluster-steps)
+				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
+				apply-rendered ($manifests | where kind != Cluster | append ($cluster_steps | first)) $ns
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+				wait-cluster-config $app $ns $config_before ($node.waits.primary + $node.waits.standbys)
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+				print $"node: (stamp) cluster/($app)-db: its parameters are in effect; now its image"
+				apply-objects [($cluster_steps | last)] $ns
+			} else {
+				apply-rendered $manifests $ns
+			}
 			# 8. the database, on its image
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
@@ -1233,7 +1514,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
 			# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
 			let rolled = ($deployments | each {|d| if $d.metadata.name == $"($app)-crud" { runtime fresh-schema-runtime ($d | to json) | from yaml } else { $d } })
-			apply-objects $rolled --adopt=$adopt
+			# 11b. what each Deployment reads is stamped on its pod template, so a changed Secret rolls the pods that read it
+			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
+			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
+			let stamped = (stamp-secret-hashes $rolled $digests)
+			apply-objects $stamped $ns
 			ensure-replicas $quiesced $ns
 			let runtime_names = ($runtime_services | columns)
 			for name in $runtime_names {
@@ -1405,13 +1690,39 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		release-app $app_info $node $meta $compose $facts [] $pushed --check=$check --tenant --push-kubeconfig $push_kubeconfig
 		if $lease != "" { tenant with-push $push_kubeconfig { renew-lease $node $lease } }
 		null
-	} catch {|e| $e.msg })
-	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| $e.msg } } else { null }
+	} catch {|e| (error-text $e) })
+	let lease_failure = if $lease != "" { try { tenant with-push $push_kubeconfig { registry lease-release $node.build $lease }; null } catch {|e| (error-text $e) } } else { null }
 	if $body_failure != null {
 		error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 	}
 	# The rollout is done and the lease is not released: the release says so as a failure (the stale lease holds the registry's collection until it expires).
 	if $lease_failure != null { error make {msg: $"the release completed, but the registry lease ($lease) was not released: ($lease_failure)"} }
+}
+
+# The text of a caught error: its msg and, for an external command's failure, what nushell keeps outside msg. A command that could not
+# start (not found, not executable) has the bare msg "External command failed" and the command's name only in `details.labels`, with the
+# reason in `details.help`; one that ran and failed has the exit code in its labels. The command's stderr is in neither: it went to the
+# log as the command ran. Any other error is its msg, as it was.
+export def error-text [e: record]: nothing -> string {
+	let code = ($e.details?.code? | default "")
+	if $code not-in ["nu::shell::external_command" "nu::shell::non_zero_exit_code"] { return $e.msg }
+	let labels = ($e.details?.labels? | default [] | each {|l| $l.text? | default "" } | where {|t| $t != "" } | str join "; ")
+	let help = ($e.details?.help? | default "")
+	[$e.msg (if $labels != "" { $": ($labels)" } else { "" }) (if $help != "" { $" \(($help)\)" } else { "" })] | str join ""
+}
+
+# A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
+# lease left behind blocks every other release's registry maintenance for an hour, so it is deleted over a tunnel of its own
+# (one login, as the release's). A failure for any other reason is `why`, as it was; answers null once the lease is gone.
+export def release-lease-after-tunnel-death [node: record, fwd: record, lease: string, why: string]: nothing -> any {
+	if (tunnel alive $fwd.pid) { return $why }
+	try {
+		tunnel with-tunnel $node.api $node.build {|again|
+			let kubeconfig = (tunnel kubeconfig $node.context $again.api)
+			try { with-env {KUBECONFIG: $kubeconfig} { registry lease-release $node.build $lease } } finally { rm -f $kubeconfig }
+		}
+		null
+	} catch {|e| $"($why); and over a new tunnel: ($e.msg)" }
 }
 
 # Releases the app in the folder (or `--app`), to production or `--preview <name>`.
@@ -1598,11 +1909,11 @@ def main [
 							$maintenance = ($failure | default "")
 						}
 						null
-					} catch {|e| $e.msg })
+					} catch {|e| (error-text $e) })
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
 					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
 					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $e.msg } } else { null }
+					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
