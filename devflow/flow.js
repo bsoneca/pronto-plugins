@@ -940,34 +940,47 @@ export function guardText(g) {
   return parts.length ? parts.join(", ") : "always";
 }
 
-/** When a pull request entered its current state, as near as the data says: `{at, by}`, `at` an ISO time or null (unknown:
- * callers print "since push"), `by` what dates it: `marker` (the held comment of this head), `check` (the check completion
- * that made it green, red or a Codex fix) or `push` (the head's commit). `view` is `gh pr view --json commits,
- * statusCheckRollup` and `comments` the pull request's comments (`{body, author: {login}, createdAt}`); `state` its PR-machine
- * state and `head` the head's 8 hex digits. */
-export function prSince(view, comments, state, head, repo = "") {
+/** A pull request's checks as status reads them (board.ts openPr): `fail` when any check run ended in failure, a timeout, a
+ * cancellation, a failed start or an action it needs; else `pending` when any has not completed; else `pass`.
+ * `rollup` is gh's `statusCheckRollup`. */
+export function rollupCi(rollup) {
+  const cs = rollup ?? [];
+  if (cs.some((c) => ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion ?? ""))) return "fail";
+  return cs.some((c) => c.status !== "COMPLETED") ? "pending" : "pass";
+}
+
+/** When a pull request entered its current state, as near as the data says: `{at, by}`, `at` an ISO time or null (unknown),
+ * `by` what dates it: `marker` (the first held comment of this head), `check` (green: the later of ci's and the gate's
+ * pass; red or a Codex fix: the first failed check since the push) or `push` (the head's commit, the state's start at the
+ * earliest). A conflict and a label carry no time of their own: unknown. `view` is `gh pr view --json commits,
+ * statusCheckRollup`, `comments` the pull request's comments (`{body, author: {login}, createdAt}`), `state` its PR-machine
+ * state, `head` the head's 8 hex digits and `names` the flow's `prs.checks` (`{ci, gate}`). */
+export function prSince(view, comments, state, head, repo = "", names = {}) {
   const time = (x) => {
     const t = Date.parse(x ?? "");
     return t > Date.UTC(2000, 0, 1) ? t : 0;
   };
   const iso = (t) => new Date(t).toISOString();
+  if (state === "conflict" || state === "labelled") return { at: null, by: null };
   const commits = view.commits ?? [];
   const push = time(commits.at(-1)?.committedDate);
   const checks = (view.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state, at: time(c.completedAt) }));
   const after = (t) => (t >= push ? t : 0);
   const owner = String(repo).split("/")[0].toLowerCase();
+  const first = (ts) => Math.min(...ts.filter(Boolean));
   if (state === "held") {
     const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && String(c.body ?? "").includes(`<!-- automerge: gate-changed-${head} -->`));
-    const at = Math.max(0, ...marks.map((c) => time(c.createdAt)));
-    if (at) return { at: iso(at), by: "marker" };
+    const at = first(marks.map((c) => time(c.createdAt)));
+    if (Number.isFinite(at)) return { at: iso(at), by: "marker" };
   }
   if (state === "green" || state === "automerge-stuck") {
-    const at = Math.max(0, ...checks.filter((c) => PASS.includes(c.conclusion)).map((c) => after(c.at)));
+    const gates = [names.ci ?? "ci", names.gate ?? "gate"];
+    const at = Math.max(0, ...gates.map((n) => Math.max(0, ...checks.filter((c) => c.name === n && PASS.includes(c.conclusion)).map((c) => after(c.at)))));
     if (at) return { at: iso(at), by: "check" };
   }
   if (state === "red" || state === "codex-fix") {
-    const at = Math.max(0, ...checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
-    if (at) return { at: iso(at), by: "check" };
+    const at = first(checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
+    if (Number.isFinite(at)) return { at: iso(at), by: "check" };
   }
   return push ? { at: iso(push), by: "push" } : { at: null, by: null };
 }

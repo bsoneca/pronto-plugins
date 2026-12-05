@@ -367,6 +367,23 @@ _prViews: {
 	}
 }
 
+// What `now` and `why` read and print (devflow/now.ts), and the time a pull request has held its state (flow.js prSince).
+_names: {ci: "ci", gate: "gate"}
+_pushed: [{committedDate: "2026-12-04T10:00:00Z"}]
+_run: {
+	ciOk: {name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:20:00Z"}
+	gateOk: {name: "gate", status: "COMPLETED", conclusion: "SKIPPED", completedAt: "2026-12-04T10:30:00Z"}
+	lintOk: {name: "lint", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T11:30:00Z"}
+}
+_nowPrs: [
+	{repo: "bsoneca/pronto", number: 1, state: "green", actor: "automerge", since: "2026-12-05T12:00:00.000Z", sinceBy: "check", steps: ["wait"], head: "aaaaaaaa"},
+	{repo: "bsoneca/pronto", number: 2, state: "labelled", actor: "agent", since: "2026-12-05T10:00:00.000Z", sinceBy: "push", steps: ["remove-label", "wait"], head: "bbbbbbbb"},
+	{repo: "bsoneca/pronto", number: 3, state: "codex-fix", actor: "agent", since: "2026-12-05T11:00:00.000Z", sinceBy: "check", steps: ["push-fix"], head: "cccccccc"},
+	{repo: "bsoneca/pronto-plugins", number: 4, state: "labelled", actor: "lead", since: null, sinceBy: null, steps: ["wait-ci"], head: "dddddddd"},
+	{repo: "bsoneca/pronto", number: 5, state: "merged", actor: "none", since: null, sinceBy: null, steps: [], head: "eeeeeeee"},
+]
+_row: {repo: "bsoneca/pronto", number: 5, state: "codex-fix", actor: "agent", since: *"2026-12-05T13:18:00.000Z" | null, sinceBy: *"check" | "push" | null, steps: *["push-fix", "file-p2"] | [...string], head: "abc"}
+
 cases: {
 	"devflow workflow: every quote of every machine is in the file it names, word for word (the pronto: ones are checked by `workflow --check-quotes`)": {suite: "devflow", steps: [
 		{call: "queue.workflowQuotesMissing", expect: []},
@@ -431,6 +448,71 @@ cases: {
 			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}], actor: c.want.actor, guard: c.want.guard, if c.want.blockedBy != _|_ {blockedBy: c.want.blockedBy}}},
 		]}
 	}
+	"now: prSince, green dates from ci and the gate, not another check": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk, _run.gateOk, _run.lintOk]}, [], "green", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:30:00.000Z", by: "check"}},
+	]}
+	"now: prSince, a conflict has no time of its own": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [], "conflict", "abcdef01", "bsoneca/pronto", _names], expect: {at: null, by: null}},
+	]}
+	"now: prSince, a label has no time of its own": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [], "labelled", "abcdef01", "bsoneca/pronto", _names], expect: {at: null, by: null}},
+	]}
+	"now: prSince, red dates from the first failure since the push": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [{name: "lint", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T09:00:00Z"}, {name: "ci", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T10:10:00Z"}, {name: "lint", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T10:20:00Z"}]}, [], "red", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:10:00.000Z", by: "check"}},
+	]}
+	"now: prSince, a Codex fix dates from the first failed review": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [{name: "review (security)", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T10:40:00Z"}, {name: "review (practices)", status: "COMPLETED", conclusion: "FAILURE", completedAt: "2026-12-04T10:25:00Z"}]}, [], "codex-fix", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:25:00.000Z", by: "check"}},
+	]}
+	"now: prSince, held dates from the first marker of the bot or the owner, a stranger's is ignored": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "mallory"}, createdAt: "2026-12-04T10:05:00Z"}, {body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "github-actions[bot]"}, createdAt: "2026-12-04T10:31:00Z"}, {body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "bsoneca"}, createdAt: "2026-12-04T10:50:00Z"}], "held", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:31:00.000Z", by: "marker"}},
+	]}
+	"now: prSince, checking dates from the head's commit": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [], "checking", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:00:00.000Z", by: "push"}},
+	]}
+	"now: prSince, no commit and no marker is unknown": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: [], statusCheckRollup: []}, [], "checking", "abcdef01", "bsoneca/pronto", _names], expect: {at: null, by: null}},
+	]}
+	"now: a guard as a line": {suite: "devflow", steps: [
+		{call: "devflow.guardText", args: [{eq: {ci: "pending"}, ne: {gate: "failure"}, min: {round: 3}}], expect: "ci=pending, gate!=failure, round>=3"},
+		{call: "devflow.guardText", args: [{}], expect: "always"},
+	]}
+	"now: the verdict line": {suite: "devflow", steps: [
+		{call: "now.verdictLine", args: [{merging: 3, need: 5, idle: [{session: "local_a", key: "PRONTO-1", next: "PRONTO-9"}, {session: "local_b", key: "PRONTO-2", next: null}], unavailable: []}], expect: "3 merging by themselves, 5 need someone; idle: local_a → PRONTO-9, local_b → nothing Ready"},
+		{call: "now.verdictLine", args: [{merging: 1, need: 0, idle: [], unavailable: []}], expect: "1 merging by themselves, 0 need someone; none idle"},
+		{call: "now.verdictLine", args: [{merging: 1, need: 0, idle: [], unavailable: ["gh pr list x: boom"]}], expect: "1 merging by themselves, 0 need someone; none idle (partial: some sources unavailable)"},
+		{call: "now.verdictLine", args: [{merging: 0, need: 1, idle: null, unavailable: ["no board token"]}], expect: "0 merging by themselves, 1 need someone; idle: unavailable (board) (partial: some sources unavailable)"},
+	]}
+	"now: a row, with the time in state, since push, or no time": {suite: "devflow", steps: [
+		{call: "now.rowLine", args: [_row, "2026-12-05T14:13:00Z"], expect: "bsoneca/pronto#5  codex-fix  55m (2026-12-05 10:18 BRT)  agent  next: push-fix"},
+		{call: "now.rowLine", args: [_row & {sinceBy: "push"}, "2026-12-05T16:18:00Z"], expect: "bsoneca/pronto#5  codex-fix  since push 3h 0m (2026-12-05 10:18 BRT)  agent  next: push-fix"},
+		{call: "now.rowLine", args: [_row & {since: null, sinceBy: null, steps: []}, "2026-12-05T16:18:00Z"], expect: "bsoneca/pronto#5  codex-fix  since push  agent  next: -"},
+	]}
+	"now: text a stranger wrote prints nothing a terminal acts on": {suite: "devflow", steps: [
+		{call: "now.safe", args: ["a\u001b[31mb"], expect: "a [31mb"},
+		{call: "now.safe", args: ["x\u009by"], expect: "x y"},
+		{call: "now.safe", args: ["\u202egnp.exe\u2066"], expect: " gnp.exe "},
+		{call: "now.safe", args: ["local_x-1.2"], expect: "local_x-1.2"},
+	]}
+	"now: a length of time and a clock time in BRT": {suite: "devflow", steps: [
+		{call: "now.dur", args: [0], expect: "0m"},
+		{call: "now.dur", args: [3540000], expect: "59m"},
+		{call: "now.dur", args: [11400000], expect: "3h 10m"},
+		{call: "now.dur", args: [187200000], expect: "2d 4h"},
+		{call: "now.brt", args: ["2026-12-05T15:05:00Z"], expect: "2026-12-05 12:05 BRT"},
+		{call: "now.brt", args: ["2026-12-05T03:00:00Z"], expect: "2026-12-05 00:00 BRT"},
+		{call: "now.brt", args: ["nope"], expect: "?"},
+		{call: "now.brt", args: [null], expect: "?"},
+	]}
+	"now: the rows are the pull requests that need someone, by state then age; a source down makes it partial and exit 1": {suite: "devflow", steps: [
+		{call: "now.nowData", args: [_nowPrs, null, ["gh pr list bsoneca/x: boom"], "2026-12-05T14:00:00Z"], holds: {merging: 1, need: 3, unavailable: ["gh pr list bsoneca/x: boom"], rows: [{number: 2}, {number: 4}, {number: 3}]}},
+		{call: "now.exitCode", args: [{unavailable: ["gh pr list bsoneca/x: boom"]}], expect: 1},
+		{call: "now.exitCode", args: [{unavailable: []}], expect: 0},
+	]}
+	"now: why ends with the next: line prstate prints (FLOW-4)": {suite: "devflow", steps: [
+		for n in ["the owner's .github change, green for 90 minutes, held for its head by the owner's merge token, reviewed by Opus", "commit statuses: ci passed, the gate is pending, a failed lint status is red, its older pass is not"] {
+			{call: "queue.whyNextIsPrstates", args: [_prViews[n].view, _prViews[n].opts], holds: {equal: true}}
+		},
+	]}
 	for n, c in _prViews {
 		"devflow workflow: PR facts, \(n)": {suite: "devflow", steps: [
 			{call: "devflow.prFactsOf", args: [c.view, c.opts], holds: {head: c.head, facts: c.facts}},

@@ -19,8 +19,8 @@
 //   board.ts alerts <repo> [--new] [--dry-run]          the Cloud Monitoring incidents of the flow's alerts.projects (devflow/alerts.ts), one bug filed on the board for each alert policy that is down (outage), flapping or left open (stale), once: the first line is `alerts: N filed, M known, K unavailable`, then one JSON line for each issue filed (and each already known, unless --new): {"key","class","policy","app","cue"}; exit 1 when it filed anything or could not read a project (`alerts: unavailable (...)`, never none). --dry-run files nothing and prints what it would.
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
-import { esc } from "./board/board.ts";
-import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, stuckOf, waitPlan } from "./flow.js";
+import { type Board, esc } from "./board/board.ts";
+import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, rollupCi, stuckOf, waitPlan } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, flowStatus, idleNow, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
@@ -29,7 +29,7 @@ import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
-import { brt, dur, ghOr, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
+import { brt, exitCode, ghOr, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
 
 const [verb, repoArg, ...rest] = Deno.args;
 const GONE: Record<string, string> = {
@@ -79,6 +79,7 @@ if (!verb || !flow) {
   console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
   Deno.exit(2);
 }
+const id = flow.board.project.identifier;
 if (verb === "prs") {
   try {
     const w = await watchPrs(flow, new Date());
@@ -99,7 +100,7 @@ if (verb === "now") {
   try {
     const b = await boardOf(flow);
     if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
-    else idle = (await idleNow(b.board, flow, b.project, at)).map((s) => ({ session: s.session, key: s.key, next: s.next }));
+    else idle = (await idleNow(b.board, flow, b.project, at, readCache())).map((s) => ({ session: s.session, key: s.key, next: s.next }));
   } catch (e) {
     unavailable.push(`board: ${safe((e as Error).message)}: idle sessions unknown`);
   }
@@ -107,7 +108,7 @@ if (verb === "now") {
   if (json) console.log(JSON.stringify(d, null, 2));
   else for (const l of nowLines(d, at)) console.log(l);
   for (const u of unavailable) console.error(`now: ${u}`);
-  Deno.exit(unavailable.length ? 1 : 0);
+  Deno.exit(exitCode(d));
 }
 if (verb === "flags") {
   try {
@@ -142,13 +143,32 @@ if (verb === "alerts") {
     Deno.exit(1);
   }
 }
+if (verb === "why") {
+  // An issue: it needs the board. No token or an unreadable board is exit 1 with the source named, as `now` says it.
+  const key = keyOf(id, repoArg ?? "");
+  if (!key) {
+    console.error(`usage: board.ts why <owner/repo>#<n> | ${id}-<n> [<repo>]`);
+    Deno.exit(2);
+  }
+  try {
+    const bw = await boardOf(flow);
+    if (!bw) {
+      console.error("board: unavailable (no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how))");
+      Deno.exit(1);
+    }
+    await whyIssue(bw.board, bw.project, key);
+  } catch (e) {
+    console.error(`board: unavailable (${safe((e as Error).message)})`);
+    Deno.exit(1);
+  }
+  Deno.exit(0);
+}
 const b = await boardOf(flow);
 if (!b) {
   console.error("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
   Deno.exit(2);
 }
 const { board, project, inbox } = b;
-const id = flow.board.project.identifier;
 // start and move act on the board's own issues: an inbox item's key is approve's alone. The key is
 // read as a branch or a title names it (flow.js keyOf: any case, leading zeros), and used as read.
 const own = (k: string) => {
@@ -168,16 +188,20 @@ async function lastCommit(k: string): Promise<string | null> {
   return null;
 }
 
+/** A pull request as status reads it: `read` false when gh cannot read it, else whether it is open and, when it is, its ci
+ * (flow.js rollupCi) and whether auto-merge is armed. */
+async function prStateOf(url: string): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null }> {
+  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup"]).catch(() => ({ ok: false, out: "", err: "" }));
+  if (!r.ok) return { read: false };
+  const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
+  if (p.state !== "OPEN") return { read: true, pr: null };
+  return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest } };
+}
+
 /** A pull request's ci and auto-merge, or null when it is not open or gh cannot read it. */
 async function openPr(url: string): Promise<{ ci: "pass" | "fail" | "pending"; auto: boolean } | null> {
-  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup"]);
-  if (!r.ok) return null;
-  const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
-  if (p.state !== "OPEN") return null;
-  const cs = p.statusCheckRollup ?? [];
-  const failed = cs.some((c) => ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion ?? ""));
-  const pending = cs.some((c) => c.status !== "COMPLETED");
-  return { ci: failed ? "fail" : pending ? "pending" : "pass", auto: !!p.autoMergeRequest };
+  const r = await prStateOf(url);
+  return r.read ? r.pr : null;
 }
 
 /** Whether a kept answer is well formed for its kind (`<kind>:<issue id>@<time>`): a time (ready, merged), the session
@@ -404,10 +428,11 @@ async function wait(k: string, url: string) {
     : `${k} holds no slot; its app's next release finishes it`);
 }
 
-/** Why an issue is where it is: its state and age, which stuckOf cause applies (flow.js: no PR, no recent commit, or a red or unarmed
- * PR), its moves with BRT times and durations, then `why` for each linked pull request that is open. */
-async function whyIssue(k: string) {
-  k = own(k);
+/** Why an issue is where it is: its state and age (as status says them), which stuckOf cause applies (flow.js: no PR, no recent
+ * commit, or a red or unarmed PR, read as status reads a pull request: `prStateOf`), its moves with BRT times and durations, then
+ * `why` for each linked pull request that is open. A linked pull request gh cannot read leaves the cause unknown, never "no PR".
+ * Board errors throw, to the caller. */
+async function whyIssue(board: Board, project: string, k: string) {
   const json = rest.includes("--json");
   const now = new Date();
   const ctx = await contextOf(board, flow!, project);
@@ -416,36 +441,41 @@ async function whyIssue(k: string) {
   const role = ctx.roleAt(issue.state);
   const moves = board.stateMoves ? (await board.stateMoves(project, issue.id)).map((m) => ({ to: ctx.stateName(m.to), at: m.at })) : null;
   const into = (moves ?? []).filter((m) => m.to === state && Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  const since = into?.at ?? issue.updated_at ?? "";
+  const since = issue.updated_at ?? "";
   const refs = prRefs((await board.links(project, issue.id)).map((l) => l.url));
+  // Status reads the first open pull request among the links: the same reads, in the same order.
+  const reads = await Promise.all(refs.map(async (ref) => ({ ref, read: await prStateOf(`https://github.com/${ref.repo}/pull/${ref.n}`) })));
+  const unread = reads.filter((r) => !r.read.read).map((r) => `${r.ref.repo}#${r.ref.n}`);
+  const open = reads.filter((r) => r.read.read && r.read.pr);
   const prs: { ref: { repo: string; n: number }; facts?: Awaited<ReturnType<typeof prFacts>>; error?: string }[] = [];
-  for (const ref of refs) {
+  for (const { ref } of open) {
     try {
-      const f = await prFacts(ref.repo, ref.n, flow!, now, ghOr);
-      if (f.facts.open) prs.push({ ref, facts: f });
+      prs.push({ ref, facts: await prFacts(ref.repo, ref.n, flow!, now, ghOr) });
     } catch (e) {
       prs.push({ ref, error: safe((e as Error).message) });
     }
   }
-  let stuck: { why: string } | null = null;
   const holds = ["implementing", "review"].includes(role ?? "") && !waits(ctx, issue);
-  if (holds) {
-    const ci = prs.find((p) => p.facts)?.facts;
-    const pr = ci ? { ci: ci.facts.ci === "failure" || ci.facts.redOther || ci.facts.codexSecurity === "block" || ci.facts.codexPractices === "block" ? "fail" as const : ci.facts.ci === "success" ? "pass" as const : "pending" as const, auto: ci.facts.armed === true } : null;
+  let stuck: { why: string } | null = null;
+  let cause: string;
+  if (!holds) cause = `stuckOf does not apply: ${safe(state)} holds no slot`;
+  else if (unread.length) cause = `unknown (PR ${unread.map(safe).join(", ")} unavailable)`;
+  else {
+    const pr = (open[0]?.read as { pr: { ci: "pass" | "fail" | "pending"; auto: boolean } } | undefined)?.pr ?? null;
     stuck = stuckOf({ key: k, state, since, pr, commit: pr ? null : await lastCommit(k) }, now, flow!.stuckHours);
+    cause = stuck ? stuck.why : "not stuck";
   }
-  const cause = !holds ? `stuckOf does not apply: ${state} holds no slot` : stuck ? stuck.why : "not stuck";
   if (json) {
-    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, stuck: holds ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
+    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
   } else {
-    console.log(`${k} ${state}, ${ageOf(since, now)} (since ${brt(since)})`);
+    console.log(`${k} ${safe(state)}, ${ageOf(since, now)}${into ? ` (entered ${brt(into.at)})` : ""}`);
     console.log(`  stuck: ${cause}`);
     console.log(moves ? "  moves:" : "  moves: unavailable (this board gives no state moves)");
     for (const l of moveLines(moves ?? [], now)) console.log(l);
     if (!prs.length) console.log("  open pull requests: none linked");
     for (const p of prs) for (const l of p.facts ? whyPrLines(p.ref.repo, p.ref.n, p.facts) : [`${p.ref.repo}#${p.ref.n} unavailable (${p.error})`]) console.log(`  ${l}`);
   }
-  if (prs.some((p) => p.error)) Deno.exit(1);
+  if (unread.length || prs.some((p) => p.error)) Deno.exit(1);
 }
 
 switch (verb) {
@@ -453,7 +483,6 @@ switch (verb) {
   case "start": await start(rest[0], flagsOf(rest.slice(1))); break;
   case "pull": await pull(flagsOf(rest)); break;
   case "flow": await flowVerb(); break;
-  case "why": await whyIssue(repoArg ?? ""); break;
   case "move": await move(rest[0], rest[1], flagsOf(rest.slice(2)).why ?? ""); break;
   case "file": await file(); break;
   case "wait": await wait(rest[0], flagsOf(rest.slice(1)).pr ?? ""); break;

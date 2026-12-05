@@ -44,13 +44,13 @@ export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date 
   const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
   if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
   const jq = ".[] | {body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
-  const c = await gh(["api", `repos/${repo}/issues/${n}/comments`, "--paginate", "--jq", jq]);
+  const c = await gh(["api", `repos/${repo}/issues/${n}/comments?per_page=100`, "--paginate", "--jq", jq]);
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
   const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
   const view = JSON.parse(v.out);
-  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.includes(repo) }) as PrFacts;
+  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
   const state = (prState(prMachine(), pr.facts) as { state: string }).state;
-  return { ...pr, since: prSince(view, comments, state, pr.head, repo) };
+  return { ...pr, since: prSince(view, comments, state, pr.head, repo, flow.prs.checks) };
 }
 
 /** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next (an

@@ -373,6 +373,7 @@ async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?:
 export async function idleNow(board: Board, flow: DevFlow, project: string, now: Date, cache?: ReadCache) {
   const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project)]);
   const [claims, ready] = await Promise.all([claimsOf(board, ctx, all, now, cache), readyStatus(board, ctx, all, now, cache)]);
+  cache?.save(new Set(all.map((i) => i.id)));
   const queues = Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)]));
   return pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[];
 }

@@ -69,7 +69,7 @@ States, in the order their guards are tried:
 - **merged**: merged: nothing left to do (AGENTS.md: "requests are never reverted on their own.")
 - **closed**: closed without merging (AGENTS.md: "automerge, or closes the pull request with the reason")
 - **draft**: a draft holds it: automerge never takes it. Next: ready. Default actor: agent. (AGENTS.md: "A draft or a `no-automerge` label")
-- **labelled**: the no-automerge label holds it. Next: lead-merge (lead) | wait-ci (automerge) | fix-ci | remove-label | wait. Default actor: agent. (AGENTS.md: "A draft or a `no-automerge` label")
+- **labelled**: the no-automerge label holds it. Next: lead-merge (lead) | wait-ci (lead) | fix-ci | merge-main | retarget | remove-label | wait. Default actor: agent. (AGENTS.md: "A draft or a `no-automerge` label")
 - **stacked**: its base is not main: stacked pull requests merge base first. Next: wait-base | retarget | new-head. Default actor: agent. (AGENTS.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
 - **conflict**: it conflicts with main. Next: merge-main | regenerate. Default actor: agent. (AGENTS.md: "merges main in, generates and pushes")
 - **checking**: ci or gate has not finished on this head. Next: wait. Default actor: automerge. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")

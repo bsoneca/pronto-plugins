@@ -8,7 +8,7 @@ devflow is the team's working flow, written as CUE state machines and run by one
 - `workflow_release.cue` covers release-cron runs.
 - `workflow_notify.cue` and `workflow_alerts.cue` cover owner asks, alerts and prod-watch fingerprints.
 
-Every rule quotes its source: a file, or the owner's dated words. `flow.js` runs the machines, and `board.ts` is the CLI. Its verbs are `status`, `start`, `pull`, `move`, `file`, `wait`, `flow`, `prs`, `prstate`, `flags` and `alerts`. `flow --html` draws the stage dashboard.
+Every rule quotes its source: a file, or the owner's dated words. `flow.js` runs the machines, and `board.ts` is the CLI. Its verbs are `status`, `start`, `pull`, `move`, `file`, `wait`, `approve`, `suggestion`, `flow`, `prs`, `prstate`, `flags` and `alerts`. `flow --html` draws the stage dashboard.
 
 **What the machines don't do yet:**
 - They judge each item only as it stands now. They keep no history.
@@ -44,21 +44,28 @@ The owner asks "status of the merge queue" many times a day, and "why is X stuck
 - For an issue: its state and age, which `stuckOf` cause applies, and its moves with BRT times, followed by `why` for each of its open PRs.
 
 **Machine changes:**
-- Every PR state names its **actor**: agent, lead, owner, automerge or Codex.
+- Every PR **step** names its **actor**: agent, lead, owner, automerge or Codex. A state may carry a default actor, which a step without one falls back to, and which applies to a state with no steps.
+- `prState` returns the actor of the first step that matches, else the state's default. For example, a `held` PR's `admin-merge`, `admin-merge-yes` and `review-first` belong to the agent, and only `ask-owner` belongs to the owner.
 - `prState` and `#Derive` return `guard`, the index of the matched `when`, and `blockedBy`.
 
-**Oracle:** `prCases` gains `actor` and `guard` in `want`, checked by `cue vet`, and the unit suite runs the same cases through `prState`.
+**Oracle:** `prCases` gains `actor` and `guard` in `want`, checked by `cue vet`. They cover a held PR with the owner's yes (agent) and one without it (owner). The unit suite runs the same cases through `prState`.
 
 **Done when:** acceptance lines FLOW-1 to FLOW-7, FLOW-10 and FLOW-11 hold against live data.
 
-### Change 2: the event log and PR replay
+### Change 2a: the event schema and PR replay
 
 - `events.cue` defines `#Event: {machine, id, at, from, to, guard?, facts?, src}`. For a PR, `facts` reuses `#Facts`.
 - A pure `prReplay(timeline)` rebuilds a pull request at each point in its timeline (commits, check runs, comments, labels, auto-merge events), runs `prFactsOf` and `prState` on it, and emits an event on each state change.
-- Issue events come from Plane's `stateMoves`. Release events come from `runs.jsonl`.
-- `board.ts events <repo> [--days] [--machine]` prints the log, and `why` gains each pull request's history.
+- `board.ts events <repo> [--days] --machine pr` prints the log, and `why` gains each pull request's history.
 
 **Oracle:** CUE cases built from fixed timeline fixtures, including a Codex round 2, then red, then green. A replay must end in `merged`, and replaying twice must give the same events.
+
+### Change 2b: issue and release events
+
+- Issue events come from Plane's `stateMoves`, and release events come from `runs.jsonl`.
+- Each source's `facts` has a closed CUE schema. A case with free text, such as a `why` shell line or a title, must fail to vet.
+
+**Oracle:** fixture cases for both sources, plus the rejecting case.
 
 **Cost bounds:**
 - Pull request replays are cached by number and `updatedAt`, and a merged one is replayed once.
@@ -79,16 +86,22 @@ The owner asks "status of the merge queue" many times a day, and "why is X stuck
 
 **Done when:** FLOW-8, FLOW-9 and FLOW-12 hold.
 
-### Change 4: optimize, with bottlenecks, what-ifs and MCP
+### Change 4a: bottlenecks
 
-- Bottlenecks are ranked by their share of lead time across all three machines, with queue wait kept apart from work.
-- What-ifs:
-  - `flow --whatif gap=<min>` replays `runs.jsonl` through a JS `releaseState`, held to `workflow_release_cases.cue`.
-  - `slots=<n>` replays Ready arrivals through `pullOrder` and `mayStart`.
-  - `rounds=<n>` takes out the time spent in rounds beyond N.
+Bottlenecks are ranked by their share of lead time across all three machines, with queue wait kept apart from work.
+
+### Change 4b: what-ifs
+
+- `flow --whatif gap=<min>` replays `runs.jsonl` through `releaseState`. That function reads the exported JSON of `#Release` (as `prState` reads `workflow_pr.json`), never a copy of its rules, and passes every case in `workflow_release_cases.cue`.
+- `slots=<n>` replays Ready arrivals through `pullOrder` and `mayStart`.
+- `rounds=<n>` takes out the time spent in rounds beyond N.
+
+**Oracle:** with today's policy, each replay must reproduce the observed figures exactly.
+
+### Change 4c: MCP
+
 - `mcp_flow.ts` offers read-only `now`, `why`, `stats` and `whatif` tools. `mcp.ts` stays the Plane proxy.
-
-**Oracle:** with today's policy, each what-if replay must reproduce the observed figures exactly, and `releaseState` must pass every release case.
+- It takes credentials as the CLI does: `gh`'s own login, and the board token from `PLANE_TOKEN` or Secret Manager. It never echoes a token in a tool result or an error.
 
 ## Acceptance (walked against live data)
 
@@ -96,14 +109,14 @@ The owner asks "status of the merge queue" many times a day, and "why is X stuck
 - **FLOW-2:** every row for a pull request that needs someone names a PR-machine state and an actor. No row shows a state the machine does not define.
 - **FLOW-3:** a row's age is time in its current state, not the pull request's age. Clock times are in BRT.
 - **FLOW-4:** `why <repo>#<n>` ends with exactly the `next:` list that `prstate` prints for the same head.
-- **FLOW-5:** for a pull request automerge holds for the gate's files, the actor is the owner, never an agent.
+- **FLOW-5:** for a pull request automerge holds for the gate's files, the actor is the owner while no owner yes is recorded for its head (`ask-owner`). It is the agent once the yes is recorded, or for the owner's own `.github/`-only pull request (`admin-merge`, `admin-merge-yes`, `review-first`).
 - **FLOW-6:** for a `stuck` issue, `why` says which cause applies: no PR, no recent commit, or a red or unarmed PR.
 - **FLOW-7:** idle sessions appear in the verdict, each with the next Ready key. Otherwise it says "none idle".
 - **FLOW-8:** in the time view, the role shares add up to 100% and agree with `flow --json` for the same window.
 - **FLOW-9:** below the sample floor, the comparison prints "too few to compare", never a delta.
 - **FLOW-10:** when a source is missing (no token, no `gh`, board unreachable), the screen names it, still shows the rest, and exits 1. It never gives a verdict from partial data without saying so.
 - **FLOW-11:** all untrusted text goes through the existing escaping, on the terminal and on the page.
-- **FLOW-12:** for the same snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
+- **FLOW-12:** fed one `--json` snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
 
 ## Left out on purpose
 

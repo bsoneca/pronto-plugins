@@ -62,8 +62,8 @@ package devflow
 }
 
 // Whose move it is: the agent driving the pull request, the lead (the session that watches every pull request),
-// the owner, automerge (the sweep that merges it), Codex (a review still running), or none (nothing is left).
-#Actor: "agent" | "lead" | "owner" | "automerge" | "codex" | "none"
+// the owner, automerge (the sweep that merges it), or none (nothing is left).
+#Actor: "agent" | "lead" | "owner" | "automerge" | "none"
 
 #PrState: {
 	name!: string
@@ -200,9 +200,11 @@ workflow: pr: #Machine & {
 			src:   _pr.draft
 			actor: "agent"
 			steps: [
-				{name: "lead-merge", says: "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, ci: "success"}}]},
-				{name: "wait-ci", says: "wait for ci to pass its head: the lead merges it then", src: _pr.leadMerge, actor: "automerge", when: [{eq: {leadMerges: true, ci: "none"}}, {eq: {leadMerges: true, ci: "pending"}}]},
-				{name: "fix-ci", says: "ci failed on its head: fix what fails and push, the lead merges it once ci passes", src: _pr.leadMerge, when: [{eq: {leadMerges: true, ci: "failure"}}]},
+				{name: "lead-merge", says: "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "success"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "none"}}]},
+				{name: "wait-ci", says: "wait for ci and the gate to pass its head: the lead merges it then", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "none"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "pending"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "pending"}}]},
+				{name: "fix-ci", says: "ci or the gate failed on its head: fix what fails and push, the lead merges it once they pass", src: _pr.leadMerge, when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, gate: "failure"}}]},
+				{name: "merge-main", says: "it conflicts with main: merge main in and push, the lead merges it once ci passes", src: _pr.merge, when: [{eq: {leadMerges: true, conflict: true}}]},
+				{name: "retarget", says: "its base is not main: wait for its base to merge, then retarget it to main with a new head", src: _pr.stack, when: [{eq: {leadMerges: true, conflict: false, baseMain: false}}]},
 				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
 				{name: "wait", says: "wait while the label stays", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
 			]

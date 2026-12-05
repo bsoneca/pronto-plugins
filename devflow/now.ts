@@ -45,8 +45,8 @@ type Derived = {
 };
 const derive = (pr: PrFacts) => prState(prMachine(), pr.facts) as Derived;
 
-/** The actors whose move is nothing for a session to do: automerge merges it, or a Codex review is still running. */
-const BY_THEMSELVES = ["automerge", "codex"];
+/** The actors whose move is nothing for a session to do: automerge merges it. */
+const BY_THEMSELVES = ["automerge"];
 
 export interface NowPr {
   repo: string;
@@ -86,7 +86,11 @@ export async function nowPrs(repos: string[], flow: DevFlow, now: Date, gh: Gh =
       unavailable.push(`gh pr list ${safe(repo)}: ${safe(list.err.trim().split("\n")[0])}`);
       continue;
     }
-    for (const p of JSON.parse(list.out) as { number: number }[]) jobs.push({ repo, number: p.number });
+    try {
+      for (const p of JSON.parse(list.out) as { number: number }[]) jobs.push({ repo, number: p.number });
+    } catch {
+      unavailable.push(`gh pr list ${safe(repo)}: its answer is not JSON`);
+    }
   }
   let next = 0;
   const worker = async () => {
@@ -106,7 +110,8 @@ export async function nowPrs(repos: string[], flow: DevFlow, now: Date, gh: Gh =
 }
 
 /** The data of `now`: the pull requests, the verdict's counts, the idle sessions (null when the board could not be read). */
-export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], now: Date): NowData {
+export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], at: Date | string | number): NowData {
+  const now = new Date(at);
   const order = prMachine().states.map((s: { name: string }) => s.name);
   const open = prs.filter((p) => !["merged", "closed"].includes(p.state));
   const rows = open.filter((p) => !BY_THEMSELVES.includes(p.actor)).sort((a, b) =>
@@ -124,12 +129,17 @@ export function verdictLine(d: NowData): string {
 }
 
 /** One row of a pull request needing someone: `repo#n  state  age  actor  next: first step`. */
-export function rowLine(p: NowPr, now: Date): string {
-  const age = p.since ? `${dur(now.getTime() - Date.parse(p.since))} (${brt(p.since)})` : "since push";
+export function rowLine(p: NowPr, at: Date | string | number): string {
+  const now = new Date(at);
+  const when = p.since ? `${dur(now.getTime() - Date.parse(p.since))} (${brt(p.since)})` : "";
+  const age = p.sinceBy === "push" ? `since push ${when}` : when || "since push";
   return `${safe(p.repo)}#${p.number}  ${p.state}  ${age}  ${p.actor}  next: ${p.steps[0] ?? "-"}`;
 }
 
-export function nowLines(d: NowData, now: Date): string[] {
+/** The exit code of `now`: 1 when any source could not be read, else 0. */
+export const exitCode = (d: NowData) => (d.unavailable.length ? 1 : 0);
+
+export function nowLines(d: NowData, now: Date | string | number): string[] {
   return [verdictLine(d), ...d.rows.map((p) => rowLine(p, now))];
 }
 
@@ -147,7 +157,7 @@ export function whyPrLines(repo: string, n: number, pr: PrFacts): string[] {
   lines.push(`  guard ${d.guard} of ${s.when.length}: ${guardText(s.when[d.guard])}`);
   lines.push(`  steps: ${d.steps.length ? d.steps.join(" | ") : "none"}`);
   if (d.before.length) {
-    for (const b of d.before) lines.push(`  before ${b.name}: held by ${d.blockedBy[b.name].join(", ")}: ${b.says}`);
+    for (const b of d.before) lines.push(`  before ${b.name}: held by ${d.blockedBy[b.name].filter((k) => k !== "open").join(", ")}: ${b.says}`);
   } else lines.push("  before: nothing missing");
   lines.push(`  actor: ${d.actor}`);
   if (d.steps.length) lines.push(`  next: ${d.steps.join(" | ")}`);
@@ -184,7 +194,8 @@ export function prRefs(urls: string[]): { repo: string; n: number }[] {
 }
 
 /** An issue's moves as lines: each with its BRT time and how long it stayed, the last up to `now`. */
-export function moveLines(moves: { to: string; at: string }[], now: Date): string[] {
+export function moveLines(moves: { to: string; at: string }[], at: Date | string | number): string[] {
+  const now = new Date(at);
   const ms = moves.filter((m) => Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return ms.map((m, i) => {
     const end = i + 1 < ms.length ? Date.parse(ms[i + 1].at) : now.getTime();

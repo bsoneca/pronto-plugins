@@ -740,37 +740,68 @@
                             {
                                 "eq": {
                                     "leadMerges": true,
-                                    "ci": "success"
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "success"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "none"
                                 }
                             }
                         ]
                     },
                     {
                         "name": "wait-ci",
-                        "says": "wait for ci to pass its head: the lead merges it then",
+                        "says": "wait for ci and the gate to pass its head: the lead merges it then",
                         "src": {
                             "owner": "2026-12-05",
                             "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
                         },
-                        "actor": "automerge",
+                        "actor": "lead",
                         "when": [
                             {
                                 "eq": {
                                     "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
                                     "ci": "none"
+                                },
+                                "ne": {
+                                    "gate": "failure"
                                 }
                             },
                             {
                                 "eq": {
                                     "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
                                     "ci": "pending"
+                                },
+                                "ne": {
+                                    "gate": "failure"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "pending"
                                 }
                             }
                         ]
                     },
                     {
                         "name": "fix-ci",
-                        "says": "ci failed on its head: fix what fails and push, the lead merges it once ci passes",
+                        "says": "ci or the gate failed on its head: fix what fails and push, the lead merges it once they pass",
                         "src": {
                             "owner": "2026-12-05",
                             "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
@@ -779,7 +810,50 @@
                             {
                                 "eq": {
                                     "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
                                     "ci": "failure"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "gate": "failure"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "merge-main",
+                        "says": "it conflicts with main: merge main in and push, the lead merges it once ci passes",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "merges main in, generates and pushes"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": true
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "retarget",
+                        "says": "its base is not main: wait for its base to merge, then retarget it to main with a new head",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": false
                                 }
                             }
                         ]

@@ -70,11 +70,31 @@ prCases: {
 	}
 	"pronto-plugins: the label is policy, ci running: wait for ci": {
 		facts: _ready & {noAutomerge: true, leadMerges: true, ci: "pending"}
-		want: {state: "labelled", steps: ["wait-ci"], before: [], actor: "automerge", guard: 0}
+		want: {state: "labelled", steps: ["wait-ci"], before: [], actor: "lead", guard: 0}
 	}
 	"pronto-plugins: the label is policy, ci failed: fix it": {
 		facts: _ready & {noAutomerge: true, leadMerges: true, ci: "failure"}
 		want: {state: "labelled", steps: ["fix-ci"], before: [], actor: "agent", guard: 0}
+	}
+	"pronto-plugins: the label is policy, no gate check: the lead merges it": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, gate: "none"}
+		want: {state: "labelled", steps: ["lead-merge"], before: [], actor: "lead", guard: 0}
+	}
+	"pronto-plugins: the label is policy, gate running: wait": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, gate: "pending"}
+		want: {state: "labelled", steps: ["wait-ci"], before: [], actor: "lead", guard: 0}
+	}
+	"pronto-plugins: the label is policy, gate failed: fix it": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, gate: "failure"}
+		want: {state: "labelled", steps: ["fix-ci"], before: [], actor: "agent", guard: 0}
+	}
+	"pronto-plugins: the label is policy, a conflict: merge main in": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, conflict: true}
+		want: {state: "labelled", steps: ["merge-main"], before: [], actor: "agent", guard: 0}
+	}
+	"pronto-plugins: the label is policy, base not main: retarget": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, baseMain: false}
+		want: {state: "labelled", steps: ["retarget"], before: [], actor: "agent", guard: 0}
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
