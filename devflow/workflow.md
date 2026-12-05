@@ -82,7 +82,7 @@ States, in the order their guards are tried:
 Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:
 - **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it (owner, 2026-12-04: "the Opus marker is reported by status, not enforced by automerge")
 - **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
-- **auto-merge-unarmed**: auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it (owner, 2026-12-04: "merge method --auto --squash")
+- **auto-merge-unarmed**: auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it. Arming merges nothing by itself: main's Studio: gate ruleset asks a code owner's approval and a pronto-gate check no job reports, so GitHub's own auto-merge never completes there; the automerge sweep, which skips no-automerge and holds the gate's files, stays the only path that merges (owner, 2026-12-04: "merge method --auto --squash")
 - **round-warn**: Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
 
 Never:

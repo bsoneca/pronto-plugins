@@ -538,7 +538,7 @@
         },
         {
             "name": "auto-merge-unarmed",
-            "says": "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it",
+            "says": "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it. Arming merges nothing by itself: main's Studio: gate ruleset asks a code owner's approval and a pronto-gate check no job reports, so GitHub's own auto-merge never completes there; the automerge sweep, which skips no-automerge and holds the gate's files, stays the only path that merges",
             "src": {
                 "owner": "2026-12-04",
                 "says": "merge method --auto --squash"
