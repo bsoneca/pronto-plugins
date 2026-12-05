@@ -53,9 +53,17 @@ prCases: {
 		facts: _ready & {draft: true}
 		want: {state: "draft", steps: ["ready"], before: []}
 	}
-	"the no-automerge label holds it": {
-		facts: _ready & {noAutomerge: true}
+	"the no-automerge label holds it, and an armed auto-merge is disarmed first": {
+		facts: _ready & {noAutomerge: true, armed: true}
+		want: {state: "labelled", steps: ["disarm", "remove-label", "wait"], before: []}
+	}
+	"labelled and not armed: nothing to disarm, no arm reminder": {
+		facts: _ready & {noAutomerge: true, armed: false}
 		want: {state: "labelled", steps: ["remove-label", "wait"], before: []}
+	}
+	"held and not armed: no arm reminder": {
+		facts: _ready & {held: true, armed: false}
+		want: {state: "held", steps: ["ask-owner"], before: []}
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
