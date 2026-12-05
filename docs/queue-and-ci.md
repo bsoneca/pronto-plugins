@@ -127,8 +127,8 @@ sharing runners with ci.
    The exact cases live once, in `slot.ts`'s header, "A release holds the machine".
 
 **Knobs.** `STACK_PRIORITY=release`, `STACK_HOLD_LOAD`, `STACK_RELEASE_HOLD_MAX`. For a release run
-by another account, `STACK_HOLD_POOL` and `STACK_HOLD_UID` (read-only and cooperative, no security
-boundary). A release also counts another account's live releases through `STACK_RELEASE_HOLD_POOL` and `STACK_RELEASE_HOLD_UID` (PRONTO-2701; `pronto-release` in `runners/setups.cue` points them at the pool the gates claim in). Without them a release claim counts none, whatever `STACK_HOLD_POOL` names; a pool PR code can write is only as trusted as its account, so a forged record can stall a release (PRONTO-2573). Runner labels are each job's `runs-on`.
+by another account, `STACK_HOLD_POOLS`, a comma-separated list of `path:uid` (read-only and cooperative, no security
+boundary). A release also counts other accounts' live releases through `STACK_RELEASE_HOLD_POOLS`, the same list form (PRONTO-2701, PRONTO-2544; each release runner in `runners/setups.cue` lists bruno's pool, where the gates claim, and the other release account's). Without it a release claim counts none, whatever `STACK_HOLD_POOLS` names; a pool PR code can write is only as trusted as its account, so a forged record can stall a release (PRONTO-2573). Runner labels are each job's `runs-on`.
 
 **Adopt.** Put each kind of work on its own runner label; `runners/README.md` registers runners
 (`hostRunners` in `runners/setups.cue`). Have the release run claim with `STACK_PRIORITY=release`.
