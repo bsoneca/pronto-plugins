@@ -11,8 +11,8 @@
 #   retire    the objects that carry the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each delete carrying the uid and the
 #             resourceVersion that were read, so one that changed since is refused
 #
-# `--check` reads the same and replaces every write by a server dry run. What PRONTO-735 (probes: a request the part must deny is denied before the rights apply)
-# and PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
+# `--check` reads the same and replaces every write by a server dry run. PRONTO-735's probes (a request the part must deny is denied, and one it must admit is admitted,
+# before the rights apply) run after the bindings. What PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
 
 use build.nu [stamp]
 
@@ -151,6 +151,16 @@ export def check-part [part: record, app: string] {
 	for o in ($part.objects | where kind == ClusterRole) {
 		if ($o.aggregationRule? | default null) != null or ($o.metadata.labels? | default {} | columns | any {|c| $c | str starts-with "rbac.authorization.k8s.io/aggregate-to-" }) { error make {msg: $"cluster part: (name-of $o) aggregates into another ClusterRole, by an aggregationRule or an aggregate-to label"} }
 	}
+	let probes = ($part.probes? | default [])
+	for p in $probes {
+		if ($p.as? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): `as` is empty"} }
+		if ($p.expect? | default "") not-in [denied admitted] { error make {msg: $"cluster part: probe ($p.name? | default ''): expect is denied or admitted, not ($p.expect? | default '')"} }
+		if ($p.object?.kind? | default "" | is-empty) or ($p.object?.metadata?.name? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): its object has no kind or name"} }
+		if ($p.expect == "denied") and ($p.message? | default "" | is-empty) and ($p.policy? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name): a denied probe names its message or its policy"} }
+		if ($p.expect == "admitted") and ($p.message? | default null) != null { error make {msg: $"cluster part: probe ($p.name): an admitted probe has no message"} }
+	}
+	let pn = ($probes | each {|p| $p.name? | default "" })
+	if ($pn | uniq | length) != ($pn | length) { error make {msg: "cluster part: a probe is named twice"} }
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }
 }
@@ -180,6 +190,62 @@ export def wait-type-check [policies: list, label: record, --deadline: duration 
 			}
 		}
 	}
+}
+
+# --- probes ---
+
+# One probe: a server dry run of creating its object, as `as`. The verdict is `admitted`; `denied` (an admission policy's refusal, `denied request`); `forbidden` (RBAC refused
+# the user before admission ran, which a first grant of its rights does until they are written); `transient` (the API server was busy or unreachable for a moment: 429, a
+# timeout, a reset connection); or `error`, anything else.
+def ask-probe [p: record]: nothing -> record {
+	let r = ($p.object | to json | ^kubectl create --dry-run=server $"--as=($p.as)" -f - | complete)
+	if $r.exit_code == 0 { return {verdict: "admitted", said: ""} }
+	let said = ($r.stderr | str trim)
+	let verdict = if ($said | str contains "denied request") { "denied"
+	} else if ($said =~ '(?i)\(Forbidden\)|is forbidden:') { "forbidden"
+	} else if ($said =~ '(?i)too many requests|TooManyRequests|timeout|timed out|connection reset|connection refused|ServiceUnavailable|EOF|unexpected end') { "transient"
+	} else { "error" }
+	{verdict: $verdict, said: $said}
+}
+
+# Whether an answer is the one the probe expects: a denial carries its message and, when the probe names its policy, that policy's.
+def probe-met [p: record, got: record]: nothing -> bool {
+	if $got.verdict != $p.expect { return false }
+	if $p.expect == "admitted" { return true }
+	let msg = ($p.message? | default "")
+	let pol = ($p.policy? | default "")
+	(($msg | is-empty) or ($got.said | str contains $msg)) and (($pol | is-empty) or ($got.said | str contains $"ValidatingAdmissionPolicy '($pol)'"))
+}
+
+# Each probe, retried every `poll` until `end` while its verdict is the opposite of what it expects (a binding is enforcing only once every API server's watch has seen it) or
+# the API server is briefly failing. An error that is no verdict (a missing CRD, a refused impersonation) fails at once, never a skip. The expected verdict is the probe's,
+# never read from a policy. RBAC runs before admission, so with `--first` a probe whose user is forbidden is not failed but returned: it is the probe of a first grant, asked again
+# once the rights are written (without `--first`, forbidden is retried like the rest). Returns the probes deferred.
+export def run-probes [probes: list, end: datetime, poll: duration, --first]: nothing -> list {
+	if ($probes | is-empty) { return [] }
+	print $"node: (stamp) cluster part: probing ($probes | get name | str join ', ')"
+	mut deferred = []
+	for p in $probes {
+		let label = $"probe ($p.name) \(($p.expect), as ($p.as)\)"
+		mut met = false
+		while not $met {
+			let got = (ask-probe $p)
+			if $got.verdict == "error" { error make {msg: $"cluster part: ($label) failed: ($got.said)"} }
+			if $got.verdict == "forbidden" and $first {
+				print $"node: (stamp) cluster part: ($p.name): ($p.as) has no right yet, asked again after the rights"
+				$deferred = ($deferred | append $p)
+				$met = true
+			} else if (probe-met $p $got) {
+				$met = true
+			} else if (date now) > $end {
+				let was = if $got.verdict == $p.expect { $"denied, but not by its message ($p.message? | default '' | to nuon) and policy ($p.policy? | default '' | to nuon): ($got.said)" } else { $"still ($got.verdict) at the deadline: ($got.said)" }
+				error make {msg: $"cluster part: ($label) is ($was)"}
+			} else {
+				sleep $poll
+			}
+		}
+	}
+	$deferred
 }
 
 # --- apply ---
@@ -217,7 +283,7 @@ def create-only [part: record, secrets: list, states: record, check: bool] {
 	}
 }
 
-# What step 4b writes, in its order. PRONTO-735's probes and PRONTO-737's staged swap go between the bindings and the rights.
+# What step 4b writes, in its order. PRONTO-737's staged swap goes between the bindings and the rights, after the probes.
 def apply-part [part: record, states: record, check: bool, deadline: duration, poll: duration] {
 	# A policy enforces nothing until a binding names it, so a policy whose type check warns fails the release before any binding is written
 	apply-kinds $part [ValidatingAdmissionPolicy] $check "applying policies"
@@ -225,10 +291,15 @@ def apply-part [part: record, states: record, check: bool, deadline: duration, p
 		wait-type-check ($part.objects | where kind == ValidatingAdmissionPolicy) $part.label --deadline $deadline --poll $poll
 	}
 	apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
-	# <- probes (PRONTO-735) and the staged swap (PRONTO-737)
+	# a server dry run enforces nothing of what is only dry-run, so a check asks no probe; a probe whose user has no right yet waits for the rights
+	let end = ((date now) + $deadline)
+	let deferred = if $check { [] } else { run-probes ($part.probes? | default []) $end $poll --first }
+	# <- the staged swap (PRONTO-737)
 	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
 	create-only $part ($part.objects | where kind == Secret) $states $check
 	apply-kinds $part [ClusterRoleBinding] $check "applying rights bindings"
+	# the probes of a first grant: their users had no right to ask before
+	run-probes $deferred $end $poll | ignore
 }
 
 # Retires what carries the label and is not in the spec, in the order of `retire_kinds`; each delete carries the uid and resourceVersion that were read before any write.

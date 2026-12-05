@@ -1081,6 +1081,10 @@ import (
 	// once, as the part's own.
 	manager: "pronto-\(_app)"
 	objects: [_, ...] & [...#ClusterPartObject & {metadata: labels: (label.key): label.value}]
+	// Requests the part's policies must judge as `expect` once they are enforced (PRONTO-735), asked after the bindings and before any right is granted. An app writes
+	// each probe's object from the same facts as the policy it proves, so the two cannot drift.
+	probes: *[] | [...#ClusterProbe]
+	_probeNames: list.UniqueItems() & [for p in probes {p.name}]
 	// one object of a kind and name (in its namespace) once
 	_keys: list.UniqueItems() & [for o in objects {"\(o.kind)/\(o.metadata.namespace | *"") \(o.metadata.name)"}]
 	// A token Secret names a ServiceAccount of the part in its own namespace, and a ClusterRoleBinding a ClusterRole of the part: a reference that leaves the part would
@@ -1091,6 +1095,24 @@ import (
 	_bindingRoles: [for o in objects if o.kind == "ClusterRoleBinding" {_roles[o.roleRef.name]}]
 	// Removing the part from the Node, or an object from it, retires nothing but the labelled policies, bindings, ClusterRoleBindings and ClusterRoles: a Namespace, a
 	// ServiceAccount or a token Secret it made stays until someone deletes it by hand, and so do its rights if the whole part is dropped (no part, no step 4b).
+}
+
+// A probe: the engine asks the API server, as `as`, for a server dry run of creating `object`, and waits (retrying while the verdict is the opposite) until it is
+// `expect`: a policy's type check can pass while an API server's watch has not yet made its binding enforce. A `denied` probe that names a `message` is only met by a
+// refusal carrying it, and one that names its `policy` only by that policy's. A denied probe names a message or a policy. RBAC runs before admission, so a user whose rights this part
+// writes is refused as forbidden on a first grant: that probe is asked again after the rights. Anything else (a CRD that is missing, an impersonation refused, a name that exists) fails the release at once. The object is never written.
+#ClusterProbe: {
+	name:   =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+	policy?: string
+	as:     string & !=""
+	object: {apiVersion: string, kind: string, metadata: {name: string, namespace?: string, ...}, ...}
+	expect:   "denied" | "admitted"
+	message?: string & !=""
+	if expect == "admitted" {
+		message?: _|_
+	}
+	// a refusal for any other reason (an older policy, a typo) would otherwise meet it: a denied probe names what must have refused it
+	_deniedNamed: true & (expect != "denied" || message != _|_ || policy != _|_)
 }
 
 #ClusterPartObject: {

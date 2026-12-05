@@ -53,6 +53,14 @@ def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_releas
 	for e in [clusterPartAppNamedRelease clusterPartAppNamedSops clusterPartAppNamedRuntime clusterPartAppNamedOidc] {
 		assert ((refused $e) | str contains "out of bound !=") $e
 	}
+	# probes (PRONTO-735): a part carries them, and a duplicate name, an admitted probe with a message, no user and another verdict are refused
+	let probed = (cue-in export ./node/engine/tests/refused -e clusterPartProbeOk.clusterPart.probes --out json)
+	assert equal $probed.exit_code 0 $probed.stderr
+	assert equal ($probed.stdout | from json | get name) [p1 p2]
+	assert equal ($ok.stdout | from json | get probes) [] "a part without probes has none"
+	for e in [clusterPartProbeTwice clusterPartProbeAdmittedMessage clusterPartProbeNoUser clusterPartProbeExpect clusterPartProbeUnnamed] {
+		assert ((refused $e) | str contains "clusterPart") $e
+	}
 	let refs = (cue-in export ./node/engine/tests/refused -e clusterPartRefsOk.clusterPart --out json)
 	assert equal $refs.exit_code 0 $refs.stderr
 	for e in [clusterPartPreview clusterPartTenant] {
