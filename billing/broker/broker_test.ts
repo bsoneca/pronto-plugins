@@ -51,7 +51,7 @@ async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: numb
   }) as Stripe, { route: () => Promise.resolve(name) });
   const fixed = o.switched === "direct" || o.switched === "door";
   const routed = fixed ? tagged(o.switched as "direct" | "door") : o.switched ? switched({ direct: tagged("direct"), door: tagged("door"), on: o.switched === "asked" ? askedDoor : () => false }) : stripe;
-  const tenants = new Map<string, { doc?: unknown; up: boolean; got: Entitlement[]; hold?: Promise<void>; refuse?: boolean; tickets: Map<string, Consent>; consentFails?: number }>([
+  const tenants = new Map<string, { doc?: unknown; up: boolean; got: Entitlement[]; hold?: Promise<void>; refuse?: boolean; gone?: boolean; tickets: Map<string, Consent>; consentFails?: number }>([
     [A, { up: true, got: [], tickets: new Map() }], [B, { up: true, got: [], tickets: new Map() }],
   ]);
   // The tenants, as the broker reaches them: each serves what it publishes and
@@ -63,6 +63,7 @@ async function setup(o: { searchLagMs?: number; issuer?: string; replicas?: numb
     if (!t || !t.up) throw new TypeError("connection refused");
     if (url.pathname === "/.well-known/pronto-billing.json") return t.doc ? Response.json(t.doc) : new Response("", { status: 404 });
     if (url.pathname === "/billing/events") {
+      if (t.gone) return new Response("<h1>Error: Page not found</h1>", { status: 404 });
       try {
         const e = await verifyEntitlement(String(init?.body), { issuer: ISSUER, tenant: url.origin, keys });
         if (t.hold) await t.hold;
@@ -1152,6 +1153,46 @@ Deno.test("a tenant's refusal is a loud non-2xx on every delivery and never mark
     console.error = error;
   }
 });
+
+// A preview's tenant is taken down when its run ends, and its sandbox subscriptions keep sending events to an address
+// that answers 404 for good (PRONTO-2887: 244 failed deliveries, the endpoint to be disabled). In the sandbox that event is
+// done, answered 200 once and remembered; in live the same 404 stays a loud, never-final refusal.
+for (const mode of ["sandbox", "live"] as const) {
+  Deno.test(`a ${mode} tenant that is gone (404): ${mode === "sandbox" ? "the event is done, answered 200 once" : "still a loud non-2xx, never done"}`, async () => {
+    const s = await setup({ mode });
+    await s.prove(A, TRIAL);
+    await s.payouts(A);
+    const sub = await startTrial(s);
+    const t = s.tenants.get(A)!;
+    const logged: string[] = [];
+    const { error, warn } = console;
+    console.error = (...a: unknown[]) => { logged.push(a.join(" ")); };
+    console.warn = (...a: unknown[]) => { logged.push(a.join(" ")); };
+    try {
+      t.gone = true;
+      const before = t.got.length;
+      const first = await deliver(s, "evt_gone", sub)();
+      const body = await first.json();
+      assertEquals(t.got.length, before, "nothing was taken");
+      if (mode === "sandbox") {
+        assertEquals([first.status, body], [200, { gone: "evt_gone" }]);
+        assertEquals(logged.some((l) => l.includes("billing_alert=")), false, "a preview going away raises no alert");
+        assertEquals(logged.some((l) => l.includes("sandbox tenant") && l.includes("is gone") && l.includes("evt_gone")), true, "said once, naming the tenant and the event");
+        const again = await deliver(s, "evt_gone", sub)();
+        assertEquals(await again.json(), { duplicate: "evt_gone" }, "remembered: Stripe's next send is answered without a push");
+      } else {
+        assertEquals(first.status, 502, "a live tenant's 404 is still refused loudly");
+        assertEquals(logged.some((l) => l.includes("billing_alert=entitlement_refused")), true);
+        t.gone = false;
+        const later = await deliver(s, "evt_gone", sub)();
+        assertEquals([later.status, await later.json()], [200, { delivered: "evt_gone" }], "never marked done: a later resend is delivered");
+      }
+    } finally {
+      console.error = error;
+      console.warn = warn;
+    }
+  });
+}
 
 // The route probe: which transport a call would take for a door word, from the real selection, with no call to Stripe.
 const ROUTE_CASES: { name: string; switched: "asked"; door?: boolean; transport: string }[] = [
