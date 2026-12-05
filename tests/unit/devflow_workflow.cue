@@ -478,6 +478,7 @@ cases: {
 	"status: a pull request the sweep holds by policy counts as armed, but only on a marker of the bot or the owner": {suite: "devflow", steps: [
 		{call: "devflow.heldByPolicy", args: [{labels: [{name: "no-automerge"}], comments: []}, "bsoneca/pronto"], expect: true},
 		{call: "devflow.heldByPolicy", args: [{labels: [], headRefOid: _sha, comments: [{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "github-actions[bot]"}}]}, "bsoneca/pronto"], expect: true},
+		{call: "devflow.heldByPolicy", args: [{labels: [], headRefOid: _sha, comments: [{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "github-actions"}}]}, "bsoneca/pronto"], expect: true},
 		{call: "devflow.heldByPolicy", args: [{labels: [], headRefOid: _sha, comments: [{body: "<!-- automerge: fork-abcdef01 -->", author: {login: "Bsoneca"}}]}, "bsoneca/pronto"], expect: true},
 		{call: "devflow.heldByPolicy", args: [{labels: [], headRefOid: _sha, comments: [{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "mallory"}}, {body: "<!-- automerge: fork-abcdef01 -->", author: {login: "mallory"}}]}, "bsoneca/pronto"], expect: false},
 		{call: "devflow.heldByPolicy", args: [{labels: [], headRefOid: _sha, comments: [{body: "<!-- automerge: gate-changed-0badc0de -->", author: {login: "github-actions[bot]"}}]}, "bsoneca/pronto"], expect: false},

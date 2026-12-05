@@ -948,7 +948,8 @@ export function heldByPolicy(view, repo) {
   if ((view.labels ?? []).some((l) => l.name === "no-automerge")) return true;
   const h8 = String(view.headRefOid ?? "").slice(0, 8);
   const owner = String(repo ?? "").split("/")[0].toLowerCase();
-  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => String(c.body ?? "").includes(m)));
+  // gh pr view (GraphQL) names the bot `github-actions`; REST (prs.ts) names it `github-actions[bot]`.
+  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, "github-actions", owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => String(c.body ?? "").includes(m)));
 }
 
 /** A pull request's checks as status reads them (board.ts openPr): `fail` when any check run ended in failure, a timeout, a
