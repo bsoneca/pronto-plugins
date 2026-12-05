@@ -371,6 +371,9 @@ jobs:
           export PATH="$nu116:$PATH"
           nu --version
           cue version
+          # schema_test.nu resolves the release rules with the config.cue of sayt 0.49.7 (the engine's rule must run before upstream 1.28's deployment-k8s).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/sayt@0.49.7
+          export SAYT_049_DIR=$(sayt --script tools.nu mise where github:bonisoft3/sayt@0.49.7 | tail -n 1)
           sayt --script tools.nu cue vet -c ./node/engine/tests
           for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
           # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0) and the deployment (module v1.28.3, runtime 1.28.2)
