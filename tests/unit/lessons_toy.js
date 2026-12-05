@@ -286,3 +286,37 @@ export function vets(name) {
     Deno.removeSync(dir, { recursive: true });
   }
 }
+
+/**
+ * A budget course's hint through the page's lesson (lessons.js): a server whose `hint(step)` answers the row with the token, `hints` counted
+ * once a step, and `budget` what is left. The state carries both after the hint, a repeat at the step is the server's say (free), a course
+ * without `budget` answers null and asks nothing, and a move on takes the row's `hints` and `budget` too.
+ */
+export async function budgetHint() {
+  const asked = [];
+  let hints = 0;
+  let hinted = -1;
+  const moves = SCRIPT;
+  const server = {
+    row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints, budget: { lives: 3, hints: 3 - hints }, over: false, played: [] }),
+    async move(step, token) {
+      return { step: token === moves[step] ? step + 2 : step, wrongs: token === moves[step] ? 0 : 1, step_wrongs: 0, pool_said: 0, hints, budget: { lives: 3, hints: 3 - hints }, over: false, played: token === moves[step] ? moves.slice(0, step + 2) : moves.slice(0, step), verdict: token === moves[step] ? "right" : "wrong" };
+    },
+    async hint(step) {
+      asked.push(step);
+      if (hinted !== step) { hints++; hinted = step; }
+      return { ...server.row(), token: moves[step] };
+    },
+  };
+  const c = { ...course(8), budget: true };
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  const start = l.state();
+  const token = await l.hint();
+  const again = await l.hint();
+  const afterHint = l.state();
+  await l.play("a1");
+  const afterMove = l.state();
+  const plain = createLesson({ course: course(8), part: course(8).parts[0], chapter: course(8).parts[0].chapters[0], adapter, server, state: server.row() });
+  const none = await plain.hint();
+  return { start, token, again, afterHint, afterMove, none, asked };
+}

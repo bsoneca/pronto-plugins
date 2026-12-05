@@ -442,7 +442,19 @@ cases: {
 		{call: "lessonsdb.db"}, {keep: "pg"},
 		// Keys in alphabetical order, as the probe gives them: exactly what is here, nothing else.
 		{call: "lessonsdb.spec", args: ["$pg"], expect: {courses: {
-		fresh: {
+		budget: {
+			// `budget` appears only where a course says it.
+			budget: true
+			flag:   "toy"
+			hint: price: 0
+			parts: [{
+				bonus: 5
+				chapters: [{id: "bchap", moves: ["a1", "b1", "a2", "b2", "a3"], own: {}, shown: 0}]
+				id:     "bpart"
+				player: 0
+				reward: 5
+			}]
+		}, fresh: {
 			// `guests` and `also` appear only where a course has them, so a course that has neither is as it was; `setup` is the page's alone.
 			flag:   "toy"
 			guests: true
@@ -486,7 +498,7 @@ cases: {
 		{get: "0", expect: "lesson_toy_ch_one_2_wrong_0", why: "the ply's own line first"},
 		{call: "lessonsdb.pickedKeys", args: [3]},
 		{get: "1", matches: "^lesson_toy_part_first_complaint_[0-7]$", why: "then the part's pool"},
-		{call: "lessonsdb.catalogues", holds: {keys: 35, missing: {en: [], "pt-BR": [], es: []}, count: {en: 35, "pt-BR": 35, es: 35}}},
+		{call: "lessonsdb.catalogues", holds: {keys: 45, missing: {en: [], "pt-BR": [], es: []}, count: {en: 45, "pt-BR": 45, es: 45}}},
 	]}
 	"a catalogue is rewritten by replacing the courses' entries alone, and again changes nothing": {suite: "lessons", steps: [
 		{value: "{\n  \"a\": \"1\",\n  \"lesson_toy_old\": \"x\",\n  \"lesson_other_k\": \"y\",\n  \"z\": \"2\"\n}\n"}, {keep: "text"},
@@ -896,5 +908,112 @@ cases: {
 	]])}
 	"the emitted page tells that a ply has other answers and never which, hands the chapter its setup, and says a course takes guests": {suite: "lessons", steps: [
 		{call: "lessonsdb.freshPage", expect: {guests: true, setup: "pos one", steps: {"0": {also: true}, "2": {also: true}}, leaks: []}},
+	]}
+}
+
+// ---- the budget (PRONTO-2859): lives and hints limited by the app's hooks, for a course that says `budget: true` ----
+
+_lsBudget: ["budget", "bchap"]
+_lsBdb: [{call: "lessonsdb.db", args: [{budget: true}]}, {keep: "pg"}]
+// The row of FREE the app's hook reads: 3 lives and 2 hints, then the chapter opened.
+_lsBopen: [
+	{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2}]},
+	{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, hints: 0, budget: {lives: 3, hints: 2}}}, why: "the row says what is left from the first call"},
+]
+
+cases: {
+	"a course without budget is as it was whatever the budget stub says: no budget in the row, no spend, hints 0": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.keys", args: ["$pg", "FREE", "start", ["toy", "one"]], expect: ["chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "wrongs"], why: "hints is the row's; budget is a budget course's alone"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz"]], holds: {state: {verdict: "wrong", wrongs: 1, hints: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["toy", "one", 0]], holds: {state: {token: "a1", hinted: 0, hints: 0}}, why: "a hint of a course without budget is not counted"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["toy", "one", 0]], holds: {state: {hints: 0}}},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/toy/one/open 10", "pay FREE lesson/toy/one/0 10"]},
+	]])}
+	"a budget course on the plugin's stubs is unlimited: any number of wrong moves, hints counted, and the row says budget {}": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, hints: 0, budget: {}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z1"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z2"]], holds: {state: {verdict: "wrong", wrongs: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z3"]], holds: {state: {verdict: "wrong", wrongs: 3}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hints: 1, budget: {}}}},
+		{call: "lessonsdb.owner", args: ["$pg", "SELECT (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname IN ('budget', 'spend'))::int AS n"], expect: [{n: 2}], why: "the stubs, made where the app has none"},
+	]])}
+	"the stubs are never put over the app's own hooks, whichever migration runs first": {suite: "lessons", steps: [
+		{call: "lessonsdb.db", args: [{budget: true, hooksFirst: true}]}, {keep: "pg"},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 1, hints: 1}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {budget: {lives: 1, hints: 1}}}},
+		{call: "lessonsdb.replay", args: ["$pg"], expect: "replayed"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong", budget: {lives: 0, hints: 1}}}, why: "after a replay the app's spend is the one called"},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["life FREE"]},
+	]}
+	"a wrong move of a budget course spends a life, and the row says what is left; a right move spends nothing": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong", wrongs: 1, budget: {lives: 2, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right", step: 2, budget: {lives: 2, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "stale", wrongs: 1}}, why: "a stale move is not judged, so it costs nothing"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "yy"]], holds: {state: {verdict: "wrong", wrongs: 2, budget: {lives: 1, hints: 2}}}},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["life FREE", "life FREE"]},
+	]])}
+	"a spend that raises takes the wrong move with it: nothing counted, the row as it was": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2, refuse: true}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], expect: {refused: "23514: spend refused"}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0}}, why: "the refused move changed nothing"},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: []},
+	]])}
+	"with no lives left a budget course refuses start and move, a chapter in progress included; a hint is not a life": {suite: "lessons", steps: list.Concat([_lsBdb, [
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 0, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "23514: lessons: no lives"}},
+		{call: "lessonsdb.rows", args: ["$pg"], expect: [], why: "refused before anything is written"},
+		{call: "lessonsdb.ledger", args: ["$pg"], expect: []},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 1, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong", budget: {lives: 0, hints: 2}}}, why: "the last life"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], expect: {refused: "23514: lessons: no lives"}, why: "not even a right move at none left"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], expect: {refused: "23514: lessons: no lives"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "23514: lessons: no lives"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hints: 1}}, why: "lives gate start and move only"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]], holds: {state: {step: 0}}, why: "other courses are not budget courses"},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: null, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right"}}, why: "a null lives is unlimited"},
+	]])}
+	"a hint at a new move spends and counts once, the same move again is free, and the ledger still records it at the course's price": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hinted: 0, hints: 1, budget: {lives: 3, hints: 1}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hinted: 0, hints: 1, budget: {lives: 3, hints: 1}}}, why: "the same move: free"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong", hints: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1, budget: {lives: 2, hints: 1}}}, why: "a wrong move between does not make the move new"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right", step: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 2]], holds: {state: {token: "a2", hinted: 2, hints: 2, budget: {lives: 2, hints: 0}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 2}}, why: "a stale step costs nothing"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "a2"]], holds: {state: {verdict: "right", step: 4}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 4]], expect: {refused: "23514: lessons: no hints"}, why: "none left at a new move: the app's spend refuses, and the hint is not given"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {hints: 2, hinted: 2, step: 4}}},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["hint FREE", "life FREE", "hint FREE"]},
+		{call: "lessonsdb.ledger", args: ["$pg"], expect: ["FREE lesson/budget/bchap/0 hint 0", "FREE lesson/budget/bchap/2 hint 0", "FREE lesson/budget/bchap/open open 10"]},
+		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/budget/bchap/open 10"], why: "a budget course's hint is 0: recorded, no pay call"},
+	]])}
+	"a finished chapter played again resets hints with hinted, so its hints are spent again": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {step: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "a2"]], holds: {state: {step: 4}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 4, "a3"]], holds: {state: {step: 5, done: true, over: true, hints: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, done: true, hinted: -1, hints: 0, budget: {lives: 3, hints: 1}}}, why: "the replay: hints and hinted back to the start, the app's budget as it stands"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1, budget: {lives: 3, hints: 0}}}, why: "the same move, a new attempt: spent again"},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["hint FREE", "hint FREE"]},
+	]])}
+	"a budget course's row returns hints and budget from start, move and hint alike": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.keys", args: ["$pg", "FREE", "start", _lsBudget], expect: ["budget", "chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "wrongs"]},
+		{call: "lessonsdb.keys", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], expect: ["budget", "chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "token", "wrongs"]},
+		{call: "lessonsdb.keys", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], expect: ["budget", "chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "verdict", "wrongs"]},
+		{call: "lessonsdb.call", args: ["$pg", "PAID", "start", _lsBudget], holds: {state: {budget: {}, hints: 0}}, why: "an account the app has no row for: the hook says nothing, the plugin reads unlimited"},
+	]])}
+	"the page's lesson carries hints and budget, and a budget course's hint() answers the server's token (a course without budget asks nothing)": {suite: "lessons", steps: [
+		{call: "toy.budgetHint", expect: {
+			start: {step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 0, budget: {lives: 3, hints: 3}, done: false}
+			token: "a1"
+			again:  "a1"
+			afterHint: {step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 1, budget: {lives: 3, hints: 2}, done: false}
+			afterMove: {step: 2, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 1, budget: {lives: 3, hints: 2}, done: false}
+			none: null
+			asked: [0, 0]
+		}},
 	]}
 }
