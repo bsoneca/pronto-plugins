@@ -19,7 +19,7 @@ cases: {
 		{call: "cron.rehearseDir", args: ["3", "brawl-chess", "apps/brawl-chess"], expect: "/Users/pronto-rehearse-3/rehearse/brawl-chess/apps/brawl-chess"},
 	]}
 	"a wrapped spawn is sudo -n of the wrapper with the env as words, and inherits nothing": {suite: "cron", steps: [
-		{call: "cron.wrapSpawn", args: ["rehearsal", ["./saytw", "verify@local"], {env: {A: "1", STACK_PRIORITY: "release"}, clearEnv: true}, {n: "3", app: "brawl-chess", appRel: "apps/brawl-chess", sha: _rehearseSha, lockpid: 4242}], expect: {cmd: "/usr/bin/sudo", args: ["-n", "/Library/pronto-tools/rehearse", "run", "3", "brawl-chess", "apps/brawl-chess", _rehearseSha, "rehearsal", "4242", "A=1", "STACK_PRIORITY=release", "--", "./saytw", "verify@local"], env: {PATH: "/usr/bin:/bin"}, clearEnv: true}},
+		{call: "cron.wrapSpawn", args: ["rehearsal", ["./saytw", "verify@local"], {env: {A: "1", STACK_PRIORITY: "release"}, clearEnv: true}, {n: "3", app: "brawl-chess", appRel: "apps/brawl-chess", sha: _rehearseSha, lockpid: 4242}], expect: {cmd: "/usr/bin/sudo", args: ["-n", "/Library/pronto-tools/rehearse", "run", "3", "brawl-chess", "apps/brawl-chess", _rehearseSha, "rehearsal", "4242", "STACK_PRIORITY=release", "--", "./saytw", "verify@local"], env: {PATH: "/usr/bin:/bin"}, clearEnv: true}},
 		{call: "cron.wrapSpawn", args: ["android", ["./a.sh"], {env: {}, clearEnv: true}, {n: "0", app: "x", appRel: "x", sha: _rehearseSha, lockpid: 1}], expect: {cmd: "/usr/bin/sudo", args: ["-n", "/Library/pronto-tools/rehearse", "run", "0", "x", "x", _rehearseSha, "android", "1", "--", "./a.sh"], env: {PATH: "/usr/bin:/bin"}, clearEnv: true}, why: "an empty env is no words"},
 	]}
 	"with no account asked the spawns are exactly what they were": {suite: "cron", steps: [
@@ -38,5 +38,21 @@ cases: {
 		{call: "cron.handoffCode", args: ["", _rehearseSha, "rehearsal", 0], expect: 3, why: "no line"},
 		{call: "cron.handoffCode", args: [null, _rehearseSha, "rehearsal", 0], expect: 3},
 		{call: "cron.handoffCode", args: ["garbage", _rehearseSha, "rehearsal", 0], expect: 3},
+	]}
+	"a name that is no account fails closed; unset and empty do not ask": {suite: "cron", steps: [
+		{call: "cron.rehearseInvalid", args: [{PRONTO_REHEARSE_AS: "pronto-rehearse-"}], expect: true},
+		{call: "cron.rehearseInvalid", args: [{PRONTO_REHEARSE_AS: "pronto-rehearse-x"}], expect: true},
+		{call: "cron.rehearseInvalid", args: [{PRONTO_REHEARSE_AS: "root"}], expect: true},
+		{call: "cron.rehearseInvalid", args: [{PRONTO_REHEARSE_AS: "pronto-rehearse-3"}], expect: false},
+		{call: "cron.rehearseInvalid", args: [{PRONTO_REHEARSE_AS: ""}], expect: false},
+		{call: "cron.rehearseInvalid", args: [{}], expect: false},
+	]}
+	"the wrapper is told an allowlist of the env, never a secret": {suite: "cron", steps: [
+		{call: "cron.wrapEnv", args: [{GH_TOKEN: "t", CLOUDFLARE_API_TOKEN: "c", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "a", HOME: "/h", PATH: "/p", SLOW: "1", STACK_PRIORITY: "release", STACK_WAIT_MINUTES: "525600", REHEARSE_COMMIT: "d", STACK_URL: "http://u:pw@h/", STACK_PASSPHRASE: "x", LANG: "C", RANDOM_X: "y"}], expect: {SLOW: "1", STACK_PRIORITY: "release", STACK_WAIT_MINUTES: "525600", REHEARSE_COMMIT: "d", LANG: "C"}, why: "names off the list, secret names and a password in a URL are dropped"},
+		{call: "cron.wrapSpawn", args: ["rehearsal", ["./saytw", "verify@local"], {env: {GH_TOKEN: "t0k", CLOUDFLARE_API_TOKEN: "c0k", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "a0k", SLOW: "1"}, clearEnv: true}, {n: "3", app: "x", appRel: "x", sha: _rehearseSha, lockpid: 1}], expect: {cmd: "/usr/bin/sudo", args: ["-n", "/Library/pronto-tools/rehearse", "run", "3", "x", "x", _rehearseSha, "rehearsal", "1", "SLOW=1", "--", "./saytw", "verify@local"], env: {PATH: "/usr/bin:/bin"}, clearEnv: true}},
+	]}
+	"a wrapped child is named in the log up to its app, never its env words": {suite: "cron", steps: [
+		{call: "cron.wrapLabel", args: ["/usr/bin/sudo", ["-n", "/Library/pronto-tools/rehearse", "run", "3", "x", "x", _rehearseSha, "rehearsal", "1", "SLOW=1", "--", "./saytw"]], expect: "/usr/bin/sudo -n /Library/pronto-tools/rehearse run 3 x"},
+		{call: "cron.wrapLabel", args: ["./saytw", ["verify@local"]], expect: "./saytw verify@local"},
 	]}
 }

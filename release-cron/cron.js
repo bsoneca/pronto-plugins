@@ -417,6 +417,13 @@ export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed) => ({
 // The account the run is asked to rehearse as (env PRONTO_REHEARSE_AS=pronto-rehearse-<N>), {n}, else null: unset, or any other name.
 export const rehearseAs = (env) => { const m = /^pronto-rehearse-([0-9]+)$/.exec(env?.PRONTO_REHEARSE_AS ?? ""); return m ? { n: m[1] } : null; };
 export const rehearseWrapper = "/Library/pronto-tools/rehearse";
+// PRONTO_REHEARSE_AS set to something that names no account: the run fails closed, never as this account. Unset and empty are not asking.
+export const rehearseInvalid = (env) => !!env?.PRONTO_REHEARSE_AS && !rehearseAs(env);
+// What the wrapper is told of the spawn's env: a short allowlist and the STACK_* names, never a secret by name or by value (androidEnv's filters).
+const WRAP_ENV = new Set(["SLOW", "SHOTS", "CI", "NO_COLOR", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL", "REHEARSE_LIVE", "REHEARSE_COMMIT", "STACK_WAIT_MINUTES", "STACK_PRIORITY", "LANG", "TZ"]);
+export const wrapEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => (WRAP_ENV.has(k) || k.startsWith("STACK_")) && !SECRET_NAME.test(k) && !SECRET_VALUE.test(String(v))));
+// A wrapped child as the log names it: up to `run N app`, never the K=V words after.
+export const wrapLabel = (cmd, args) => args[1] === rehearseWrapper && args[2] === "run" ? `${cmd} ${args.slice(0, 5).join(" ")}` : `${cmd} ${args.join(" ")}`;
 // The account's slot pool and the checkout the wrapper makes for the app, where the slot-owner lookup looks when wrapped.
 export const rehearsePool = (n) => `/Library/pronto-pools/pronto-rehearse-${n}`;
 export const rehearseDir = (n, app, appRel) => `/Users/pronto-rehearse-${n}/rehearse/${app}/${appRel}`;
@@ -424,7 +431,7 @@ export const rehearseDir = (n, app, appRel) => `/Users/pronto-rehearse-${n}/rehe
 // words; the wrapper filters them). Nothing of the parent's is inherited. With no account (`who` null) the spawn is returned unchanged.
 export const wrapSpawn = (kind, argv, spawn, who) => !who ? spawn : {
   cmd: "/usr/bin/sudo",
-  args: ["-n", rehearseWrapper, "run", String(who.n), who.app, who.appRel, who.sha, kind, String(who.lockpid), ...Object.entries(spawn.env).map(([k, v]) => `${k}=${v}`), "--", ...argv],
+  args: ["-n", rehearseWrapper, "run", String(who.n), who.app, who.appRel, who.sha, kind, String(who.lockpid), ...Object.entries(wrapEnv(spawn.env)).map(([k, v]) => `${k}=${v}`), "--", ...argv],
   env: { PATH: "/usr/bin:/bin" },
   clearEnv: true,
 };
