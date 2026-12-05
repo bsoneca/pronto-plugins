@@ -14,7 +14,7 @@ import "list"
 // is the owner's decision with its date, and this file is then its only record. A quote that is
 // too short to find, or an unknown file, is refused.
 #Source: {
-	file!:  "AGENTS.md" | "devflow/dev-flow.md" | "devflow/schema.cue" | "devflow/flow.js" | "skills/pronto-sprint-plan/SKILL.md" | "pronto:devflow/devflow.cue" | "pronto:AGENTS.md"
+	file!:  "AGENTS.md" | "devflow/dev-flow.md" | "devflow/schema.cue" | "devflow/flow.js" | "skills/pronto-sprint-plan/SKILL.md" | "pronto:devflow/devflow.cue" | "pronto:AGENTS.md" | "pronto:.github/workflows/ci.yml"
 	quote!: string & =~"^.{10,240}$"
 } | {
 	owner!: =~"^\\d{4}-\\d{2}-\\d{2}$"
