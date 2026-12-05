@@ -11,7 +11,7 @@ const engine_dir = path self .
 use std/assert
 use tunnel.nu
 use rollback.nu
-use release.nu [error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -272,6 +272,7 @@ def main [] {
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
+	test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused
 	test_a_database_changing_image_and_parameters_gets_two_applies_in_order
 	test_a_database_changing_only_its_image_gets_one_apply
 	test_a_database_whose_restart_stays_pending_keeps_its_image
@@ -637,6 +638,40 @@ def assert-never-settles [w: record, says: string] {
 	assert (has $r.stderr $says) $r.stderr
 	assert (has $r.stderr "The new parameters are applied and stay; the database image was not changed") $r.stderr
 	assert equal (cluster-applies $w | where not dry | get image) ["reg/aprende-database:17@sha256:old"] $says
+}
+
+# PRONTO-2918: brawl-chess-db's image switchover waited 61 min (2026-12-05) on CloudNativePG's default switchoverDelay (3600 s).
+def switchover-cluster [fields: record]: nothing -> record {
+	{metadata: {name: "aprende-db"}, spec: ({instances: 3, primaryUpdateMethod: "switchover", imageName: "reg/db:old", postgresql: {parameters: {max_connections: "200"}}} | merge $fields)}
+}
+
+def test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused [] {
+	print "test a multi-instance Cluster whose image changes over a live switchoverDelay past 300 s is refused, and lowering it first is allowed..."
+	let live = (switchover-cluster {})
+	let render = (switchover-cluster {imageName: "reg/db:new"})
+	# no live delay is CloudNativePG's 3600 s; a render that keeps it is refused
+	let e = (try { cluster-steps $render $live; "" } catch {|e| $e.msg })
+	assert ($e | str contains "Lower switchoverDelay first") $e
+	let e2 = (try { cluster-steps ($render | upsert spec.switchoverDelay 3600) ($live | upsert spec.switchoverDelay 3600); "" } catch {|e| $e.msg })
+	assert ($e2 | str contains "Lower switchoverDelay first") $e2
+	# a restart-needing parameter is refused too
+	let e3 = (try { cluster-steps (switchover-cluster {postgresql: {parameters: {max_connections: "300"}}}) $live; "" } catch {|e| $e.msg })
+	assert ($e3 | str contains "Lower switchoverDelay first") $e3
+	# a render that lowers it: its own first step on the live image and parameters, then the release as before
+	let lowered = ($render | upsert spec.switchoverDelay 120)
+	assert equal (delay-step $lowered $live) 120
+	assert equal (cluster-steps $lowered $live) [$lowered]
+	# the live one already short, a single instance, and a change that restarts nothing need no guard or step
+	let short = ($live | upsert spec.switchoverDelay 120)
+	assert equal (cluster-steps $render $short) [$render]
+	assert equal (delay-step $lowered $short) null
+	assert equal (cluster-steps (switchover-cluster {instances: 1, imageName: "reg/db:new"}) (switchover-cluster {instances: 1})) [(switchover-cluster {instances: 1, imageName: "reg/db:new"})]
+	assert equal (cluster-steps (switchover-cluster {resources: {}}) $live) [(switchover-cluster {resources: {}})]
+	assert equal (delay-step (switchover-cluster {switchoverDelay: 120}) $live) null
+	guard-switchover null $live
+	# scaling to one instance restarts in place: no switchover, so no guard, and the render has no delay to lower
+	let one = (switchover-cluster {instances: 1, imageName: "reg/db:new"} | reject spec.primaryUpdateMethod)
+	assert equal (cluster-steps $one $live) [$one]
 }
 
 # brawl-chess-db, 2026-12-03: CloudNativePG refuses a new image and new parameters in one change (switchover), so the parameters go first, on the
@@ -4790,6 +4825,7 @@ def test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not [] 
 		{why: "a managed role in pg_create_subscription", says: "a member of pg_create_subscription", objects: (do $cluster_with $approved "managed: {roles: [{name: \"r\", ensure: \"present\", login: true, inRoles: [\"pg_create_subscription\"]}]}")}
 		{why: "a pvcTemplate", says: "sets storage fields other than size and storageClass", objects: (do $cluster_with $approved "storage: {size: \"1Gi\", pvcTemplate: {spec: {volumeName: \"x\"}}}")}
 		{why: "a stopDelay past the cap", says: "sets stopDelay to 3600", objects: (do $cluster_with $approved "stopDelay: 3600")}
+		{why: "a switchoverDelay past the cap", says: "sets switchoverDelay to 3601", objects: (do $cluster_with $approved "switchoverDelay: 3601")}
 		{why: "a smartShutdownTimeout past the cap", says: "sets smartShutdownTimeout to 1801", objects: (do $cluster_with $approved "smartShutdownTimeout: 1801")}
 		{why: "a bare shared_buffers that is 8 kB blocks (32 GB)", says: "sets shared_buffers to 4194304, outside", objects: (do $cluster_with $approved "postgresql: {parameters: {shared_buffers: \"4194304\"}}")}
 		{why: "a bare max_wal_size that is MB (8 TB)", says: "sets max_wal_size to 8388608, outside", objects: (do $cluster_with $approved "postgresql: {parameters: {max_wal_size: \"8388608\"}}")}

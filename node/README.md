@@ -86,7 +86,7 @@ that sets none gets upstream's render as it is, which the contract test holds):
 - `database: {instances, storage, parameters, synchronous, smartShutdown, enablePDB, haSlots, logins, backup}`:
   the CloudNativePG Cluster's instances, volume (with a WAL cap per slot of a quarter of it), Postgres parameters,
   synchronous replication, PodDisruptionBudget and slots; with standbys a switchover, not a restart, moves the
-  primary. The stop settings (`smartShutdown`, with `stopDelay` 120) are written only where named or with standbys, so
+  primary, which waits at most `switchoverDelay` 120 s (written with standbys; CloudNativePG's default is 3600 s) for the old one to stop. The stop settings (`smartShutdown`, with `stopDelay` 120) are written only where named or with standbys, so
   a bare `database: {}` leaves CloudNativePG's defaults and restarts nothing; `haSlots: false` is written with standbys.
   A login named for one of upstream's roles (postgres, streaming_replica, electric, authenticator) is refused. A `logins` entry is a managed role with a generated password in a Secret of its own
   (`<app>-<login>-db`, which also carries the `url` a service reads). `backup` is `backups` (one emitter, `#Backups`).
