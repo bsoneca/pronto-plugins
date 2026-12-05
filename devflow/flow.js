@@ -997,7 +997,7 @@ export function prFactsOf(view, opts) {
   const trusted = comments.filter((c) => c.trusted).sort(byTime);
 
   const rounds = bots.flatMap((c) => [...c.body.matchAll(/<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g)].map((m) => Number(m[1])));
-  const held = comments.some((c) => (c.login === BOT || c.login === owner) && c.body.includes(`<!-- automerge: gate-changed-${head} -->`));
+  const held = comments.some((c) => (c.login === BOT || c.login === owner) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => c.body.includes(m)));
   const marks = trusted.flatMap((c) => [...c.body.matchAll(/<!-- opus-review: ([0-9a-f]{40}) code=(\S+) security=(\S+) -->/g)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);
 

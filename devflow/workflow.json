@@ -728,8 +728,8 @@
                         "name": "disarm",
                         "says": "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too",
                         "src": {
-                            "owner": "2026-12-05",
-                            "says": "agents can trigger auto merge"
+                            "file": "pronto:AGENTS.md",
+                            "quote": "A draft or a `no-automerge` label"
                         },
                         "when": [
                             {
@@ -1204,7 +1204,7 @@
             },
             {
                 "name": "auto-merge-unarmed",
-                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request the repository holds, a no-automerge label or one held for the gate's files: the automerge sweep disarms native auto-merge on any pull request it holds, so a hold always outranks an armed merge. An agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto)",
+                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: the automerge sweep disarms native auto-merge on such a pull request the next time it visits it, and an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes",
                 "src": {
                     "owner": "2026-12-05",
                     "says": "agents can trigger auto merge"

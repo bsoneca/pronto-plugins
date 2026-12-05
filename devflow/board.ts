@@ -130,14 +130,22 @@ async function lastCommit(k: string): Promise<string | null> {
 
 /** A pull request's ci and auto-merge, or null when it is not open or gh cannot read it. */
 async function openPr(url: string): Promise<{ ci: "pass" | "fail" | "pending"; auto: boolean } | null> {
-  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup"]);
+  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup,labels,headRefOid,comments"]);
   if (!r.ok) return null;
-  const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
+  const p = JSON.parse(r.out) as {
+    state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[];
+    labels?: { name: string }[]; headRefOid?: string; comments?: { body?: string }[];
+  };
   if (p.state !== "OPEN") return null;
   const cs = p.statusCheckRollup ?? [];
   const failed = cs.some((c) => ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion ?? ""));
   const pending = cs.some((c) => c.status !== "COMPLETED");
-  return { ci: failed ? "fail" : pending ? "pending" : "pass", auto: !!p.autoMergeRequest };
+  // A pull request the automerge sweep holds by policy (the no-automerge label, a fork, the gate's files) has its native
+  // auto-merge disarmed by the sweep: unarmed is its expected state there, never "stuck" (re-arming it would loop).
+  const h8 = (p.headRefOid ?? "").slice(0, 8);
+  const held = (p.labels ?? []).some((l) => l.name === "no-automerge") ||
+    (h8.length === 8 && (p.comments ?? []).some((c) => [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => (c.body ?? "").includes(m))));
+  return { ci: failed ? "fail" : pending ? "pending" : "pass", auto: !!p.autoMergeRequest || held };
 }
 
 /** Whether a kept answer is well formed for its kind (`<kind>:<issue id>@<time>`): a time (ready, merged), the session
