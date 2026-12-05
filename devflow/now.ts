@@ -189,8 +189,8 @@ export function whyPrLines(repo: string, n: number, pr: PrFacts, history: string
   return lines;
 }
 
-/** The data of `why` for a pull request. */
-export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknown[]) {
+/** The data of `why` for a pull request. `history` is its events, or null (with `historyUnavailable` naming why) when they could not be read. */
+export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknown[] | null, historyUnavailable?: string | null) {
   const m = prMachine();
   const d = derive(pr);
   const s = m.states.find((x: { name: string }) => x.name === d.state)!;
@@ -207,7 +207,8 @@ export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknow
     actor: d.actor,
     since: pr.since ?? null,
     next: d.steps,
-    ...(history ? { history } : {}),
+    ...(history !== undefined ? { history } : {}),
+    ...(history === null ? { historyUnavailable: historyUnavailable ?? "history could not be read" } : {}),
   };
 }
 

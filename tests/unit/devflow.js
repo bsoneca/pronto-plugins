@@ -8,9 +8,9 @@ import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
-import { whyPrLines } from '../../devflow/now.ts';
+import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { prReplay } from '../../devflow/replay.js';
-import { prEvents, prTimeline } from '../../devflow/events.ts';
+import { prEvents, prHistory, prTimeline } from '../../devflow/events.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -564,9 +564,58 @@ export async function pagedRead(flow, pr, nodes, follow, opts = {}) {
     const field = q.includes('on CheckSuite') ? 'checkRuns' : 'checkSuites';
     const after = args.find((a) => a.startsWith('after='))?.slice(6);
     const page = opts.forever ? follow[0] : follow.find((p) => p.field === field && p.after === after);
-    return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 3999 }, node: { [field]: page.conn } } }) });
+    return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: opts.left ?? 3999 }, node: { [field]: page.conn } } }) });
   };
   const tl = await prTimeline('bsoneca/pronto', 7, flow, gh, new Date('2026-12-05T00:00:00Z'));
   const push = tl.items.find((i) => i.kind === 'push');
   return { runs: push.runs.map((r) => r.name), dropped: push.dropped === true, followCalls: counts.follow };
+}
+
+/** A pull request created before every marker existed, whose only push has `n` runs and was `dropped` (so every check is unknown), replayed:
+ * how many facts it leaves unknown at most, the instants it replays and whether it took under two seconds, and each event's state and unknown facts. */
+export function replayWide(n) {
+  const checks = { ci: 'ci', gate: 'gate', codex: ['review (security)', 'review (practices)'] };
+  const base = Date.parse('2026-11-01T10:00:00Z');
+  const runs = Array.from({ length: n }, (_, i) => ({ name: i % 5 === 0 ? 'ci' : `run-${i}`, startedAt: new Date(base + i * 60000).toISOString(), completedAt: new Date(base + i * 60000 + 30000).toISOString(), conclusion: 'SUCCESS' }));
+  const sha = 'a'.repeat(40);
+  const tl = {
+    repo: 'bsoneca/pronto', n: 9, readAt: '2026-11-02T00:00:00Z', updatedAt: '2026-11-01T12:00:00Z', createdAt: '2026-11-01T10:00:00Z', author: 'bsoneca', crossRepo: false, leadMerges: false,
+    checks, head: 'b'.repeat(40), isDraft: false, base: 'main', labels: [], armed: false, files: { hashes: ['0a1b2c3d'], under: [{ github: false }], total: 1 },
+    items: [{ at: '2026-11-01T10:00:05Z', kind: 'push', sha, runs, statuses: ['ci', 'gate', 'review (security)'], dropped: true }],
+  };
+  const t0 = performance.now();
+  const ev = prReplay(tl);
+  const ms = performance.now() - t0;
+  return { most: Math.max(...ev.map((e) => (e.unknown ?? []).length)), events: ev.length, fast: ms < 2000, states: unknownOf(ev) };
+}
+
+/** `prHistory` on a fake gh and a cache of its own: for each of `steps` (`{now, live}`, `live` the `updatedAt` and head the caller just read), the reads of the pull request so far. */
+export async function prHistoryRuns(flow, pr, nodes, steps) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  let reads = 0;
+  const out = { reads: [] };
+  const gh = async (args) => {
+    const q = args.find((a) => a.startsWith('query='));
+    if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: 4000 } } }), err: '' };
+    reads++;
+    return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: false }, nodes } } } } }) };
+  };
+  try {
+    for (const step of steps) {
+      await prHistory('bsoneca/pronto', 7, flow, new Date(step.now), gh, step.live);
+      out.reads.push(reads);
+    }
+  } finally {
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+  return out;
+}
+
+/** The `history` keys of `whyPrData` for a pull request `view` read with `history` (an array, or null) and `unavailable`. */
+export function whyHistory(view, opts, history, unavailable) {
+  const d = whyPrData(opts.repo, 1, prFactsOf(view, opts), history, unavailable);
+  return { history: 'history' in d ? d.history : 'absent', unavailable: d.historyUnavailable ?? null };
 }

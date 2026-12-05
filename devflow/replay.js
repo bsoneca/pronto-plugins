@@ -16,6 +16,10 @@ const hashLoc = (loc) => {
   return `${h8(loc.slice(0, i))}${loc.slice(i)}`;
 };
 const NAME = /^[A-Za-z0-9-]{1,32}$/;
+/** A locale-independent order. */
+export const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+/** A reviewer name as it is kept: itself when short and plain, else a placeholder from its hash, so what it filed still counts. */
+const nameOf = (n) => (NAME.test(n) ? n : `reviewer-${h8(n)}`);
 
 /** The lines of a comment's `body` that `prFactsOf` reads, in canonical form, and nothing else: the Codex review and round
  * markers, a P2 finding with its `file:line` hashed (a Codex review's only), a reply that files a P2, the automerge held
@@ -26,7 +30,7 @@ export function marksOf(body) {
   const text = String(body ?? "");
   const lines = text.split("\n");
   const marks = [];
-  const reviews = [...text.matchAll(CODEX_REVIEW_RE)].map((m) => m[1]).filter((n) => NAME.test(n));
+  const reviews = [...text.matchAll(CODEX_REVIEW_RE)].map((m) => nameOf(m[1]));
   for (const n of reviews) marks.push(`<!-- codex-review: ${n} -->`);
   for (const m of text.matchAll(CODEX_STATE_RE)) marks.push(`<!-- codex-state: round=${m[1]} -->`);
   if (reviews.length) {
@@ -67,7 +71,7 @@ export function dedupeEvents(events) {
 const ORDER = ["push", "label", "unlabel", "arm", "disarm", "ready", "draft", "base", "comment", "merge", "close", "reopen"];
 const idOf = (i) => String(i.id ?? i.sha ?? i.name ?? "");
 /** Items in the order that does not depend on how they were given: time, kind, id, then their text. */
-const byItem = (a, b) => Date.parse(a.at) - Date.parse(b.at) || ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || idOf(a).localeCompare(idOf(b)) || JSON.stringify(a).localeCompare(JSON.stringify(b));
+const byItem = (a, b) => Date.parse(a.at) - Date.parse(b.at) || ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || cmp(idOf(a), idOf(b)) || cmp(JSON.stringify(a), JSON.stringify(b));
 const toMs = (at) => (typeof at === "number" ? at : Date.parse(at));
 const ZERO = "0001-01-01T00:00:00Z";
 
@@ -159,46 +163,34 @@ function intValues(machine, fact) {
   return [...out].sort((a, b) => a - b);
 }
 
-/** The state `machine` gives `facts` when the facts of `unknown` may be anything: every value of each is tried (booleans and
- * enums in full, whole numbers at 0 and each `min` of a guard). All the same state: that is it. Else the state latest in the
- * machine (the one that blocks least) and, in `unknown`, the facts whose value alone changes the state. */
+/** The state `machine` gives `facts` when the facts of `unknown` may be anything, in time linear in the facts and their values: each
+ * unknown fact is first set to the value that blocks least (the one giving the state latest in the machine, the others as they are; two
+ * passes), which gives `to`. Then each unknown fact alone is varied over its values (booleans and enums in full, whole numbers at 0 and each
+ * `min` of a guard) with the others as set, and `unknown` lists the facts whose value changed the state. When none does, `to` stands with
+ * no unknown. Facts that change the state only together are not listed. */
 function decide(machine, facts, unknown) {
   if (!unknown.length) {
     const s = prState(machine, facts);
     return { state: s.state, guard: s.guard, unknown: [] };
   }
   const names = machine.states.map((s) => s.name);
-  const domains = unknown.map((k) => eventsData.domains[k] ?? intValues(machine, k));
-  const results = new Map();
-  let tuple = unknown.map(() => 0);
-  const key = (tu) => tu.join(",");
-  for (;;) {
-    const assign = Object.fromEntries(unknown.map((k, i) => [k, domains[i][tuple[i]]]));
-    const s = prState(machine, { ...facts, ...assign });
-    results.set(key(tuple), { state: s.state, guard: s.guard });
-    let p = unknown.length - 1;
-    while (p >= 0 && ++tuple[p] === domains[p].length) tuple[p--] = 0;
-    if (p < 0) break;
-  }
-  const states = new Set([...results.values()].map((r) => r.state));
-  if (states.size === 1) {
-    const [r] = results.values();
-    return { state: r.state, guard: r.guard, unknown: [] };
-  }
-  const state = [...states].sort((a, b) => names.indexOf(b) - names.indexOf(a))[0];
-  const guards = new Set([...results.values()].filter((r) => r.state === state).map((r) => r.guard));
-  const relevant = new Set();
-  for (const [k, r] of results) {
-    const tu = k.split(",").map(Number);
-    unknown.forEach((u, p) => {
-      for (let v = tu[p] + 1; v < domains[p].length; v++) {
-        const other = [...tu];
-        other[p] = v;
-        if (results.get(key(other)).state !== r.state) relevant.add(u);
+  const domain = Object.fromEntries(unknown.map((k) => [k, eventsData.domains[k] ?? intValues(machine, k)]));
+  const set = Object.fromEntries(unknown.map((k) => [k, domain[k][0]]));
+  const run = (assign) => prState(machine, { ...facts, ...assign });
+  for (let pass = 0; pass < 2; pass++) {
+    for (const k of unknown) {
+      let best = set[k];
+      let rank = names.indexOf(run(set).state);
+      for (const v of domain[k]) {
+        const r = names.indexOf(run({ ...set, [k]: v }).state);
+        if (r > rank) [best, rank] = [v, r];
       }
-    });
+      set[k] = best;
+    }
   }
-  return { state, guard: guards.size === 1 ? [...guards][0] : undefined, unknown: unknown.filter((u) => relevant.has(u)).sort() };
+  const base = run(set);
+  const relevant = unknown.filter((k) => domain[k].some((v) => run({ ...set, [k]: v }).state !== base.state));
+  return { state: base.state, guard: base.guard, unknown: relevant.sort() };
 }
 
 const TAGS = ["merge", "close", "draft", "base", "automerge", "label", "comment", "push", "check", "deadline"];
@@ -253,7 +245,7 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     if (r.statuses.length && !pr.facts.redOther) unknown.add("redOther");
     const d = decide(machine, pr.facts, [...unknown].sort());
     if (d.state === prev) continue;
-    const tags = instants.get(t).sort((a, b) => TAGS.indexOf(a.tag) - TAGS.indexOf(b.tag) || String(a.ref).localeCompare(String(b.ref)));
+    const tags = instants.get(t).sort((a, b) => TAGS.indexOf(a.tag) - TAGS.indexOf(b.tag) || cmp(String(a.ref), String(b.ref)));
     // The creation instant has no push of its own to name: it names the head the view read.
     const ref = tags[0].ref ?? (tags[0].tag === "push" ? r.head.slice(0, 8) : undefined);
     const facts = Object.fromEntries(Object.entries(pr.facts).filter(([k]) => !unknown.has(k)));

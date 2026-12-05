@@ -32,6 +32,7 @@ import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
 import { brt, exitCode, ghOr, historyLines, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
 import { eventLines, prEvents, prHistory, type PrEvent } from "./events.ts";
+import { cmp } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
 const GONE: Record<string, string> = {
@@ -58,9 +59,9 @@ if (verb === "prstate") {
   }
 }
 /** A pull request's history for `why`: its events (null when GitHub's timeline could not be read) and the lines to print, which say so then. */
-async function historyOf(repo: string, n: number, flow: DevFlow, at: Date) {
+async function historyOf(repo: string, n: number, flow: DevFlow, at: Date, live: { updatedAt?: string; head?: string } = {}) {
   try {
-    const events = await prHistory(repo, n, flow, at);
+    const events = await prHistory(repo, n, flow, at, undefined, live);
     return { events, lines: historyLines(events, at), error: null as string | null };
   } catch (e) {
     const error = safe((e as Error).message);
@@ -77,8 +78,8 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
   try {
     const at = new Date();
     const pr = await prFacts(m[1], Number(m[2]), own, at, ghOr);
-    const h = await historyOf(m[1], Number(m[2]), own, at);
-    if (rest.includes("--json")) console.log(JSON.stringify(whyPrData(m[1], Number(m[2]), pr, h.events ?? []), null, 2));
+    const h = await historyOf(m[1], Number(m[2]), own, at, { updatedAt: pr.updatedAt, head: pr.headFull });
+    if (rest.includes("--json")) console.log(JSON.stringify(whyPrData(m[1], Number(m[2]), pr, h.events, h.error), null, 2));
     else for (const line of whyPrLines(m[1], Number(m[2]), pr, h.lines)) console.log(line);
     if (h.error) console.error(`why: history: ${h.error}`);
     Deno.exit(h.error ? 1 : 0);
@@ -146,7 +147,7 @@ if (verb === "events") {
       events.push(...got.events);
       unavailable.push(...got.unavailable);
     }
-    events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+    events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
     if (f.json === "true") console.log(JSON.stringify(events, null, 2));
     else for (const l of eventLines(events)) console.log(l);
     for (const u of unavailable) console.error(`events: ${u}`);
@@ -503,7 +504,8 @@ async function whyIssue(board: Board, project: string, k: string) {
   const prs: { ref: { repo: string; n: number }; facts?: Awaited<ReturnType<typeof prFacts>>; history?: Awaited<ReturnType<typeof historyOf>>; error?: string }[] = [];
   for (const { ref } of open) {
     try {
-      prs.push({ ref, facts: await prFacts(ref.repo, ref.n, flow!, now, ghOr), history: await historyOf(ref.repo, ref.n, flow!, now) });
+      const facts = await prFacts(ref.repo, ref.n, flow!, now, ghOr);
+      prs.push({ ref, facts, history: await historyOf(ref.repo, ref.n, flow!, now, { updatedAt: facts.updatedAt, head: facts.headFull }) });
     } catch (e) {
       prs.push({ ref, error: safe((e as Error).message) });
     }
@@ -519,7 +521,7 @@ async function whyIssue(board: Board, project: string, k: string) {
     cause = stuck ? stuck.why : "not stuck";
   }
   if (json) {
-    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts, p.history?.events ?? []) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
+    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts, p.history ? p.history.events : null, p.history?.error) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
   } else {
     console.log(`${k} ${safe(state)}, ${ageOf(since, now)}${into ? ` (entered ${brt(into.at)})` : ""}`);
     console.log(`  stuck: ${cause}`);

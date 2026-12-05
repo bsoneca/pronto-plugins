@@ -6,6 +6,7 @@
 package unit
 
 import (
+	"list"
 	"strings"
 	df "github.com/bsoneca/pronto-plugins/devflow"
 )
@@ -352,6 +353,7 @@ cases: {
 	"events: a marker that is not in its known shape is kept as a placeholder, never dropped, and free text does not survive": {suite: "devflow", steps: [
 		{call: "replay.marksOf", args: ["<!-- opus-review: \(_ha) code=Pass!! security=pass -->"], expect: ["<!-- opus-review: \(_ha) code=other security=pass -->"]},
 		{call: "replay.marksOf", args: ["p2: abcdefghijklmnop-1 security: a.ts:3"], expect: ["p2: KEY-0 security: 0d18d4eb:3"]},
+		{call: "replay.marksOf", args: ["<!-- codex-review: bad_name! -->\n- P2 **t** `a.ts:3`"], expect: ["<!-- codex-review: reviewer-12d366d4 -->", "- P2 `0d18d4eb:3`"], why: "a reviewer name prFactsOf accepts but marksOf's shape does not keeps a placeholder, so its P2s still count"},
 		{call: "replay.marksOf", args: ["<!-- owner-ask: not-a-kind \(_ha) -->\n<!-- owner-yes: not-a-kind \(_ha) -->\n> words"], expect: []},
 	]}
 	"events: a line of the events log shows no control character of what a cache or a stranger holds": {suite: "devflow", steps: [
@@ -400,5 +402,41 @@ cases: {
 	"events: a follow-up that fails, or one past ten pages, leaves the commit dropped": {suite: "devflow", steps: [
 		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _suiteFollow, {fail: true}], expect: {runs: ["gate"], dropped: true, followCalls: 1}},
 		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _foreverFollow, {forever: true}], expect: {runs: ["gate"], dropped: true, followCalls: 10}},
+	]}
+}
+
+// Eleven or more facts unknown at once, and 160 instants: the replay is linear in them, not exponential.
+cases: {
+	"events: a replay with a dozen unknown facts and many instants is fast and lists only the facts that decide the state": {suite: "devflow", steps: [
+		{call: "queue.replayWide", args: [80], expect: {most: 4, events: 1, fast: true, states: [["red", ["codexPractices", "codexSecurity", "conflict", "gate"]]]}},
+	]}
+	"events: why --json says history is null, and why, when it could not be read": {suite: "devflow", steps: [
+		{call: "queue.whyHistory", args: [_prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].view, _prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].opts, null, "gh: boom"], expect: {history: null, unavailable: "gh: boom"}},
+		{call: "queue.whyHistory", args: [_prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].view, _prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].opts, [], null], expect: {history: [], unavailable: null}},
+	]}
+	"events: a cached open read is not used for a newer updatedAt or another head the caller has just read": {suite: "devflow", steps: [
+		{call: "queue.prHistoryRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [
+			{now: "2026-12-04T10:45:00Z", live: {updatedAt: "2026-12-04T10:40:00Z", head: _h1}},
+			{now: "2026-12-04T10:46:00Z", live: {updatedAt: "2026-12-04T10:40:00Z", head: _h1}},
+			{now: "2026-12-04T10:47:00Z", live: {updatedAt: "2026-12-04T10:46:00Z", head: _h1}},
+			{now: "2026-12-04T10:48:00Z", live: {updatedAt: "2026-12-04T10:46:00Z", head: _h2}},
+		]], expect: {reads: [1, 1, 2, 3]}},
+	]}
+	"events: a closed pull request whose updatedAt has not moved is used from the cache however old its read": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, [for n in (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes {n}, {"__typename": "ClosedEvent", createdAt: "2026-12-04T10:40:00Z"}], [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T13:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T13:01:00Z", updatedAt: "2026-12-04T12:00:00Z"}]], holds: {reads: [1, 1, 2]}},
+	]}
+}
+
+_commits: [for i in list.Range(0, 5, 1) {"__typename": "PullRequestCommit", commit: {id: "C\(i)", oid: strings.Repeat("\(i)", 40), committedDate: "2026-12-04T09:00:00Z", status: null, checkSuites: {pageInfo: {hasNextPage: true, endCursor: "s1"}, nodes: [{id: "S\(i)", createdAt: "2026-12-04T10:00:03Z", checkRuns: {pageInfo: {hasNextPage: false}, nodes: [_run.gate]}}]}}}]
+_nullFollow: [{field: "checkSuites", after: "s1", conn: {pageInfo: {hasNextPage: false}, nodes: null}}]
+
+cases: {
+	"events: follow-up reads are capped for a whole pull request, and stop when the points left are few": {suite: "devflow", steps: [
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _commits, _foreverFollow, {forever: true}], expect: {runs: ["gate"], dropped: true, followCalls: 40}},
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _commits, _foreverFollow, {forever: true, left: 100}], expect: {runs: ["gate"], dropped: true, followCalls: 1}},
+	]}
+	"events: a commit seen twice is paged once, and a follow-up page with null nodes does not throw": {suite: "devflow", steps: [
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, list.Concat([_suitePages, _suitePages]), _suiteFollow], expect: {runs: ["gate", "ci"], dropped: false, followCalls: 1}},
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _nullFollow], expect: {runs: ["gate"], dropped: false, followCalls: 1}},
 	]}
 }

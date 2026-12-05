@@ -6,7 +6,7 @@
 // only when it changed. Reads only; nothing is written to GitHub.
 import { createHash } from "node:crypto";
 import { prMachine } from "./flow.js";
-import { marksOf, prReplay } from "./replay.js";
+import { cmp, marksOf, prReplay } from "./replay.js";
 import eventsData from "./events.json" with { type: "json" };
 import { brt, ghOr, safe } from "./now.ts";
 import type { DevFlow } from "./spec.ts";
@@ -62,6 +62,8 @@ const SUITES = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){.
 const RUNS = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
 /** Follow-up pages read for one list of one commit before it is given up on (the commit is then `dropped`). */
 const MAX_FOLLOW = 10;
+/** Follow-up calls for one whole pull request (all its commits and suites) before the rest are given up on. */
+const MAX_PR_FOLLOW = 40;
 const QUERY = `query($o:String!,$n:String!,$num:Int!,$first:Boolean!,$after:String){
   rateLimit{cost remaining}
   repository(owner:$o,name:$n){pullRequest(number:$num){
@@ -171,34 +173,37 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
   };
 }
 
+/** What one pull request's follow-up reads have spent: the calls made and the GraphQL points GitHub last said were left. */
+type Budget = { calls: number; remaining: number };
+
 /** The rest of a list of a commit: `conn` (`{pageInfo, nodes}`) gets the nodes of the follow-up pages of `query` for node `id`, up to MAX_FOLLOW of them, and its
- * `hasNextPage` stays true when a page failed or the cap came first. Returns the rate limit left, if a page said. */
-async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: Node, remaining: number) {
+ * `hasNextPage` stays true when a page failed or a cap came first: MAX_FOLLOW here, MAX_PR_FOLLOW calls for the whole pull request, or the points left
+ * under LOW. */
+async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: Node, b: Budget) {
   let after = conn.pageInfo?.endCursor;
   for (let i = 0; i < MAX_FOLLOW && conn.pageInfo?.hasNextPage; i++) {
-    if (typeof id !== "string" || !after) return remaining;
+    if (typeof id !== "string" || !after || b.calls >= MAX_PR_FOLLOW || b.remaining < LOW) return;
+    b.calls++;
     const r = await gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`, "-f", `after=${after}`]).catch(() => null);
     let c: Node;
     try {
       const d = JSON.parse(r?.out ?? "");
       c = d.data?.node?.[field];
-      remaining = d.data?.rateLimit?.remaining ?? remaining;
-      if (!r?.ok || d.errors?.length || !c) return remaining;
+      b.remaining = d.data?.rateLimit?.remaining ?? b.remaining;
+      if (!r?.ok || d.errors?.length || !c) return;
+      (conn.nodes ??= []).push(...(c.nodes ?? []));
     } catch {
-      return remaining;
+      return;
     }
-    conn.nodes.push(...c.nodes);
     conn.pageInfo = c.pageInfo;
     after = c.pageInfo?.endCursor;
   }
-  return remaining;
 }
 
 /** Every suite and run of a commit, paged on from the main query's first page. */
-async function fillCommit(gh: Gh, c: Node, remaining: number) {
-  if (c?.checkSuites) remaining = await pageOn(gh, SUITES, c.id, "checkSuites", c.checkSuites, remaining);
-  for (const suite of c?.checkSuites?.nodes ?? []) if (suite.checkRuns) remaining = await pageOn(gh, RUNS, suite.id, "checkRuns", suite.checkRuns, remaining);
-  return remaining;
+async function fillCommit(gh: Gh, c: Node, b: Budget) {
+  if (c?.checkSuites) await pageOn(gh, SUITES, c.id, "checkSuites", c.checkSuites, b);
+  for (const suite of c?.checkSuites?.nodes ?? []) if (suite.checkRuns) await pageOn(gh, RUNS, suite.id, "checkRuns", suite.checkRuns, b);
 }
 
 /** The timeline of pull request `n` of `repo` (owner/name) and the rate limit left after reading it. A gh failure throws, naming the call. */
@@ -228,11 +233,19 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
     after = info.endCursor;
   }
   if (more) throw new Error(`gh api graphql ${repo}#${n}: its timeline is over ${MAX_PAGES} pages of 100 items: not read`);
+  const budget: Budget = { calls: 0, remaining };
+  const filled = new Map<string, Node>();
   for (const x of nodes) {
     const c = x.__typename === "PullRequestCommit" ? x.commit : x.__typename === "HeadRefForcePushedEvent" ? x.afterCommit : null;
-    if (c) remaining = await fillCommit(gh, c, remaining);
+    if (!c) continue;
+    // A commit seen twice is read once: the second sighting takes the first's filled suites.
+    if (typeof c.id === "string" && filled.has(c.id)) c.checkSuites = filled.get(c.id);
+    else {
+      await fillCommit(gh, c, budget);
+      if (typeof c.id === "string") filled.set(c.id, c.checkSuites);
+    }
   }
-  return { timeline: reduceTimeline(repo, n, flow, pr, nodes, now.toISOString()), remaining };
+  return { timeline: reduceTimeline(repo, n, flow, pr, nodes, now.toISOString()), remaining: budget.remaining };
 }
 
 /** The timeline of pull request `n` of `repo` (owner/name), read now. A gh failure throws, naming the call. */
@@ -240,10 +253,10 @@ export async function prTimeline(repo: string, n: number, flow: DevFlow, gh: Gh 
   return (await readTimeline(repo, n, flow, now, gh)).timeline;
 }
 
-type CacheEntry = { updatedAt: string; final: boolean; timeline?: PrTimeline; events: PrEvent[]; notes?: string[] };
+type CacheEntry = { updatedAt: string; head?: string; final: boolean; timeline?: PrTimeline; events: PrEvent[]; notes?: string[] };
 type CacheFile = { machine: string; prs: Record<string, CacheEntry> };
 
-const cacheFile = (repo: string) => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/events/pr-${repo.replace("/", "-")}.json`;
+const cacheFile = (repo: string) => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/events/pr-${encodeURIComponent(repo)}.json`;
 
 /** What the events depend on besides the pull request: the machine, the marker dates and the flow's check names. A change drops the cache. */
 function hashOf(repo: string, flow: DevFlow) {
@@ -289,7 +302,10 @@ function usable(kept: CacheEntry | undefined, updatedAt: string | null, now: Dat
   if (!kept) return false;
   if (kept.final) return true;
   const tl = kept.timeline;
-  if (!tl || (updatedAt !== null && kept.updatedAt !== updatedAt) || now.getTime() - Date.parse(tl.readAt) > FRESH_MS) return false;
+  if (!tl || (updatedAt !== null && kept.updatedAt !== updatedAt)) return false;
+  // A pull request whose last close or reopen is a close, and whose `updatedAt` has not moved, is as it was: nothing runs on it.
+  if (updatedAt !== null && ([...tl.items].reverse().find((i) => i.kind === "close" || i.kind === "reopen")?.kind === "close")) return true;
+  if (now.getTime() - Date.parse(tl.readAt) > FRESH_MS) return false;
   const head = [...tl.items].reverse().find((i) => i.kind === "push") as Extract<TimelineItem, { kind: "push" }> | undefined;
   return !head?.runs.some((r) => !r.completedAt);
 }
@@ -298,9 +314,11 @@ function usable(kept: CacheEntry | undefined, updatedAt: string | null, now: Dat
 const notesOf = (repo: string, n: number, tl: PrTimeline) =>
   tl.items.some((i) => i.kind === "push" && i.dropped) ? [`${safe(repo)}#${n}: a commit's check suites or runs filled the query's page: its ci, gate and Codex checks are unknown for it`] : [];
 
-/** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds them). */
-async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh) {
-  const kept = cache.prs[String(n)];
+/** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds them). `head`, when known,
+ * is the head the pull request has now: an entry read at another head is dropped. */
+async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string) {
+  let kept: CacheEntry | undefined = cache.prs[String(n)];
+  if (kept && head && (!kept.head || !(kept.head.startsWith(head) || head.startsWith(kept.head)))) kept = undefined;
   if (usable(kept, updatedAt, now)) {
     return { events: kept.final ? kept.events : (prReplay(kept.timeline!, prMachine(), { readAt: now.toISOString() }) as PrEvent[]), notes: kept.notes ?? [], remaining: Infinity };
   }
@@ -308,15 +326,16 @@ async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: stri
   const final = r.timeline.items.some((i) => i.kind === "merge");
   const events = prReplay(r.timeline, prMachine()) as PrEvent[];
   const notes = notesOf(repo, n, r.timeline);
-  cache.prs[String(n)] = { updatedAt: r.timeline.updatedAt, final, ...(final ? {} : { timeline: r.timeline }), events, ...(notes.length ? { notes } : {}) };
+  cache.prs[String(n)] = { updatedAt: r.timeline.updatedAt, head: r.timeline.head, final, ...(final ? {} : { timeline: r.timeline }), events, ...(notes.length ? { notes } : {}) };
   return { events, notes, remaining: r.remaining };
 }
 
-/** The events of one pull request as it stands at `now`, all of its history, through the cache `prEvents` keeps. */
-export async function prHistory(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = ghOr): Promise<PrEvent[]> {
+/** The events of one pull request as it stands at `now`, all of its history, through the cache `prEvents` keeps. `live` is what the caller
+ * has just read of the pull request (`updatedAt`, `headRefOid`): a cached read of another `updatedAt` or head is not used. */
+export async function prHistory(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = ghOr, live: { updatedAt?: string; head?: string } = {}): Promise<PrEvent[]> {
   const file = cacheFile(repo);
   const cache = readCache(file, hashOf(repo, flow));
-  const r = await loadPr(cache, repo, n, null, flow, now, gh);
+  const r = await loadPr(cache, repo, n, live.updatedAt ?? null, flow, now, gh, live.head);
   writeCache(file, cache);
   return r.events;
 }
@@ -371,7 +390,7 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
   };
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
   writeCache(file, cache);
-  const inWindow = events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+  const inWindow = events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
   return { events: inWindow, unavailable };
 }
 
