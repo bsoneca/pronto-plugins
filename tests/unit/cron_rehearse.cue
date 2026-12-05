@@ -55,4 +55,12 @@ cases: {
 		{call: "cron.wrapLabel", args: ["/usr/bin/sudo", ["-n", "/Library/pronto-tools/rehearse", "run", "3", "x", "x", _rehearseSha, "rehearsal", "1", "SLOW=1", "--", "./saytw"]], expect: "/usr/bin/sudo -n /Library/pronto-tools/rehearse run 3 x"},
 		{call: "cron.wrapLabel", args: ["./saytw", ["verify@local"]], expect: "./saytw verify@local"},
 	]}
+	"the wrapper's stop names the account, the app and the run's pid; a holder pid is a positive integer": {suite: "cron", steps: [
+		{call: "cron.wrapStop", args: ["3", "brawl-chess", 4242], expect: ["-n", "/Library/pronto-tools/rehearse", "stop", "3", "brawl-chess", "4242"]},
+		{call: "cron.holderPid", args: ["4242"], expect: true},
+		{call: "cron.holderPid", args: ["0"], expect: false},
+		{call: "cron.holderPid", args: ["12abc"], expect: false},
+		{call: "cron.holderPid", args: [""], expect: false},
+		{call: "cron.holderPid", args: ["-1"], expect: false},
+	]}
 }

@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel } from "./cron.js";
+import { appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -65,7 +65,7 @@ const wrapperSafe = () => { if (!rootOnly(rehearseWrapper, false)) return false;
 // A handoff file read without following a link or blocking: a regular file of root's, no group or other write bit, at most 256 bytes, not older
 // than `since` (epoch seconds); else null.
 const safeRead = (path: string, since: number): string | null => {
-  const r = sh("perl", ["-e", "use Fcntl; sysopen(my $f,$ARGV[0],O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 2; my @s=stat($f); exit 3 unless -f $f && $s[4]==0 && !($s[2]&022); exit 4 if $s[9] < $ARGV[1]; sysread($f,my $b,256); print $b", path, String(since)], undefined, {}, 10);
+  const r = sh("perl", ["-e", "use Fcntl; sysopen(my $f,$ARGV[0],O_RDONLY|O_NOFOLLOW|O_NONBLOCK) or exit 2; my @s=stat($f); exit 3 unless -f $f && $s[4]==0 && !($s[2]&022); exit 4 if $s[9] < $ARGV[1]; sysread($f,my $b,257); exit 5 if length($b) > 256; print $b", path, String(since)], undefined, {}, 10);
   return r.ok ? r.out : null;
 };
 const uid = decode(new Deno.Command("id", { args: ["-u"], stdout: "piped" }).outputSync().stdout).trim();
@@ -886,6 +886,9 @@ function judged(failed: string, head: string): string | null {
 
 // The children running now (the rehearsal and the preview's `up` can run side by side), process group -> tag.
 const children = new Map<number, string>();
+// The wrapped children alive now, by tag: the wrapper's stop is asked only for these, with this run's app and pid.
+const wrappedLive = new Map<string, number>();
+const stopWrapped = () => { if (keyless) sh("/usr/bin/sudo", wrapStop(keyless.n, app, Deno.pid), undefined, {}, 60); };
 // The ms a stopped child gets before KILL, and a preview's `down` after them (it is tagged "down", never stopped by a signal).
 const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;
 // Stopped: every child's group stopped and gone (killed after a minute) before the run ends and its
@@ -901,7 +904,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     // `down` runs, and the lock waits for all of it (signalStep).
     const groups = [...children].filter(([, tag]) => tag !== "down" && tag !== "preview").map(([pgid]) => pgid);
     // Wrapped, the rehearsal runs in the keyless account, out of this account's reach: the wrapper stops it.
-    if (keyless) sh("/usr/bin/sudo", ["-n", rehearseWrapper, "stop", keyless.n], undefined, {}, 60);
+    if ([...wrappedLive.values()].some((n) => n > 0)) stopWrapped();
     for (const pgid of groups) stop(pgid, STOP_GRACE);
     for (const t = Date.now();;) {
       const s = signalStep(groups.some(alive), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
@@ -939,7 +942,7 @@ function stop(pgid: number, grace = 60_000) {
   killers.set(pgid, setTimeout(() => { if (alive(pgid)) send(pgid, "KILL"); }, grace));
 }
 // Every running child that carries `tag` stopped (the loser of the rehearsal and preview's race).
-const stopTagged = (tag: string, grace?: number) => { if (keyless && tag === "rehearsal") sh("/usr/bin/sudo", ["-n", rehearseWrapper, "stop", keyless.n], undefined, {}, 60); for (const [pgid, t] of children) if (t === tag) stop(pgid, grace); };
+const stopTagged = (tag: string, grace?: number) => { if ((wrappedLive.get(tag) ?? 0) > 0) stopWrapped(); for (const [pgid, t] of children) if (t === tag) stop(pgid, grace); };
 async function child(cmd: string, args: string[], cwd: string, env: Record<string, string>, watch: (l: string) => void = () => {}, tag = "", clearEnv = false, stdinFile = "") {
   // Nothing new starts once a signal came, but the preview's `down`, which the handler waits for.
   if (interrupted && tag !== "down") throw new Error(causes.signal);
@@ -1097,7 +1100,7 @@ try {
     const have = (safeRead(`${handoff}/${keyless!.n}/out/${app}.have`, 0) ?? "").trim();
     const thin = /^[0-9a-f]{40}$/.test(have) && have !== head && sh("git", ["cat-file", "-e", `${have}^{commit}`], wt).ok;
     // A bundle needs a ref to carry: a temporary one at the commit, gone after.
-    const ref = "refs/pronto/rehearse";
+    const ref = `refs/pronto/rehearse/${app}/${Deno.pid}`;
     let made = false;
     if (sh("git", ["update-ref", ref, head], wt).ok) {
       made = (thin && sh("git", ["bundle", "create", bundle, `^${have}`, ref], wt, {}, 300).ok) || sh("git", ["bundle", "create", bundle, ref], wt, {}, 300).ok;
@@ -1107,8 +1110,9 @@ try {
     const w = wrapSpawn(kind, argv, spawn, { ...keyless!, app, appRel, sha: head, lockpid: Deno.pid }) as unknown as { cmd: string; args: string[]; env: Record<string, string>; clearEnv: boolean };
     const started = Math.floor(Date.now() / 1000);
     let code: number;
+    wrappedLive.set(tag, (wrappedLive.get(tag) ?? 0) + 1);
     try { ({ code } = await child(w.cmd, w.args, dir, w.env, watch, tag, w.clearEnv, bundle)); }
-    finally { try { Deno.removeSync(bundle); } catch { /* gone */ } }
+    finally { wrappedLive.set(tag, wrappedLive.get(tag)! - 1); try { Deno.removeSync(bundle); } catch { /* gone */ } }
     const line = safeRead(`${handoff}/${keyless!.n}/out/${app}.verdict`, started);
     const agreed = handoffCode(line ?? "", head, kind, code);
     if (agreed !== code) say(`the ${kind} verdict ${line === null ? "is missing, stale or not the wrapper's" : /^[0-9a-f]{40} (rehearsal|android) \d+ \d+\s*$/.test(line) ? "disagrees with its exit" : "is unparseable"} (exit ${code}): no verdict`);
@@ -1133,7 +1137,7 @@ try {
         const owner = (() => { try { return Deno.readTextFileSync(`${pool}/${e.name}/owner`); } catch { return ""; } })();
         const pid = (() => { try { return Deno.readTextFileSync(`${pool}/${e.name}/pid`).trim(); } catch { return ""; } })();
         // The holder alive and started by this run: not a slot a dead or stray rehearsal left.
-        const ours = pid && (keyless ? sh("perl", ["-e", "kill(0, $ARGV[0]) or exit($!{EPERM} ? 0 : 1)", pid], undefined, {}, 10).ok : [...children.keys()].some((g) => tree(g).pids.includes(Number(pid))));
+        const ours = pid && (keyless ? holderPid(pid) && sh("perl", ["-e", "kill(0, $ARGV[0]) or exit($!{EPERM} ? 0 : 1)", pid], undefined, {}, 10).ok : [...children.keys()].some((g) => tree(g).pids.includes(Number(pid))));
         if (ours && holds(owner, holdDir, cron.rehearsal.holder) && owner.startsWith(`${pid} `)) { got = true; admitted = Date.now(); step(cron.steps.slot); active("rehearse"); say(`slot taken: ${e.name}`); return; }
       }
     }, 5000);

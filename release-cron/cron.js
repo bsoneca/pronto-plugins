@@ -422,6 +422,10 @@ export const rehearseInvalid = (env) => !!env?.PRONTO_REHEARSE_AS && !rehearseAs
 // What the wrapper is told of the spawn's env: a short allowlist and the STACK_* names, never a secret by name or by value (androidEnv's filters).
 const WRAP_ENV = new Set(["SLOW", "SHOTS", "CI", "NO_COLOR", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL", "REHEARSE_LIVE", "REHEARSE_COMMIT", "STACK_WAIT_MINUTES", "STACK_PRIORITY", "LANG", "TZ"]);
 export const wrapEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => (WRAP_ENV.has(k) || k.startsWith("STACK_")) && !SECRET_NAME.test(k) && !SECRET_VALUE.test(String(v))));
+// The wrapper's stop for one run's wrapped children: the account, the app and the same lockpid `run` was given.
+export const wrapStop = (n, app, lockpid) => ["-n", rehearseWrapper, "stop", String(n), app, String(lockpid)];
+// A slot holder's pid as tests/slot.ts writes it: a positive integer, nothing else.
+export const holderPid = (text) => /^[1-9]\d*$/.test(text ?? "") ;
 // A wrapped child as the log names it: up to `run N app`, never the K=V words after.
 export const wrapLabel = (cmd, args) => args[1] === rehearseWrapper && args[2] === "run" ? `${cmd} ${args.slice(0, 5).join(" ")}` : `${cmd} ${args.join(" ")}`;
 // The account's slot pool and the checkout the wrapper makes for the app, where the slot-owner lookup looks when wrapped.
