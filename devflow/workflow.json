@@ -1365,7 +1365,7 @@
             },
             {
                 "name": "auto-merge-unarmed",
-                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. In bsoneca/pronto ci fails while the label is on (labelled); anyone who labels a pull request no-automerge also disarms it (gh pr merge <n> --disable-auto), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base",
+                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so a label never lands on an armed pull request and no green check can merge it. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base",
                 "src": {
                     "owner": "2026-12-05",
                     "says": "agents can trigger auto merge"
@@ -1431,6 +1431,13 @@
                 "src": {
                     "file": "pronto:AGENTS.md",
                     "quote": "requests are never reverted on their own."
+                }
+            },
+            {
+                "says": "adding the no-automerge label to a pull request whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label",
+                "src": {
+                    "owner": "2026-12-05",
+                    "says": "agents can trigger auto merge"
                 }
             }
         ]
