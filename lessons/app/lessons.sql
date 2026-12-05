@@ -71,7 +71,8 @@ BEGIN
   END IF;
 END $hints$;
 
--- The budget's two hooks, stubs that limit nothing, made only where the app has none (an app's own is never replaced):
+-- The budget's two hooks, made only where the app has none (an app's own is never replaced). The `budget` stub limits nothing; the `spend`
+-- stub refuses (0A000, as the price, pay and reward stubs do), so a budget course never runs unspent on stubs alone:
 --   budget(who, course) -> jsonb   what is left, e.g. {"lives": 3, "hints": 2, ...}; a key absent or null is unlimited, `{}` all
 --   spend(who, course, kind)       one 'life' (a wrong move) or one 'hint' (a new hint at a move) is used; a raise refuses it
 CREATE SCHEMA IF NOT EXISTS lessons_app;
@@ -85,7 +86,8 @@ BEGIN
   END IF;
   IF pg_catalog.to_regprocedure('lessons_app.spend(uuid, text, text)') IS NULL THEN
     CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void
-      LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $b$ BEGIN NULL; END $b$;
+      LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $b$
+      BEGIN RAISE EXCEPTION 'lessons: the app defines lessons_app.spend' USING ERRCODE = 'feature_not_supported'; END $b$;
     REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text) FROM PUBLIC;
   END IF;
 END $budget$;

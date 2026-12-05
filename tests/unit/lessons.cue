@@ -929,12 +929,11 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["toy", "one", 0]], holds: {state: {hints: 0}}},
 		{call: "lessonsdb.calls", args: ["$pg"], expect: ["pay FREE lesson/toy/one/open 10", "pay FREE lesson/toy/one/0 10"]},
 	]])}
-	"a budget course on the plugin's stubs is unlimited: any number of wrong moves, hints counted, and the row says budget {}": {suite: "lessons", steps: list.Concat([_lsDb, [
+	"a budget course on the plugin's stubs: the budget stub limits nothing, so start works and says budget {}, and the spend stub refuses a wrong move and a hint (it never fails open)": {suite: "lessons", steps: list.Concat([_lsDb, [
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, hints: 0, budget: {}}}},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z1"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z2"]], holds: {state: {verdict: "wrong", wrongs: 2}}},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z3"]], holds: {state: {verdict: "wrong", wrongs: 3}}},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hints: 1, budget: {}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "z1"]], expect: {refused: "0A000: lessons: the app defines lessons_app.spend"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], expect: {refused: "0A000: lessons: the app defines lessons_app.spend"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right", step: 2, wrongs: 0, hints: 0}}, why: "a right move spends nothing"},
 		{call: "lessonsdb.owner", args: ["$pg", "SELECT (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'lessons_app' AND p.proname IN ('budget', 'spend'))::int AS n"], expect: [{n: 2}], why: "the stubs, made where the app has none"},
 	]])}
 	"the stubs are never put over the app's own hooks, whichever migration runs first": {suite: "lessons", steps: [

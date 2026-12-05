@@ -162,11 +162,14 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
 
     /**
      * A hint at the lesson's step, for a budget course (`course.budget`; any other answers null without asking): the server's token for the
-     * ply, or null when the chapter is over, a call is in flight, or the server's row is for another step. The row's `hints` and `budget` are shown
+     * ply, or null when the course has no budget, the chapter is over, or the server's row is for another step (adopted). A call in flight
+     * throws, as does a server with no `hint`. The row's `hints` and `budget` are shown
      * (a repeat at the same step is free, the server's say). A refusal (no hints left) throws, the lesson as it was.
      */
     async hint() {
-      if (course.budget !== true || inflight || s.done) return null;
+      if (course.budget !== true || s.done) return null;
+      if (inflight) throw new Error("lessons: a call is in flight");
+      if (typeof server.hint !== "function") throw new Error("lessons: a budget course's server has no hint(step)");
       const ply = s.step;
       inflight = true;
       let row;
@@ -175,8 +178,13 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       } finally {
         inflight = false;
       }
+      // A row for another step (a stale page): the server's row is the one to show.
+      if (row.step !== ply) {
+        adopt(row);
+        return null;
+      }
       s = { ...s, hints: row.hints ?? s.hints, budget: row.budget ?? s.budget };
-      return row.step === ply && typeof row.token === "string" ? row.token : null;
+      return typeof row.token === "string" ? row.token : null;
     },
 
     /** The server's row wins: the same step adopts its counters and keeps the board, another rebuilds the board from its `played`. */

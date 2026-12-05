@@ -22,6 +22,8 @@ import (
 	// Whether the app limits what a player may lose and ask for in this course (lessons/README.md, "Budget"): the database asks the app's
 	// `lessons_app.budget(who, course)` and calls `lessons_app.spend(who, course, kind)`. False: nothing is asked, nothing spent.
 	budget: bool | *false
+	// A budget course's hints are limited by the app's hooks, not charged: its hint price is 0.
+	if budget {hint: price: 0}
 	parts: [#Part, ...#Part]
 
 	// One line of speech: one non-empty text per locale of the course, no more and no fewer.
