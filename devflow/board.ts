@@ -129,7 +129,10 @@ if (verb === "events") {
   try {
     const f = flagsOf(rest);
     const days = Number(f.days ?? 7);
-    if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
+      console.error("events: --days is a whole number of days, 1 to 365");
+      Deno.exit(2);
+    }
     if ((f.machine ?? "pr") !== "pr") {
       console.error(`events: --machine ${safe(f.machine)}: only pr yet (issue and release events are change 2b)`);
       Deno.exit(2);

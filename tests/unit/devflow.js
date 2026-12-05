@@ -6,10 +6,11 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { prFactsOf, workflowJson } from '../../devflow/flow.js';
+import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
 import { prReplay } from '../../devflow/replay.js';
+import { prEvents } from '../../devflow/events.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -490,4 +491,63 @@ export function eventsJsonSame(exported) {
   const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
   const file = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
   return JSON.stringify(canon(exported)) === JSON.stringify(canon(file));
+}
+
+/** The problems of `events` against events.cue's #PrEvent, checked here for what a case reads (the same keys, shapes and words): none is `[]`. */
+export function eventShape(events) {
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const states = prMachine().states.map((s) => s.name);
+  const ints = ['round', 'p2Unfiled', 'greenMin'];
+  const facts = [...Object.keys(data.domains), ...ints];
+  const kinds = ['push', 'check', 'comment', 'label', 'automerge', 'draft', 'base', 'merge', 'close', 'deadline'];
+  const out = [];
+  events.forEach((e, i) => {
+    const bad = (m) => out.push(`${i}: ${m}`);
+    for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'guard', 'head', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
+    if (e.machine !== 'pr') bad('machine');
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(e.id)) bad('id');
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(e.at)) bad('at');
+    if (!(e.from === null || states.includes(e.from)) || !states.includes(e.to)) bad('state');
+    if (!/^[0-9a-f]{8}$/.test(e.head)) bad('head');
+    if (e.guard !== undefined && !(Number.isInteger(e.guard) && e.guard >= 0)) bad('guard');
+    for (const [k, v] of Object.entries(e.facts ?? {})) {
+      if (!facts.includes(k)) bad(`fact ${k}`);
+      else if (ints.includes(k) ? !(Number.isInteger(v) && v >= 0) : !data.domains[k].includes(v)) bad(`fact ${k}=${v}`);
+    }
+    for (const k of e.unknown ?? []) if (!facts.includes(k) || k in e.facts) bad(`unknown ${k}`);
+    if (!kinds.includes(e.src?.kind) || (e.src.ref !== undefined && !/^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(e.src.ref))) bad('src');
+  });
+  return out;
+}
+
+/** For each event, which of `names` its facts do not hold. */
+export const absentFacts = (events, names) => events.map((e) => names.filter((n) => !(n in e.facts)));
+
+/** `prEvents` on a fake gh and a cache of its own: for each of `steps` (`{now, updatedAt}`), the reads of the pull request so far, the states and what was unavailable.
+ * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends). */
+export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  const counts = { reads: 0 };
+  const out = { reads: [], states: [], unavailable: [] };
+  try {
+    for (const step of steps) {
+      const gh = async (args) => {
+        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN' }))), err: '' };
+        const q = args.find((a) => a.startsWith('query='));
+        if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
+        counts.reads++;
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+      };
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit);
+      out.reads.push(counts.reads);
+      out.states.push(r.events.map((e) => e.to));
+      out.unavailable.push(r.unavailable);
+    }
+  } finally {
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+  return out;
 }

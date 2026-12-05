@@ -144,7 +144,7 @@ _body: """
 
 // What GitHub's timeline answers for a pull request, trimmed to what the reduction reads.
 _flowStub: {prs: {leadMerges: [], checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}}
-_ghPr: {createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:40:00Z", state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: _h1, isCrossRepository: false, changedFiles: 1, author: {login: "bsoneca"}, autoMergeRequest: null, labels: {nodes: [{name: "no-automerge"}]}, files: {nodes: [{path: ".github/x.yml"}]}}
+_ghPr: {createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:40:00Z", state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: _h1, isCrossRepository: false, changedFiles: 1, author: {login: "bsoneca"}, autoMergeRequest: null, labels: *{nodes: [{name: "no-automerge"}]} | {nodes: [...]}, files: {nodes: [{path: ".github/x.yml"}]}}
 _ghNodes: [
 	{"__typename": "PullRequestCommit", commit: {oid: _h3, committedDate: "2026-12-04T08:00:00Z", checkSuites: {nodes: []}, status: null}},
 	{"__typename": "PullRequestCommit", commit: {oid: _h1, committedDate: "2026-12-04T09:00:00Z", checkSuites: {nodes: [{createdAt: "2026-12-04T10:00:03Z", checkRuns: {nodes: [{name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:20:00Z"}]}}]}, status: null}},
@@ -279,5 +279,105 @@ cases: {
 			"    2026-12-04 07:42 BRT  codex-fix    1h 5m  check review (security)  round 1",
 			"    2026-12-04 08:47 BRT  green        13m (now)  check ci",
 		]},
+	]}
+}
+
+// An open pull request as GitHub gives it, with one commit whose ci run `_ciEnd` (null: still going) has or has not ended.
+#Open: {
+	ciEnd!: string | null
+	pages:  *false | bool
+	pr: _ghPr & {state: "OPEN", labels: {nodes: []}}
+	nodes: [{"__typename": "PullRequestCommit", commit: {oid: _h1, committedDate: "2026-12-04T09:00:00Z", checkSuites: {pageInfo: {hasNextPage: pages}, nodes: [{createdAt: "2026-12-04T10:00:03Z", checkRuns: {pageInfo: {hasNextPage: false}, nodes: [
+			{name: "ci", status: [if ciEnd == null {"IN_PROGRESS"}, "COMPLETED"][0], conclusion: [if ciEnd == null {null}, "SUCCESS"][0], startedAt: "2026-12-04T10:00:05Z", completedAt: ciEnd},
+			{name: "gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:10:00Z"},
+			{name: "review (security)", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:09:00Z"},
+			{name: "review (practices)", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:09:00Z"},
+	]}}]}, status: null
+	}}]
+}
+
+// A read of a comment's earlier versions that failed, a commit status, a gate that ends after ci, and a page of runs that was full.
+_unread: _tl & {head: _h1, items: [
+	{at: "2026-12-04T10:00:05Z", kind: "push", sha: _h1, runs: _pending},
+	{at: "2026-12-04T10:12:00Z", kind: "comment", id: 5, login: "github-actions[bot]", assoc: "NONE", created: "2026-12-04T10:12:00Z", marks: null},
+	{at: "2026-12-04T10:20:00Z", kind: "label", name: "no-automerge"},
+	{at: "2026-12-04T10:30:00Z", kind: "comment", id: 5, login: "github-actions[bot]", assoc: "NONE", created: "2026-12-04T10:12:00Z", marks: ["<!-- codex-state: round=1 -->"]},
+	{at: "2026-12-04T10:40:00Z", kind: "unlabel", name: "no-automerge"},
+]}
+_status: _tl & {head: _h1, items: [
+	{at: "2026-12-04T10:00:05Z", kind: "push", sha: _h1, statuses: ["ci", "gate"], runs: [{name: "review (security)", startedAt: "2026-12-04T10:00:10Z", completedAt: "2026-12-04T10:05:00Z", conclusion: "SUCCESS"}]},
+]}
+_dropped: _tl & {head: _h1, items: [
+	{at: "2026-12-04T10:00:05Z", kind: "push", sha: _h1, dropped: true, runs: (#Runs & {s: "2026-12-04T10:00:10Z", ci: "2026-12-04T10:20:00Z", gate: "2026-12-04T10:10:00Z", sec: "2026-12-04T10:09:00Z", prac: "2026-12-04T10:09:00Z"}).out},
+]}
+_gateLate: _tl & {createdAt: "2026-12-04T09:40:00Z", head: _h1, readAt: "2026-12-04T13:00:00Z", items: [
+	{at: "2026-12-04T09:40:05Z", kind: "push", sha: _h1, runs: (#Runs & {s: "2026-12-04T09:41:00Z", ci: "2026-12-04T10:00:00Z", gate: "2026-12-04T10:30:00Z", sec: "2026-12-04T09:50:00Z", prac: "2026-12-04T09:50:00Z"}).out},
+]}
+
+cases: {
+	"events: every event of a replay is a #PrEvent: its keys, words and facts, and a fact it did not know is no fact": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_round2]},
+		{call: "queue.eventShape", args: ["$"], expect: []},
+		{call: "replay.prReplay", args: [_tour]},
+		{call: "queue.eventShape", args: ["$"], expect: []},
+		{call: "replay.prReplay", args: [_gateLate]},
+		{call: "queue.eventShape", args: ["$"], expect: []},
+		{call: "queue.eventShape", args: [[{machine: "pr", id: "x", at: "now", from: null, to: "paused", head: "zz", facts: {mood: "ok"}, unknown: ["ci"], src: {kind: "dream"}, body: "text"}]], matches: "body"},
+	]}
+	"events: a comment whose versions were not all read leaves the round and the P2s unknown while it stands": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_unread]},
+		{keep: "ev"},
+		{call: "queue.stateOf", args: ["$ev"], expect: ["checking", "labelled", "checking"]},
+		{call: "queue.absentFacts", args: ["$ev", ["round", "p2Unfiled", "conflict"]], expect: [["p2Unfiled", "conflict"], ["round", "p2Unfiled", "conflict"], ["p2Unfiled", "conflict"]], why: "p2Unfiled is unknown before the P2 reply marker existed (events.json), the round only while the comment is unread"},
+		{use: "ev", holds: [{facts: {round: 0}}, {}, {facts: {round: 1}}]},
+	]}
+	"events: a check read from a commit status is not known for an earlier instant": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_status]},
+		{call: "queue.absentFacts", args: ["$", ["ci", "gate", "greenMin", "redOther"]], expect: [["ci", "gate", "greenMin", "redOther"]]},
+	]}
+	"events: runs the query did not read leave every check unknown": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_dropped]},
+		{call: "queue.absentFacts", args: ["$", ["ci", "gate", "codexSecurity", "codexPractices", "redOther", "greenMin", "round"]], expect: [["ci", "gate", "codexSecurity", "codexPractices", "redOther", "greenMin"]]},
+	]}
+	"events: only files of the head the pull request has now are known": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_round2]},
+		{call: "queue.absentFacts", args: ["$", ["ownerOnlyGithub"]], expect: [["ownerOnlyGithub"], ["ownerOnlyGithub"], ["ownerOnlyGithub"], ["ownerOnlyGithub"], ["ownerOnlyGithub"], ["ownerOnlyGithub"], [], [], []]},
+	]}
+	"events: the deadline counts from the later of ci and the gate": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_gateLate]},
+		{keep: "ev"},
+		{call: "queue.stateOf", args: ["$ev"], expect: ["checking", "green", "automerge-stuck"]},
+		{use: "ev", holds: [{}, {at: "2026-12-04T10:30:00.000Z", src: {kind: "check", ref: "gate"}}, {at: "2026-12-04T11:31:00.000Z", src: {kind: "deadline", ref: "greenMin 61"}}]},
+	]}
+	"events: a marker that is not in its known shape is kept as a placeholder, never dropped, and free text does not survive": {suite: "devflow", steps: [
+		{call: "replay.marksOf", args: ["<!-- opus-review: \(_ha) code=Pass!! security=pass -->"], expect: ["<!-- opus-review: \(_ha) code=other security=pass -->"]},
+		{call: "replay.marksOf", args: ["p2: abcdefghijklmnop-1 security: a.ts:3"], expect: ["p2: KEY-0 security: 0d18d4eb:3"]},
+		{call: "replay.marksOf", args: ["<!-- owner-ask: not-a-kind \(_ha) -->\n<!-- owner-yes: not-a-kind \(_ha) -->\n> words"], expect: []},
+	]}
+	"events: a line of the events log shows no control character of what a cache or a stranger holds": {suite: "devflow", steps: [
+		{call: "events.eventLines", args: [[{machine: "pr", id: "a/b#1\u001b[31m", at: "2026-12-04T10:00:00Z", from: "x\u0007", to: "y‮", src: {kind: "k\u0000", ref: "r\u001b"}, unknown: ["z\u009b"], facts: {}}]], expect: ["2026-12-04 07:00 BRT  a/b#1 [31m  x  → y ?  k  r   (z  unknown)"]},
+		{call: "events.eventLines", args: [[{machine: "pr", id: "a/b#2", at: "2026-12-04T10:00:00Z", from: null, to: "green", src: {kind: "merge"}, facts: {}}]], expect: ["2026-12-04 07:00 BRT  a/b#2  - → green  merge"]},
+	]}
+	"events: an open pull request is read again when a check ran on, or it is 15 minutes old, though its updatedAt is the same": {suite: "devflow", steps: [
+		// ci still going: every run reads it again, and it stays checking
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: null}).pr, (#Open & {ciEnd: null}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 2], states: [["checking"], ["checking"]]}},
+		// all ended: used from the cache until 15 minutes pass, then read again, and the sixty-first minute of green is crossed
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:50:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T11:30:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T11:31:00Z", updatedAt: "2026-12-04T11:00:00Z"}]], holds: {reads: [1, 1, 2, 3], states: [["checking", "green"], ["checking", "green"], ["checking", "green", "automerge-stuck"], ["checking", "green", "automerge-stuck"]]}},
+	]}
+	"events: what a read leaves out is named, never silent": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {listFails: true}], holds: {states: [[]]}},
+		{get: "unavailable.0.0", matches: "gh pr list bsoneca/pronto: boom: no network"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8], limit: 2}]},
+		{get: "unavailable.0.0", matches: "2 pull requests, the list's limit"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {forever: true}]},
+		{get: "unavailable.0.0", matches: "over 20 pages"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}]]},
+		{get: "unavailable.0.0", matches: "filled the query's page"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {remaining: 50}]},
+		{get: "unavailable.0.0", matches: "budget is nearly used: 50 points left"},
+	]}
+	"events: the reduction marks a commit whose page of runs was full": {suite: "devflow", steps: [
+		{call: "events.reduceTimeline", args: ["bsoneca/pronto", 7, _flowStub, (#Open & {ciEnd: null, pages: true}).pr, (#Open & {ciEnd: null, pages: true}).nodes, "2026-12-05T00:00:00Z"]},
+		{get: "items.0.dropped", expect: true},
 	]}
 }

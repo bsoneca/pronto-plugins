@@ -6,7 +6,7 @@
 // is left out of `facts` and, when it decides the state, listed in `unknown`; it is never guessed.
 import { createHash } from "node:crypto";
 import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, prFactsOf, prMachine, prState } from "./flow.js";
-import { OWNER_ASK_RE, OWNER_YES_RE, ownLines } from "./notify.js";
+import { ASK_KINDS, OWNER_ASK_RE, OWNER_YES_RE, ownLines } from "./notify.js";
 import eventsData from "./events.json" with { type: "json" };
 
 const h8 = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 8);
@@ -38,13 +38,19 @@ export function marksOf(body) {
   }
   for (const l of lines) {
     const m = P2_REPLY_RE.exec(l);
-    if (m && NAME.test(m[2])) marks.push(`p2: ${m[1]} ${m[2]}: ${hashLoc(m[3])}`);
+    // The key is no fact: a key that is not an issue key's shape is kept as a placeholder, so the reply still counts.
+    if (m && NAME.test(m[2])) marks.push(`p2: ${/^[A-Z]{2,10}-\d+$/.test(m[1]) ? m[1] : "KEY-0"} ${m[2]}: ${hashLoc(m[3])}`);
   }
   for (const m of text.matchAll(HELD_RE)) marks.push(`<!-- automerge: ${m[1]}-${m[2]} -->`);
-  for (const m of text.matchAll(OPUS_RE)) if (/^[a-z/]{1,8}$/.test(m[2]) && /^[a-z/]{1,8}$/.test(m[3])) marks.push(m[0]);
+  // A value that is not a short word is kept as `other`, never dropped: a dropped fail would let an older pass win.
+  const word = (v) => (/^[a-z/]{1,8}$/.test(v) ? v : "other");
+  for (const m of text.matchAll(OPUS_RE)) marks.push(`<!-- opus-review: ${m[1]} code=${word(m[2])} security=${word(m[3])} -->`);
   for (const { line, quote } of ownLines(text)) {
+    // Only the kinds the owner may be asked survive, as ownerAsksOf reads them: a marker of another kind settles nothing.
+    const kind = (OWNER_ASK_RE.exec(line) ?? OWNER_YES_RE.exec(line))?.[1]?.toLowerCase();
+    if (!ASK_KINDS.includes(kind)) continue;
     if (OWNER_ASK_RE.test(line)) marks.push(line);
-    else if (OWNER_YES_RE.test(line)) marks.push(line, ...(quote ? ["> (recorded)"] : []));
+    else marks.push(line, ...(quote ? ["> (recorded)"] : []));
   }
   return marks;
 }
@@ -119,6 +125,7 @@ function viewAt(tl, at) {
     gap,
     head: head?.sha ?? tl.head,
     statuses: head?.statuses ?? [],
+    dropped: head?.dropped === true,
     view: {
       state: merged ? "MERGED" : state,
       isDraft: draft,
@@ -217,7 +224,7 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     if (!instants.has(t)) instants.set(t, []);
     instants.get(t).push({ tag, ref });
   };
-  add(created, "push", (pushes[0]?.sha ?? tl.head).slice(0, 8));
+  add(created, "push", undefined);
   for (const i of tl.items) {
     add(i.at, KIND_TAG[i.kind], i.kind === "push" ? i.sha.slice(0, 8) : i.kind === "label" || i.kind === "unlabel" ? i.name : undefined);
     for (const r of i.runs ?? []) {
@@ -236,6 +243,8 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     for (const [fact, from] of [["held", since.held], ["opusCode", since.opus], ["opusSecurity", since.opus], ["ownerYes", since.ownerYes], ["round", since.codexState], ["p2Unfiled", since.p2]]) if (t < from) unknown.add(fact);
     if (r.gap) ["round", "p2Unfiled"].forEach((f) => unknown.add(f));
     if (r.head !== tl.head) unknown.add("ownerOnlyGithub");
+    // Runs the query did not read: no check of the head is known.
+    if (r.dropped) ["ci", "gate", "codexSecurity", "codexPractices", "redOther", "greenMin"].forEach((f) => unknown.add(f));
     // A commit status keeps only its latest state: a check read from one, or a red one, is not known for an earlier instant.
     const named = { ci: tl.checks.ci, gate: tl.checks.gate, codexSecurity: tl.checks.codex[0], codexPractices: tl.checks.codex[1] };
     for (const [fact, name] of Object.entries(named)) if (r.statuses.includes(name)) unknown.add(fact);
@@ -245,6 +254,8 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     const d = decide(machine, pr.facts, [...unknown].sort());
     if (d.state === prev) continue;
     const tags = instants.get(t).sort((a, b) => TAGS.indexOf(a.tag) - TAGS.indexOf(b.tag) || String(a.ref).localeCompare(String(b.ref)));
+    // The creation instant has no push of its own to name: it names the head the view read.
+    const ref = tags[0].ref ?? (tags[0].tag === "push" ? r.head.slice(0, 8) : undefined);
     const facts = Object.fromEntries(Object.entries(pr.facts).filter(([k]) => !unknown.has(k)));
     out.push({
       machine: "pr",
@@ -256,7 +267,7 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
       head: pr.head,
       facts,
       ...(d.unknown.length ? { unknown: d.unknown } : {}),
-      src: { kind: tags[0].tag, ...(tags[0].ref ? { ref: refOf(tags[0].ref) } : {}) },
+      src: { kind: tags[0].tag, ...(ref ? { ref: refOf(ref) } : {}) },
     });
     prev = d.state;
   }

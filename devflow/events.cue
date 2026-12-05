@@ -46,16 +46,16 @@ package devflow
 }
 
 // What a replay reads that no timeline event records, and from when it can read the rest. Each marker's start is
-// the commit that began to write it (UTC); a fact that comes from a marker is unknown before that instant, never
+// the date the commit that began to write it reached main (UTC: a squash commit's date, or the merge commit's); a fact that comes from a marker is unknown before that instant, never
 // false. `held` is the automerge held marker, `opus` the Opus review marker, `p2` the reply that files a P2,
 // `ownerYes` the owner's settle marker and `codexState` the Codex round marker.
 events: {
 	markerSince: {
-		held: {at: "2026-11-17T19:55:24Z", commit: "bsoneca/pronto bc3ec2ade (PRONTO-683: automerge pins gate.yml to main's)", src: {file: "devflow/flow.js", quote: "`<!-- automerge: gate-changed-<head8> -->` only from github-actions[bot] or the repository's owner"}}
-		opus: {at: "2026-12-04T17:30:32Z", commit: "bsoneca/pronto-plugins c40261d (PRONTO-2782: the PR machine)", src: {file: "devflow/flow.js", quote: "`<!-- opus-review: <head40> code=pass security=pass|n/a -->`"}}
-		p2: {at: "2026-12-04T17:30:32Z", commit: "bsoneca/pronto-plugins c40261d (PRONTO-2782: the PR machine)", src: {file: "devflow/flow.js", quote: "`p2: PRONTO-n <reviewer>: <file>:<line>` reply only from the owner"}}
-		ownerYes: {at: "2026-12-04T19:04:28Z", commit: "bsoneca/pronto-plugins d145cdd (PRONTO-2784: owner-ask marker)", src: {file: "devflow/flow.js", quote: "The owner's yes for a held file is a settle marker of a trusted comment for the full head"}}
-		codexState: {at: "2026-11-22T11:00:38Z", commit: "bsoneca/pronto ac3ffc0b1 (Codex review: memory of earlier findings, rounds)", src: {file: "devflow/flow.js", quote: "`<!-- codex-state: ... round=N -->` or `<!-- codex-review: <name> -->` comment"}}
+		held: {at: "2026-11-18T18:21:36Z", commit: "bsoneca/pronto f91c096d5 (merge of #1463, PRONTO-683, into main)", src: {file: "devflow/flow.js", quote: "`<!-- automerge: gate-changed-<head8> -->` only from github-actions[bot] or the repository's owner"}}
+		opus: {at: "2026-12-04T17:30:32Z", commit: "bsoneca/pronto-plugins c40261d (squash merge of #750, PRONTO-2782: the PR machine)", src: {file: "devflow/flow.js", quote: "`<!-- opus-review: <head40> code=pass security=pass|n/a -->`"}}
+		p2: {at: "2026-12-04T17:30:32Z", commit: "bsoneca/pronto-plugins c40261d (squash merge of #750, PRONTO-2782: the PR machine)", src: {file: "devflow/flow.js", quote: "`p2: PRONTO-n <reviewer>: <file>:<line>` reply only from the owner"}}
+		ownerYes: {at: "2026-12-04T19:04:28Z", commit: "bsoneca/pronto-plugins d145cdd (squash merge, PRONTO-2784: owner-ask marker)", src: {file: "devflow/flow.js", quote: "The owner's yes for a held file is a settle marker of a trusted comment for the full head"}}
+		codexState: {at: "2026-11-22T11:39:21Z", commit: "bsoneca/pronto 9d4d3ed93 (merge of #1633, Codex memory and rounds, into main)", src: {file: "devflow/flow.js", quote: "`<!-- codex-state: ... round=N -->` or `<!-- codex-review: <name> -->` comment"}}
 	}
 	// The values the booleans and enums of #Facts take, for the replay to try each when a fact is unknown. A fact not
 	// listed is a whole number: its values are 0 and each `min` of a guard of the machine.
