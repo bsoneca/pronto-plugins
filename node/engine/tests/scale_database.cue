@@ -209,6 +209,7 @@ cases: {
 			sync:      _c.spec.postgresql.synchronous != _|_
 			smart:     _c.spec.smartShutdownTimeout != _|_
 			stop:      _c.spec.stopDelay != _|_
+			delay:     _c.spec.switchoverDelay != _|_
 			pdb:       _c.spec.enablePDB != _|_
 			slots:     _c.spec.replicationSlots != _|_
 			update:    _c.spec.primaryUpdateStrategy != _|_
@@ -221,6 +222,7 @@ cases: {
 			sync:      false
 			smart:     false
 			stop:      false
+			delay:     false
 			pdb:       false
 			slots:     false
 			update:    false
@@ -237,6 +239,7 @@ cases: {
 			sync:      _c.spec.postgresql.synchronous
 			smart:     _c.spec.smartShutdownTimeout
 			update:    [_c.spec.primaryUpdateStrategy, _c.spec.primaryUpdateMethod]
+			delay:     _c.spec.switchoverDelay
 			slots:     _c.spec.replicationSlots
 			pdb:       _c.spec.enablePDB
 		}
@@ -248,6 +251,7 @@ cases: {
 			sync:      {method: "any", number: 1, dataDurability: "preferred"}
 			smart:     0
 			update:    ["unsupervised", "switchover"]
+			delay:     120
 			slots: highAvailability: enabled: true
 			pdb: true
 		}

@@ -875,7 +875,7 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 			if (do $reserved_role $owner) { $why = ($why | append $"($id) makes the database's owner ($owner), a role a tenant's database never has: CloudNativePG would set its password from the bootstrap secret, which the tenant's pods read") }
 			if ($cspec.storage? | default {} | columns | any {|k| $k not-in (schema-export '#TenantStorageKeys') }) { $why = ($why | append $"($id) sets storage fields other than size and storageClass") }
 			let max_stop = (schema-export '#TenantMaxStopSeconds')
-			for key in [stopDelay smartShutdownTimeout] {
+			for key in [stopDelay smartShutdownTimeout switchoverDelay] {
 				let v = ($cspec | get -o $key | default null)
 				if $v != null and (($v | describe) != "int" or $v > $max_stop or $v < 0) { $why = ($why | append $"($id) sets ($key) to ($v), past the ($max_stop) seconds a tenant's database may wait") }
 			}
