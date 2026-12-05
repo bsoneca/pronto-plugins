@@ -11,7 +11,7 @@
 // and the server judges every move (`server.move(step, token)`, a promise of the row as lessons.view makes it). The row's
 // `played` is the plies on the board so far, the player's and the other side's replies, up to its `step`.
 //
-// State: { step, wrongs, step_wrongs, pool_said, done }. `step` is the ply the next move is expected at (an index into
+// State: { step, wrongs, step_wrongs, pool_said, hints, budget, done } (`hints` and `budget` the row's: the hints taken this attempt, and what the app's budget hook says is left, null for a course without one). `step` is the ply the next move is expected at (an index into
 // the script); `wrongs` counts every wrong move of the chapter, `step_wrongs` those at this step. They are the row's, so
 // the complaint a wrong move gets survives a reload.
 
@@ -86,19 +86,19 @@ export function pick(course, part, chapter, step, stepWrongs, poolSaid) {
 
 /**
  * A lesson on a chapter, resumed at `state`, a server row ({step, wrongs, step_wrongs, pool_said, over, played}, as
- * lesson_start and lesson_move return it). `server.move(step, token)` returns a promise of the row after the move.
- * Methods: `state()`, `board()`, `busy()`, `play(gesture)` (async), `reconcile(row)`.
+ * lesson_start and lesson_move return it). `server.move(step, token)` returns a promise of the row after the move (a budget course's server also has `server.hint(step)`, the row with a `token`).
+ * Methods: `state()`, `board()`, `busy()`, `play(gesture)` (async), `hint()` (async, budget courses), `reconcile(row)`.
  */
 export function createLesson({ course, part, chapter, adapter, server, state }) {
   let board = adapter.start(chapter.setup);
-  let s = { step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, done: false };
+  let s = { step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 0, budget: null, done: false };
   let inflight = false;
 
   // Put the lesson at the server's row: the board from the plies it says were played, the counters its own.
   const adopt = (row) => {
     board = adapter.start(chapter.setup);
     for (const token of row.played ?? []) board = adapter.apply(board, token);
-    s = { step: row.step ?? 0, wrongs: row.wrongs ?? 0, step_wrongs: row.step_wrongs ?? 0, pool_said: row.pool_said ?? 0, done: row.over === true };
+    s = { step: row.step ?? 0, wrongs: row.wrongs ?? 0, step_wrongs: row.step_wrongs ?? 0, pool_said: row.pool_said ?? 0, hints: row.hints ?? 0, budget: row.budget ?? null, done: row.over === true };
     adapter.render(board);
   };
   adopt(state ?? {});
@@ -147,7 +147,7 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
         const played = row.played ?? [];
         board = adapter.start(chapter.setup);
         for (const t of played) board = adapter.apply(board, t);
-        s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, done: row.over === true };
+        s = { step: row.step, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, hints: row.hints ?? 0, budget: row.budget ?? null, done: row.over === true };
         adapter.render(board);
         return { kind: "right", say: chapter.steps?.[ply]?.say ?? null, replies: played.slice(ply + 1), done: s.done };
       }
@@ -155,14 +155,33 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       const own = chapter.steps?.[ply]?.wrong?.length ?? 0;
       const pool = row.step_wrongs > own;
       const { line } = pick(course, part, chapter, ply, row.step_wrongs, row.pool_said - (pool ? 1 : 0));
-      s = { ...s, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said };
+      s = { ...s, wrongs: row.wrongs, step_wrongs: row.step_wrongs, pool_said: row.pool_said, hints: row.hints ?? s.hints, budget: row.budget ?? s.budget };
       // The take-back: the board after the wrong move is only shown (`tried`); ours is the one before it.
       return { kind: "wrong", line, tried: adapter.apply(board, token), board };
     },
 
+    /**
+     * A hint at the lesson's step, for a budget course (`course.budget`; any other answers null without asking): the server's token for the
+     * ply, or null when the chapter is over, a call is in flight, or the server's row is for another step. The row's `hints` and `budget` are shown
+     * (a repeat at the same step is free, the server's say). A refusal (no hints left) throws, the lesson as it was.
+     */
+    async hint() {
+      if (course.budget !== true || inflight || s.done) return null;
+      const ply = s.step;
+      inflight = true;
+      let row;
+      try {
+        row = await server.hint(ply);
+      } finally {
+        inflight = false;
+      }
+      s = { ...s, hints: row.hints ?? s.hints, budget: row.budget ?? s.budget };
+      return row.step === ply && typeof row.token === "string" ? row.token : null;
+    },
+
     /** The server's row wins: the same step adopts its counters and keeps the board, another rebuilds the board from its `played`. */
     reconcile(row) {
-      if (row.step === s.step) s = { ...s, wrongs: row.wrongs ?? s.wrongs, step_wrongs: row.step_wrongs ?? s.step_wrongs, pool_said: row.pool_said ?? s.pool_said, done: row.over === true };
+      if (row.step === s.step) s = { ...s, wrongs: row.wrongs ?? s.wrongs, step_wrongs: row.step_wrongs ?? s.step_wrongs, pool_said: row.pool_said ?? s.pool_said, hints: row.hints ?? s.hints, budget: row.budget ?? s.budget, done: row.over === true };
       else adopt(row);
       return { ...s };
     },

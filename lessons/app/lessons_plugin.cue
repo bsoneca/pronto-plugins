@@ -164,6 +164,7 @@ _lessonsSpec: courses: {for cid, c in lessons.courses {
 		flag: c.flag
 		hint: price: c.hint.price
 		if c.guests {guests: true}
+		if c.budget {budget: true}
 		parts: [for p in c.parts {
 			id:     p.id
 			player: p.player
@@ -190,6 +191,7 @@ _lessonsPage: {for cid, c in lessons.courses {
 		locales: c.locales
 		hint:    c.hint
 		if c.guests {guests: true}
+		if c.budget {budget: true}
 		parts: [for p in c.parts {
 			id:         p.id
 			teacher:    p.teacher
