@@ -31,6 +31,10 @@ def main [] {
 	test_a_probe_that_never_flips_fails_naming_it $part
 	test_a_denied_probe_with_another_message_fails $part
 	test_a_missing_crd_fails_without_retry $part
+	test_a_denial_by_another_policy_fails $part
+	test_transient_api_errors_are_retried $part
+	test_a_first_grant_probe_waits_for_the_rights $part
+	test_a_user_with_no_right_at_all_fails_at_the_deadline $part
 	test_a_check_asks_no_probe $part
 	test_a_leftover_is_retired_by_label_with_preconditions $part
 	test_a_delete_whose_object_changed_is_refused $part
@@ -268,7 +272,7 @@ def probes []: nothing -> list {
 }
 
 def verdicts [first: list, then: list = []]: nothing -> record {
-	{"Namespace/probe-foreign": {verdicts: $first, message: "the foreign host is refused"}} | merge (if ($then | is-empty) { {} } else { {"Namespace/probe-good": {verdicts: $then}} })
+	{"Namespace/probe-foreign": {verdicts: $first, message: "the foreign host is refused", policy: "studio-tenant-hosts"}} | merge (if ($then | is-empty) { {} } else { {"Namespace/probe-good": {verdicts: $then}} })
 }
 
 def probe-calls [w: record]: nothing -> list { calls $w | where {|c| $c.args | any {|a| $a | str starts-with "--as=" } } }
@@ -321,7 +325,7 @@ def test_a_denied_probe_with_another_message_fails [part: record] {
 	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
 	let r = (release-part $w --deadline 300ms --poll 20ms)
 	assert ($r.exit_code != 0) "a refusal for another reason passed"
-	assert ($r.stderr | str contains "without its message") $r.stderr
+	assert ($r.stderr | str contains "not by its message") $r.stderr
 	assert ($r.stderr | str contains "probe foreign-host") $r.stderr
 	done $w
 }
@@ -335,6 +339,55 @@ def test_a_missing_crd_fails_without_retry [part: record] {
 	assert ($r.stderr | str contains "no matches for kind") $r.stderr
 	assert equal (probe-calls $w | length) 1 "the failure was retried"
 	assert equal (held $w ClusterRole studio-tenants) null
+	done $w
+}
+
+def test_a_denial_by_another_policy_fails [part: record] {
+	print "test a denied probe naming its policy is not met by another policy's refusal..."
+	let w = (world ($part | upsert probes [(probes | first | update policy "another-policy")]))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "another policy's refusal met the probe"
+	assert ($r.stderr | str contains "another-policy") $r.stderr
+	done $w
+}
+
+def test_transient_api_errors_are_retried [part: record] {
+	print "test a 429 on a probe is retried inside the deadline, not a failure..."
+	let w = (world ($part | upsert probes (probes | first 1)))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	"2" | save -f ($w.state | path join probe_transient)
+	let r = (release-part $w --deadline 5sec --poll 20ms)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (probe-calls $w | length) 3
+	done $w
+}
+
+def test_a_first_grant_probe_waits_for_the_rights [part: record] {
+	print "test a probe as a user whose rights this part writes is asked again after the rights, and a first release converges..."
+	let user = "system:serviceaccount:studio-system:builder"
+	let w = (world ($part | upsert probes (probes | each {|p| $p | update as $user })))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	{($user): "studio-tenants"} | to json | save -f ($w.state | path join probe_rbac.json)
+	let r = (release-part $w --deadline 5sec --poll 20ms)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let seq = (calls $w | each {|c| if ($c.args | any {|a| $a | str starts-with "--as=" }) { "probe" } else if $c.write { $"write ($c.objects | first | get -o kind | default '')" } else { "read" } } | where {|x| $x != "read" })
+	assert equal ($seq | last) "probe" ($seq | to nuon)
+	assert equal ($seq | last 3 | first) "write ClusterRoleBinding" ($seq | to nuon)
+	assert equal ($seq | where {|x| $x == "probe" } | length) 4 "each probe was asked once before the rights (forbidden) and once after"
+	done $w
+}
+
+def test_a_user_with_no_right_at_all_fails_at_the_deadline [part: record] {
+	print "test a probe whose user is forbidden even after the rights fails at the deadline, naming it..."
+	let user = "system:serviceaccount:studio-system:ghost"
+	let w = (world ($part | upsert probes [(probes | first | update as $user)]))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	{($user): "never-written"} | to json | save -f ($w.state | path join probe_rbac.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "a forbidden probe passed"
+	assert ($r.stderr | str contains "probe foreign-host") $r.stderr
+	assert ($r.stderr | str contains "still forbidden") $r.stderr
 	done $w
 }
 

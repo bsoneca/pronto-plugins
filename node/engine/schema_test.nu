@@ -58,7 +58,7 @@ def test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_releas
 	assert equal $probed.exit_code 0 $probed.stderr
 	assert equal ($probed.stdout | from json | get name) [p1 p2]
 	assert equal ($ok.stdout | from json | get probes) [] "a part without probes has none"
-	for e in [clusterPartProbeTwice clusterPartProbeAdmittedMessage clusterPartProbeNoUser clusterPartProbeExpect] {
+	for e in [clusterPartProbeTwice clusterPartProbeAdmittedMessage clusterPartProbeNoUser clusterPartProbeExpect clusterPartProbeUnnamed] {
 		assert ((refused $e) | str contains "clusterPart") $e
 	}
 	let refs = (cue-in export ./node/engine/tests/refused -e clusterPartRefsOk.clusterPart --out json)

@@ -1092,7 +1092,8 @@ import (
 
 // A probe: the engine asks the API server, as `as`, for a server dry run of creating `object`, and waits (retrying while the verdict is the opposite) until it is
 // `expect`: a policy's type check can pass while an API server's watch has not yet made its binding enforce. A `denied` probe that names a `message` is only met by a
-// refusal carrying it. Anything else (a CRD that is missing, an impersonation refused, a name that exists) fails the release at once. The object is never written.
+// refusal carrying it, and one that names its `policy` only by that policy's. A denied probe names a message or a policy. RBAC runs before admission, so a user whose rights this part
+// writes is refused as forbidden on a first grant: that probe is asked again after the rights. Anything else (a CRD that is missing, an impersonation refused, a name that exists) fails the release at once. The object is never written.
 #ClusterProbe: {
 	name:   =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
 	policy?: string
@@ -1103,6 +1104,8 @@ import (
 	if expect == "admitted" {
 		message?: _|_
 	}
+	// a refusal for any other reason (an older policy, a typo) would otherwise meet it: a denied probe names what must have refused it
+	_deniedNamed: true & (expect != "denied" || message != _|_ || policy != _|_)
 }
 
 #ClusterPartObject: {
