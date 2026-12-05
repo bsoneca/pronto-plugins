@@ -353,7 +353,7 @@ def without-tunings [app: string, t: record]: list -> list {
 					$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| (if $c.name in $t.resources { $c | reject -o resources } else { $c }) | strip-env ($t.env? | default {} | get -o $c.name | default []) } }
 				}
 				"Cluster" => {
-					let c = ($o | reject -o spec.instances spec.storage.size spec.postgresql.synchronous spec.primaryUpdateStrategy spec.primaryUpdateMethod spec.replicationSlots spec.enablePDB spec.smartShutdownTimeout spec.stopDelay spec.resources)
+					let c = ($o | reject -o spec.instances spec.storage.size spec.postgresql.synchronous spec.primaryUpdateStrategy spec.primaryUpdateMethod spec.replicationSlots spec.enablePDB spec.smartShutdownTimeout spec.stopDelay spec.switchoverDelay spec.resources)
 					let c = ($c | update spec.postgresql.parameters {|x| $x.spec.postgresql.parameters | reject -o ...$params })
 					$c | update spec.managed.roles {|x| $x.spec.managed.roles | where {|r| $r.name not-in $t.logins } }
 				}
