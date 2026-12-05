@@ -969,7 +969,7 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
   const owner = String(repo).split("/")[0].toLowerCase();
   const first = (ts) => Math.min(...ts.filter(Boolean));
   if (state === "held") {
-    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && String(c.body ?? "").includes(`<!-- automerge: gate-changed-${head} -->`));
+    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => String(c.body ?? "").includes(m)));
     const at = first(marks.map((c) => time(c.createdAt)));
     if (Number.isFinite(at)) return { at: iso(at), by: "marker" };
   }
@@ -1063,7 +1063,7 @@ export function prFactsOf(view, opts) {
   const trusted = comments.filter((c) => c.trusted).sort(byTime);
 
   const rounds = bots.flatMap((c) => [...c.body.matchAll(/<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g)].map((m) => Number(m[1])));
-  const held = comments.some((c) => (c.login === BOT || c.login === owner) && c.body.includes(`<!-- automerge: gate-changed-${head} -->`));
+  const held = comments.some((c) => (c.login === BOT || c.login === owner) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => c.body.includes(m)));
   const marks = trusted.flatMap((c) => [...c.body.matchAll(/<!-- opus-review: ([0-9a-f]{40}) code=(\S+) security=(\S+) -->/g)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);
 

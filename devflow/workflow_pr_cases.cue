@@ -60,8 +60,12 @@ prCases: {
 		facts: _ready & {draft: true}
 		want: {state: "draft", steps: ["ready"], before: [], actor: "agent", guard: 0}
 	}
-	"the no-automerge label holds it": {
-		facts: _ready & {noAutomerge: true}
+	"the no-automerge label holds it, and an armed auto-merge is disarmed first": {
+		facts: _ready & {noAutomerge: true, armed: true}
+		want: {state: "labelled", steps: ["disarm", "remove-label", "wait"], before: [], actor: "agent", guard: 0}
+	}
+	"labelled and not armed: nothing to disarm, no arm reminder": {
+		facts: _ready & {noAutomerge: true, armed: false}
 		want: {state: "labelled", steps: ["remove-label", "wait"], before: [], actor: "agent", guard: 0}
 	}
 	"pronto-plugins: the label is policy, ci green: the lead merges it": {
@@ -96,6 +100,10 @@ prCases: {
 		facts: _ready & {noAutomerge: true, leadMerges: true, baseMain: false}
 		want: {state: "labelled", steps: ["retarget"], before: [], actor: "agent", guard: 0}
 	}
+	"held and not armed: no arm reminder": {
+		facts: _ready & {held: true, armed: false}
+		want: {state: "held", steps: ["ask-owner"], before: [], actor: "owner", guard: 0}
+	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
 		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}
@@ -114,7 +122,7 @@ prCases: {
 	}
 	"a gate that has not run is checking": {
 		facts: _ready & {gate: "none", armed: false}
-		want: {state: "checking", steps: ["wait"], before: ["auto-merge-unarmed"], actor: "automerge", guard: 2, blockedBy: {"auto-merge-unarmed": ["open", "armed"]}}
+		want: {state: "checking", steps: ["wait"], before: ["auto-merge-unarmed"], actor: "automerge", guard: 2, blockedBy: {"auto-merge-unarmed": ["open", "armed", "noAutomerge", "held"]}}
 	}
 	"codex fix, round 1 with a P1: no follow-up issue yet": {
 		facts: _ready & {ci: "failure", codexSecurity: "block", round: 1}
@@ -170,7 +178,7 @@ prCases: {
 	}
 	"green, with a missing review marker and no auto-merge": {
 		facts: _ready & {opusCode: false, armed: false}
-		want: {state: "green", steps: ["wait"], before: ["opus-review", "auto-merge-unarmed"], actor: "automerge", guard: 0, blockedBy: {"opus-review": ["open", "opusCode"], "auto-merge-unarmed": ["open", "armed"]}}
+		want: {state: "green", steps: ["wait"], before: ["opus-review", "auto-merge-unarmed"], actor: "automerge", guard: 0, blockedBy: {"opus-review": ["open", "opusCode"], "auto-merge-unarmed": ["open", "armed", "noAutomerge", "held"]}}
 	}
 	"green": {
 		facts: _ready

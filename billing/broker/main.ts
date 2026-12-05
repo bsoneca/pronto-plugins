@@ -241,17 +241,18 @@ export async function broker(p: {
     return { held, token };
   }
 
-  /** Pushes an entitlement to its tenant: whether it was taken, and whether
-   * it never will be (a refusal of the tenant's own, not an outage). */
-  async function push(t: string, token: string): Promise<{ taken: boolean; refused: boolean; why: string }> {
+  /** Pushes an entitlement to its tenant: whether it was taken, whether it never
+   * will be (a refusal of the tenant's own, not an outage), and whether the tenant is gone
+   * (its events address answered 404 or 410: no such service any more). */
+  async function push(t: string, token: string): Promise<{ taken: boolean; refused: boolean; gone: boolean; why: string }> {
     try {
       const res = await fetcher(`${t}${EVENTS_PATH}`, {
         method: "POST", headers: { "content-type": "application/jwt" }, body: token, redirect: "manual", signal: AbortSignal.timeout(10_000),
       });
       await res.body?.cancel();
-      return { taken: res.ok, refused: res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429, why: `answered ${res.status}` };
+      return { taken: res.ok, refused: res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429, gone: res.status === 404 || res.status === 410, why: `answered ${res.status}` };
     } catch {
-      return { taken: false, refused: false, why: "unreachable" };
+      return { taken: false, refused: false, gone: false, why: "unreachable" };
     }
   }
 
@@ -652,6 +653,17 @@ export async function broker(p: {
         if (sent && sent.active === held.active && sent.through === held.through) break;
         if (slow) return json(502, { error: "too slow" });
         const r = await push(t, token);
+        if (r.refused && r.gone && mode === "sandbox") {
+          // A sandbox tenant is an app's preview, which is taken down when its run ends: its subscriptions stay in
+          // Stripe's sandbox and keep sending events to an address that answers 404 for good. Nothing can take the
+          // entitlement, so the event is done: answered 200 and remembered, or Stripe's sandbox endpoint fails on
+          // every one of them until it disables the endpoint (2026-12-08, PRONTO-2887). Not an alert: a preview
+          // going away is what previews do. A live tenant never gets this: its 404 stays a loud, never-final refusal.
+          console.warn(`billing: sandbox tenant ${t} is gone (${r.why}); ${event.id} is not pushed and is answered done`);
+          if (!(await finished(event.id, claimToken))) return json(409, { error: "claim lost", event: event.id });
+          kept = true;
+          return json(200, { gone: event.id });
+        }
         if (r.refused) {
           // A refusal is never a quiet 200, and never final: the delivery is answered non-2xx so Stripe sends it
           // again, the claim is released (the finally below) so the resend tries the tenant again, and every refusal

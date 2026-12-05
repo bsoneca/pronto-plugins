@@ -466,6 +466,9 @@ cases: {
 	"now: prSince, held dates from the first marker of the bot or the owner, a stranger's is ignored": {suite: "devflow", steps: [
 		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [{body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "mallory"}, createdAt: "2026-12-04T10:05:00Z"}, {body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "github-actions[bot]"}, createdAt: "2026-12-04T10:31:00Z"}, {body: "<!-- automerge: gate-changed-abcdef01 -->", author: {login: "bsoneca"}, createdAt: "2026-12-04T10:50:00Z"}], "held", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:31:00.000Z", by: "marker"}},
 	]}
+	"now: prSince, a fork's held marker dates held too": {suite: "devflow", steps: [
+		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [{body: "<!-- automerge: fork-abcdef01 -->", author: {login: "github-actions[bot]"}, createdAt: "2026-12-04T10:40:00Z"}], "held", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:40:00.000Z", by: "marker"}},
+	]}
 	"now: prSince, checking dates from the head's commit": {suite: "devflow", steps: [
 		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk]}, [], "checking", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:00:00.000Z", by: "push"}},
 	]}

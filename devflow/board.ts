@@ -189,13 +189,21 @@ async function lastCommit(k: string): Promise<string | null> {
 }
 
 /** A pull request as status reads it: `read` false when gh cannot read it, else whether it is open and, when it is, its ci
- * (flow.js rollupCi) and whether auto-merge is armed. */
+ * (flow.js rollupCi) and whether auto-merge counts as armed. A pull request the automerge sweep holds by policy (the
+ * no-automerge label, a fork, the gate's files) has its native auto-merge disarmed by the sweep: unarmed is its expected state
+ * there, never "stuck" (re-arming it would loop), so it counts as armed. */
 async function prStateOf(url: string): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null }> {
-  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup"]).catch(() => ({ ok: false, out: "", err: "" }));
+  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup,labels,headRefOid,comments"]).catch(() => ({ ok: false, out: "", err: "" }));
   if (!r.ok) return { read: false };
-  const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
+  const p = JSON.parse(r.out) as {
+    state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[];
+    labels?: { name: string }[]; headRefOid?: string; comments?: { body?: string }[];
+  };
   if (p.state !== "OPEN") return { read: true, pr: null };
-  return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest } };
+  const h8 = (p.headRefOid ?? "").slice(0, 8);
+  const held = (p.labels ?? []).some((l) => l.name === "no-automerge") ||
+    (h8.length === 8 && (p.comments ?? []).some((c) => [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => (c.body ?? "").includes(m))));
+  return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest || held } };
 }
 
 /** A pull request's ci and auto-merge, or null when it is not open or gh cannot read it. */

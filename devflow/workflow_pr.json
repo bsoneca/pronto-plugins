@@ -78,6 +78,22 @@
             "actor": "agent",
             "steps": [
                 {
+                    "name": "disarm",
+                    "says": "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too",
+                    "src": {
+                        "file": "pronto:AGENTS.md",
+                        "quote": "A draft or a `no-automerge` label"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "armed": true,
+                                "leadMerges": false
+                            }
+                        }
+                    ]
+                },
+                {
                     "name": "lead-merge",
                     "says": "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy",
                     "src": {
@@ -698,16 +714,18 @@
         },
         {
             "name": "auto-merge-unarmed",
-            "says": "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it. Arming merges nothing by itself: main's Studio: gate ruleset asks a code owner's approval and a pronto-gate check (a runner label; no job is named so), so GitHub's own auto-merge never completes there. Only an admin merge passes it: the automerge sweep's --admin merge of the owner's pull requests (it skips no-automerge and holds the gate's files), or the owner's by hand for anything else, a collaborator's included",
+            "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: the automerge sweep disarms native auto-merge on such a pull request the next time it visits it, and an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes",
             "src": {
-                "owner": "2026-12-04",
-                "says": "merge method --auto --squash"
+                "owner": "2026-12-05",
+                "says": "agents can trigger auto merge"
             },
             "when": [
                 {
                     "eq": {
                         "open": true,
-                        "armed": false
+                        "armed": false,
+                        "noAutomerge": false,
+                        "held": false
                     }
                 }
             ]
