@@ -521,10 +521,10 @@ if verb == "get":
                 out({"items": []})
             image = read("cluster_image", "none")
             out({"items": [{"metadata": {"name": "db-1"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]})
-        # a quiesced Deployment's pods: one while its replicas are above 0
         if sel == "app=registry":
             # the registry's pod, found by its Deployment's selector (its hostname is the node's: it runs on the host's network); two_pods: a rollout's second one
             out({"items": [{"metadata": {"name": "registry-x"}, "status": {"phase": "Running"}}] + ([{"metadata": {"name": "registry-y"}, "status": {"phase": "Running"}}] if exists("two_pods") else [])})
+        # a quiesced Deployment's pods: one while its replicas are above 0
         if sel.startswith("fake-quiesce="):
             name = sel.split("=", 1)[1]
             up = exists("pods_stuck") or int(read("replicas/" + name, "3")) > 0
