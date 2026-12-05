@@ -9,6 +9,7 @@ import * as run from '../../intents/run.ts';
 import { prFactsOf, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
+import { prReplay } from '../../devflow/replay.js';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -457,4 +458,36 @@ export function whyNextIsPrstates(view, opts) {
   const why = nexts(whyPrLines(opts.repo, 1, pr));
   const prstate = nexts(prLines(opts.repo, 1, pr));
   return { why, prstate, equal: JSON.stringify(why) === JSON.stringify(prstate) };
+}
+
+/** The events of `timeline` replayed twice: whether the two runs are the same, how many events, and the last state. */
+export function replayTwice(timeline) {
+  const a = prReplay(timeline);
+  const b = prReplay(structuredClone(timeline));
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: a.length, last: a.at(-1)?.to ?? null };
+}
+
+/** Whether `timeline` with its items reversed, and rotated by `by`, replays to the events it does in the order given. */
+export function replayShuffled(timeline, by = 3) {
+  const a = prReplay(timeline);
+  const items = [...timeline.items].reverse();
+  const k = by % items.length;
+  const b = prReplay({ ...timeline, items: [...items.slice(k), ...items.slice(0, k)] });
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: b.length };
+}
+
+/** The states of `events`, in order. */
+export const stateOf = (events) => events.map((e) => e.to);
+
+/** Each event's state and the facts it could not say. */
+export const unknownOf = (events) => events.map((e) => [e.to, e.unknown ?? []]);
+
+/** Whether the JSON of `value` holds `needle`: a case that a reduced timeline keeps no comment text. */
+export const jsonHas = (value, needle) => JSON.stringify(value).includes(needle);
+
+/** Whether `exported` (events.cue's `events`, as the unit package evaluates it) is the committed devflow/events.json, key order aside. */
+export function eventsJsonSame(exported) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  const file = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  return JSON.stringify(canon(exported)) === JSON.stringify(canon(file));
 }

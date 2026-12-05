@@ -29,12 +29,12 @@ export function routeFor(event) {
   return Object.hasOwn(ROUTES, event) ? { ...ROUTES[event] } : null;
 }
 
-const ASK = /^<!--\s*owner-ask:\s*([a-z-]+)\s+([0-9a-f]{40})\s*-->$/i;
-const YES = /^<!--\s*owner-yes:\s*([a-z-]+)\s+([0-9a-f]{40})\s*-->$/i;
+export const OWNER_ASK_RE = /^<!--\s*owner-ask:\s*([a-z-]+)\s+([0-9a-f]{40})\s*-->$/i;
+export const OWNER_YES_RE = /^<!--\s*owner-yes:\s*([a-z-]+)\s+([0-9a-f]{40})\s*-->$/i;
 
 /** A comment's lines that are its own words: fenced code, inline code and quoted (`>`) lines taken out. A marker
  * line is then a line of its own; `lines` keep their order, `quoted` says whether the line after each one is a quote. */
-function ownLines(body) {
+export function ownLines(body) {
   const out = [];
   let fenced = false;
   const raw = String(body ?? '').split('\n');
@@ -62,13 +62,13 @@ export function ownerAsksOf(comments, headSha) {
   const has = (list, kind) => list.some((a) => a.kind === kind);
   for (const c of comments) {
     for (const { line, quote } of ownLines(c.body)) {
-      let m = ASK.exec(line);
+      let m = OWNER_ASK_RE.exec(line);
       if (m) {
         const kind = m[1].toLowerCase();
         if (ASK_KINDS.includes(kind) && m[2].toLowerCase() === head && !has(pending, kind) && !has(settled, kind)) pending.push({ kind, sha: head });
         continue;
       }
-      m = YES.exec(line);
+      m = OWNER_YES_RE.exec(line);
       if (!m || !quote) continue;
       const kind = m[1].toLowerCase();
       const i = pending.findIndex((a) => a.kind === kind);

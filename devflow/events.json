@@ -1,0 +1,124 @@
+{
+    "markerSince": {
+        "held": {
+            "at": "2026-11-17T19:55:24Z",
+            "commit": "bsoneca/pronto bc3ec2ade (PRONTO-683: automerge pins gate.yml to main's)",
+            "src": {
+                "file": "devflow/flow.js",
+                "quote": "`<!-- automerge: gate-changed-<head8> -->` only from github-actions[bot] or the repository's owner"
+            }
+        },
+        "opus": {
+            "at": "2026-12-04T17:30:32Z",
+            "commit": "bsoneca/pronto-plugins c40261d (PRONTO-2782: the PR machine)",
+            "src": {
+                "file": "devflow/flow.js",
+                "quote": "`<!-- opus-review: <head40> code=pass security=pass|n/a -->`"
+            }
+        },
+        "p2": {
+            "at": "2026-12-04T17:30:32Z",
+            "commit": "bsoneca/pronto-plugins c40261d (PRONTO-2782: the PR machine)",
+            "src": {
+                "file": "devflow/flow.js",
+                "quote": "`p2: PRONTO-n <reviewer>: <file>:<line>` reply only from the owner"
+            }
+        },
+        "ownerYes": {
+            "at": "2026-12-04T19:04:28Z",
+            "commit": "bsoneca/pronto-plugins d145cdd (PRONTO-2784: owner-ask marker)",
+            "src": {
+                "file": "devflow/flow.js",
+                "quote": "The owner's yes for a held file is a settle marker of a trusted comment for the full head"
+            }
+        },
+        "codexState": {
+            "at": "2026-11-22T11:00:38Z",
+            "commit": "bsoneca/pronto ac3ffc0b1 (Codex review: memory of earlier findings, rounds)",
+            "src": {
+                "file": "devflow/flow.js",
+                "quote": "`<!-- codex-state: ... round=N -->` or `<!-- codex-review: <name> -->` comment"
+            }
+        }
+    },
+    "domains": {
+        "merged": [
+            true,
+            false
+        ],
+        "open": [
+            true,
+            false
+        ],
+        "draft": [
+            true,
+            false
+        ],
+        "noAutomerge": [
+            true,
+            false
+        ],
+        "baseMain": [
+            true,
+            false
+        ],
+        "conflict": [
+            true,
+            false
+        ],
+        "redOther": [
+            true,
+            false
+        ],
+        "held": [
+            true,
+            false
+        ],
+        "ownerOnlyGithub": [
+            true,
+            false
+        ],
+        "ownerYes": [
+            true,
+            false
+        ],
+        "opusCode": [
+            true,
+            false
+        ],
+        "opusSecurity": [
+            true,
+            false
+        ],
+        "armed": [
+            true,
+            false
+        ],
+        "leadMerges": [
+            true,
+            false
+        ],
+        "ci": [
+            "none",
+            "pending",
+            "success",
+            "failure"
+        ],
+        "gate": [
+            "none",
+            "pending",
+            "success",
+            "failure"
+        ],
+        "codexSecurity": [
+            "pass",
+            "block",
+            "none"
+        ],
+        "codexPractices": [
+            "pass",
+            "block",
+            "none"
+        ]
+    }
+}

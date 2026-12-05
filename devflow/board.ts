@@ -14,7 +14,8 @@
 //   board.ts prs <repo>                                 the open pull requests nobody is driving (`forgotten PRs:`, devflow/prs.ts), each repository of the flow's prs.repos; exit 1 when there are any, for the hourly scheduled check. Needs no board token. `status` prints the same line.
 //   board.ts prstate <owner/repo>#<n>                   where one pull request stands in the PR machine (workflow_pr.cue): `<repo>#<n> <state> (head <sha8>[, round N]): <says>`, `  next: a | b | c` and `  before merge: ...`; reads the flow of the current directory for the check names (prs.checks); exit 0, or 1 when gh fails. Needs no board token.
 //   board.ts now <repo> [--json]                        what blocks merges and whose move it is (devflow/now.ts): the open pull requests of the flow's prs.repos read as `prstate` reads them; the first line is the verdict, `N merging by themselves, M need someone; idle: <session → next Ready key, ...> | none idle`, then one row for each pull request that needs someone: `repo#n  state  time in state (BRT)  actor  next: first step` (`since push` when no time is known). A source that is missing (gh, the board) is named on stderr, the rest is shown and the verdict says it is partial; exit 1 then. Needs no board token for the pull requests, only for the idle sessions.
-//   board.ts why <owner/repo#n | KEY> [--json]          why a pull request is held or an issue stuck: for a pull request its facts, state, the guard that matched (index and text), steps, what holds each item before merge, its actor and the `next:` list `prstate` prints; for an issue (needs the board) its state and age, which stuckOf cause applies, its moves with BRT times and durations, then `why` for each linked open pull request.
+//   board.ts why <owner/repo#n | KEY> [--json]          why a pull request is held or an issue stuck: for a pull request its facts, state, the guard that matched (index and text), steps, what holds each item before merge, its actor, a `history (BRT):` block (each state it was in, since when and for how long, and what moved it; `state?` when its facts could not all be read; `--json` adds `history`) and the `next:` list `prstate` prints; for an issue (needs the board) its state and age, which stuckOf cause applies, its moves with BRT times and durations, then `why` for each linked open pull request.
+//   board.ts events <repo> [--days N] [--machine pr] [--repo <owner/name>] [--json]   the PR event log (devflow/events.ts, replay.js, events.cue): each pull request of the flow's prs.repos (or the one named) updated in the last N days (7), read from GitHub's timeline once and replayed through the PR machine, one row for each move between states that fell in the window, oldest first: `<time BRT>  <repo>#<n>  <from> → <to>[?]  <what moved it>`; a state marked `?` has facts the timeline cannot say (`(conflict unknown)`), never guessed. The reads are cached by pull request and updatedAt under the devflow cache (a merged pull request's events are final). A repository or pull request gh cannot read is named on stderr and exit is 1. --json prints the events (events.cue #PrEvent). Only `--machine pr` exists yet (issues and releases are change 2b). Needs no board token.
 //   board.ts flags <repo> [--new] [--notes]             the flags merged to main and not on for everyone in production (`pending flags:`, devflow/flags.ts): the apps of the flow's flagsRepo at origin/main, minus the flags the owner holds (flagsHeld), and `; drift:` for a flag live true that the spec says off; exit 1 when there are any, for the hourly scheduled check. --new lists only those not reported before; --notes adds each one's note. `status` prints the same line.
 //   board.ts alerts <repo> [--new] [--dry-run]          the Cloud Monitoring incidents of the flow's alerts.projects (devflow/alerts.ts), one bug filed on the board for each alert policy that is down (outage), flapping or left open (stale), once: the first line is `alerts: N filed, M known, K unavailable`, then one JSON line for each issue filed (and each already known, unless --new): {"key","class","policy","app","cue"}; exit 1 when it filed anything or could not read a project (`alerts: unavailable (...)`, never none). --dry-run files nothing and prints what it would.
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
@@ -24,12 +25,13 @@ import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, heldBy
 import { flowHtml } from "./render.js";
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, flowStatus, idleNow, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
-import { boardOf, devflowOf, type Role } from "./spec.ts";
+import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
-import { brt, exitCode, ghOr, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
+import { brt, exitCode, ghOr, historyLines, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
+import { eventLines, prEvents, prHistory, type PrEvent } from "./events.ts";
 
 const [verb, repoArg, ...rest] = Deno.args;
 const GONE: Record<string, string> = {
@@ -55,6 +57,16 @@ if (verb === "prstate") {
     Deno.exit(1);
   }
 }
+/** A pull request's history for `why`: its events (null when GitHub's timeline could not be read) and the lines to print, which say so then. */
+async function historyOf(repo: string, n: number, flow: DevFlow, at: Date) {
+  try {
+    const events = await prHistory(repo, n, flow, at);
+    return { events, lines: historyLines(events, at), error: null as string | null };
+  } catch (e) {
+    const error = safe((e as Error).message);
+    return { events: null as PrEvent[] | null, lines: ["  history (BRT): unavailable"], error };
+  }
+}
 if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "")) {
   const m = /^(.+)#(\d+)$/.exec(repoArg)!;
   const own = await devflowOf(Deno.cwd());
@@ -63,10 +75,13 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
     Deno.exit(2);
   }
   try {
-    const pr = await prFacts(m[1], Number(m[2]), own, new Date(), ghOr);
-    if (rest.includes("--json")) console.log(JSON.stringify(whyPrData(m[1], Number(m[2]), pr), null, 2));
-    else for (const line of whyPrLines(m[1], Number(m[2]), pr)) console.log(line);
-    Deno.exit(0);
+    const at = new Date();
+    const pr = await prFacts(m[1], Number(m[2]), own, at, ghOr);
+    const h = await historyOf(m[1], Number(m[2]), own, at);
+    if (rest.includes("--json")) console.log(JSON.stringify(whyPrData(m[1], Number(m[2]), pr, h.events ?? []), null, 2));
+    else for (const line of whyPrLines(m[1], Number(m[2]), pr, h.lines)) console.log(line);
+    if (h.error) console.error(`why: history: ${h.error}`);
+    Deno.exit(h.error ? 1 : 0);
   } catch (e) {
     console.error(`${safe(repoArg)} unavailable (${safe((e as Error).message)})`);
     Deno.exit(1);
@@ -76,7 +91,7 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
 const repo = verb === "why" ? await Deno.realPath(rest.find((a) => !a.startsWith("--")) ?? Deno.cwd()) : repoArg ? await Deno.realPath(repoArg) : "";
 const flow = repo ? await devflowOf(repo) : null;
 if (!verb || !flow) {
-  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
+  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
   Deno.exit(2);
 }
 const id = flow.board.project.identifier;
@@ -109,6 +124,34 @@ if (verb === "now") {
   else for (const l of nowLines(d, at)) console.log(l);
   for (const u of unavailable) console.error(`now: ${u}`);
   Deno.exit(exitCode(d));
+}
+if (verb === "events") {
+  try {
+    const f = flagsOf(rest);
+    const days = Number(f.days ?? 7);
+    if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
+    if ((f.machine ?? "pr") !== "pr") {
+      console.error(`events: --machine ${safe(f.machine)}: only pr yet (issue and release events are change 2b)`);
+      Deno.exit(2);
+    }
+    if (f.repo !== undefined && !flow.prs.repos.includes(f.repo)) throw new Error(`--repo ${safe(f.repo)} is none of the flow's prs.repos (${flow.prs.repos.join(", ")})`);
+    const at = new Date();
+    const events: PrEvent[] = [];
+    const unavailable: string[] = [];
+    for (const r of f.repo ? [f.repo] : flow.prs.repos) {
+      const got = await prEvents(r, days, flow, at);
+      events.push(...got.events);
+      unavailable.push(...got.unavailable);
+    }
+    events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+    if (f.json === "true") console.log(JSON.stringify(events, null, 2));
+    else for (const l of eventLines(events)) console.log(l);
+    for (const u of unavailable) console.error(`events: ${u}`);
+    Deno.exit(unavailable.length ? 1 : 0);
+  } catch (e) {
+    console.error(`events: ${safe((e as Error).message)}`);
+    Deno.exit(1);
+  }
 }
 if (verb === "flags") {
   try {
@@ -454,10 +497,10 @@ async function whyIssue(board: Board, project: string, k: string) {
   const reads = await Promise.all(refs.map(async (ref) => ({ ref, read: await prStateOf(`https://github.com/${ref.repo}/pull/${ref.n}`) })));
   const unread = reads.filter((r) => !r.read.read).map((r) => `${r.ref.repo}#${r.ref.n}`);
   const open = reads.filter((r) => r.read.read && r.read.pr);
-  const prs: { ref: { repo: string; n: number }; facts?: Awaited<ReturnType<typeof prFacts>>; error?: string }[] = [];
+  const prs: { ref: { repo: string; n: number }; facts?: Awaited<ReturnType<typeof prFacts>>; history?: Awaited<ReturnType<typeof historyOf>>; error?: string }[] = [];
   for (const { ref } of open) {
     try {
-      prs.push({ ref, facts: await prFacts(ref.repo, ref.n, flow!, now, ghOr) });
+      prs.push({ ref, facts: await prFacts(ref.repo, ref.n, flow!, now, ghOr), history: await historyOf(ref.repo, ref.n, flow!, now) });
     } catch (e) {
       prs.push({ ref, error: safe((e as Error).message) });
     }
@@ -473,16 +516,16 @@ async function whyIssue(board: Board, project: string, k: string) {
     cause = stuck ? stuck.why : "not stuck";
   }
   if (json) {
-    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
+    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts, p.history?.events ?? []) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
   } else {
     console.log(`${k} ${safe(state)}, ${ageOf(since, now)}${into ? ` (entered ${brt(into.at)})` : ""}`);
     console.log(`  stuck: ${cause}`);
     console.log(moves ? "  moves:" : "  moves: unavailable (this board gives no state moves)");
     for (const l of moveLines(moves ?? [], now)) console.log(l);
     if (!prs.length) console.log("  open pull requests: none linked");
-    for (const p of prs) for (const l of p.facts ? whyPrLines(p.ref.repo, p.ref.n, p.facts) : [`${p.ref.repo}#${p.ref.n} unavailable (${p.error})`]) console.log(`  ${l}`);
+    for (const p of prs) for (const l of p.facts ? whyPrLines(p.ref.repo, p.ref.n, p.facts, p.history?.lines) : [`${p.ref.repo}#${p.ref.n} unavailable (${p.error})`]) console.log(`  ${l}`);
   }
-  if (unread.length || prs.some((p) => p.error)) Deno.exit(1);
+  if (unread.length || prs.some((p) => p.error || p.history?.error)) Deno.exit(1);
 }
 
 switch (verb) {
