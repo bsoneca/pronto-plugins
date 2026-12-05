@@ -304,7 +304,7 @@ import (
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
 // PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
-// brawl-chess-db sat 61 min on it (2026-12-05). The cap is #TenantMaxStopSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
+// brawl-chess-db sat 61 min on it (2026-12-05). A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
 // The cap on a tenant's switchoverDelay is CloudNativePG's own default, which the API server fills into every stored Cluster (#TenantClusterDefaults), so it cannot be lower.
 #TenantMaxSwitchoverSeconds:  3600
 #SwitchoverDelaySeconds:      120
