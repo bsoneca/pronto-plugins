@@ -448,6 +448,24 @@ cases: {
 			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}], actor: c.want.actor, guard: c.want.guard, if c.want.blockedBy != _|_ {blockedBy: c.want.blockedBy}}},
 		]}
 	}
+	"devflow workflow: the release machine's top table the JS reads is the one workflow_release.cue exports": {suite: "devflow", steps: [
+		{call: "devflow.workflowJson", holds: {release: {top: df.workflow.release.top}}},
+		{call: "devflow.releaseState", args: [{app: "brawl-chess", now: 1790000000000}], holds: {state: "fetching", guard: 1, facts: {running: false, phase: "", unhandled: "", paused: false, due: true}}},
+	]}
+	// Every case of workflow_release_cases.cue goes through flow.js releaseState: the top state the CUE gives is the one the JS gives.
+	for n, c in df.releaseCases {
+		"devflow workflow: release machine, \(n)": {suite: "devflow", steps: [
+			{call: "devflow.releaseState", args: [c.in], holds: {state: c.want.top}},
+		]}
+	}
+	"devflow workflow: releaseFactsOf takes the phase from this app's line alone, and a handled or skipped run is no unhandled outcome": {suite: "devflow", steps: [
+		{call: "devflow.releaseFactsOf", args: [{app: "studio", now: 1790000000000, running: true, active: {app: "brawl-chess", phase: "release"}}], holds: {running: true, phase: ""}},
+		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, running: true, active: {app: "brawl-chess", phase: "release"}}], holds: {phase: "release"}},
+		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastEnd: 1789999400000, unhandled: true, lastRun: {outcome: "skipped", cause: ""}}], holds: {unhandled: "", due: false}},
+		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastEnd: 1789999400000, unhandled: true, lastRun: {outcome: "failed", cause: "rehearsalFailed"}}], holds: {unhandled: "failed", due: false}},
+		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastEnd: 1789999400000, mainMovedConcerning: true, lastRun: {outcome: "failed", cause: "rehearsalFailed"}}], holds: {unhandled: "", due: true}, why: "main moved past a failed commit by a change that concerns it: a run is due before the gap ends"},
+		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastEnd: 1789999400000, mainMovedConcerning: true, lastRun: {outcome: "released", cause: ""}}], holds: {due: false}, why: "only after a failed run"},
+	]}
 	"now: prSince, green dates from ci and the gate, not another check": {suite: "devflow", steps: [
 		{call: "devflow.prSince", args: [{commits: _pushed, statusCheckRollup: [_run.ciOk, _run.gateOk, _run.lintOk]}, [], "green", "abcdef01", "bsoneca/pronto", _names], expect: {at: "2026-12-04T10:30:00.000Z", by: "check"}},
 	]}
