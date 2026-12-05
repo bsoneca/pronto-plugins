@@ -4,7 +4,7 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
-use runtime.nu [has-release-1-20-fields has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
+use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
 	let dirs = ($dirs | each {|d| $d | path expand })
@@ -147,7 +147,7 @@ export def release-providers [dir: string]: nothing -> any {
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
 # `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
-export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}]: nothing -> record {
+export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = ""]: nothing -> record {
 	let runtime = (runtime-services $compose)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
@@ -162,6 +162,8 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		if $config == "" { error make {msg: "the compose project's auth service reads no deployment's configuration, PRONTO_CONFIG: generate the app before releasing it"} }
 		{deployment: {name: (deployment $dir).name, config: $config}}
 	} else { {} }
+	# From 1.29 upstream's data names the deployment it released (`App.name`, the one `--name` told it): the engine's is the Node's.
+	let named = if (has-named-release) and ($name | is-not-empty) { {name: $name} } else { {} }
 	let migrate = if "migrate" in ($compose.services | columns) {
 		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)}}
 	} else { {} }
@@ -177,7 +179,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject -o secretValues providers broker | merge $auth_deployment | merge $auth_door)
-	} | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
+	} | merge $named | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).

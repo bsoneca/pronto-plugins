@@ -1141,6 +1141,36 @@ import (
 
 	let production = release.preview == ""
 	let publisher = release._publisher
+
+	// From upstream 1.29 the App's namespace is its name, whatever the release's: upstream's objects come out in `app.name`, and a preview
+	// (`<name>-rc`) or a tenant (its provisioner's namespace) is released into `release.namespace`, keeping every object's name (the rc's
+	// Secrets, a tenant's databases). So the objects in the App's namespace are moved to the release's, and the Namespace named after it
+	// is renamed; an object in any other namespace is left where it is, and refused below. An App that names its namespace as the release's
+	// (upstream before 1.29: `namespace: Node.namespace`) is not rewritten: its objects already are there.
+	let rehome = [if app.name != _|_ if app.namespace != _|_ if app.namespace == app.name if app.namespace != release.namespace {true}, false][0]
+	let _up = [for o in upstream {
+		[
+			if rehome if o.kind == "Namespace" if o.metadata.name == app.namespace {
+				{
+					for k, v in o if k != "metadata" {(k): v}
+					metadata: {
+						for k, v in o.metadata if k != "name" {(k): v}
+						name: release.namespace
+					}
+				}
+			},
+			if rehome if o.kind != "Namespace" if o.metadata.namespace != _|_ if o.metadata.namespace == app.namespace {
+				{
+					for k, v in o if k != "metadata" {(k): v}
+					metadata: {
+						for k, v in o.metadata if k != "namespace" {(k): v}
+						namespace: release.namespace
+					}
+				}
+			},
+			o,
+		][0]
+	}]
 	// A tenant's release writes no backups (the operator's): its refusal is in `violations`.
 	let withBackups = release.backups != _|_ && production && !publisher
 	let backupName = "\(release.name)-backup"
@@ -1155,7 +1185,7 @@ import (
 	let sharedConfig = "\(release.name)-dapr-config"
 
 	// Only when upstream's shared Configuration exists to copy: the door is retargeted exactly when its own is emitted.
-	let retarget = len([for o in upstream if o.kind == "Configuration" && o.metadata.name == sharedConfig {o}]) > 0
+	let retarget = len([for o in _up if o.kind == "Configuration" && o.metadata.name == sharedConfig {o}]) > 0
 
 	// The database's base image, where the release pushed one (render.nu's database-base): the primary runs it, and the
 	// schema Jobs keep upstream's full image, which carries the app's SQL. So a change to the SQL, or to anything else the
@@ -1179,7 +1209,7 @@ import (
 		"PodDisruptionBudget/\(release.name)-\(n)":     true
 		"NetworkPolicy/\(release.name)-\(n)":           true
 	}}
-	_patched: [for o in upstream if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
+	_patched: [for o in _up if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
 		if !(o.kind == "Deployment" && o.metadata.name == caddyName) {
 			[
 				if o.kind == "Cluster" if len(dbBase) > 0 {
@@ -1215,7 +1245,7 @@ import (
 
 	// What it adds.
 	_added: list.Concat([
-		[for o in upstream if o.kind == "Configuration" && o.metadata.name == sharedConfig {
+		[for o in _up if o.kind == "Configuration" && o.metadata.name == sharedConfig {
 			apiVersion: o.apiVersion
 			kind:       "Configuration"
 			metadata: {
@@ -1375,7 +1405,8 @@ import (
 	// Why a render is refused: every entry says which object and what.
 	violations: list.Concat([
 		[if app.name != _|_ if app.name != release.name {"the app is named \(app.name), the release \(release.name)"}],
-		[if app.namespace != _|_ if app.namespace != release.namespace {"the app's namespace is \(app.namespace), the release's \(release.namespace)"}],
+		// (the App's namespace is the release's, or, from upstream 1.29, its name, which `rehome` moved to the release's)
+		[if app.namespace != _|_ if app.namespace != release.namespace if app.namespace != app.name {"the app's namespace is \(app.namespace), the release's \(release.namespace)"}],
 		[for o in _all if o.kind != "Namespace" if o.metadata.namespace == _|_ {"\(o.kind)/\(o.metadata.name) has no namespace"}],
 		[for o in _all if o.kind != "Namespace" if o.metadata.namespace != _|_ if o.metadata.namespace != release.namespace {
 			"\(o.kind)/\(o.metadata.name) is in namespace \(o.metadata.namespace), not \(release.namespace)"
