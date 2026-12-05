@@ -131,6 +131,7 @@ package devflow
 // The lines of bsoneca/pronto's AGENTS.md the machine encodes, and the owner's decisions of 2026-12-04.
 _pr: {
 	draft: {file: "pronto:AGENTS.md", quote: "A draft or a `no-automerge` label"}
+	ciHold: {file: "pronto:.github/workflows/ci.yml", quote: "ci, which main requires, fails while the pull request carries the label"}
 	stack: {file: "pronto:AGENTS.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
 	merge: {file: "pronto:AGENTS.md", quote: "merges main in, generates and pushes"}
 	wait: {file: "pronto:AGENTS.md", quote: "both to pass the head, saying on the pull request what it waits for"}
@@ -196,9 +197,9 @@ workflow: pr: #Machine & {
 		},
 		{
 			name: "labelled"
-			says: "the no-automerge label holds it"
+			says: "the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold)"
 			when: [{eq: {noAutomerge: true}}]
-			src:   _pr.draft
+			src:   _pr.ciHold
 			actor: "agent"
 			steps: [
 				// No disarm in a repository where the lead merges by sha (pronto-plugins: no auto-merge there, its pull requests are not armed).
@@ -307,7 +308,7 @@ workflow: pr: #Machine & {
 	before: [
 		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
 		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
-		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. Anyone who labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). The label going on also starts the automerge sweep (automerge-signal), which disarms it within minutes; the sweep disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base. A merge in the minutes between a label and that sweep is possible only if ci's last check passes in them, and today main's Studio: gate ruleset blocks native auto-merge anyway (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false, baseMain: true}}]},
+		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. In bsoneca/pronto ci fails while the label is on (labelled); anyone who labels a pull request no-automerge also disarms it (gh pr merge <n> --disable-auto), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false, baseMain: true}}]},
 		{name: "armed-off-main", says: "auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main", src: _pr.armOwner, when: [{eq: {open: true, armed: true, baseMain: false}}]},
 		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
 	]
