@@ -381,3 +381,24 @@ cases: {
 		{get: "items.0.dropped", expect: true},
 	]}
 }
+
+// A commit whose first page of suites was full (the ci run is on the second), and one whose first suite's runs were.
+_run: {gate: {name: "gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:10:00Z"}, ci: {name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-04T10:00:05Z", completedAt: "2026-12-04T10:20:00Z"}}
+_suitePages: [{"__typename": "PullRequestCommit", commit: {id: "C1", oid: _h1, committedDate: "2026-12-04T09:00:00Z", status: null, checkSuites: {pageInfo: {hasNextPage: true, endCursor: "s1"}, nodes: [{id: "S1", createdAt: "2026-12-04T10:00:03Z", checkRuns: {pageInfo: {hasNextPage: false}, nodes: [_run.gate]}}]}}}]
+_suiteFollow: [{field: "checkSuites", after: "s1", conn: {pageInfo: {hasNextPage: false}, nodes: [{id: "S2", createdAt: "2026-12-04T10:00:04Z", checkRuns: {pageInfo: {hasNextPage: false}, nodes: [_run.ci]}}]}}]
+_runPages: [{"__typename": "PullRequestCommit", commit: {id: "C1", oid: _h1, committedDate: "2026-12-04T09:00:00Z", status: null, checkSuites: {pageInfo: {hasNextPage: false}, nodes: [{id: "S1", createdAt: "2026-12-04T10:00:03Z", checkRuns: {pageInfo: {hasNextPage: true, endCursor: "r1"}, nodes: [_run.gate]}}]}}}]
+_runFollow: [{field: "checkRuns", after: "r1", conn: {pageInfo: {hasNextPage: false}, nodes: [_run.ci]}}]
+_foreverFollow: [{field: "checkSuites", after: "s1", conn: {pageInfo: {hasNextPage: true, endCursor: "s1"}, nodes: []}}]
+
+cases: {
+	"events: a full page of a commit's suites is paged on: the ci run on the second page is read, nothing is dropped": {suite: "devflow", steps: [
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _suiteFollow], expect: {runs: ["gate", "ci"], dropped: false, followCalls: 1}},
+	]}
+	"events: a full page of a suite's runs is paged on": {suite: "devflow", steps: [
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _runPages, _runFollow], expect: {runs: ["gate", "ci"], dropped: false, followCalls: 1}},
+	]}
+	"events: a follow-up that fails, or one past ten pages, leaves the commit dropped": {suite: "devflow", steps: [
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _suiteFollow, {fail: true}], expect: {runs: ["gate"], dropped: true, followCalls: 1}},
+		{call: "queue.pagedRead", args: [_flowStub, (#Open & {ciEnd: null}).pr, _suitePages, _foreverFollow, {forever: true}], expect: {runs: ["gate"], dropped: true, followCalls: 10}},
+	]}
+}

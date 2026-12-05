@@ -10,7 +10,7 @@ import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
 import { prReplay } from '../../devflow/replay.js';
-import { prEvents } from '../../devflow/events.ts';
+import { prEvents, prTimeline } from '../../devflow/events.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -550,4 +550,23 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
     Deno.removeSync(dir, { recursive: true });
   }
   return out;
+}
+
+/** `prTimeline` on a fake gh whose main query answers `pr` and `nodes` and whose follow-ups answer the `follow` pages (`{field, after, conn}`): the names of the runs of the first push,
+ * whether it is dropped, and how many follow-ups were asked. `opts`: `fail` (every follow-up fails), `forever` (a follow-up page always has another). */
+export async function pagedRead(flow, pr, nodes, follow, opts = {}) {
+  const counts = { follow: 0 };
+  const gh = (args) => {
+    const q = args.find((a) => a.startsWith('query='));
+    if (q.includes('pullRequest(')) return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: false }, nodes } } } } }) });
+    counts.follow++;
+    if (opts.fail) return Promise.resolve({ ok: false, out: '', err: 'boom' });
+    const field = q.includes('on CheckSuite') ? 'checkRuns' : 'checkSuites';
+    const after = args.find((a) => a.startsWith('after='))?.slice(6);
+    const page = opts.forever ? follow[0] : follow.find((p) => p.field === field && p.after === after);
+    return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 3999 }, node: { [field]: page.conn } } }) });
+  };
+  const tl = await prTimeline('bsoneca/pronto', 7, flow, gh, new Date('2026-12-05T00:00:00Z'));
+  const push = tl.items.find((i) => i.kind === 'push');
+  return { runs: push.runs.map((r) => r.name), dropped: push.dropped === true, followCalls: counts.follow };
 }

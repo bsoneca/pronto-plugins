@@ -55,7 +55,13 @@ export type PrEvent = {
   src: { kind: string; ref?: string };
 };
 
-const COMMIT = `oid committedDate checkSuites(first:10){pageInfo{hasNextPage} nodes{createdAt checkRuns(first:30){pageInfo{hasNextPage} nodes{name status conclusion startedAt completedAt}}}} status{contexts{context state createdAt}}`;
+const RUN = `name status conclusion startedAt completedAt`;
+const COMMIT = `id oid committedDate checkSuites(first:10){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}} status{contexts{context state createdAt}}`;
+/** The follow-up reads of one commit's suites, and of one suite's runs, when the main query's page of them was full. */
+const SUITES = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on Commit{checkSuites(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}}}`;
+const RUNS = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
+/** Follow-up pages read for one list of one commit before it is given up on (the commit is then `dropped`). */
+const MAX_FOLLOW = 10;
 const QUERY = `query($o:String!,$n:String!,$num:Int!,$first:Boolean!,$after:String){
   rateLimit{cost remaining}
   repository(owner:$o,name:$n){pullRequest(number:$num){
@@ -165,6 +171,36 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
   };
 }
 
+/** The rest of a list of a commit: `conn` (`{pageInfo, nodes}`) gets the nodes of the follow-up pages of `query` for node `id`, up to MAX_FOLLOW of them, and its
+ * `hasNextPage` stays true when a page failed or the cap came first. Returns the rate limit left, if a page said. */
+async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: Node, remaining: number) {
+  let after = conn.pageInfo?.endCursor;
+  for (let i = 0; i < MAX_FOLLOW && conn.pageInfo?.hasNextPage; i++) {
+    if (typeof id !== "string" || !after) return remaining;
+    const r = await gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`, "-f", `after=${after}`]).catch(() => null);
+    let c: Node;
+    try {
+      const d = JSON.parse(r?.out ?? "");
+      c = d.data?.node?.[field];
+      remaining = d.data?.rateLimit?.remaining ?? remaining;
+      if (!r?.ok || d.errors?.length || !c) return remaining;
+    } catch {
+      return remaining;
+    }
+    conn.nodes.push(...c.nodes);
+    conn.pageInfo = c.pageInfo;
+    after = c.pageInfo?.endCursor;
+  }
+  return remaining;
+}
+
+/** Every suite and run of a commit, paged on from the main query's first page. */
+async function fillCommit(gh: Gh, c: Node, remaining: number) {
+  if (c?.checkSuites) remaining = await pageOn(gh, SUITES, c.id, "checkSuites", c.checkSuites, remaining);
+  for (const suite of c?.checkSuites?.nodes ?? []) if (suite.checkRuns) remaining = await pageOn(gh, RUNS, suite.id, "checkRuns", suite.checkRuns, remaining);
+  return remaining;
+}
+
 /** The timeline of pull request `n` of `repo` (owner/name) and the rate limit left after reading it. A gh failure throws, naming the call. */
 async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh) {
   const [o, name] = repo.split("/");
@@ -192,6 +228,10 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
     after = info.endCursor;
   }
   if (more) throw new Error(`gh api graphql ${repo}#${n}: its timeline is over ${MAX_PAGES} pages of 100 items: not read`);
+  for (const x of nodes) {
+    const c = x.__typename === "PullRequestCommit" ? x.commit : x.__typename === "HeadRefForcePushedEvent" ? x.afterCommit : null;
+    if (c) remaining = await fillCommit(gh, c, remaining);
+  }
   return { timeline: reduceTimeline(repo, n, flow, pr, nodes, now.toISOString()), remaining };
 }
 
