@@ -393,9 +393,19 @@ def gc-procs [ns: string, target: string, holder: string, action: string]: nothi
 def kill-gc [ns: string, target: string, holder: string]: nothing -> record { gc-procs $ns $target $holder "kill" }
 
 # The registry's pod, by name, resolved once: the collection, its stamps, the kill and the count must all reach the same pod, and a
-# `deploy/<name>` target resolves a pod on every call (the pod's hostname is its name).
+# `deploy/<name>` target resolves a pod on every call. The name comes from the API (the Deployment's selector), never from the pod's
+# `hostname`: the node's registry runs on the host's network, where the hostname is the node's, not a pod's (2026-12-05: `pod/<node>`
+# was NotFound, the clock was never read, and every release ended "maintenance failed"). Exactly one pod, running and not terminating:
+# with two (a rollout), which one collects is a guess, so the collection waits for the next release.
 def registry-pod [ns: string, target: string]: nothing -> string {
-	$"pod/(kubectl-out exec -n $ns $target -- hostname | str trim)"
+	let name = ($target | str replace "deploy/" "")
+	let labels = (kubectl-out get deployment $name -n $ns -o json | from json | get -o spec.selector.matchLabels | default {})
+	if ($labels | is-empty) { error make {msg: $"the registry's Deployment ($name) names no pod selector, so its pod cannot be found"} }
+	let selector = ($labels | transpose k v | each {|l| $"($l.k)=($l.v)" } | str join ",")
+	let pods = (kubectl-out get pods -n $ns -l $selector -o json | from json | get -o items | default []
+		| where {|p| ($p | get -o metadata.deletionTimestamp) == null and (($p | get -o status.phase | default "Running") == "Running") })
+	if ($pods | length) != 1 { error make {msg: $"the registry has ($pods | length) running pods for ($selector), not one: the collection does not start"} }
+	$"pod/($pods | first | get metadata.name)"
 }
 
 # The shell that writes a stamp: the pod's clock less `elapsed` seconds (how long ago the renewal it stands for was made), atomically.

@@ -460,7 +460,7 @@ if verb == "get":
             down = exists("buildkit_down") if name == "buildkitd" else exists("registry_down")
             env = json.loads(read("registry_env", "[]")) if name == "registry" else []
             meta = {"annotations": {"pronto.dev/restart-pending": read("registry_pending")}} if name == "registry" and exists("registry_pending") else {}
-            out({"metadata": meta, "status": {"availableReplicas": 0 if down else 1}, "spec": {"template": {"spec": {"containers": [{"env": env}]}}}})
+            out({"metadata": meta, "status": {"availableReplicas": 0 if down else 1}, "spec": {"selector": {"matchLabels": {"app": name}}, "template": {"spec": {"containers": [{"env": env}]}}}})
         if name in ops:
             out({"spec": {"template": {"spec": {"containers": [{"image": ops[name]}]}}}})
         if read("read_fail_deployment") == name:
@@ -521,6 +521,9 @@ if verb == "get":
                 out({"items": []})
             image = read("cluster_image", "none")
             out({"items": [{"metadata": {"name": "db-1"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]})
+        if sel == "app=registry":
+            # the registry's pod, found by its Deployment's selector (its hostname is the node's: it runs on the host's network); two_pods: a rollout's second one
+            out({"items": [{"metadata": {"name": "registry-x"}, "status": {"phase": "Running"}}] + ([{"metadata": {"name": "registry-y"}, "status": {"phase": "Running"}}] if exists("two_pods") else [])})
         # a quiesced Deployment's pods: one while its replicas are above 0
         if sel.startswith("fake-quiesce="):
             name = sel.split("=", 1)[1]
@@ -758,12 +761,13 @@ if verb == "exec":
             json.dump(cur, open(lease_path("registry-gc-lock"), "w"))
         print("1M\t/var/lib/registry")
     elif cmd == "hostname":
-        print("registry-0")
+        # the registry runs on the host's network: its hostname is the node's, no pod's name
+        print("node-host")
     elif cmd == "date +%s":
         import time
         print(int(time.time()))
     elif cmd.startswith("sh -c ") and "PRONTO_GC_" in cmd and "/proc/" in cmd and exists("pod_gone"):
-        fail('Error from server (NotFound): pods "registry-0" not found')
+        fail('Error from server (NotFound): pods "registry-x" not found')
     elif cmd.startswith("sh -c ") and "PRONTO_GC_" in cmd and "/proc/" in cmd:
         # the collector's kill of its own garbage collection: the real snippet, run against a fake /proc (a directory per process,
         # its NUL-separated environ) with `kill` recording the pid, as busybox's tr and grep would read it

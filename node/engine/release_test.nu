@@ -378,6 +378,7 @@ def main [] {
 	test_a_renewing_collector_is_not_taken_over
 	test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting
 	test_a_collection_that_may_still_run_keeps_its_lock
+	test_the_registry_pod_comes_from_the_api_and_is_exactly_one
 	test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed
 	test_a_renewal_that_lands_after_the_previous_hold_is_lost
 	test_a_renewal_must_leave_the_next_step_its_time
@@ -2994,7 +2995,8 @@ def test_a_collection_that_may_still_run_keeps_its_lock [] {
 	assert (($w.state | path join lease registry-gc-lock) | path exists) "the lock is not released, though no process was there to count"
 	assert (open --raw ($w.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity | str starts-with "collector-") "and is still the collector's"
 	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
-	assert ((calls $w) | any {|c| $c | str starts-with "exec -n pronto-registry pod/registry-0 -- env PRONTO_GC_HOLDER=" }) "the collection runs in the pod resolved once, by name"
+	assert ((calls $w) | any {|c| $c | str starts-with "exec -n pronto-registry pod/registry-x -- env PRONTO_GC_HOLDER=" }) "the collection runs in the pod resolved once, by name"
+	assert (not ((calls $w) | any {|c| $c | str contains "pod/node-host" })) "the registry is on the host network: the node's hostname is no pod, the pod comes from the API"
 	assert (($w.state | path join registry_pending) | path exists) "and the restart stays owed"
 	rm -rf $w.dir
 	# the script ended and said so, its process is gone: the failure is told and the lock released
@@ -3026,6 +3028,18 @@ def test_a_collection_that_may_still_run_keeps_its_lock [] {
 	assert (not (has $gone.stderr "[lock kept]")) $gone.stderr
 	assert (not (($g.state | path join lease registry-gc-lock) | path exists)) "and a pod that is not there releases the lock"
 	rm -rf $g.dir
+}
+
+def test_the_registry_pod_comes_from_the_api_and_is_exactly_one [] {
+	print "test the registry's pod is found by its Deployment's selector (its hostname is the node's), and two running pods start no collection..."
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	let w = (sandbox)
+	"" | save -f ($w.state | path join two_pods)
+	let r = (in-world $w -c $"($use) registry collect $build ''")
+	assert ($r.exit_code != 0) "two pods: the collection does not start"
+	assert (has $r.stderr "2 running pods") $r.stderr
+	assert (not ((calls $w) | any {|c| $c | str contains "garbage-collect" })) "and nothing was collected"
+	rm -rf $w.dir
 }
 
 def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
