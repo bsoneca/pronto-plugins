@@ -225,6 +225,13 @@ clusterPartFinalizer: schema.#Release & _base & {clusterPart: {objects: [{apiVer
 clusterPartForeignLabel: schema.#Release & _base & {clusterPart: {objects: [{apiVersion: "v1", kind: "Namespace", metadata: {name: "x", labels: "pronto.dev/cluster-part": "other"}}]}}
 clusterPartDuplicate: schema.#Release & _base & {clusterPart: {objects: [_cpObject, _cpObject]}}
 clusterPartEmpty: schema.#Release & _base & {clusterPart: {objects: []}}
+_probeBase: {name: "p1", as: *"system:serviceaccount:app:builder" | string, object: {apiVersion: "v1", kind: "Namespace", metadata: name: "probe"}}
+_probe: _probeBase & {expect: "denied", message: "refused"}
+clusterPartProbeOk: schema.#Release & _base & {clusterPart: {objects: [_cpObject], probes: [_probe, {name: "p2", as: "system:serviceaccount:app:builder", expect: "admitted", object: {apiVersion: "v1", kind: "Namespace", metadata: name: "probe2"}}]}}
+clusterPartProbeTwice: schema.#Release & _base & {clusterPart: {objects: [_cpObject], probes: [_probe, _probe]}}
+clusterPartProbeAdmittedMessage: schema.#Release & _base & {clusterPart: {objects: [_cpObject], probes: [_probeBase & {expect: "admitted", message: "refused"}]}}
+clusterPartProbeNoUser: schema.#Release & _base & {clusterPart: {objects: [_cpObject], probes: [_probeBase & {as: "", expect: "denied"}]}}
+clusterPartProbeExpect: schema.#Release & _base & {clusterPart: {objects: [_cpObject], probes: [_probeBase & {expect: "maybe"}]}}
 clusterPartPreview: schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com", clusterPart: _cp}
 clusterPartTenant: schema.#Release & _base & {tenant: {namespace: "t-1", host: "t1.example.com"}, clusterPart: _cp}
 

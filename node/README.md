@@ -398,7 +398,11 @@ of the kinds in `#ClusterPartKinds` only, each labelled `label` (the fixed value
    release before any write, and so does a failed read.
 2. **Apply**, server-side under `manager` and never forcing conflicts: policies; the wait for each policy's type check at its current generation (a
    warning fails, before any binding makes the policy enforce); the bindings; then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
-   the ClusterRoleBindings. PRONTO-735's probes and PRONTO-737's hashed names and staged swap go between the bindings and the rights.
+   the ClusterRoleBindings. The probes (below) run between the bindings and the rights; PRONTO-737's hashed names and staged swap go there too, after them.
+   **Probes** (PRONTO-735, `#ClusterPart.probes`): a type-checked policy can still be unenforced by an API server whose watch has not yet seen its binding, so before any right is granted
+   each probe (`name`, `as`, `object`, `expect: denied | admitted`, a `message` a denial must carry) is asked as `kubectl create --dry-run=server --as=<as>`, again every second while the
+   verdict is the opposite, all under one 60 s deadline. A refusal is an admission policy's (`denied request`); any other error (a missing CRD, a refused impersonation, a name that exists) fails at once, never a skip. The
+   expected verdict is the probe's, never read from a policy: an app writes the probe's object from the same CUE facts as the policy it proves. `--check` asks none (a dry run enforces nothing).
 3. **Retire** what carries the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each `kubectl delete --raw` carrying the uid and
    resourceVersion that were read. Nothing without the label is deleted.
 

@@ -26,6 +26,12 @@ def main [] {
 	test_the_token_secret_is_created_once $part
 	test_a_type_check_warning_fails_before_the_rights $part
 	test_a_type_check_that_never_comes_fails $part
+	test_probes_run_after_the_bindings_before_the_rights $part
+	test_a_probe_still_in_the_opposite_verdict_is_retried $part
+	test_a_probe_that_never_flips_fails_naming_it $part
+	test_a_denied_probe_with_another_message_fails $part
+	test_a_missing_crd_fails_without_retry $part
+	test_a_check_asks_no_probe $part
 	test_a_leftover_is_retired_by_label_with_preconditions $part
 	test_a_delete_whose_object_changed_is_refused $part
 	test_a_check_writes_nothing $part
@@ -249,6 +255,95 @@ def test_a_type_check_that_never_comes_fails [part: record] {
 	assert ($r.exit_code != 0) "a type check that never ran passed"
 	assert ($r.stderr | str contains "did not reach generation") $r.stderr
 	assert equal (held $w ClusterRole studio-tenants) null
+	done $w
+}
+
+# --- probes (PRONTO-735) ---
+
+def probes []: nothing -> list {
+	[
+		{name: "foreign-host", policy: "studio-tenant-hosts", as: "system:serviceaccount:studio-system:builder", expect: "denied", message: "foreign host", object: {apiVersion: "v1", kind: "Namespace", metadata: {name: "probe-foreign"}}}
+		{name: "good-host", policy: "studio-tenant-hosts", as: "system:serviceaccount:studio-system:builder", expect: "admitted", object: {apiVersion: "v1", kind: "Namespace", metadata: {name: "probe-good"}}}
+	]
+}
+
+def verdicts [first: list, then: list = []]: nothing -> record {
+	{"Namespace/probe-foreign": {verdicts: $first, message: "the foreign host is refused"}} | merge (if ($then | is-empty) { {} } else { {"Namespace/probe-good": {verdicts: $then}} })
+}
+
+def probe-calls [w: record]: nothing -> list { calls $w | where {|c| $c.args | any {|a| $a | str starts-with "--as=" } } }
+
+def test_probes_run_after_the_bindings_before_the_rights [part: record] {
+	print "test each probe is a server dry run as its user, after the bindings and before any right is written..."
+	let w = (world ($part | upsert probes (probes)))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let all = (calls $w | each {|c| if ($c.args | any {|a| $a | str starts-with "--as=" }) { "probe" } else if $c.write { $"write ($c.objects | first | get -o kind | default '')" } else { "read" } } | where {|x| $x != "read" })
+	assert equal ($all | first 3) ["write ValidatingAdmissionPolicy" "write ValidatingAdmissionPolicyBinding" "probe"] ($all | to nuon)
+	assert equal ($all | enumerate | where item == "probe" | length) 2
+	assert equal ($all | get 3) "probe"
+	assert equal ($all | get 4) "write Namespace"
+	let first = (probe-calls $w | first)
+	assert ($first.args | any {|a| $a == "--as=system:serviceaccount:studio-system:builder" }) $"($first.args)"
+	assert ($first.args | any {|a| $a == "--dry-run=server" })
+	assert equal $first.write false
+	assert equal (held $w Namespace probe-foreign) null "a probe was stored"
+	done $w
+}
+
+def test_a_probe_still_in_the_opposite_verdict_is_retried [part: record] {
+	print "test a probe admitted twice and then denied passes, and the rights wait for it..."
+	let w = (world ($part | upsert probes (probes | first 1)))
+	verdicts [admitted admitted denied] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 5sec --poll 20ms)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (probe-calls $w | length) 3 "the probe was not retried until its verdict"
+	done $w
+}
+
+def test_a_probe_that_never_flips_fails_naming_it [part: record] {
+	print "test a probe still admitted at the deadline fails naming it, with no right written..."
+	let w = (world ($part | upsert probes (probes | first 1)))
+	verdicts [admitted] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "a probe that never denied passed"
+	assert ($r.stderr | str contains "probe foreign-host") $r.stderr
+	assert ($r.stderr | str contains "still admitted") $r.stderr
+	assert (not (writes $w | any {|c| $c.objects | any {|o| $o.kind in [Namespace ClusterRole ServiceAccount Secret ClusterRoleBinding] } })) "a right was written before the probe held"
+	assert equal (held $w ClusterRole studio-tenants) null
+	done $w
+}
+
+def test_a_denied_probe_with_another_message_fails [part: record] {
+	print "test a denied probe that does not carry its message fails..."
+	let w = (world ($part | upsert probes [(probes | first | update message "the hosts message")]))
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "a refusal for another reason passed"
+	assert ($r.stderr | str contains "without its message") $r.stderr
+	assert ($r.stderr | str contains "probe foreign-host") $r.stderr
+	done $w
+}
+
+def test_a_missing_crd_fails_without_retry [part: record] {
+	print "test an error that is no verdict (a missing CRD) fails at once, never retried or skipped..."
+	let w = (world ($part | upsert probes (probes | first 1)))
+	"Namespace" | save -f ($w.state | path join probe_nocrd)
+	let r = (release-part $w --deadline 5sec --poll 20ms)
+	assert ($r.exit_code != 0) "a probe of a missing CRD passed"
+	assert ($r.stderr | str contains "no matches for kind") $r.stderr
+	assert equal (probe-calls $w | length) 1 "the failure was retried"
+	assert equal (held $w ClusterRole studio-tenants) null
+	done $w
+}
+
+def test_a_check_asks_no_probe [part: record] {
+	print "test --check asks no probe: its dry run enforces nothing..."
+	let w = (world ($part | upsert probes (probes)))
+	let r = (release-part $w --check)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (probe-calls $w | length) 0
 	done $w
 }
 

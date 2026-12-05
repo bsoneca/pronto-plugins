@@ -5,8 +5,9 @@
 #
 # Answers: get (a name, or -l key=value, --ignore-not-found), apply [--server-side] [--dry-run=server] [--field-manager=m] -f -, create [--dry-run=server] -f -,
 # label <plural> <name> [-n ns] --overwrite k=v, delete --raw <path> -f - (DeleteOptions: preconditions uid and resourceVersion, dryRun).
+# create --dry-run=server --as=<user> -f - answers a probe (PRONTO-735): see probes.json, probe_nocrd below.
 # State files (all optional, in $FAKE_DIR): get_fail (every read fails), list_fail (only a read by label fails), apply_fail (a Kind whose apply fails), typecheck_warn (a policy's name: its type check warns), typecheck_never (a policy's name whose
-# observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete).
+# observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete), probes.json ("Kind/name": {verdicts: [admitted|denied, ...], message}, the last repeating), probe_nocrd (a Kind whose probe finds no CRD).
 import json, os, sys
 
 d = os.environ["FAKE_DIR"]
@@ -109,6 +110,25 @@ if verb == "get":
     if "--show-managed-fields" not in args:
         o["metadata"].pop("managedFields", None)
     print(json.dumps(present(o)))
+    sys.exit(0)
+
+if verb == "create" and dry and any(a.startswith("--as=") for a in args):
+    # a probe (PRONTO-735): probes.json maps "Kind/name" to {"verdicts": [...], "message": "..."}, the last verdict repeating; none listed is admitted
+    o = objs[0]
+    key = f'{o["kind"]}/{o["metadata"]["name"]}'
+    if read("probe_nocrd") == o["kind"]:
+        fail(f'error: resource mapping not found for name: "{o["metadata"]["name"]}": no matches for kind "{o["kind"]}" in version "{o["apiVersion"]}"')
+    cfg = json.loads(read("probes.json", "{}")).get(key)
+    counts = json.loads(read("probe_counts.json", "{}"))
+    n = counts.get(key, 0)
+    counts[key] = n + 1
+    open(d + "/probe_counts.json", "w").write(json.dumps(counts))
+    verdict = "admitted"
+    if cfg:
+        verdict = cfg["verdicts"][min(n, len(cfg["verdicts"]) - 1)]
+    if verdict == "denied":
+        fail(f'Error from server (Invalid): {o["kind"]} "{o["metadata"]["name"]}" is invalid: ValidatingAdmissionPolicy \'p\' with binding \'p-binding\' denied request: {cfg.get("message", "")}')
+    print(f'{o["kind"].lower()}/{o["metadata"]["name"]} created (server dry run)')
     sys.exit(0)
 
 if verb in ("apply", "create"):

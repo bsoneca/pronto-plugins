@@ -11,8 +11,8 @@
 #   retire    the objects that carry the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each delete carrying the uid and the
 #             resourceVersion that were read, so one that changed since is refused
 #
-# `--check` reads the same and replaces every write by a server dry run. What PRONTO-735 (probes: a request the part must deny is denied before the rights apply)
-# and PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
+# `--check` reads the same and replaces every write by a server dry run. PRONTO-735's probes (a request the part must deny is denied, and one it must admit is admitted,
+# before the rights apply) run after the bindings. What PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
 
 use build.nu [stamp]
 
@@ -151,6 +151,15 @@ export def check-part [part: record, app: string] {
 	for o in ($part.objects | where kind == ClusterRole) {
 		if ($o.aggregationRule? | default null) != null or ($o.metadata.labels? | default {} | columns | any {|c| $c | str starts-with "rbac.authorization.k8s.io/aggregate-to-" }) { error make {msg: $"cluster part: (name-of $o) aggregates into another ClusterRole, by an aggregationRule or an aggregate-to label"} }
 	}
+	let probes = ($part.probes? | default [])
+	for p in $probes {
+		if ($p.as? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): `as` is empty"} }
+		if ($p.expect? | default "") not-in [denied admitted] { error make {msg: $"cluster part: probe ($p.name? | default ''): expect is denied or admitted, not ($p.expect? | default '')"} }
+		if ($p.object?.kind? | default "" | is-empty) or ($p.object?.metadata?.name? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): its object has no kind or name"} }
+		if ($p.expect == "admitted") and ($p.message? | default null) != null { error make {msg: $"cluster part: probe ($p.name): an admitted probe has no message"} }
+	}
+	let pn = ($probes | each {|p| $p.name? | default "" })
+	if ($pn | uniq | length) != ($pn | length) { error make {msg: "cluster part: a probe is named twice"} }
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }
 }
@@ -175,6 +184,42 @@ export def wait-type-check [policies: list, label: record, --deadline: duration 
 				$checked = true
 			} else if (date now) > $end {
 				error make {msg: $"cluster part: the type check of ($p.metadata.name) did not reach generation ($gen) in ($deadline)"}
+			} else {
+				sleep $poll
+			}
+		}
+	}
+}
+
+# --- probes ---
+
+# One probe: a server dry run of creating its object, as `as`. `denied` is only an admission policy's refusal (`denied request`); any other failure is `error`.
+def ask-probe [p: record]: nothing -> record {
+	let r = ($p.object | to json | ^kubectl create --dry-run=server $"--as=($p.as)" -f - | complete)
+	if $r.exit_code == 0 { return {verdict: "admitted", said: ""} }
+	let said = ($r.stderr | str trim)
+	{verdict: (if ($said | str contains "denied request") { "denied" } else { "error" }), said: $said}
+}
+
+# Each probe, retried every `poll` while its verdict is the opposite of what it expects (a binding is enforcing only once every API server's watch has seen it), all
+# under one `deadline`. An error that is no verdict (a missing CRD, a refused impersonation) fails at once, never a skip. The expected verdict is the probe's, never read from a policy.
+export def run-probes [part: record, deadline: duration, poll: duration] {
+	let probes = ($part.probes? | default [])
+	if ($probes | is-empty) { return }
+	print $"node: (stamp) cluster part: probing ($probes | get name | str join ', ')"
+	let end = ((date now) + $deadline)
+	for p in $probes {
+		let label = $"probe ($p.name) \(($p.expect), as ($p.as)\)"
+		mut met = false
+		while not $met {
+			let got = (ask-probe $p)
+			if $got.verdict == "error" { error make {msg: $"cluster part: ($label) failed: ($got.said)"} }
+			let said_it = ($p.message? | default "" | is-empty) or ($got.said | str contains $p.message)
+			if $got.verdict == $p.expect and ($p.expect == "admitted" or $said_it) {
+				$met = true
+			} else if (date now) > $end {
+				let was = if $got.verdict == $p.expect { $"denied without its message ($p.message | to nuon): ($got.said)" } else { $"still ($got.verdict) after ($deadline)" }
+				error make {msg: $"cluster part: ($label) is ($was)"}
 			} else {
 				sleep $poll
 			}
@@ -217,7 +262,7 @@ def create-only [part: record, secrets: list, states: record, check: bool] {
 	}
 }
 
-# What step 4b writes, in its order. PRONTO-735's probes and PRONTO-737's staged swap go between the bindings and the rights.
+# What step 4b writes, in its order. PRONTO-737's staged swap goes between the bindings and the rights, after the probes.
 def apply-part [part: record, states: record, check: bool, deadline: duration, poll: duration] {
 	# A policy enforces nothing until a binding names it, so a policy whose type check warns fails the release before any binding is written
 	apply-kinds $part [ValidatingAdmissionPolicy] $check "applying policies"
@@ -225,7 +270,11 @@ def apply-part [part: record, states: record, check: bool, deadline: duration, p
 		wait-type-check ($part.objects | where kind == ValidatingAdmissionPolicy) $part.label --deadline $deadline --poll $poll
 	}
 	apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
-	# <- probes (PRONTO-735) and the staged swap (PRONTO-737)
+	# a server dry run enforces nothing of what is only dry-run, so a check asks no probe
+	if not $check {
+		run-probes $part $deadline $poll
+	}
+	# <- the staged swap (PRONTO-737)
 	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
 	create-only $part ($part.objects | where kind == Secret) $states $check
 	apply-kinds $part [ClusterRoleBinding] $check "applying rights bindings"
