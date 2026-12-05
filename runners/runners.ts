@@ -387,6 +387,7 @@ if (plan.host) {
     if (asRoot.length && !(await sudoOk())) {
       say(`${asRoot.map((s) => s.name).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
       const made = new Set<string>();
+      const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
       for (const step of todo) {
         const r = runners[step.name];
@@ -397,10 +398,23 @@ if (plan.host) {
           console.log(`  printf '%s\\n' "$t" | ( cd ${r.previous!.dir} && IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && ./config.sh remove )`);
         } else if (needsSudo(step) && !(step.do === "account" && made.has(r.user!))) {
           if (step.do === "account") made.add(r.user!);
+          // A step that stops the account stops its other instances' jobs too: wait for them, and start their daemons again below.
+          if (r.user && quiescing.includes(step.do)) {
+            for (const [n, x] of Object.entries(runners)) {
+              if (n === step.name || x.user !== r.user) continue;
+              console.log(`  # wait until ${n} is idle (the next step stops every process of ${r.user}): gh api ${x.api} --jq '.runners[] | select(.name == "${n}") | .busy'`);
+              printRestart.add(n);
+            }
+          }
+          if (step.do === "daemon") printRestart.delete(step.name);
           const cmds = await commands(step.name, step.do);
           if (step.do === "register-as" || step.do === "unregister-as") console.log(`  ${tokenHelp(plan, step.name, step.do === "register-as" ? "registration" : "remove")}`);
           for (const c of cmds) console.log(`  ${shell(c)}`);
         }
+      }
+      for (const n of printRestart) {
+        console.log(`  # ${n}'s process was stopped with its account: start its daemon again`);
+        for (const c of await commands(n, "daemon")) console.log(`  ${shell(c)}`);
       }
       console.log(`  Then apply again.`);
       Deno.exit(3);
