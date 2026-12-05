@@ -965,20 +965,25 @@ export const readForeign = async (dir: string, want: number, self: number | null
 // reserve their room as an older ticket does in this pool. One process counts once (a dual ticket sits in both lines).
 // A ticket is ahead of ours when it was asked earlier, and, asked in the same millisecond, when its pid is lower (the local line's
 // order: its name is the time, a dash and the pid), so of two equal tickets exactly one waits.
-export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: number, hours: number, queued: number, pid = 0, ordinaryCap = Infinity) => {
+export const foreignReleaseParts = (records: ForeignRecord[], uid: number, now: number, hours: number, queued: number, pid = 0) => {
   const weightOf = (r: ForeignRecord) => Number(r.text.trim().split(" ")[r.ticket ? 0 : 1]) || 0;
   // Ordinary claims (gates, ci) of the other pool count as held weight too, as every holder of this pool does for a release here; only release tickets reserve room.
   const live = records.filter((r) => heldByForeign([r], uid, now, hours, true));
   const sum = (rs: ForeignRecord[]) => [...new Map(rs.map((r) => [r.pid, weightOf(r)])).values()].reduce((n, w) => n + w, 0);
   const held = live.filter((r) => !r.ticket);
   const heldPids = new Set(held.map((r) => r.pid));
-  // The other pool's ordinary claims never count for more than `ordinaryCap`: the budget less the larger of the release lane (STACK_RELEASE_LANE, clamped to the budget) and this
-  // release's own weight, so a release that fits the budget alone fits beside the capped gates and is never held off for good by honest gate load (AGENTS.md). Release records and tickets are not capped.
   const releasing = held.filter((r) => releaseOf(r.text, r.pid));
-  return { held: sum(releasing) + Math.min(sum(held.filter((r) => !releaseOf(r.text, r.pid))), ordinaryCap), ahead: sum(live.filter((r) => r.ticket && (r.written < queued || (r.written === queued && r.pid < pid)) && !heldPids.has(r.pid))) };
+  return { release: sum(releasing), ordinary: sum(held.filter((r) => !releaseOf(r.text, r.pid))), ahead: sum(live.filter((r) => r.ticket && (r.written < queued || (r.written === queued && r.pid < pid)) && !heldPids.has(r.pid))) };
 };
-// The same, read from STACK_RELEASE_HOLD_POOL: both it and STACK_RELEASE_HOLD_UID (digits, not this account's) set, read-only; zeros
-// without them. A release claim reads only this pair, never STACK_HOLD_POOL's (an ordinary claim's). A record proves only which account wrote
+// The other pool's ordinary claims never count for more than `ordinaryCap`: the budget less the larger of the release lane (STACK_RELEASE_LANE, clamped to the budget) and this
+// release's own weight, so a release that fits the budget alone fits beside the capped gates and is never held off for good by honest gate load (AGENTS.md). Release records and tickets are not capped.
+// (With several pools the cap is applied once, to their ordinary claims together: foreignReleaseRoom.)
+export const foreignReleaseLoad = (records: ForeignRecord[], uid: number, now: number, hours: number, queued: number, pid = 0, ordinaryCap = Infinity) => {
+  const p = foreignReleaseParts(records, uid, now, hours, queued, pid);
+  return { held: p.release + Math.min(p.ordinary, ordinaryCap), ahead: p.ahead };
+};
+// The same, read from STACK_RELEASE_HOLD_POOLS (and the single pair STACK_RELEASE_HOLD_POOL, STACK_RELEASE_HOLD_UID), read-only; zeros
+// without them. A release claim reads only these, never STACK_HOLD_POOLS' (an ordinary claim's). A record proves only which account wrote
 // it, so a pool an account that runs pull-request code can write is only as trusted as that account (PRONTO-2573): name a pool release jobs
 // alone write where there is one. An entry this account cannot read is skipped and said on stderr, not a reason to wait for ever.
 // A pool that exists and cannot be read (listed, searched or opened) throws, and the claim waits with the cause. A release waiting only on
@@ -989,14 +994,15 @@ const foreignReleaseRoom = async (queued: number, pid: number, weight: number) =
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
   const lane = Math.min(budget, Math.max(0, Number(Deno.env.get("STACK_RELEASE_LANE") ?? 8)));
   const room = Math.max(0, budget - Math.max(Number.isFinite(lane) ? lane : 8, weight));
-  let held = 0, ahead = 0;
-  // Each pool is read whole (an unreadable one throws: the claim waits with the cause); the pools' loads add up.
+  let release = 0, ordinary = 0, ahead = 0;
+  // Each pool is read whole (an unreadable one throws: the claim waits with the cause); the pools' loads add up, and the cap on ordinary claims applies once, to all of them.
   for (const { dir, uid } of pools) {
     const records = await readForeignRecords(dir, uid, self, true, true);
     if (!records) continue;
-    const load = foreignReleaseLoad(records, uid, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid, room);
-    held += load.held; ahead += load.ahead;
+    const p = foreignReleaseParts(records, uid, Date.now(), Number.isFinite(hours) ? hours : 12, queued, pid);
+    release += p.release; ordinary += p.ordinary; ahead += p.ahead;
   }
+  const held = release + Math.min(ordinary, room);
   return { held, ahead };
 };
 // The first live release in any pool of STACK_HOLD_POOLS (and the single STACK_HOLD_POOL, STACK_HOLD_UID pair), read-only.

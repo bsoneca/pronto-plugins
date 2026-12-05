@@ -51,10 +51,10 @@ setups: "bsoneca-mac": {
 	// bisect kept six cd runs queued).
 	// pronto-release runs as pronto-cd-1 (PRONTO-2544) and releases Bonk Chess; pronto-release-2 runs as pronto-cd-2 and releases Studio and aprende (a release-cron app's
 	// state lives in its runner's account: cd.cue's `runner`). One release per app at a time is cd.yml's concurrency group, not a runner count. Only cd.yml at main, on the
-	// events that start a release, runs on either (the job-started hook, root's). Each has a slot pool of its own and reads the others' for holds: STACK_HOLD_POOLS (`path:uid`,
-	// comma-separated) names bruno's (/tmp/pronto-stacks, uid 501: its gates) and the other release account's, so its claims wait for what they hold; STACK_RELEASE_HOLD_POOLS, which a
-	// release counts the other releases from, names only the other release account's pool: no session releases from bruno's now, and a pool bruno's runners write is only as trusted as
-	// bruno, who also runs PR code (a forged record could stall a release: availability, never a key). A pool root made is read the same way: the uid owning it is the account that may write it.
+	// events that start a release, runs on either (the job-started hook, root's). Each has a slot pool of its own and reads the others' (`path:uid`, comma-separated): bruno's
+	// (/tmp/pronto-stacks, uid 501: its gates, whose claims wait for a release and which a release counts, capped, against the budget) and the other release account's.
+	// STACK_HOLD_POOLS is what its ordinary claims wait on and STACK_RELEASE_HOLD_POOLS what a release counts; a pool bruno's runners write is only as trusted as bruno, who also runs
+	// PR code (a forged record could stall a release: availability, never a key). A pool root made is read the same way: the uid owning it is the account that may write it.
 	hostRunners: "pronto-release": {
 		repo: "pronto", user: "pronto-cd-1"
 		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
@@ -64,7 +64,7 @@ setups: "bsoneca-mac": {
 			// /usr/bin/git is an xcrun shim into whichever Xcode is selected, and /Applications is writable by the admin group bruno is in: the Command Line Tools are root's.
 			DEVELOPER_DIR:            "/Library/Developer/CommandLineTools"
 			STACK_HOLD_POOLS:         "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-2:522"
-			STACK_RELEASE_HOLD_POOLS: "/Library/pronto-pools/pronto-cd-2:522"
+			STACK_RELEASE_HOLD_POOLS: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-2:522"
 			PRONTO_CD_AGE_KEY_FILE:   "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"
 		}
 	}
@@ -75,7 +75,7 @@ setups: "bsoneca-mac": {
 			STACK_POOL:               "/Library/pronto-pools/pronto-cd-2"
 			DEVELOPER_DIR:            "/Library/Developer/CommandLineTools"
 			STACK_HOLD_POOLS:         "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521"
-			STACK_RELEASE_HOLD_POOLS: "/Library/pronto-pools/pronto-cd-1:521"
+			STACK_RELEASE_HOLD_POOLS: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521"
 			PRONTO_CD_AGE_KEY_FILE:   "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"
 		}
 	}
