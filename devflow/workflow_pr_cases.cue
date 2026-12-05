@@ -96,6 +96,10 @@ prCases: {
 		facts: _ready & {noAutomerge: true, leadMerges: true, baseMain: false}
 		want: {state: "labelled", steps: ["retarget"], before: [], actor: "agent", guard: 0}
 	}
+	"pronto-plugins: its check `check` passed and it names no gate: the lead merges it": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, ci: "success", gate: "none"}
+		want: {state: "labelled", steps: ["lead-merge"], before: [], actor: "lead", guard: 0}
+	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
 		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}

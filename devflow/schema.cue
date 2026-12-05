@@ -113,6 +113,9 @@ devFlow: #DevFlow
 		// sha once ci passes the head and an Opus marker is posted (pronto-plugins): there the label is no blocker to
 		// remove, and the PR machine's `labelled` state names the lead's move (`leadMerges` fact).
 		leadMerges: *["bsoneca/pronto-plugins"] | [...(string & =~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
+		// Checks named differently in a repository (owner/name, any case): its `ci` and `gate` replace the names below for it,
+		// and a repository named here with no `gate` has none (its `gate` fact is "none"). pronto-plugins' ci is `check`.
+		checksByRepo: *{"bsoneca/pronto-plugins": {ci: "check"}} | {[=~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"]: {ci?: string, gate?: string}}
 		// The names of the checks the PR machine reads (`board.ts prstate`, workflow_pr.cue): ci and the gate
 		// decide checking, green and red; `codex` lists the two Codex reviews, security first and practices second.
 		checks: {
