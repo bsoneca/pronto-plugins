@@ -117,15 +117,16 @@ cases: {
 		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
 		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true, true]},
 	]}
-	"each release runner reads bruno's pool and the other release account's for holds, in lists of path:uid (PRONTO-2701, PRONTO-2544)": {suite: "runners", steps: [
-		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-2:522"},
-		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521"},
-		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS == _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: true},
-		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS == _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: true},
+	"each release runner reads bruno's pool and the other release account's for holds, and only the other release account's for a release's count, in lists of path:uid (PRONTO-2701, PRONTO-2544)": {suite: "runners", steps: [
+		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: "/Library/pronto-pools/pronto-cd-2:522"},
+		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: "/Library/pronto-pools/pronto-cd-1:521"},
+		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS != _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: true},
+		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS != _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: true},
 		// Not its own pool (slot.ts refuses its own uid), and each pool is root's, named after its account.
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_POOL, expect: "/Library/pronto-pools/pronto-cd-1"},
 		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_POOL, expect: "/Library/pronto-pools/pronto-cd-2"},
 		{call: "probe.includes", args: [_rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS, "pronto-cd-1"], expect: false},
+		{call: "probe.includes", args: [_rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, "/tmp/pronto-stacks"], expect: false, why: "no session releases from bruno's pool: it is no release pool"},
 		{call: "probe.includes", args: [_rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.STACK_HOLD_POOLS, "pronto-cd-2"], expect: false},
 		// No other runner reads a release list: the planner takes none, and a pr runner's code never names a release pool.
 		{call: "probe.lacksKeys", args: [_rnReal.host["pronto-plan"].service.plist.EnvironmentVariables, ["STACK_RELEASE_HOLD_POOLS", "STACK_HOLD_POOLS"]], expect: true},
