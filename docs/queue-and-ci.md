@@ -63,7 +63,7 @@ admitted while the machine's one-minute load is under `STACK_HOLD_LOAD`.
 
 | Name | Meaning | Default |
 | --- | --- | --- |
-| `STACK_POOL` | the pool directory, shared by every checkout on the machine; leave it unset on the owner's account: a second pool is invisible to the first (PRONTO-774), so `slot.ts` warns of it and `pronto-machine install` refuses a shell file that sets it, even to the default path spelled out. A pr runner's own pool (`/tmp/pronto-stacks-<user>`, read with `STACK_HOLD_POOL`) is on purpose and draws no warning | `/tmp/pronto-stacks` |
+| `STACK_POOL` | the pool directory, shared by every checkout on the machine; leave it unset on the owner's account: a second pool is invisible to the first (PRONTO-774), so `slot.ts` warns of it and `pronto-machine install` refuses a shell file that sets it, even to the default path spelled out. A pr runner's own pool (`/tmp/pronto-stacks-<user>`, read with `STACK_HOLD_POOLS`, a `path:uid` list) is on purpose and draws no warning | `/tmp/pronto-stacks` |
 | `STACK_BUDGET` | the weight budget | cores minus `STACK_RESERVE` |
 | `STACK_RESERVE` | cores kept for what runs outside the pool | 3 |
 | `STACK_WEIGHT`, `--weight <n>` | a job's weight | by verb |
@@ -127,8 +127,8 @@ sharing runners with ci.
    The exact cases live once, in `slot.ts`'s header, "A release holds the machine".
 
 **Knobs.** `STACK_PRIORITY=release`, `STACK_HOLD_LOAD`, `STACK_RELEASE_HOLD_MAX`. For a release run
-by another account, `STACK_HOLD_POOL` and `STACK_HOLD_UID` (read-only and cooperative, no security
-boundary). A release also counts another account's live releases through `STACK_RELEASE_HOLD_POOL` and `STACK_RELEASE_HOLD_UID` (PRONTO-2701; `pronto-release` in `runners/setups.cue` points them at the pool the gates claim in). Without them a release claim counts none, whatever `STACK_HOLD_POOL` names; a pool PR code can write is only as trusted as its account, so a forged record can stall a release (PRONTO-2573). Runner labels are each job's `runs-on`.
+by another account, `STACK_HOLD_POOLS`, a comma-separated list of `path:uid` (read-only and cooperative, no security
+boundary). A release also counts other accounts' live releases through `STACK_RELEASE_HOLD_POOLS`, the same list form (PRONTO-2701, PRONTO-2544; each release runner in `runners/setups.cue` lists bruno's pool, where the gates claim, and the other release account's). Without it a release claim counts none, whatever `STACK_HOLD_POOLS` names; a pool PR code can write is only as trusted as its account, so a forged record can stall a release (PRONTO-2573). Runner labels are each job's `runs-on`.
 
 **Adopt.** Put each kind of work on its own runner label; `runners/README.md` registers runners
 (`hostRunners` in `runners/setups.cue`). Have the release run claim with `STACK_PRIORITY=release`.

@@ -906,17 +906,95 @@ function guardHolds(g, facts) {
 }
 const anyHolds = (when, facts) => when === undefined || when.some((g) => guardHolds(g, facts));
 
-/** The state of a pull request: `{state, says, src, steps, before}`: the first state of `machine` whose `when`
- * holds on `facts`, the names of its steps that hold, and what a merge still misses (`[{name, says}]`). */
+/** The facts of `g` that hold it, in the order #Derive of workflow_pr.cue names them: those of `eq`, then `ne`, then `min`. */
+const guardFacts = (g) => [...Object.keys(g.eq ?? {}), ...Object.keys(g.ne ?? {}), ...Object.keys(g.min ?? {})];
+
+/** The state of a pull request: `{state, says, src, actor, guard, steps, before, blockedBy}`: the first state of
+ * `machine` whose `when` holds on `facts`, `guard` the index of the guard of that `when` that held first, `actor`
+ * whose move it is (that of the first of its steps that holds, a step with none taking the state's; no step: the state's), the names of its steps that
+ * hold, what a merge still misses (`[{name, says}]`) and, for each of those, `blockedBy[name]`: the facts of its
+ * first guard that holds. */
 export function prState(machine, facts) {
   const s = machine.states.find((x) => anyHolds(x.when, facts));
+  const before = machine.before.filter((b) => anyHolds(b.when, facts));
+  const steps = s.steps.filter((st) => anyHolds(st.when, facts));
   return {
     state: s.name,
     says: s.says,
     src: s.src,
-    steps: s.steps.filter((st) => anyHolds(st.when, facts)).map((st) => st.name),
-    before: machine.before.filter((b) => anyHolds(b.when, facts)).map((b) => ({ name: b.name, says: b.says })),
+    actor: steps[0]?.actor ?? s.actor,
+    guard: s.when.findIndex((g) => guardHolds(g, facts)),
+    steps: steps.map((st) => st.name),
+    before: before.map((b) => ({ name: b.name, says: b.says })),
+    blockedBy: Object.fromEntries(before.map((b) => [b.name, guardFacts(b.when.find((g) => guardHolds(g, facts)))])),
   };
+}
+
+/** A guard as a line: `ci=pending, gate!=failure, round>=3`, `{}` (holds on any facts) as `always`. */
+export function guardText(g) {
+  const parts = [
+    ...Object.entries(g?.eq ?? {}).map(([k, v]) => `${k}=${v}`),
+    ...Object.entries(g?.ne ?? {}).map(([k, v]) => `${k}!=${v}`),
+    ...Object.entries(g?.min ?? {}).map(([k, v]) => `${k}>=${v}`),
+  ];
+  return parts.length ? parts.join(", ") : "always";
+}
+
+/** Whether the automerge sweep holds a pull request by policy, so its native auto-merge is expected unarmed: the no-automerge
+ * label, or a `gate-changed` or `fork` marker for its head (first 8 hex digits) in a comment of github-actions[bot] or the
+ * repository's owner (`repo` is `owner/name`; a stranger's marker counts for nothing). `view`: `gh pr view --json
+ * labels,headRefOid,comments` (a comment is `{body, author: {login}}`). */
+export function heldByPolicy(view, repo) {
+  if ((view.labels ?? []).some((l) => l.name === "no-automerge")) return true;
+  const h8 = String(view.headRefOid ?? "").slice(0, 8);
+  const owner = String(repo ?? "").split("/")[0].toLowerCase();
+  // gh pr view (GraphQL) names the bot `github-actions`; REST (prs.ts) names it `github-actions[bot]`.
+  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, "github-actions", owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => String(c.body ?? "").includes(m)));
+}
+
+/** A pull request's checks as status reads them (board.ts openPr): `fail` when any check run ended in failure, a timeout, a
+ * cancellation, a failed start or an action it needs; else `pending` when any has not completed; else `pass`.
+ * `rollup` is gh's `statusCheckRollup`. */
+export function rollupCi(rollup) {
+  const cs = rollup ?? [];
+  if (cs.some((c) => ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"].includes(c.conclusion ?? ""))) return "fail";
+  return cs.some((c) => c.status !== "COMPLETED") ? "pending" : "pass";
+}
+
+/** When a pull request entered its current state, as near as the data says: `{at, by}`, `at` an ISO time or null (unknown),
+ * `by` what dates it: `marker` (the first held comment of this head), `check` (green: the later of ci's and the gate's
+ * pass; red or a Codex fix: the first failed check since the push) or `push` (the head's commit, the state's start at the
+ * earliest). A conflict and a label carry no time of their own: unknown. `view` is `gh pr view --json commits,
+ * statusCheckRollup`, `comments` the pull request's comments (`{body, author: {login}, createdAt}`), `state` its PR-machine
+ * state, `head` the head's 8 hex digits and `names` the flow's `prs.checks` (`{ci, gate}`). */
+export function prSince(view, comments, state, head, repo = "", names = {}) {
+  const time = (x) => {
+    const t = Date.parse(x ?? "");
+    return t > Date.UTC(2000, 0, 1) ? t : 0;
+  };
+  const iso = (t) => new Date(t).toISOString();
+  if (state === "conflict" || state === "labelled") return { at: null, by: null };
+  const commits = view.commits ?? [];
+  const push = time(commits.at(-1)?.committedDate);
+  const checks = (view.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state, at: time(c.completedAt) }));
+  const after = (t) => (t >= push ? t : 0);
+  const owner = String(repo).split("/")[0].toLowerCase();
+  const first = (ts) => Math.min(...ts.filter(Boolean));
+  if (state === "held") {
+    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => String(c.body ?? "").includes(m)));
+    const at = first(marks.map((c) => time(c.createdAt)));
+    if (Number.isFinite(at)) return { at: iso(at), by: "marker" };
+  }
+  if (state === "green" || state === "automerge-stuck") {
+    const gates = [names.ci ?? "ci", names.gate ?? "gate"];
+    const at = Math.max(0, ...gates.map((n) => Math.max(0, ...checks.filter((c) => c.name === n && PASS.includes(c.conclusion)).map((c) => after(c.at)))));
+    if (at) return { at: iso(at), by: "check" };
+  }
+  if (state === "red" || state === "codex-fix") {
+    const at = first(checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
+    if (Number.isFinite(at)) return { at: iso(at), by: "check" };
+  }
+  return push ? { at: iso(push), by: "push" } : { at: null, by: null };
 }
 
 const PASS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
@@ -926,7 +1004,7 @@ const BOT = "github-actions[bot]";
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
  * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
  * comments (`view.comments`: `[{body, author: {login}, authorAssociation, createdAt, updatedAt}]`, all pages: prs.ts
- * reads them with `gh api --paginate`). `opts`: `repo` (`owner/name`), `now`, `checks` (`{ci, gate, codex: [security,
+ * reads them with `gh api --paginate`). `opts`: `repo` (`owner/name`), `now`, `leadMerges` (the repository is one the lead merges `no-automerge` pull requests of), `checks` (`{ci, gate, codex: [security,
  * practices]}`, schema.cue's prs.checks). `{head, headFull, facts}`, `head` the head's first 8 hex digits.
  * A check is read from the newest run of its name: an unfinished run is the newest (gh exports its `completedAt` as
  * year 1, which is no time), else the latest completion. none when absent, pending until it completed, success on
@@ -1042,6 +1120,7 @@ export function prFactsOf(view, opts) {
       opusSecurity: opus?.[3] === "pass" || opus?.[3] === "n/a",
       p2Unfiled,
       armed: view.autoMergeRequest != null,
+      leadMerges: opts.leadMerges === true,
       greenMin: ci === "success" && gate === "success" && doneAt ? Math.max(0, Math.floor((now - doneAt) / 60000)) : 0,
     },
   };

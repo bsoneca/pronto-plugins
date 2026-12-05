@@ -2,7 +2,7 @@
 // open pull requests, flow.js forgottenPrs says which nobody is driving, and the line is what `status` and
 // `pronto-devflow prs` print.
 import { cmd } from "../intents/shell.ts";
-import { forgottenLine, forgottenPrs, prFactsOf, prMachine, prState } from "./flow.js";
+import { forgottenLine, forgottenPrs, prFactsOf, prMachine, prSince, prState } from "./flow.js";
 import type { DevFlow } from "./spec.ts";
 
 type Gh = (args: string[]) => Promise<{ ok: boolean; out: string; err: string }>;
@@ -33,21 +33,24 @@ export async function openPrs(repos: string[], gh: Gh = (a) => cmd("gh", a)) {
 }
 
 /** What the PR machine reads of a pull request: its head (8 hex digits and in full) and its facts. */
-export type PrFacts = { head: string; headFull: string; facts: Record<string, unknown> };
+export type PrFacts = { head: string; headFull: string; facts: Record<string, unknown>; since?: { at: string | null; by: string | null } };
 
 /** The PR machine's facts for pull request `n` of `repo` (owner/name) as it is now (flow.js prFactsOf does the
  * reading): one `gh pr view` for the pull request and the checks, and `gh api --paginate` for every comment (`gh pr
  * view --json comments` is not read: a pull request that goes many Codex rounds has more comments than one page). The
  * check names are the flow's `prs.checks`. A gh failure throws, naming the call. */
 export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = (a) => cmd("gh", a)): Promise<PrFacts> {
-  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest";
+  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest,commits";
   const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
   if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
   const jq = ".[] | {body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
-  const c = await gh(["api", `repos/${repo}/issues/${n}/comments`, "--paginate", "--jq", jq]);
+  const c = await gh(["api", `repos/${repo}/issues/${n}/comments?per_page=100`, "--paginate", "--jq", jq]);
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
   const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-  return prFactsOf({ ...JSON.parse(v.out), comments }, { repo, now: now.toISOString(), checks: flow.prs.checks }) as PrFacts;
+  const view = JSON.parse(v.out);
+  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
+  const state = (prState(prMachine(), pr.facts) as { state: string }).state;
+  return { ...pr, since: prSince(view, comments, state, pr.head, repo, flow.prs.checks) };
 }
 
 /** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next (an

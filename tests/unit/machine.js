@@ -97,7 +97,7 @@ chmod 644 job-*/pid job-*/owner job-*/weight; chmod 000 job-9/weight; chmod 755 
 }
 export async function foreignHold() {
   const slot = await import("../../machine/slot.ts");
-  const { heldByForeign, releaseTicketOf, holdUid, dirTrust, readForeign } = slot;
+  const { heldByForeign, releaseTicketOf, holdUid, holdPools, dirTrust, readForeign } = slot;
   const throws = (f) => { try { f(); return "no throw"; } catch (e) { return e.message; } };
   // Whether a cue claim needing 30 GB is admitted while a release holds 20 GB of the 64, behind one older weighted ordinary
   // ticket reserving 30 GB, judged as the claim's poll does (olderKeeps, then memAdmits): `nested` for the nested claim of a release.
@@ -170,6 +170,12 @@ echo "${Deno.pid} 3 prio=release" > job-8/weight; chmod 664 job-8/weight`);
       ticketPrioWeight0: releaseTicketOf("0 prio=release x"),
       heldPrioTicket: heldTicket({ text: "3 prio=release a release" }),
       uidUnset: holdUid(undefined, 1000) ?? -1, uidEmpty: holdUid("", 1000) ?? -1, uidSigned: holdUid("-1", 1000) ?? -1, uidText: holdUid("5x", 1000) ?? -1,
+      poolsTwo: holdPools("/a:501,/b:502", undefined, undefined, 521).map((e) => `${e.dir}:${e.uid}`).join(","),
+      poolsOwn: holdPools("/a:501,/b:521", undefined, undefined, 521).map((e) => `${e.dir}:${e.uid}`).join(","),
+      poolsBad: holdPools("rel:501,/p:abc,/q:,:7,/r:-1", undefined, undefined, 521).length,
+      poolsPair: holdPools("/a:501", "/b", "502", 521).map((e) => `${e.dir}:${e.uid}`).join(","),
+      poolsOnce: holdPools("/a:501", "/a", "501", 521).length,
+      poolsNone: holdPools(undefined, undefined, undefined, 521).length,
       uidOwn: holdUid("1000", 1000) ?? -1, uidOther: holdUid("501", 1000) ?? -1, uidZero: holdUid("0", 1000) ?? -1,
       trustSymlink: dirTrust({ isDirectory: true, isSymlink: true, uid: 1000, mode: 0o755 }, 1000),
       trustOther: dirTrust({ isDirectory: true, isSymlink: false, uid: 501, mode: 0o755 }, 1000),
