@@ -97,7 +97,7 @@ prCases: {
 		want: {state: "labelled", steps: ["merge-main"], before: [], actor: "agent", guard: 0}
 	}
 	"pronto-plugins: the label is policy, base not main: retarget": {
-		facts: _ready & {noAutomerge: true, leadMerges: true, baseMain: false}
+		facts: _ready & {noAutomerge: true, leadMerges: true, baseMain: false, armed: false}
 		want: {state: "labelled", steps: ["retarget"], before: [], actor: "agent", guard: 0}
 	}
 	"held and not armed: no arm reminder": {
@@ -106,11 +106,15 @@ prCases: {
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
-		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}
+		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: ["armed-off-main"], actor: "agent", guard: 0}
 	}
 	"a draft beats the label and a stacked base": {
-		facts: _ready & {draft: true, noAutomerge: true, baseMain: false}
+		facts: _ready & {draft: true, noAutomerge: true, baseMain: false, armed: false}
 		want: {state: "draft", steps: ["ready"], before: [], actor: "agent", guard: 0}
+	}
+	"a stacked pull request is not asked to arm": {
+		facts: _ready & {baseMain: false, armed: false}
+		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}
 	}
 	"conflict beats checking": {
 		facts: _ready & {conflict: true, ci: "pending", gate: "none"}
@@ -122,7 +126,7 @@ prCases: {
 	}
 	"a gate that has not run is checking": {
 		facts: _ready & {gate: "none", armed: false}
-		want: {state: "checking", steps: ["wait"], before: ["auto-merge-unarmed"], actor: "automerge", guard: 2, blockedBy: {"auto-merge-unarmed": ["open", "armed", "noAutomerge", "held"]}}
+		want: {state: "checking", steps: ["wait"], before: ["auto-merge-unarmed"], actor: "automerge", guard: 2, blockedBy: {"auto-merge-unarmed": ["open", "armed", "noAutomerge", "held", "baseMain"]}}
 	}
 	"codex fix, round 1 with a P1: no follow-up issue yet": {
 		facts: _ready & {ci: "failure", codexSecurity: "block", round: 1}
@@ -178,7 +182,7 @@ prCases: {
 	}
 	"green, with a missing review marker and no auto-merge": {
 		facts: _ready & {opusCode: false, armed: false}
-		want: {state: "green", steps: ["wait"], before: ["opus-review", "auto-merge-unarmed"], actor: "automerge", guard: 0, blockedBy: {"opus-review": ["open", "opusCode"], "auto-merge-unarmed": ["open", "armed", "noAutomerge", "held"]}}
+		want: {state: "green", steps: ["wait"], before: ["opus-review", "auto-merge-unarmed"], actor: "automerge", guard: 0, blockedBy: {"opus-review": ["open", "opusCode"], "auto-merge-unarmed": ["open", "armed", "noAutomerge", "held", "baseMain"]}}
 	}
 	"green": {
 		facts: _ready
