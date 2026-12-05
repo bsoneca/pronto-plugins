@@ -6,7 +6,9 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { workflowJson } from '../../devflow/flow.js';
+import { prFactsOf, workflowJson } from '../../devflow/flow.js';
+import { prLines } from '../../devflow/prs.ts';
+import { whyPrLines } from '../../devflow/now.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -445,4 +447,14 @@ export async function alertsRuns(seed, allPages, runs = 1) {
     state: kept,
     filed: f.issues['p-acme'].filter((i) => i.sequence_id >= 100).map((i) => ({ name: i.name, body: i.description_html, priority: i.priority, labels: i.labels, state: stateName(i.state) })),
   };
+}
+
+/** The `next:` line `why` ends with and the one `prstate` prints, for the pull request `view` (gh's JSON with its `comments`) read with `opts`
+ * (flow.js prFactsOf): FLOW-4 says they are the same line. `{why, prstate, equal}`. */
+export function whyNextIsPrstates(view, opts) {
+  const pr = prFactsOf(view, opts);
+  const nexts = (lines) => lines.filter((l) => l.startsWith('  next:'));
+  const why = nexts(whyPrLines(opts.repo, 1, pr));
+  const prstate = nexts(prLines(opts.repo, 1, pr));
+  return { why, prstate, equal: JSON.stringify(why) === JSON.stringify(prstate) };
 }

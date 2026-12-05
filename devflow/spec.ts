@@ -36,7 +36,7 @@ export interface DevFlow {
   queue: { starvingDays: number; mergedDays: number; order?: "ready" | "filed"; jump?: string[]; childrenAtUmbrella?: boolean };
   timeZone: string;
   /** The pull requests the hourly watch reads (schema.cue, prs). */
-  prs: { repos: string[]; idleHours: number; checks: { ci: string; gate: string; codex: string[] } };
+  prs: { repos: string[]; idleHours: number; leadMerges: string[]; checks: { ci: string; gate: string; codex: string[] } };
   /** The repository whose apps' flags the pending-flags watch reads, and the flags the owner holds back (schema.cue). */
   flagsRepo: string;
   flagsHeld: { app: string; flag: string; why: string }[];

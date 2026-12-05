@@ -368,6 +368,16 @@ async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?:
   return read.filter((c) => c !== null);
 }
 
+/** The idle sessions, each with its lane's next Ready key (what status prints as `idle:` lines): the claims, the Ready queues and
+ * flow.js idleSessions and pairIdle over them. Throws when a board read fails, naming it: the caller says so, never "none idle". */
+export async function idleNow(board: Board, flow: DevFlow, project: string, now: Date, cache?: ReadCache) {
+  const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project)]);
+  const [claims, ready] = await Promise.all([claimsOf(board, ctx, all, now, cache), readyStatus(board, ctx, all, now, cache)]);
+  cache?.save(new Set(all.map((i) => i.id)));
+  const queues = Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)]));
+  return pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[];
+}
+
 /** `idle: local_x (PRONTO-n in Review) → next PRONTO-m` for each idle session, `→ nothing Ready` when its lane's queue has no
  * more and `→ queue unavailable` when the queue could not be read (`queueOk` false). */
 export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null }[], flow: DevFlow, queueOk = true) =>
