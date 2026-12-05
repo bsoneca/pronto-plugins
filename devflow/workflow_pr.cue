@@ -30,6 +30,8 @@ package devflow
 	p2Unfiled:       int & >=0
 	armed:           bool
 	greenMin:        int & >=0
+	// The repository is one where the lead merges a `no-automerge` pull request by its sha (schema.cue prs.leadMerges).
+	leadMerges: bool
 }
 
 #FactName: or([for k, _ in #Facts {k}])
@@ -53,15 +55,24 @@ package devflow
 	name!: string
 	says!: string
 	src!:  #Source
+	// Whose move this step is, when it is not the state's `actor`.
+	actor?: #Actor
 	// No `when`: always allowed in its state.
 	when?: #When
 }
+
+// Whose move it is: the agent driving the pull request, the lead (the session that watches every pull request),
+// the owner, automerge (the sweep that merges it), or none (nothing is left).
+#Actor: "agent" | "lead" | "owner" | "automerge" | "none"
 
 #PrState: {
 	name!: string
 	says!: string
 	src!:  #Source
 	when!: #When
+	// Whose move it is in this state when no step says otherwise: the actor of the first step that holds is the
+	// pull request's actor, and a step with no `actor` of its own is this one's. A state with no steps has it alone.
+	actor!: #Actor
 	steps!: [...#Step]
 }
 
@@ -102,9 +113,19 @@ package devflow
 	F: #Facts
 	_hit: [for s in M.states if (#Any & {w: s.when, "F": F}).ok {s}]
 	state: _hit[0].name
+	// The index of the guard of `when` that held first.
+	guard: [for i, g in _hit[0].when if (#Holds & {"g": g, "F": F}).ok {i}][0]
 	// A step with no `when` is always allowed: the guard `{}` holds on any facts.
-	steps: [for st in _hit[0].steps let w = [if st.when != _|_ {st.when}, [{}]][0] if (#Any & {"w": w, "F": F}).ok {st.name}]
+	_steps: [for st in _hit[0].steps let w = [if st.when != _|_ {st.when}, [{}]][0] if (#Any & {"w": w, "F": F}).ok {st}]
+	steps: [for st in _steps {st.name}]
+	// Whose move it is: the first step that holds names it (else the state's), and with no step the state does.
+	actor: [for st in _steps {[if st.actor != _|_ {st.actor}, _hit[0].actor][0]}, _hit[0].actor][0]
 	before: [for b in M.before if (#Any & {w: b.when, "F": F}).ok {b.name}]
+	// For each item of `before`, the facts of its first guard that holds: what holds it back.
+	blockedBy: {for b in M.before if (#Any & {w: b.when, "F": F}).ok {
+		let _g = [for g in b.when if (#Holds & {"g": g, "F": F}).ok {g}][0]
+		(b.name): [for k, _ in [if _g.eq != _|_ {_g.eq}, {}][0] {k}, for k, _ in [if _g.ne != _|_ {_g.ne}, {}][0] {k}, for k, _ in [if _g.min != _|_ {_g.min}, {}][0] {k}]
+	}}
 }
 
 // The lines of bsoneca/pronto's AGENTS.md the machine encodes, and the owner's decisions of 2026-12-04.
@@ -127,6 +148,7 @@ _pr: {
 	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
 	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
 	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	leadMerge: {owner: "2026-12-05", says: "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"}
 	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
@@ -150,21 +172,24 @@ workflow: pr: #Machine & {
 			name: "merged"
 			says: "merged: nothing left to do"
 			when: [{eq: {merged: true}}]
-			src: _pr.revert
+			src:   _pr.revert
+			actor: "none"
 			steps: []
 		},
 		{
 			name: "closed"
 			says: "closed without merging"
 			when: [{eq: {merged: false, open: false}}]
-			src: _pr.close
+			src:   _pr.close
+			actor: "none"
 			steps: []
 		},
 		{
 			name: "draft"
 			says: "a draft holds it: automerge never takes it"
 			when: [{eq: {draft: true}}]
-			src: _pr.draft
+			src:   _pr.draft
+			actor: "agent"
 			steps: [
 				{name: "ready", says: "mark it ready for review", src: _pr.draft},
 			]
@@ -173,18 +198,26 @@ workflow: pr: #Machine & {
 			name: "labelled"
 			says: "the no-automerge label holds it"
 			when: [{eq: {noAutomerge: true}}]
-			src: _pr.draft
+			src:   _pr.draft
+			actor: "agent"
 			steps: [
-				{name: "disarm", says: "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too", src: _pr.draft, when: [{eq: {armed: true}}]},
-				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft},
-				{name: "wait", says: "wait while the label stays", src: _pr.draft},
+				// No disarm in a repository where the lead merges by sha (pronto-plugins: no auto-merge there, its pull requests are not armed).
+				{name: "disarm", says: "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too", src: _pr.draft, when: [{eq: {armed: true, leadMerges: false}}]},
+				{name: "lead-merge", says: "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "success"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "none"}}]},
+				{name: "wait-ci", says: "wait for ci and the gate to pass its head: the lead merges it then", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "none"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "pending"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "pending"}}]},
+				{name: "fix-ci", says: "ci or the gate failed on its head: fix what fails and push, the lead merges it once they pass", src: _pr.leadMerge, when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, gate: "failure"}}]},
+				{name: "merge-main", says: "it conflicts with main: merge main in and push, the lead merges it once ci passes", src: _pr.merge, when: [{eq: {leadMerges: true, conflict: true}}]},
+				{name: "retarget", says: "its base is not main: wait for its base to merge, then retarget it to main with a new head", src: _pr.stack, when: [{eq: {leadMerges: true, conflict: false, baseMain: false}}]},
+				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
+				{name: "wait", says: "wait while the label stays", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
 			]
 		},
 		{
 			name: "stacked"
 			says: "its base is not main: stacked pull requests merge base first"
 			when: [{eq: {baseMain: false}}]
-			src: _pr.stack
+			src:   _pr.stack
+			actor: "agent"
 			steps: [
 				{name: "wait-base", says: "wait for its base to merge", src: _pr.stack},
 				{name: "retarget", says: "retarget it to main once its base merged", src: _pr.stack},
@@ -195,7 +228,8 @@ workflow: pr: #Machine & {
 			name: "conflict"
 			says: "it conflicts with main"
 			when: [{eq: {conflict: true}}]
-			src: _pr.merge
+			src:   _pr.merge
+			actor: "agent"
 			steps: [
 				{name: "merge-main", says: "merge main in and push, and the next pass merges it", src: _pr.merge},
 				{name: "regenerate", says: "a conflict only in generated files: the regenerate workflow, or ./saytw generate through tests/slot.ts", src: _pr.merge},
@@ -205,7 +239,8 @@ workflow: pr: #Machine & {
 			name: "checking"
 			says: "ci or gate has not finished on this head"
 			when: [{eq: {ci: "none"}, ne: {gate: "failure"}}, {eq: {ci: "pending"}, ne: {gate: "failure"}}, {eq: {gate: "none"}}, {eq: {gate: "pending"}}]
-			src: _pr.wait
+			src:   _pr.wait
+			actor: "automerge"
 			steps: [
 				{name: "wait", says: "wait for both to pass the head, saying on the pull request what it waits for", src: _pr.wait},
 			]
@@ -214,7 +249,8 @@ workflow: pr: #Machine & {
 			name: "codex-fix"
 			says: "a Codex review failed this head: a P1 to fix"
 			when: [{eq: {codexSecurity: "block"}}, {eq: {codexPractices: "block"}}]
-			src: _pr.codex
+			src:   _pr.codex
+			actor: "agent"
 			steps: [
 				{name: "push-fix", says: "fix each P1 and push: the next run reviews again", src: _pr.codex},
 				{name: "file-p2", says: "file each P2 as an issue and reply on its review comment with the key", src: _pr.p2},
@@ -225,7 +261,8 @@ workflow: pr: #Machine & {
 			name: "red"
 			says: "a check failed on this head"
 			when: [{eq: {gate: "failure"}}, {eq: {ci: "failure"}}, {eq: {redOther: true}}]
-			src: _pr.fix
+			src:   _pr.fix
+			actor: "agent"
 			steps: [
 				{name: "push-fix", says: "fix what fails and push", src: _pr.fix},
 				{name: "allowlist-with-reason", says: "a finding that is false is answered where it lives: an allowlist or ignore with its reason", src: _pr.false},
@@ -235,19 +272,21 @@ workflow: pr: #Machine & {
 			name: "held"
 			says: "automerge holds it for this head: the workflow gate changed"
 			when: [{eq: {held: true}}]
-			src: _pr.held
+			src:   _pr.held
+			actor: "owner"
 			steps: [
-				{name: "admin-merge", says: "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, when: [_adminOk]},
-				{name: "admin-merge-yes", says: "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran", src: _pr.adminYes, when: [_adminYesOk]},
-				{name: "review-first", says: "the owner's yes is recorded for this head, or the pull request is the owner's own touching only .github/, but the Opus code and security passes are not: run them and post their marker, then admin-merge-yes or admin-merge", src: _pr.adminYes, when: [{eq: {ownerYes: true, opusCode: false}}, {eq: {ownerYes: true, opusSecurity: false}}, {eq: {ownerOnlyGithub: true, opusCode: false}}, {eq: {ownerOnlyGithub: true, opusSecurity: false}}]},
-				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, when: [{eq: {ownerYes: false, ownerOnlyGithub: false}}, {eq: {ownerYes: false}, ne: {ci: "success"}}, {eq: {ownerYes: false}, ne: {gate: "success"}}, {eq: {ownerYes: false, baseMain: false}}]},
+				{name: "admin-merge", says: "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran", src: _pr.admin, actor: "agent", when: [_adminOk]},
+				{name: "admin-merge-yes", says: "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran", src: _pr.adminYes, actor: "agent", when: [_adminYesOk]},
+				{name: "review-first", says: "the owner's yes is recorded for this head, or the pull request is the owner's own touching only .github/, but the Opus code and security passes are not: run them and post their marker, then admin-merge-yes or admin-merge", src: _pr.adminYes, actor: "agent", when: [{eq: {ownerYes: true, opusCode: false}}, {eq: {ownerYes: true, opusSecurity: false}}, {eq: {ownerOnlyGithub: true, opusCode: false}}, {eq: {ownerOnlyGithub: true, opusSecurity: false}}]},
+				{name: "ask-owner", says: "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff", src: _pr.yes, actor: "owner", when: [{eq: {ownerYes: false, ownerOnlyGithub: false}}, {eq: {ownerYes: false}, ne: {ci: "success"}}, {eq: {ownerYes: false}, ne: {gate: "success"}}, {eq: {ownerYes: false, baseMain: false}}]},
 			]
 		},
 		{
 			name: "automerge-stuck"
 			says: "ci and gate passed more than 60 minutes ago and it is not merged"
 			when: [{eq: {ci: "success", gate: "success"}, min: {greenMin: 61}}]
-			src: _pr.green
+			src:   _pr.green
+			actor: "agent"
 			steps: [
 				{name: "fix-automerge", says: "automerge failed on a head that passed: fix automerge", src: _pr.stuck},
 				{name: "close-with-reason", says: "or close the pull request with the reason", src: _pr.close},
@@ -257,7 +296,8 @@ workflow: pr: #Machine & {
 			name: "green"
 			says: "ci and gate passed the head: automerge merges it"
 			when: [{}]
-			src: _pr.wait
+			src:   _pr.wait
+			actor: "automerge"
 			steps: [
 				{name: "wait", says: "wait for automerge to merge it", src: _pr.wait},
 			]

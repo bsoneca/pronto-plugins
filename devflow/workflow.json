@@ -665,6 +665,7 @@
                         }
                     }
                 ],
+                "actor": "none",
                 "steps": []
             },
             {
@@ -682,6 +683,7 @@
                         }
                     }
                 ],
+                "actor": "none",
                 "steps": []
             },
             {
@@ -698,6 +700,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "ready",
@@ -723,6 +726,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "disarm",
@@ -734,7 +738,138 @@
                         "when": [
                             {
                                 "eq": {
-                                    "armed": true
+                                    "armed": true,
+                                    "leadMerges": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "lead-merge",
+                        "says": "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "actor": "lead",
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "success"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "none"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "wait-ci",
+                        "says": "wait for ci and the gate to pass its head: the lead merges it then",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "actor": "lead",
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "none"
+                                },
+                                "ne": {
+                                    "gate": "failure"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "pending"
+                                },
+                                "ne": {
+                                    "gate": "failure"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "success",
+                                    "gate": "pending"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "fix-ci",
+                        "says": "ci or the gate failed on its head: fix what fails and push, the lead merges it once they pass",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "ci": "failure"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": true,
+                                    "gate": "failure"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "merge-main",
+                        "says": "it conflicts with main: merge main in and push, the lead merges it once ci passes",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "merges main in, generates and pushes"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": true
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "retarget",
+                        "says": "its base is not main: wait for its base to merge, then retarget it to main with a new head",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "conflict": false,
+                                    "baseMain": false
                                 }
                             }
                         ]
@@ -745,7 +880,14 @@
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "A draft or a `no-automerge` label"
-                        }
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": false
+                                }
+                            }
+                        ]
                     },
                     {
                         "name": "wait",
@@ -753,7 +895,14 @@
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "A draft or a `no-automerge` label"
-                        }
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": false
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -771,6 +920,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "wait-base",
@@ -812,6 +962,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "merge-main",
@@ -866,6 +1017,7 @@
                         }
                     }
                 ],
+                "actor": "automerge",
                 "steps": [
                     {
                         "name": "wait",
@@ -896,6 +1048,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "push-fix",
@@ -954,6 +1107,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "push-fix",
@@ -987,6 +1141,7 @@
                         }
                     }
                 ],
+                "actor": "owner",
                 "steps": [
                     {
                         "name": "admin-merge",
@@ -995,6 +1150,7 @@
                             "file": "pronto:AGENTS.md",
                             "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                         },
+                        "actor": "agent",
                         "when": [
                             {
                                 "eq": {
@@ -1015,6 +1171,7 @@
                             "file": "pronto:AGENTS.md",
                             "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                         },
+                        "actor": "agent",
                         "when": [
                             {
                                 "eq": {
@@ -1035,6 +1192,7 @@
                             "file": "pronto:AGENTS.md",
                             "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                         },
+                        "actor": "agent",
                         "when": [
                             {
                                 "eq": {
@@ -1069,6 +1227,7 @@
                             "file": "pronto:AGENTS.md",
                             "quote": "any other held file still needs a yes for that head"
                         },
+                        "actor": "owner",
                         "when": [
                             {
                                 "eq": {
@@ -1120,6 +1279,7 @@
                         }
                     }
                 ],
+                "actor": "agent",
                 "steps": [
                     {
                         "name": "fix-automerge",
@@ -1149,6 +1309,7 @@
                 "when": [
                     {}
                 ],
+                "actor": "automerge",
                 "steps": [
                     {
                         "name": "wait",
