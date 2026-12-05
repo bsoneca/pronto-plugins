@@ -36,3 +36,35 @@ lessons: courses: fresh: {
 		}]
 	}]
 }
+
+// A budget course (PRONTO-2859): `budget: true`, its hint free (the app's budget hook limits them instead). One chapter, a1 b1 a2 b2 a3, the
+// player moving the even plies. The fixture's price hook prices it as a plan's price.
+lessons: courses: budget: {
+	flag:   "toy"
+	budget: true
+	locales: ["en", "pt-BR", "es"]
+	hint: price: 0
+	parts: [{
+		id:      "bpart"
+		teacher: "imp"
+		army:    "bats"
+		side:    "a"
+		player:  0
+		reward:  5
+		bonus:   5
+		complaints: [for n in [1, 2, 3, 4, 5, 6, 7, 8] {
+			en:      "Not that (\(n))."
+			"pt-BR": "Isso nao (\(n))."
+			es:      "Eso no (\(n))."
+		}]
+		chapters: [{
+			id: "bchap"
+			moves: ["a1", "b1", "a2", "b2", "a3"]
+			shown: 0
+			claim: "a3 ends it"
+			intro: {en: "Go.", "pt-BR": "Va.", es: "Ve."}
+			outro: {en: "Over.", "pt-BR": "Fim.", es: "Fin."}
+			steps: {}
+		}]
+	}]
+}

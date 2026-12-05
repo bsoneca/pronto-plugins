@@ -19,6 +19,11 @@ import (
 	// Whether a guest (an account the auth plane minted with no sign-in) may play. False: `lessons.gate` refuses one. True: the gate
 	// leaves guests to the app's price hook (`lessons_app.price(who, course)`: NULL or negative refuses them there).
 	guests: bool | *false
+	// Whether the app limits what a player may lose and ask for in this course (lessons/README.md, "Budget"): the database asks the app's
+	// `lessons_app.budget(who, course)` and calls `lessons_app.spend(who, course, kind)`. False: nothing is asked, nothing spent.
+	budget: bool | *false
+	// A budget course's hints are limited by the app's hooks, not charged: its hint price is 0.
+	if budget {hint: price: 0}
 	parts: [#Part, ...#Part]
 
 	// One line of speech: one non-empty text per locale of the course, no more and no fewer.

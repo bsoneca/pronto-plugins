@@ -57,6 +57,41 @@ BEGIN
   END IF;
 END $price$;
 
+-- The budget (PRONTO-2859): a course that says `budget: true` has the app limit what a player may lose and ask for. The hints a
+-- player took in the attempt are counted on the row, `lesson_progress.hints`, added here, raw and idempotent, where it is missing:
+-- never in the pgroll migration (an applied one is never edited, and an app's copy of it stays the same bytes). A constant default
+-- rewrites nothing. The entity (lessons_plugin.cue) does not list it, so pronto's generate emits nothing for it.
+DO $hints$
+BEGIN
+  IF pg_catalog.to_regclass('public.lesson_progress') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'hints' AND NOT a.attisdropped
+  ) THEN
+    ALTER TABLE public.lesson_progress ADD COLUMN hints int NOT NULL DEFAULT 0;
+  END IF;
+END $hints$;
+
+-- The budget's two hooks, made only where the app has none (an app's own is never replaced). The `budget` stub limits nothing; the `spend`
+-- stub refuses (0A000, as the price, pay and reward stubs do), so a budget course never runs unspent on stubs alone:
+--   budget(who, course) -> jsonb   what is left, e.g. {"lives": 3, "hints": 2, ...}; a key absent or null is unlimited, `{}` all
+--   spend(who, course, kind)       one 'life' (a wrong move) or one 'hint' (a new hint at a move) is used; a raise refuses it
+CREATE SCHEMA IF NOT EXISTS lessons_app;
+REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
+DO $budget$
+BEGIN
+  IF pg_catalog.to_regprocedure('lessons_app.budget(uuid, text)') IS NULL THEN
+    CREATE FUNCTION lessons_app.budget(who uuid, course text) RETURNS jsonb
+      LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $b$ SELECT '{}'::jsonb $b$;
+    REVOKE ALL ON FUNCTION lessons_app.budget(uuid, text) FROM PUBLIC;
+  END IF;
+  IF pg_catalog.to_regprocedure('lessons_app.spend(uuid, text, text)') IS NULL THEN
+    CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void
+      LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $b$
+      BEGIN RAISE EXCEPTION 'lessons: the app defines lessons_app.spend' USING ERRCODE = 'feature_not_supported'; END $b$;
+    REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text) FROM PUBLIC;
+  END IF;
+END $budget$;
+
 -- The ply a script's replies are played to: the next at or after `p_step` that the player moves (the player moves
 -- the plies p_step % 2 = p_player), or the end.
 DROP FUNCTION IF EXISTS lessons.advance(int, int, int);
@@ -72,18 +107,21 @@ END $f$;
 REVOKE ALL ON FUNCTION lessons.advance(int, int, int) FROM PUBLIC;
 
 -- A row as the page reads it, `p_moves` the chapter's script: `played` is the plies on the board up to the row's step, no
--- ply after it (the page judges nothing and holds no ply it has not reached; what a hint buys is lesson_hint's token).
+-- ply after it (the page judges nothing and holds no ply it has not reached; what a hint buys is lesson_hint's token). `hints` is the
+-- hints taken this attempt; `budget` (a budget course's only) is what the app's budget hook says is left.
 -- The signature changed (a script instead of its length), so the old one is dropped.
 DROP FUNCTION IF EXISTS lessons.view(public.lesson_progress, int);
 DROP FUNCTION IF EXISTS lessons.view(public.lesson_progress, jsonb);
-CREATE FUNCTION lessons.view(r public.lesson_progress, p_moves jsonb) RETURNS jsonb
+DROP FUNCTION IF EXISTS lessons.view(public.lesson_progress, jsonb, jsonb);
+CREATE FUNCTION lessons.view(r public.lesson_progress, p_moves jsonb, p_budget jsonb) RETURNS jsonb
 LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $f$
   SELECT jsonb_build_object('course', r.course, 'chapter', r.chapter, 'part', r.part, 'step', r.step,
-    'wrongs', r.wrongs, 'step_wrongs', r.step_wrongs, 'pool_said', r.pool_said, 'hinted', r.hinted,
+    'wrongs', r.wrongs, 'step_wrongs', r.step_wrongs, 'pool_said', r.pool_said, 'hinted', r.hinted, 'hints', r.hints,
     'done', r.done, 'over', r.step >= jsonb_array_length(p_moves),
     'played', coalesce((SELECT jsonb_agg(m.token ORDER BY m.i) FROM jsonb_array_elements(p_moves) WITH ORDINALITY AS m(token, i) WHERE m.i <= r.step), '[]'::jsonb))
+    || CASE WHEN p_budget IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budget', p_budget) END
 $f$;
-REVOKE ALL ON FUNCTION lessons.view(public.lesson_progress, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lessons.view(public.lesson_progress, jsonb, jsonb) FROM PUBLIC;
 
 -- One entry through the ledger: a row goes in first, and the app's hook is called only when it did, so an entry is
 -- settled once whatever the hook does with a second call. A hook that raises (short of gold) takes the ledger row
@@ -108,9 +146,11 @@ REVOKE ALL ON FUNCTION lessons.settle(uuid, text, text, int) FROM PUBLIC;
 
 -- The read-only gates, in their order, for the three functions: who, which chapter, whether it is on for them, and
 -- whether their plan may open lessons. Returns {who, course, pi, ci, price} (the part's and the chapter's place,
--- from 0). Nothing is charged here.
+-- from 0), and for a budget course `budget`, the app's hook's answer. Nothing is charged here. `p_lives` (lesson_start and lesson_move, not
+-- lesson_hint) refuses a budget course whose `lives` is 0: 'lessons: no lives'.
 DROP FUNCTION IF EXISTS lessons.gate(text, text);
-CREATE FUNCTION lessons.gate(p_course text, p_chapter text) RETURNS jsonb
+DROP FUNCTION IF EXISTS lessons.gate(text, text, boolean);
+CREATE FUNCTION lessons.gate(p_course text, p_chapter text, p_lives boolean) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
 DECLARE
   v_who uuid := public.auth_uid();
@@ -120,6 +160,7 @@ DECLARE
   v_price int;
   v_pi int;
   v_ci int;
+  v_budget jsonb;
 BEGIN
   IF v_who IS NULL THEN
     RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
@@ -152,19 +193,26 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'lessons: no such chapter' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  RETURN jsonb_build_object('who', v_who, 'course', v_course, 'pi', v_pi, 'ci', v_ci, 'price', v_price);
+  IF coalesce((v_course ->> 'budget')::boolean, false) THEN
+    v_budget := coalesce(lessons_app.budget(v_who, p_course), '{}'::jsonb);
+    IF p_lives AND jsonb_typeof(v_budget -> 'lives') = 'number' AND (v_budget ->> 'lives')::numeric <= 0 THEN
+      RAISE EXCEPTION 'lessons: no lives' USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN jsonb_build_object('who', v_who, 'course', v_course, 'pi', v_pi, 'ci', v_ci, 'price', v_price)
+    || CASE WHEN v_budget IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budget', v_budget) END;
 END $f$;
-REVOKE ALL ON FUNCTION lessons.gate(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lessons.gate(text, text, boolean) FROM PUBLIC;
 
 -- Open a chapter: a new row at the first ply the player moves, or a finished chapter played again (the counters and the
--- hint reset, `done` kept), or the row of one in progress as it is. A chapter after another's end is locked until
+-- hint and the hints taken reset, `done` kept), or the row of one in progress as it is. A chapter after another's end is locked until
 -- that is done. Charged last, once, at the tier's price.
 DROP FUNCTION IF EXISTS public.lesson_start(text, text);
 CREATE FUNCTION public.lesson_start(course text, chapter text) RETURNS json
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter);
+  g jsonb := lessons.gate(course, chapter, true);
   v_who uuid := (g ->> 'who')::uuid;
   v_pi int := (g ->> 'pi')::int;
   v_ci int := (g ->> 'ci')::int;
@@ -201,12 +249,12 @@ BEGIN
   SELECT * INTO r FROM public.lesson_progress lp WHERE lp.id = v_id AND lp.owner_id = v_who FOR UPDATE;
   IF NOT v_new AND r.step >= v_n THEN
     UPDATE public.lesson_progress lp
-      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, updated = now()
+      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, hints = 0, updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
   PERFORM lessons.settle(v_who, 'lesson/' || course || '/' || chapter || '/open', 'open', (g ->> 'price')::int);
-  RETURN lessons.view(r, v_ch -> 'moves')::json;
+  RETURN lessons.view(r, v_ch -> 'moves', g -> 'budget')::json;
 END $f$;
 REVOKE ALL ON FUNCTION public.lesson_start(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
@@ -219,7 +267,7 @@ CREATE FUNCTION public.lesson_move(course text, chapter text, step int, token te
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter);
+  g jsonb := lessons.gate(course, chapter, true);
   v_who uuid := (g ->> 'who')::uuid;
   v_part jsonb := g -> 'course' -> 'parts' -> (g ->> 'pi')::int;
   v_ch jsonb := v_part -> 'chapters' -> (g ->> 'ci')::int;
@@ -232,6 +280,7 @@ DECLARE
   v_was_done boolean;
   v_own int;
   v_verdict text := 'wrong';
+  v_budget jsonb := g -> 'budget';
   r public.lesson_progress;
 BEGIN
   IF token IS NULL OR char_length(token) > 64 OR v_step IS NULL OR v_step < 0 THEN
@@ -247,7 +296,7 @@ BEGIN
     RAISE EXCEPTION 'lessons: not started' USING ERRCODE = 'check_violation';
   END IF;
   IF v_step <> r.step OR r.step >= v_n THEN
-    RETURN (lessons.view(r, v_moves) || jsonb_build_object('verdict', 'stale'))::json;
+    RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', 'stale'))::json;
   END IF;
 
   -- Right: the script's token, or one the ply's `also` lists (the script goes on as written).
@@ -273,6 +322,11 @@ BEGIN
     END IF;
   ELSE
     -- The page's own count (lessons.js pick): a wrong move past the ply's own lines says one of the part's pool.
+    -- A budget course: the app spends a life first, and a raise (no lives left) takes the move with it. What is left is read again after.
+    IF v_budget IS NOT NULL THEN
+      PERFORM lessons_app.spend(v_who, course, 'life');
+      v_budget := coalesce(lessons_app.budget(v_who, course), '{}'::jsonb);
+    END IF;
     v_own := coalesce((v_ch -> 'own' ->> v_step::text)::int, 0);
     UPDATE public.lesson_progress lp
       SET wrongs = lp.wrongs + 1, step_wrongs = lp.step_wrongs + 1,
@@ -280,24 +334,26 @@ BEGIN
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
-  RETURN (lessons.view(r, v_moves) || jsonb_build_object('verdict', v_verdict))::json;
+  RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', v_verdict))::json;
 END $f$;
 REVOKE ALL ON FUNCTION public.lesson_move(text, text, int, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_move(text, text, int, text) TO app_user;
 
 -- A hint at the step the lesson is at: its token, charged once an entry (a hint bought stays bought, a replay
--- included). A stale step or a finished chapter changes nothing and costs nothing.
+-- included; a budget course's is spent and counted once a move, a repeat at the move free). A stale step or a finished chapter changes nothing and costs nothing.
 DROP FUNCTION IF EXISTS public.lesson_hint(text, text, int);
 CREATE FUNCTION public.lesson_hint(course text, chapter text, step int) RETURNS json
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter);
+  g jsonb := lessons.gate(course, chapter, false);
   v_who uuid := (g ->> 'who')::uuid;
   v_moves jsonb := g -> 'course' -> 'parts' -> (g ->> 'pi')::int -> 'chapters' -> (g ->> 'ci')::int -> 'moves';
   v_n int := jsonb_array_length(v_moves);
   v_id text := v_who::text || '/' || course || '/' || chapter;
   v_step int := step;
+  v_budget jsonb := g -> 'budget';
+  v_new boolean := false;
   r public.lesson_progress;
 BEGIN
   IF v_step IS NULL OR v_step < 0 THEN
@@ -308,11 +364,17 @@ BEGIN
     RAISE EXCEPTION 'lessons: not started' USING ERRCODE = 'check_violation';
   END IF;
   IF v_step <> r.step OR r.step >= v_n THEN
-    RETURN lessons.view(r, v_moves)::json;
+    RETURN lessons.view(r, v_moves, v_budget)::json;
+  END IF;
+  -- A budget course: a hint at a move not yet hinted this attempt is spent and counted once; the same move again is free.
+  IF v_budget IS NOT NULL AND r.hinted <> v_step THEN
+    PERFORM lessons_app.spend(v_who, course, 'hint');
+    v_budget := coalesce(lessons_app.budget(v_who, course), '{}'::jsonb);
+    v_new := true;
   END IF;
   PERFORM lessons.settle(v_who, 'lesson/' || course || '/' || chapter || '/' || v_step, 'hint', (g -> 'course' -> 'hint' ->> 'price')::int);
-  UPDATE public.lesson_progress lp SET hinted = v_step, updated = now() WHERE lp.id = v_id RETURNING * INTO r;
-  RETURN (lessons.view(r, v_moves) || jsonb_build_object('token', v_moves ->> v_step))::json;
+  UPDATE public.lesson_progress lp SET hinted = v_step, hints = lp.hints + CASE WHEN v_new THEN 1 ELSE 0 END, updated = now() WHERE lp.id = v_id RETURNING * INTO r;
+  RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('token', v_moves ->> v_step))::json;
 END $f$;
 REVOKE ALL ON FUNCTION public.lesson_hint(text, text, int) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_hint(text, text, int) TO app_user;

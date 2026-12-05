@@ -100,6 +100,8 @@ CREATE TABLE test.flags (flag text NOT NULL, player uuid);
 CREATE TABLE test.plan (account uuid PRIMARY KEY, price int);
 CREATE TABLE test.wallet (account uuid PRIMARY KEY, gold int NOT NULL);
 CREATE TABLE test.calls (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL, entry_key text NOT NULL, sum int NOT NULL);
+CREATE TABLE test.budget (account uuid NOT NULL, course text NOT NULL, lives int, hints int, refuse boolean NOT NULL DEFAULT false, PRIMARY KEY (account, course));
+CREATE TABLE test.spends (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL);
 CREATE SCHEMA pronto_flags;
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT EXISTS (SELECT 1 FROM test.flags f WHERE f.flag = flag_on_strict.flag AND (f.player IS NULL OR f.player = flag_on_strict.player)) $$;
@@ -146,6 +148,33 @@ REVOKE ALL ON FUNCTION lessons_app.pay(uuid, text, int) FROM PUBLIC;
 REVOKE ALL ON FUNCTION lessons_app.reward(uuid, text, int) FROM PUBLIC;
 `;
 const HOOKS = HOOK_PRICE + HOOK_REST;
+
+// An app's budget hooks (PRONTO-2859), over a row a case sets per account and course: what is left (no row: no answer, which the plugin reads as
+// unlimited), and a spend that is recorded, taken off, and refused when none is left or the row says `refuse`.
+const HOOK_BUDGET = `
+DROP FUNCTION IF EXISTS lessons_app.budget(uuid, text);
+CREATE FUNCTION lessons_app.budget(who uuid, course text) RETURNS jsonb LANGUAGE sql STABLE AS $h$
+  SELECT jsonb_build_object('lives', b.lives, 'hints', b.hints) FROM test.budget b WHERE b.account = who AND b.course = budget.course $h$;
+DROP FUNCTION IF EXISTS lessons_app.spend(uuid, text, text);
+CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void LANGUAGE plpgsql AS $h$
+DECLARE b test.budget;
+BEGIN
+  SELECT * INTO b FROM test.budget x WHERE x.account = who AND x.course = spend.course FOR UPDATE;
+  IF b.refuse THEN
+    RAISE EXCEPTION 'spend refused' USING ERRCODE = 'check_violation';
+  END IF;
+  IF kind = 'life' THEN
+    IF b.lives IS NOT NULL AND b.lives <= 0 THEN RAISE EXCEPTION 'lessons: no lives' USING ERRCODE = 'check_violation'; END IF;
+    UPDATE test.budget x SET lives = x.lives - 1 WHERE x.account = who AND x.course = spend.course;
+  ELSE
+    IF b.hints IS NOT NULL AND b.hints <= 0 THEN RAISE EXCEPTION 'lessons: no hints' USING ERRCODE = 'check_violation'; END IF;
+    UPDATE test.budget x SET hints = x.hints - 1 WHERE x.account = who AND x.course = spend.course;
+  END IF;
+  INSERT INTO test.spends (kind, account) VALUES (kind, who);
+END $h$;
+REVOKE ALL ON FUNCTION lessons_app.budget(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text) FROM PUBLIC;
+`;
 
 const functions = () => Deno.readTextFileSync(`${root}lessons/app/lessons.sql`);
 
@@ -194,9 +223,10 @@ async function release(pg) {
  * A fresh database: the app's side, the plugin's migration, the course's spec, the functions, and the same again (a
  * release replays them). `hooks: false` leaves the plugin's stubs where the app's hooks would be, `hooks: 'price'` defines only
  * the price (pay and reward stay stubs); `flagged: false` leaves
- * the course's flag off for everyone; `hooksFirst` runs the app's hook migration before the plugin's.
+ * the course's flag off for everyone; `hooksFirst` runs the app's hook migration before the plugin's; `budget` defines the app's budget hooks
+ * (otherwise the plugin's stubs, which limit nothing, stand).
  */
-export async function db({ hooks = true, flagged = true, hooksFirst = false } = {}) {
+export async function db({ hooks = true, flagged = true, hooksFirst = false, budget = false } = {}) {
   const pg = new PGlite();
   await pg.exec(BASE + table());
   for (const [who, price] of Object.entries(PLANS)) {
@@ -204,7 +234,7 @@ export async function db({ hooks = true, flagged = true, hooksFirst = false } = 
     await pg.query('INSERT INTO test.wallet VALUES ($1, $2)', [ACCOUNTS[who], GOLD[who]]);
   }
   if (flagged) await pg.exec("INSERT INTO test.flags (flag) VALUES ('toy')");
-  const app = hooks === 'price' ? HOOK_PRICE : hooks === 'old' ? HOOK_PRICE_OLD + HOOK_REST : HOOKS;
+  const app = (hooks === 'price' ? HOOK_PRICE : hooks === 'old' ? HOOK_PRICE_OLD + HOOK_REST : HOOKS) + (budget ? HOOK_BUDGET : '');
   if (hooks && hooksFirst) await pg.exec(app);
   await release(pg);
   if (hooks && !hooksFirst) await pg.exec(app);
@@ -271,6 +301,23 @@ export async function calls(pg) {
 /** The ledger as it stands: "<account> <entry> <kind> <amount>", by entry. */
 export async function ledger(pg) {
   return (await pg.query('SELECT owner, entry, kind, amount FROM lessons.paid ORDER BY owner, entry')).rows.map((r) => `${nameOf(r.owner)} ${r.entry} ${r.kind} ${r.amount}`);
+}
+
+/** The budget row the app's hooks read for the account and the course `budget`: {lives, hints, refuse} (null: unlimited). */
+export async function setBudget(pg, who, { lives = null, hints = null, refuse = false } = {}) {
+  await pg.query('INSERT INTO test.budget (account, course, lives, hints, refuse) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (account, course) DO UPDATE SET lives = $3, hints = $4, refuse = $5', [uuidOf(who), 'budget', lives, hints, refuse]);
+  return 'set';
+}
+
+/** The budget hook's spends so far, as it recorded them: "<life|hint> <account>". */
+export async function spends(pg) {
+  return (await pg.query('SELECT kind, account FROM test.spends ORDER BY n')).rows.map((r) => `${r.kind} ${nameOf(r.account)}`);
+}
+
+/** The keys of the row a lesson function answers, sorted (whether `budget` is among them, for one). */
+export async function keys(pg, who, fn, args) {
+  const r = await call(pg, who, fn, args);
+  return r.refused ? r : Object.keys(r.state).sort();
 }
 
 /** The account's gold. */
