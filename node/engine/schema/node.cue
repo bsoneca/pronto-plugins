@@ -1084,6 +1084,9 @@ import (
 	// Requests the part's policies must judge as `expect` once they are enforced (PRONTO-735), asked after the bindings and before any right is granted. An app writes
 	// each probe's object from the same facts as the policy it proves, so the two cannot drift.
 	probes: *[] | [...#ClusterProbe]
+	// PRONTO-737: the guards (policies and bindings) are named by the hash of their spec and swapped in stages, so a failed apply never leaves a mix of old and new rules
+	// (cluster.nu's header). Off, they are applied in place under the names the app gave.
+	staged: *false | bool
 	_probeNames: list.UniqueItems() & [for p in probes {p.name}]
 	// one object of a kind and name (in its namespace) once
 	_keys: list.UniqueItems() & [for o in objects {"\(o.kind)/\(o.metadata.namespace | *"") \(o.metadata.name)"}]

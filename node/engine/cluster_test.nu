@@ -43,6 +43,12 @@ def main [] {
 	test_a_failed_listing_stops_before_any_write $part
 	test_an_apply_that_fails_midway_writes_no_rights $part
 	test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app $part
+	test_staged_names_are_content_hashes $part
+	test_a_staged_type_check_warning_leaves_the_old_set_bound $part
+	test_a_staged_probe_failure_takes_the_new_bindings_back $part
+	test_the_swap_retires_the_old_guards_before_any_right $part
+	test_fixed_names_the_manager_made_are_retired_and_foreign_ones_stop_the_release $part
+	test_a_staged_check_writes_nothing $part
 	print "\nAll cluster part tests passed."
 }
 
@@ -537,4 +543,151 @@ def test_the_engine_holds_the_label_the_manager_and_the_secrets_to_the_app [part
 	}
 	assert equal $token.type "kubernetes.io/service-account-token"
 	cluster check-part $part app
+}
+
+# --- staged guards (PRONTO-737) ---
+
+# The part staged, its policy and binding carrying `rule` in their specs.
+def staged-part [part: record, rule: string]: nothing -> record {
+	$part | upsert staged true | update objects ($part.objects | each {|o|
+		match $o.kind {
+			"ValidatingAdmissionPolicy" => ($o | upsert spec {validations: [{expression: $rule}]})
+			"ValidatingAdmissionPolicyBinding" => ($o | upsert spec {policyName: "studio-tenant-hosts", validationActions: ["Deny"]})
+			_ => $o
+		}
+	})
+}
+
+def guards-of [p: record]: nothing -> record {
+	let staged = (stage-of $p)
+	{policy: ($staged.objects | where kind == ValidatingAdmissionPolicy | first), binding: ($staged.objects | where kind == ValidatingAdmissionPolicyBinding | first)}
+}
+
+def stage-of [p: record]: nothing -> record {
+	use cluster.nu
+	cluster stage-names $p
+}
+
+# An old generation's guards as the cluster holds them.
+def seed-old-set [w: record, old: record] {
+	seed $w ((stored $old.policy.metadata.name ValidatingAdmissionPolicy (mine) (applied-by "pronto-app") --uid "up-old" --rv "7") | merge {spec: $old.policy.spec})
+	seed $w ((stored $old.binding.metadata.name ValidatingAdmissionPolicyBinding (mine) (applied-by "pronto-app") --uid "ub-old" --rv "8") | merge {spec: $old.binding.spec})
+}
+
+def test_staged_names_are_content_hashes [part: record] {
+	print "test a staged policy and binding are named by the hash of their spec, a binding after its policy's new name, and a changed rule renames both..."
+	use cluster.nu
+	let a = (guards-of (staged-part $part "rule one"))
+	let a2 = (guards-of (staged-part $part "rule one"))
+	let b = (guards-of (staged-part $part "rule two"))
+	assert equal $a.policy.metadata.name $a2.policy.metadata.name "the same spec gave another name"
+	assert ($a.policy.metadata.name =~ '^studio-tenant-hosts-[0-9a-f]{10}$') $a.policy.metadata.name
+	assert equal $a.binding.spec.policyName $a.policy.metadata.name "the binding names another policy"
+	assert ($a.policy.metadata.name != $b.policy.metadata.name) "a changed rule kept its policy name"
+	assert ($a.binding.metadata.name != $b.binding.metadata.name) "a changed rule kept its binding name"
+	assert equal $b.binding.spec.policyName $b.policy.metadata.name
+	assert equal ($a.policy.metadata.annotations | get "pronto.dev/cluster-part-base") "studio-tenant-hosts"
+	# the order of a spec's keys is not part of its hash
+	assert equal (cluster content-name x {a: 1, b: {c: 2, d: 3}}) (cluster content-name x {b: {d: 3, c: 2}, a: 1})
+	# an unchanged part applied twice writes the same names and retires nothing
+	let w = (world (staged-part $part "rule one"))
+	assert equal (release-part $w).exit_code 0
+	assert ((held $w ValidatingAdmissionPolicy $a.policy.metadata.name) | is-not-empty) "the hashed policy was not written"
+	assert equal (held $w ValidatingAdmissionPolicy studio-tenant-hosts) null "the app's name was written"
+	assert equal (release-part $w).exit_code 0
+	assert equal (calls $w | where {|c| $c.args.0 == "delete" and $c.write } | length) 0 "an unchanged part retired something"
+	done $w
+}
+
+def test_a_staged_type_check_warning_leaves_the_old_set_bound [part: record] {
+	print "test a policy whose type check warns is applied unbound: the old policy and binding stay, and no binding names the new one..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world (staged-part $part "rule two"))
+	seed-old-set $w $old
+	$new.policy.metadata.name | save -f ($w.state | path join typecheck_warn)
+	let r = (release-part $w)
+	assert ($r.exit_code != 0) "a warning did not stop the release"
+	assert ($r.stderr | str contains "type check") $r.stderr
+	assert equal (writes $w | each {|c| shape $c }) [$"apply ValidatingAdmissionPolicy/($new.policy.metadata.name)"] "something besides the new, unbound policy was written"
+	assert ((held $w ValidatingAdmissionPolicyBinding $old.binding.metadata.name) | is-not-empty) "the old binding is gone"
+	assert ((held $w ValidatingAdmissionPolicy $old.policy.metadata.name) | is-not-empty) "the old policy is gone"
+	assert equal (held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) null "the new binding was written"
+	done $w
+}
+
+def test_a_staged_probe_failure_takes_the_new_bindings_back [part: record] {
+	print "test a probe that fails after the new bindings went in deletes them, leaving the old guards alone enforcing, and no right is written..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
+	seed-old-set $w $old
+	verdicts [admitted] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "a failing probe did not stop the release"
+	assert ($r.stderr | str contains "taken back") $r.stderr
+	assert equal (held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) null "the new binding stayed"
+	assert ((held $w ValidatingAdmissionPolicyBinding $old.binding.metadata.name) | is-not-empty) "the old binding was taken too"
+	assert ((held $w ValidatingAdmissionPolicy $old.policy.metadata.name) | is-not-empty) "the old policy was retired"
+	assert equal (held $w Namespace studio-system) null "a right was written"
+	done $w
+}
+
+def test_the_swap_retires_the_old_guards_before_any_right [part: record] {
+	print "test a changed rule is a new policy and binding beside the old, probed, and the old binding then the old policy retire before the first right..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
+	seed-old-set $w $old
+	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (writes $w | each {|c| shape $c }) [
+		$"apply ValidatingAdmissionPolicy/($new.policy.metadata.name)"
+		$"apply ValidatingAdmissionPolicyBinding/($new.binding.metadata.name)"
+		$"delete --raw /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/($old.binding.metadata.name) -f"
+		$"delete --raw /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies/($old.policy.metadata.name) -f"
+		"apply Namespace/studio-system,ClusterRole/studio-tenants,ServiceAccount/builder"
+		"create Secret/builder-token"
+		"apply ClusterRoleBinding/studio-tenants"
+	]
+	assert equal (held $w ValidatingAdmissionPolicyBinding $old.binding.metadata.name) null
+	assert equal (held $w ValidatingAdmissionPolicy $old.policy.metadata.name) null
+	assert ((held $w ValidatingAdmissionPolicy $new.policy.metadata.name) | is-not-empty)
+	let out = ($r.stdout | lines | last | from json)
+	assert equal ($out.retired | length) 2 ($out | to nuon)
+	done $w
+}
+
+def test_fixed_names_the_manager_made_are_retired_and_foreign_ones_stop_the_release [part: record] {
+	print "test the guards an earlier hand applied under the app's names (no label, the part's manager) are retired by the first staged release, and another's stop it before any write..."
+	let new = (guards-of (staged-part $part "rule one"))
+	let w = (world (staged-part $part "rule one"))
+	seed $w (stored studio-tenant-hosts ValidatingAdmissionPolicyBinding {} (applied-by "pronto-app") --uid "ub1")
+	seed $w (stored studio-tenant-hosts ValidatingAdmissionPolicy {} (applied-by "pronto-app") --uid "up1")
+	let r = (release-part $w)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (held $w ValidatingAdmissionPolicyBinding studio-tenant-hosts) null "the fixed-name binding stayed"
+	assert equal (held $w ValidatingAdmissionPolicy studio-tenant-hosts) null "the fixed-name policy stayed"
+	assert ((held $w ValidatingAdmissionPolicy $new.policy.metadata.name) | is-not-empty)
+	done $w
+	let f = (world (staged-part $part "rule one"))
+	seed $f (stored studio-tenant-hosts ValidatingAdmissionPolicy {"app.kubernetes.io/managed-by": "helm"} [{manager: "helm", operation: "Update"}])
+	let r = (release-part $f)
+	assert ($r.exit_code != 0) "a foreign fixed name did not stop the release"
+	assert ($r.stderr | str contains "ValidatingAdmissionPolicy/studio-tenant-hosts") $r.stderr
+	assert equal (writes $f | length) 0 "a write was made"
+	done $f
+}
+
+def test_a_staged_check_writes_nothing [part: record] {
+	print "test --check of a staged part makes only server dry runs and keeps the old guards..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let w = (world (staged-part $part "rule two"))
+	seed-old-set $w $old
+	let r = (release-part $w --check)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert equal (writes $w | length) 0 (writes $w | each {|c| shape $c } | str join '; ')
+	assert ((held $w ValidatingAdmissionPolicy $old.policy.metadata.name) | is-not-empty)
+	done $w
 }

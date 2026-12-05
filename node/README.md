@@ -398,11 +398,18 @@ of the kinds in `#ClusterPartKinds` only, each labelled `label` (the fixed value
    release before any write, and so does a failed read.
 2. **Apply**, server-side under `manager` and never forcing conflicts: policies; the wait for each policy's type check at its current generation (a
    warning fails, before any binding makes the policy enforce); the bindings; then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
-   the ClusterRoleBindings. The probes (below) run between the bindings and the rights; PRONTO-737's hashed names and staged swap go there too, after them.
+   the ClusterRoleBindings. The probes (below) run between the bindings and the rights; PRONTO-737's staged swap (below) goes there too, after them.
    **Probes** (PRONTO-735, `#ClusterPart.probes`): a type-checked policy can still be unenforced by an API server whose watch has not yet seen its binding, so before any right is granted
    each probe (`name`, `as`, `object`, `expect: denied | admitted`, a `message` a denial must carry) is asked as `kubectl create --dry-run=server --as=<as>`, again every second while the
    verdict is the opposite, all under one 60 s deadline. A refusal is an admission policy's (`denied request`); any other error (a missing CRD, a refused impersonation, a name that exists) fails at once, never a skip. The
    expected verdict is the probe's, never read from a policy (a denied probe names its `message` or its `policy`, matched as `ValidatingAdmissionPolicy '<policy>'`; a 429, a timeout or a reset connection is retried inside the deadline). RBAC runs before admission, so a probe whose user the part's own rights first grant is refused as forbidden: it is asked again after the rights are written, in the same step and deadline, so \"before any right\" holds except for a first grant. A probe that fails leaves the bindings enforcing (stricter, never looser); the next release starts over. An app writes the probe's object from the same CUE facts as the policy it proves. `--check` asks none (a dry run enforces nothing).
+   **Staged guards** (PRONTO-737, `#ClusterPart.staged: true`, off by default): applied in place, a changed policy enforces as soon as `kubectl apply` writes it, so a type-check warning or a failed
+   apply leaves a mix of old and new rules. Staged, each policy and binding is renamed `<name>-<h10>` (h10: ten hex digits of the sha256 of its spec with keys sorted; a binding's is taken after
+   its `policyName` is renamed, so a changed policy renames its binding; the app's name is kept in the annotation `pronto.dev/cluster-part-base`), so a changed rule is a new object beside the old one.
+   Order: the new policies (unbound, inert) and their type check; the new bindings (old and new both enforce, the stricter); the probes; then the swap, retiring the old guards, bindings before policies,
+   before the first right. A failure after the new bindings went in (a failed apply, a probe) deletes the bindings this run created, so the old guards alone enforce. The guards an earlier hand applied
+   under the app's own names (no label, under `manager`) are retired by the first staged release; the same names held for someone else stop it before any write. A probe's `policy` stays the app's name and is met by
+   `<policy>` or `<policy>-<h10>`, since either generation may refuse during the overlap. A guard's name is at most 242 characters. A release that dies between the swap's two deletes leaves an unbound old policy, which the next one retires.
 3. **Retire** what carries the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each `kubectl delete --raw` carrying the uid and
    resourceVersion that were read. Nothing without the label is deleted.
 
