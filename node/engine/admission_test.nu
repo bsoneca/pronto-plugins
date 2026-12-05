@@ -425,7 +425,11 @@ def test_the_roles_and_services_of_a_cluster [] {
 	assert equal (one-rule clusters "leaves storage.resizeInUseVolumes at the CRD default") "!has(variables.spec.storage) || !has(variables.spec.storage.resizeInUseVolumes) || variables.spec.storage.resizeInUseVolumes == true"
 	let stop = (one-rule clusters "seconds to stop")
 	assert ($stop | str contains $"<= (schema '#TenantMaxStopSeconds')") $stop
-	for k in [stopDelay smartShutdownTimeout switchoverDelay] { assert ($stop | str contains $"variables.spec.($k)") $k }
+	for k in [stopDelay smartShutdownTimeout] { assert ($stop | str contains $"variables.spec.($k)") $k }
+	let switchover = (one-rule clusters "seconds to switch over")
+	assert ($switchover | str contains $"<= (schema '#TenantMaxSwitchoverSeconds')") $switchover
+	assert ($switchover | str contains "variables.spec.switchoverDelay") $switchover
+	assert ((schema '#TenantMaxSwitchoverSeconds') >= 3600) "the cap is no lower than the CRD default the server fills in"
 	assert ($roles | str contains "r.superuser == true") $roles
 	assert ($roles | str contains "r.createrole == true") $roles
 	let services = (one-rule clusters "publishes its Services inside the cluster")
@@ -571,6 +575,7 @@ def cases [ns: string]: nothing -> list {
 		["a Cluster with a pvcTemplate of its own" (do $cluster {storage: {size: 1Gi, pvcTemplate: {accessModes: [ReadWriteOnce]}}}) clusters]
 		["a Cluster that waits a day to stop" (do $cluster {stopDelay: 86400}) clusters]
 		["a Cluster that waits a day to switch over" (do $cluster {switchoverDelay: 86400}) clusters]
+		["a Cluster at the CRD default switchoverDelay" (do $cluster {switchoverDelay: 3600}) ""]
 		["a Cluster with a short switchoverDelay" (do $cluster {switchoverDelay: 120}) ""]
 		["a Cluster with shared_buffers past the bound in its own unit (8 kB blocks)" (do $cluster {postgresql: {parameters: {shared_buffers: "1048577"}}}) clusters]
 		["a Cluster with shared_buffers at the bound in its own unit" (do $cluster {postgresql: {parameters: {shared_buffers: "524288"}}}) ""]

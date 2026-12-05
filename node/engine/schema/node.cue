@@ -305,6 +305,8 @@ import (
 #TenantMaxStopSeconds: 1800
 // PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
 // brawl-chess-db sat 61 min on it (2026-12-05). The cap is #TenantMaxStopSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
+// The cap on a tenant's switchoverDelay is CloudNativePG's own default, which the API server fills into every stored Cluster (#TenantClusterDefaults), so it cannot be lower.
+#TenantMaxSwitchoverSeconds:  3600
 #SwitchoverDelaySeconds:      120
 #SwitchoverDelayGuardSeconds: 300
 
@@ -651,7 +653,8 @@ import (
 					{expression: "!(variables.database in [\(_quoted.databases)]) && !\((_reserved & {#n: "variables.database"}).out)", message: "a tenant's database is named no reserved database or role (#TenantRefusedDatabases)"},
 					{expression: "!has(variables.spec.storage) || variables.spec.storage.all(k, k in [\(_quoted.storage)])", message: "a tenant's Cluster sets only the size and class of its storage (#TenantStorageKeys), besides the CRD default resizeInUseVolumes (#TenantClusterDefaults)"},
 					{expression: "!has(variables.spec.storage) || !has(variables.spec.storage.resizeInUseVolumes) || variables.spec.storage.resizeInUseVolumes == true", message: "a tenant's Cluster leaves storage.resizeInUseVolumes at the CRD default, true"},
-					{expression: "(!has(variables.spec.stopDelay) || (variables.spec.stopDelay >= 0 && variables.spec.stopDelay <= \(#TenantMaxStopSeconds))) && (!has(variables.spec.smartShutdownTimeout) || (variables.spec.smartShutdownTimeout >= 0 && variables.spec.smartShutdownTimeout <= \(#TenantMaxStopSeconds))) && (!has(variables.spec.switchoverDelay) || (variables.spec.switchoverDelay >= 0 && variables.spec.switchoverDelay <= \(#TenantMaxStopSeconds)))", message: "a tenant's Cluster waits at most \(#TenantMaxStopSeconds) seconds to stop (#TenantMaxStopSeconds)"},
+					{expression: "(!has(variables.spec.stopDelay) || (variables.spec.stopDelay >= 0 && variables.spec.stopDelay <= \(#TenantMaxStopSeconds))) && (!has(variables.spec.smartShutdownTimeout) || (variables.spec.smartShutdownTimeout >= 0 && variables.spec.smartShutdownTimeout <= \(#TenantMaxStopSeconds)))", message: "a tenant's Cluster waits at most \(#TenantMaxStopSeconds) seconds to stop (#TenantMaxStopSeconds)"},
+					{expression: "!has(variables.spec.switchoverDelay) || (variables.spec.switchoverDelay >= 0 && variables.spec.switchoverDelay <= \(#TenantMaxSwitchoverSeconds))", message: "a tenant's Cluster waits at most \(#TenantMaxSwitchoverSeconds) seconds to switch over (#TenantMaxSwitchoverSeconds)"},
 					{expression: "!has(variables.spec.managed) || !has(variables.spec.managed.services) || !has(variables.spec.managed.services.additional) || variables.spec.managed.services.additional.all(a, !has(a.serviceTemplate) || !has(a.serviceTemplate.spec) || ((!has(a.serviceTemplate.spec.type) || a.serviceTemplate.spec.type == 'ClusterIP') && (!has(a.serviceTemplate.spec.externalIPs) || size(a.serviceTemplate.spec.externalIPs) == 0)))", message: "a tenant's Cluster publishes its Services inside the cluster alone"},
 					{expression: "variables.params.all(k, k in [\(_quoted.parameters)])", message: "a tenant's Cluster sets only the Postgres parameters #TenantParameters lists"},
 				], [for p, b in _bound {

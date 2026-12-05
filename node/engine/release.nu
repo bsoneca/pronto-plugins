@@ -510,6 +510,8 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 export def guard-switchover [rendered: any, live: any] {
 	if $rendered == null or $live == null { return }
 	if ($live | get -o spec.instances | default 1) <= 1 { return }
+	# a render that does not switch over (one instance, or no switchover method) restarts in place: no delay applies
+	if ($rendered | get -o spec.instances | default 1) <= 1 or ($rendered | get -o spec.primaryUpdateMethod) != "switchover" { return }
 	let delay = ($live | get -o spec.switchoverDelay | default 3600)
 	if $delay <= 300 { return }
 	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
@@ -521,10 +523,10 @@ export def guard-switchover [rendered: any, live: any] {
 	}
 }
 
-# PRONTO-2918: the Cluster to apply before anything else, or null. When the live multi-instance Cluster holds a switchoverDelay past the guard, the render
-# lowers it, and the render also changes the image or a parameter, the switchover must not run under the old delay: this is the render on the live image,
-# live parameters and live resources, so only the delay (and what restarts nothing) differs. It is applied alone, with no wait: a switchoverDelay is read when
-# a switchover starts, so nothing restarts for it. cluster-steps then judges the live Cluster as having the new delay.
+# PRONTO-2918: the switchoverDelay to set before anything else, or null. When the live multi-instance Cluster holds one past the guard, the render lowers it,
+# and the render also changes the image or a parameter, the switchover must not run under the old delay: the release patches that one field first
+# (patch-switchover-delay), with no wait, since a switchoverDelay is read when a switchover starts and nothing restarts for it. cluster-steps then judges the
+# live Cluster as having the new delay.
 export def delay-step [rendered: any, live: any]: nothing -> any {
 	if $rendered == null or $live == null { return null }
 	if ($live | get -o spec.instances | default 1) <= 1 { return null }
@@ -535,10 +537,13 @@ export def delay-step [rendered: any, live: any]: nothing -> any {
 	let have = ($live | get -o spec.postgresql.parameters | default {})
 	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
 	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
-	if not ($image_changes or $params_change) { return null }
-	let step = if ($live | get -o spec.imageName) != null { $rendered | upsert spec.imageName $live.spec.imageName } else { $rendered }
-	let step = ($step | upsert spec.postgresql.parameters (($rendered | get -o spec.postgresql.parameters | default {}) | items {|k, v| {k: $k, v: (($have | get -o $k) | default $v)} } | reduce --fold {} {|i, acc| $acc | upsert $i.k $i.v }))
-	if ($live | get -o spec.resources) != null { $step | upsert spec.resources $live.spec.resources } else { $step }
+	if $image_changes or $params_change { $want_delay } else { null }
+}
+
+# The one-field patch delay-step asks for.
+def patch-switchover-delay [app: string, namespace: string, delay: int] {
+	let r = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace --type merge -p ({spec: {switchoverDelay: $delay}} | to json --raw) | complete)
+	if $r.exit_code != 0 { error make {msg: $"lowering switchoverDelay of cluster/($app)-db to ($delay) s failed, so its image and parameters are not changed: ($r.stderr | str trim)"} }
 }
 
 # The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
@@ -549,7 +554,7 @@ export def delay-step [rendered: any, live: any]: nothing -> any {
 export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	if $rendered == null { return [] }
 	if $live == null { return [$rendered] }
-	# PRONTO-2918: the render's switchoverDelay is applied first, as a step of its own (delay-step), so the live Cluster is judged as having it.
+	# PRONTO-2918: the render's switchoverDelay is patched first, on its own (delay-step), so the live Cluster is judged as having it.
 	let live = if (delay-step $rendered $live) != null { $live | upsert spec.switchoverDelay ($rendered | get spec.switchoverDelay) } else { $live }
 	guard-switchover $rendered $live
 	let live_image = ($live | get -o spec.imageName)
@@ -1506,11 +1511,11 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
 			let manifests = ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] })
-			# PRONTO-2918: a switchoverDelay the render lowers is applied before any switchover, on its own (delay-step)
+			# PRONTO-2918: a switchoverDelay the render lowers is patched before any switchover, on its own (delay-step)
 			let delay_first = (delay-step (of-kind $objects Cluster | get -o 0) $live_cluster)
 			if $delay_first != null {
-				print $"node: (stamp) cluster/($app)-db: switchoverDelay to ($delay_first.spec.switchoverDelay) s first, before its image or parameters change"
-				apply-objects [$delay_first] $ns
+				print $"node: (stamp) cluster/($app)-db: switchoverDelay to ($delay_first) s first, before its image or parameters change"
+				patch-switchover-delay $app $ns $delay_first
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
 			if ($cluster_steps | length) > 1 {
