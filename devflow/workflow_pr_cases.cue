@@ -67,11 +67,15 @@ prCases: {
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
-		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: []}
+		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: ["armed-off-main"]}
 	}
 	"a draft beats the label and a stacked base": {
-		facts: _ready & {draft: true, noAutomerge: true, baseMain: false}
+		facts: _ready & {draft: true, noAutomerge: true, baseMain: false, armed: false}
 		want: {state: "draft", steps: ["ready"], before: []}
+	}
+	"a stacked pull request is not asked to arm": {
+		facts: _ready & {baseMain: false, armed: false}
+		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: []}
 	}
 	"conflict beats checking": {
 		facts: _ready & {conflict: true, ci: "pending", gate: "none"}
