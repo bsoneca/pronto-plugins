@@ -626,7 +626,7 @@ if verb == "rollout":
     if args[1] == "restart":
         open(d + "/registry_restarted", "w").close()
     if args[1] == "status":
-        target = args[2]
+        target = next((a for a in args[2:] if a.startswith("deploy/")), args[2])
         if exists("lease_steal"):
             steal()
         if exists("rollout_fail") and read("rollout_fail") == target.split("/")[-1]:
@@ -808,6 +808,7 @@ if verb == "exec":
             if not exists("gc_zombie"):
                 shutil.rmtree(d + "/proc", ignore_errors=True)
         print("12 blobs marked, 3 blobs eligible for deletion")
+        print("pronto-gc-done rc=0")
     elif cmd.startswith("cat "):
         print(read("registry_config", "storage:\n  cache:\n    blobdescriptor: inmemory\n"))
     sys.exit(0)

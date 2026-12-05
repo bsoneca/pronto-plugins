@@ -3038,7 +3038,7 @@ def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
 		let st = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($stamp)' ($at)" | complete)
 		^sh -c $st.stdout
 	}
-	let made = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-script '($stamp)' 12" | complete)
+	let made = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-script '($stamp)' 16" | complete)
 	assert equal $made.exit_code 0 $made.stderr
 	let script = ($d | path join script.sh)
 	$made.stdout | save -f $script
@@ -3051,29 +3051,32 @@ def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
 	let env_base = {PATH: $path, FAKE_PID: ($d | path join pid), FAKE_STAMP: $stamp, PRONTO_GC_HOLDER: "collector-test"}
 	let gone = {|| (^sh -c $"kill -0 (open --raw ($d | path join pid) | str trim) 2>/dev/null" | complete).exit_code != 0 }
 	# nothing renews it: stopped within a few seconds of the deadline, exit 143, the process gone, and the script's last word said so
-	# (a stamp aged 6 s of the 12 s deadline: it starts, and is stopped after about 6 s; a loaded machine's delay of up to 6 s still starts it)
-	do $write_stamp ((do $epoch) - 6)
+	# (a stamp aged 8 s of the 16 s deadline: it starts, and is stopped after about 8 s; a loaded machine's delay of up to 8 s still starts it)
+	do $write_stamp ((do $epoch) - 8)
 	let began = (date now)
 	let stopped = (with-env ($env_base | merge {FAKE_GC_SECONDS: "60"}) { ^sh $script | complete })
 	assert equal $stopped.exit_code 143 $"($stopped.stdout)($stopped.stderr)"
 	assert (has $stopped.stderr "garbage collection stopped by its watchdog") $stopped.stderr
 	assert (has $stopped.stdout "pronto-gc-done rc=143") $stopped.stdout
+	let word = {|out: string| with-env {OUT: $out} { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-done-rc $env.OUT | to json" | complete } | get stdout | str trim }
+	assert equal (do $word $stopped.stdout) "143" "the collector reads the script's own last word: stopped by the watchdog"
 	assert (((date now) - $began) < 20sec) "and well before the collection would have ended"
 	assert (do $gone) "the collection's process is gone"
 	# a collection that ignores SIGTERM is killed outright after the grace
 	"#!/bin/sh\ntrap '' TERM\necho $$ > \"$FAKE_PID\"\nwhile true; do sleep 1; done\n" | save -f $registry_stub
-	do $write_stamp ((do $epoch) - 6)
+	do $write_stamp ((do $epoch) - 8)
 	let stubborn = (with-env $env_base { ^sh $script | complete })
 	assert equal $stubborn.exit_code 143 $"($stubborn.stdout)($stubborn.stderr)"
 	assert (do $gone) "a collection that ignores SIGTERM is gone"
 	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\n[ -n \"$FAKE_SEEN\" ] && cat \"$FAKE_STAMP\" > \"$FAKE_SEEN\"\necho \"${PRONTO_GC_CHILD:-}\" > \"${FAKE_ENV:-/dev/null}\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f $registry_stub
 	# a stamp past the deadline (a start delivered late) does not start the collection, and says it did not
-	do $write_stamp ((do $epoch) - 15)
+	do $write_stamp ((do $epoch) - 20)
 	rm -f ($d | path join pid)
 	let refused = (with-env ($env_base | merge {FAKE_GC_SECONDS: "60"}) { ^sh $script | complete })
 	assert equal $refused.exit_code 2 $"($refused.stdout)($refused.stderr)"
 	assert (has $refused.stderr "garbage collection not started") $refused.stderr
 	assert (has $refused.stdout "pronto-gc-done rc=2") $refused.stdout
+	assert equal (do $word $refused.stdout) "2" "and not started"
 	assert (not (($d | path join pid) | path exists)) "and the collection never ran"
 	# no stamp at all is the same
 	rm -f $stamp
@@ -3087,6 +3090,9 @@ def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
 	assert equal $read.exit_code 0 $"($read.stdout)($read.stderr)"
 	assert equal (open --raw ($d | path join seen) | str trim | into int) $older "the collection saw the stamp it was given, not one the start wrote"
 	assert (has $read.stdout "pronto-gc-done rc=0") $read.stdout
+	assert equal (do $word $read.stdout) "0" "and finished"
+	assert equal (do $word "") "null" "no word is said when the exec said nothing"
+	assert equal (do $word "garbage\nnot the word\n") "null" "and noise is not the word"
 	# only the collection (the child) carries the child mark: the watchdog's shell, which must outlive a signal to it, does not
 	assert equal (open --raw ($d | path join childenv) | str trim) "collector-test" "the collection is marked for external cancellation"
 	assert (not ($script | open --raw | str contains "PRONTO_GC_CHILD=\"$PRONTO_GC_HOLDER\" sh")) "and nothing else is"
@@ -3140,10 +3146,20 @@ def test_a_renewal_must_leave_the_next_step_its_time [] {
 	let short = (in-world $w -c $"($use) registry lock-renew $build collector-need --strict --need 700sec")
 	assert ($short.exit_code != 0) "a renewed hold that does not cover the next step is refused"
 	assert (has $short.stderr "renewed too late to cover the next step") $short.stderr
-	# the prune asks it of every keep tag delete (its 30 s bound and a margin: 60 s) and of a restart (its 120 s wait and a margin: 150 s)
-	let src = (open --raw ($engine_dir | path join registry.nu))
-	assert ($src | str contains "lock-renew $build $holder --strict --need $delete_need\n\t\t\thttp delete") "every keep tag delete follows a renewal that leaves it its time"
-	assert equal ($src | split row "--strict --need $restart_need" | length) 4 "and so do the three restarts (alone, owed, after a collection)"
+	# a restart is made only after a renewal that leaves it its time (the patch comes before the rollout)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join lease registry-gc-lock)
+	let alone = (in-world $w -c $"($use) registry restart-alone $build ''")
+	assert equal $alone.exit_code 0 $"($alone.stdout)($alone.stderr)"
+	let order = (calls $w | where {|c| ($c | str starts-with "patch lease registry-gc-lock") or ($c | str starts-with "rollout restart") } | each {|c| $c | split row " " | first 2 | str join " " })
+	assert equal $order ["patch lease" "rollout restart"] "the lock is renewed, then the registry restarted"
+	# a restart that does not finish keeps the lock: its rollout may go on, and the lock is not released under it
+	let x = (sandbox)
+	"registry" | save -f ($x.state | path join rollout_fail)
+	let failed = (in-world $x -c $"($use) registry restart-alone $build ''")
+	assert ($failed.exit_code != 0) "a rollout that does not finish fails the restart"
+	assert (has $failed.stderr "[lock kept]") $failed.stderr
+	assert (($x.state | path join lease registry-gc-lock) | path exists) "and its lock is not released"
+	rm -rf $x.dir
 	rm -rf $w.dir
 }
 
@@ -3177,7 +3193,9 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path.endswith("/tags/list"): self.reply(200, {"name": "r", "tags": @TAGS@})
         else: self.reply(404)
     def do_DELETE(self):
-        open('@DIR@/deleted', 'a').write(self.path + "\n"); self.reply(202)
+        import os
+        open('@DIR@/deleted', 'a').write(self.path + "\n")
+        self.reply(500 if os.path.exists('@DIR@/delete_fail') else 202)
     def log_message(self, *a): pass
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
 open('@DIR@/port', 'w').write(str(s.server_address[1]))
@@ -3212,6 +3230,16 @@ def test_every_keep_tag_delete_is_guarded_by_a_renewal [] {
 	assert equal (open --raw ($w.state | path join .. deleted) | lines | length) 2 "only the deletes a renewal covered happened"
 	assert (not ((calls $w) | any {|c| $c | str contains "garbage-collect" })) "and nothing was collected"
 	rm -rf $w.dir
+	# a delete the registry answers with an error (it may still have been applied) keeps the lock
+	let k = (sandbox)
+	"" | save -f ($k.dir | path join delete_fail)
+	let kept = (with-tag-registry $k $tags {|port|
+		in-world $k -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($kept.exit_code != 0) "a failed delete stops the prune"
+	assert (has $kept.stderr "[lock kept]") $kept.stderr
+	assert (($k.state | path join lease registry-gc-lock) | path exists) "and the lock is not released under a delete that may still land"
+	rm -rf $k.dir
 	# every renewal succeeding: all three keep tags are deleted, one renewal each
 	let o = (sandbox)
 	let all = (with-tag-registry $o $tags {|port|
