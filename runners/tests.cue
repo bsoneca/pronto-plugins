@@ -63,8 +63,7 @@ setups: {
 		}
 		prEnv: {
 			STACK_POOL:               "/tmp/pronto-stacks-{user}"
-			STACK_HOLD_POOL:          "/tmp/pronto-stacks"
-			STACK_HOLD_UID:           "501"
+			STACK_HOLD_POOLS:         "/tmp/pronto-stacks:501"
 			MISE_SHARED_INSTALL_DIRS: "/Users/Shared/pronto/mise/installs"
 		}
 		hostRunners: {

@@ -166,7 +166,7 @@ jobs:
     account's home, finds no gh, gcloud, git or ssh credentials and no keychain item for github.com,
     cannot write `protectedPaths` (what other accounts execute) and has no token-like variable in
     its environment. Its `env` defaults to its own slot pool (`STACK_POOL=/tmp/pronto-stacks-<user>`,
-    reading the applier's holds through `STACK_HOLD_POOL` and `STACK_HOLD_UID`).
+    reading holds through `STACK_HOLD_POOLS`, a `path:uid` list).
   - a `role: "trusted"` account runs what the runner `admits`: workflow files (at a ref, on
     events). Its hook refuses a `pull_request*` event, anything but a listed (workflow at its ref,
     event) pair of the runner's repository, and a home that is not mode 700. A trusted runner with
@@ -179,7 +179,7 @@ jobs:
     the installed file to the pin. git and jq are the system's (/usr/bin), never Homebrew's, whose libraries
     the applier can write. Which tools are trusted is data in the setup.
   - an account's `uid` can be pinned (`accounts.<login>.uid`, 510 to 999) when something must name it before it exists, such as
-    another account's `STACK_HOLD_UID`; `apply` keeps it, or refuses when the machine already has that uid or gid.
+    another account's pool uid in `STACK_HOLD_POOLS`; `apply` keeps it, or refuses when the machine already has that uid or gid.
   - every file root installs (hook, plist, gh) is checked against the sha256 the plan renders before it is
     installed, installed beside its place, checked there and renamed onto it; a registration or removal
     token goes in on stdin, never in an argument: not an account's, nor the applier's own runners'.
