@@ -256,6 +256,11 @@ DECLARE
   v_budget jsonb;
   r public.lesson_progress;
 BEGIN
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
+  END IF;
   -- Locked: the chapter before it in its part, or, for a part's first, every chapter of the part before.
   IF v_ci > 0 THEN
     v_need := jsonb_build_array(v_part -> 'chapters' -> (v_ci - 1));
@@ -324,6 +329,11 @@ DECLARE
 BEGIN
   IF token IS NULL OR char_length(token) > 64 OR char_length(attempt) > 64 OR v_step IS NULL OR v_step < 0 THEN
     RAISE EXCEPTION 'lessons: bad move' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
   END IF;
   -- The part's rows of the account, in id order, before this one: two moves finishing the part's last two chapters at
   -- once meet here, and the second sees the first's chapter done (so the bonus is paid by one of them, and no two
@@ -407,6 +417,11 @@ DECLARE
 BEGIN
   IF v_step IS NULL OR v_step < 0 THEN
     RAISE EXCEPTION 'lessons: bad step' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
   END IF;
   SELECT * INTO r FROM public.lesson_progress lp WHERE lp.id = v_id AND lp.owner_id = v_who FOR UPDATE;
   IF NOT FOUND THEN

@@ -101,7 +101,7 @@ CREATE TABLE test.plan (account uuid PRIMARY KEY, price int);
 CREATE TABLE test.wallet (account uuid PRIMARY KEY, gold int NOT NULL);
 CREATE TABLE test.calls (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL, entry_key text NOT NULL, sum int NOT NULL);
 CREATE TABLE test.budget (account uuid NOT NULL, course text NOT NULL, lives int, hints int, refuse boolean NOT NULL DEFAULT false, shape text, PRIMARY KEY (account, course));
-CREATE TABLE test.budget_reads (n serial PRIMARY KEY, locked boolean NOT NULL);
+CREATE TABLE test.budget_reads (n serial PRIMARY KEY, locked boolean NOT NULL, advisory boolean NOT NULL DEFAULT false);
 CREATE TABLE test.spends (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL);
 CREATE SCHEMA pronto_flags;
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -153,13 +153,13 @@ const HOOKS = HOOK_PRICE + HOOK_REST;
 // An app's budget hooks (PRONTO-2859), over a row a case sets per account and course: what is left (no row: `{}`, unlimited, as an app's hook says it
 // explicitly), and a spend that is recorded, taken off, and refused when none is left or the row says `refuse`. The row's `shape` makes the hook
 // misbehave: 'null' answers SQL NULL, 'array' and 'scalar' a json that is no object, 'null_after_spend' NULL once a spend was recorded. Each read records
-// whether this transaction holds the account's progress row locked (its xmax is this transaction's: PRONTO-2949), the lock the plugin takes before it reads.
+// (pg_locks has no pid in PGlite's single backend) whether this transaction holds the account's progress row of the chapter `bchap` locked and the account's advisory lock (its xmax is this transaction's: PRONTO-2949), the lock the plugin takes before it reads.
 const HOOK_BUDGET = `
 DROP FUNCTION IF EXISTS lessons_app.budget(uuid, text);
 CREATE FUNCTION lessons_app.budget(who uuid, course text) RETURNS jsonb LANGUAGE plpgsql AS $h$
 DECLARE b test.budget;
 BEGIN
-  INSERT INTO test.budget_reads (locked) VALUES (EXISTS (SELECT 1 FROM public.lesson_progress lp WHERE lp.owner_id = who AND lp.course = budget.course AND lp.xmax::text = pg_current_xact_id()::xid::text));
+  INSERT INTO test.budget_reads (locked, advisory) VALUES (EXISTS (SELECT 1 FROM public.lesson_progress lp WHERE lp.id = who::text || '/' || budget.course || '/bchap' AND lp.xmax::text = pg_current_xact_id()::xid::text), EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND (l.pid = pg_backend_pid() OR l.pid IS NULL) AND l.granted));
   SELECT * INTO b FROM test.budget x WHERE x.account = who AND x.course = budget.course;
   IF NOT FOUND THEN RETURN '{}'::jsonb; END IF;
   IF b.shape = 'null' OR (b.shape = 'null_after_spend' AND EXISTS (SELECT 1 FROM test.spends sp WHERE sp.account = who)) THEN RETURN NULL; END IF;
@@ -321,10 +321,10 @@ export async function setBudget(pg, who, { lives = null, hints = null, refuse = 
   return 'set';
 }
 
-/** The reads of the budget hook so far: how many, and whether every one was made with the progress row locked by the reading transaction. */
+/** The reads of the budget hook so far: how many, and whether every one was made with the chapter's progress row locked by the reading transaction, and with an advisory lock held. */
 export async function reads(pg) {
-  const r = (await pg.query('SELECT count(*)::int AS n, coalesce(bool_and(locked), false) AS locked FROM test.budget_reads')).rows[0];
-  return { n: r.n > 0, locked: r.locked };
+  const r = (await pg.query('SELECT count(*)::int AS n, coalesce(bool_and(locked), false) AS locked, coalesce(bool_and(advisory), false) AS advisory FROM test.budget_reads')).rows[0];
+  return { n: r.n > 0, locked: r.locked, advisory: r.advisory };
 }
 
 /** How many lesson_move functions there are (the old signature must not linger), after `old` made the 4-argument one an earlier release had and a replay. */

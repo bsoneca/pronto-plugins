@@ -1025,7 +1025,7 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 4]], holds: {state: {step: 0}}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right"}}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 2}}},
-		{call: "lessonsdb.reads", args: ["$pg"], expect: {n: true, locked: true}, why: "no read before the lock: the xmax of the row is this transaction's at every read"},
+		{call: "lessonsdb.reads", args: ["$pg"], expect: {n: true, locked: true, advisory: true}, why: "no read before the locks: the xmax of the chapter's row is this transaction's, and the account's advisory lock is held, at every read"},
 	]])}
 	"with the last life gone under the lock a move that passed an earlier read is refused, and a retry of the move that spent it is told back": {suite: "lessons", steps: list.Concat([_lsBdb, [
 		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 1, hints: 2}]},

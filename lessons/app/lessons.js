@@ -18,6 +18,13 @@
 const enc = new TextEncoder();
 
 /** FNV-1a, 32 bits, of the text's UTF-8 bytes: h = 2166136261; per byte h = ((h ^ b) * 16777619) mod 2^32. */
+/** A fresh attempt id: `crypto.randomUUID()`, which only a secure context has, else 16 random bytes as hex. */
+function attemptId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** FNV-1a, 32 bits, of the text's UTF-8 bytes: h = 2166136261; per byte h = ((h ^ b) * 16777619) mod 2^32. */
 export function fnv1a(text) {
   let h = 0x811c9dc5;
   for (const b of enc.encode(text)) h = Math.imul(h ^ b, 0x01000193) >>> 0;
@@ -125,7 +132,7 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       if (!adapter.legal(board, gesture)) return { kind: "illegal" };
       const token = adapter.token(gesture);
       const ply = s.step;
-      if (!(pending && pending.ply === ply && pending.token === token)) pending = { ply, token, id: crypto.randomUUID() };
+      if (!(pending && pending.ply === ply && pending.token === token)) pending = { ply, token, id: attemptId() };
       const attempt = pending.id;
       inflight = true;
       let row;
