@@ -111,18 +111,6 @@ _prViews: {
 		view: _clean & {labels: [{name: "no-automerge"}]}
 		facts: {noAutomerge: true, leadMerges: true}
 	}
-	"pronto-plugins: its `check` run is ci and it has no gate": {
-		opts: {repo: "bsoneca/pronto-plugins", now: "2026-12-04T12:00:00Z", checks: {ci: "check", gate: null, codex: ["review (security)", "review (practices)"]}, leadMerges: true}
-		head: "abcdef01"
-		view: _clean & {
-			labels: [{name: "no-automerge"}]
-			statusCheckRollup: [
-				{name: "check", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:00:00Z"},
-				{name: "android-host", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:05:00Z"},
-			]
-		}
-		facts: {noAutomerge: true, ci: "success", gate: "none", redOther: false, leadMerges: true, greenMin: 0}
-	}
 	"commit statuses: ci passed, the gate is pending, a failed lint status is red, its older pass is not": {
 		opts: _prOpts
 		head: "abcdef01"
@@ -381,7 +369,6 @@ _prViews: {
 
 // What `now` and `why` read and print (devflow/now.ts), and the time a pull request has held its state (flow.js prSince).
 _names: {ci: "ci", gate: "gate"}
-_flowChecks: {prs: {checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}, checksByRepo: {"bsoneca/pronto-plugins": {ci: "check"}}}}
 _pushed: [{committedDate: "2026-12-04T10:00:00Z"}]
 _run: {
 	ciOk: {name: "ci", status: "COMPLETED", conclusion: "SUCCESS", completedAt: "2026-12-04T10:20:00Z"}
@@ -484,10 +471,6 @@ cases: {
 	]}
 	"now: prSince, no commit and no marker is unknown": {suite: "devflow", steps: [
 		{call: "devflow.prSince", args: [{commits: [], statusCheckRollup: []}, [], "checking", "abcdef01", "bsoneca/pronto", _names], expect: {at: null, by: null}},
-	]}
-	"prs: the check names of a repository, the override in place of the global, no gate when it names none": {suite: "devflow", steps: [
-		{call: "queue.checksFor", args: [_flowChecks, "Bsoneca/Pronto-Plugins"], expect: {ci: "check", gate: null, codex: ["review (security)", "review (practices)"]}},
-		{call: "queue.checksFor", args: [_flowChecks, "bsoneca/pronto"], expect: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}},
 	]}
 	"now: a guard as a line": {suite: "devflow", steps: [
 		{call: "devflow.guardText", args: [{eq: {ci: "pending"}, ne: {gate: "failure"}, min: {round: 3}}], expect: "ci=pending, gate!=failure, round>=3"},

@@ -8,7 +8,6 @@ import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { prFactsOf, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
-export { checksFor } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 

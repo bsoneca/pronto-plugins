@@ -974,7 +974,7 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
     if (Number.isFinite(at)) return { at: iso(at), by: "marker" };
   }
   if (state === "green" || state === "automerge-stuck") {
-    const gates = [names.ci ?? "ci", ...(names.gate === null ? [] : [names.gate ?? "gate"])];
+    const gates = [names.ci ?? "ci", names.gate ?? "gate"];
     const at = Math.max(0, ...gates.map((n) => Math.max(0, ...checks.filter((c) => c.name === n && PASS.includes(c.conclusion)).map((c) => after(c.at)))));
     if (at) return { at: iso(at), by: "check" };
   }
@@ -1032,7 +1032,7 @@ export function prFactsOf(view, opts) {
   const newest = (a, b) => (b.status !== "COMPLETED") - (a.status !== "COMPLETED") || b.at - a.at;
   const latest = (name) => rollup.filter((c) => c.name === name).sort(newest)[0];
   const verdict = (name) => {
-    const c = name ? latest(name) : undefined;
+    const c = latest(name);
     if (!c) return "none";
     if (c.status !== "COMPLETED") return "pending";
     return PASS.includes(c.conclusion) ? "success" : "failure";
@@ -1042,7 +1042,7 @@ export function prFactsOf(view, opts) {
     if (!c || c.status !== "COMPLETED") return "none";
     return PASS.includes(c.conclusion) ? "pass" : c.conclusion === "FAILURE" ? "block" : "none";
   };
-  const known = [names.ci, names.gate, ...names.codex].filter(Boolean);
+  const known = [names.ci, names.gate, ...names.codex];
   const ci = verdict(names.ci);
   const gate = verdict(names.gate);
   const red = [...new Set(rollup.map((c) => c.name))]
@@ -1084,7 +1084,7 @@ export function prFactsOf(view, opts) {
   const ownerYes = /^[0-9a-f]{40}$/i.test(headFull) && ownerAsksOf(trusted, headFull).settled.some((a) => a.kind === "held-file");
 
   const files = (view.files ?? []).map((f) => f.path);
-  const doneAt = Math.max(latest(names.ci)?.at ?? 0, names.gate ? latest(names.gate)?.at ?? 0 : 0);
+  const doneAt = Math.max(latest(names.ci)?.at ?? 0, latest(names.gate)?.at ?? 0);
   return {
     head,
     headFull,

@@ -32,13 +32,6 @@ export async function openPrs(repos: string[], gh: Gh = (a) => cmd("gh", a)) {
   return prs;
 }
 
-/** The check names the PR machine reads for `repo` (any case): the flow's `prs.checks`, with the `ci` and `gate` of the repository's
- * `prs.checksByRepo` entry in their place; an entry that names no `gate` leaves the repository none (null: its gate fact is "none"). */
-export function checksFor(flow: DevFlow, repo: string) {
-  const own = Object.entries(flow.prs.checksByRepo ?? {}).find(([r]) => r.toLowerCase() === repo.toLowerCase())?.[1];
-  return own ? { ...flow.prs.checks, ci: own.ci ?? flow.prs.checks.ci, gate: own.gate ?? null } : flow.prs.checks;
-}
-
 /** What the PR machine reads of a pull request: its head (8 hex digits and in full) and its facts. */
 export type PrFacts = { head: string; headFull: string; facts: Record<string, unknown>; since?: { at: string | null; by: string | null } };
 
@@ -55,9 +48,9 @@ export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date 
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
   const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
   const view = JSON.parse(v.out);
-  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: checksFor(flow, repo), leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
+  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
   const state = (prState(prMachine(), pr.facts) as { state: string }).state;
-  return { ...pr, since: prSince(view, comments, state, pr.head, repo, checksFor(flow, repo)) };
+  return { ...pr, since: prSince(view, comments, state, pr.head, repo, flow.prs.checks) };
 }
 
 /** The lines `board.ts prstate` prints for a pull request: its state with head and round, what to do next (an
