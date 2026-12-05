@@ -135,7 +135,7 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
   const items: TimelineItem[] = [];
   const pushes: { suites: number; item: Extract<TimelineItem, { kind: "push" }>; forced: boolean }[] = [];
   const simple: Record<string, TimelineItem["kind"]> = { AutoMergeEnabledEvent: "arm", AutoMergeDisabledEvent: "disarm", ReadyForReviewEvent: "ready", ConvertToDraftEvent: "draft", MergedEvent: "merge", ClosedEvent: "close", ReopenedEvent: "reopen" };
-  for (const x of nodes) {
+  for (const x of nodes.filter(Boolean)) {
     if (x.__typename === "PullRequestCommit") pushes.push({ ...pushOf(x.commit), forced: false });
     else if (x.__typename === "HeadRefForcePushedEvent" && x.afterCommit) pushes.push({ ...pushOf(x.afterCommit, x.createdAt), forced: true });
     else if (x.__typename === "LabeledEvent") items.push({ at: x.createdAt, kind: "label", name: String(x.label.name) });
@@ -174,7 +174,21 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
 }
 
 /** What one pull request's follow-up reads have spent: the calls made and the GraphQL points GitHub last said were left. */
-type Budget = { calls: number; remaining: number };
+type Points = { remaining: number };
+type Budget = { calls: number; pts: Points };
+
+/** The wait before the one more try of a read GitHub answered with a 5xx; a test sets it to 0. */
+export const retryDelay = { ms: 1500 };
+
+/** `gh` with `args`, and, when GitHub answers with a 5xx, one more try after `retryDelay.ms`. */
+async function ghRetry(gh: Gh, args: string[]) {
+  let r = await gh(args);
+  if (!r.ok && /HTTP 5\d\d/.test(r.err || r.out)) {
+    await new Promise((res) => setTimeout(res, retryDelay.ms));
+    r = await gh(args);
+  }
+  return r;
+}
 
 /** The rest of a list of a commit: `conn` (`{pageInfo, nodes}`) gets the nodes of the follow-up pages of `query` for node `id`, up to MAX_FOLLOW of them, and its
  * `hasNextPage` stays true when a page failed or a cap came first: MAX_FOLLOW here, MAX_PR_FOLLOW calls for the whole pull request, or the points left
@@ -182,14 +196,14 @@ type Budget = { calls: number; remaining: number };
 async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: Node, b: Budget) {
   let after = conn.pageInfo?.endCursor;
   for (let i = 0; i < MAX_FOLLOW && conn.pageInfo?.hasNextPage; i++) {
-    if (typeof id !== "string" || !after || b.calls >= MAX_PR_FOLLOW || b.remaining < LOW) return;
+    if (typeof id !== "string" || !after || b.calls >= MAX_PR_FOLLOW || b.pts.remaining < LOW) return;
     b.calls++;
-    const r = await gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`, "-f", `after=${after}`]).catch(() => null);
+    const r = await ghRetry(gh, ["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`, "-f", `after=${after}`]).catch(() => null);
     let c: Node;
     try {
       const d = JSON.parse(r?.out ?? "");
       c = d.data?.node?.[field];
-      b.remaining = d.data?.rateLimit?.remaining ?? b.remaining;
+      b.pts.remaining = Math.min(b.pts.remaining, d.data?.rateLimit?.remaining ?? Infinity);
       if (!r?.ok || d.errors?.length || !c) return;
       (conn.nodes ??= []).push(...(c.nodes ?? []));
     } catch {
@@ -207,17 +221,15 @@ async function fillCommit(gh: Gh, c: Node, b: Budget) {
 }
 
 /** The timeline of pull request `n` of `repo` (owner/name) and the rate limit left after reading it. A gh failure throws, naming the call. */
-async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh) {
+async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh, pts: Points = { remaining: Infinity }) {
   const [o, name] = repo.split("/");
   const nodes: Node[] = [];
   let pr: Node = null;
-  let remaining = Infinity;
   let more = false;
   for (let after: string | null = null, page = 0; page < MAX_PAGES; page++) {
     const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${o}`, "-f", `n=${name}`, "-F", `num=${n}`, "-F", `first=${page === 0}`, ...(after ? ["-f", `after=${after}`] : [])];
-    let r = await gh(args);
     // GitHub answers a large GraphQL read with a 5xx now and then; one more try before the pull request is unavailable.
-    if (!r.ok && /HTTP 5\d\d/.test(r.err || r.out)) r = await gh(args);
+    const r = await ghRetry(gh, args);
     if (!r.ok) throw new Error(`gh api graphql ${repo}#${n}: ${first(r.err || r.out)}`);
     let d: Node;
     try {
@@ -227,15 +239,15 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
     }
     if (d.errors?.length || !d.data?.repository?.pullRequest) throw new Error(`gh api graphql ${repo}#${n}: ${safe(d.errors?.[0]?.message ?? "no such pull request")}`);
     pr ??= d.data.repository.pullRequest;
-    remaining = d.data.rateLimit?.remaining ?? remaining;
-    nodes.push(...d.data.repository.pullRequest.timelineItems.nodes);
+    pts.remaining = Math.min(pts.remaining, d.data.rateLimit?.remaining ?? Infinity);
+    nodes.push(...(d.data.repository.pullRequest.timelineItems.nodes ?? []).filter(Boolean));
     const info = d.data.repository.pullRequest.timelineItems.pageInfo;
     more = info?.hasNextPage === true;
     if (!more) break;
     after = info.endCursor;
   }
   if (more) throw new Error(`gh api graphql ${repo}#${n}: its timeline is over ${MAX_PAGES} pages of 100 items: not read`);
-  const budget: Budget = { calls: 0, remaining };
+  const budget: Budget = { calls: 0, pts };
   const filled = new Map<string, Node>();
   for (const x of nodes) {
     const c = x.__typename === "PullRequestCommit" ? x.commit : x.__typename === "HeadRefForcePushedEvent" ? x.afterCommit : null;
@@ -247,7 +259,7 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
       if (typeof c.id === "string") filled.set(c.id, c.checkSuites);
     }
   }
-  return { timeline: reduceTimeline(repo, n, flow, pr, nodes, now.toISOString()), remaining: budget.remaining };
+  return { timeline: reduceTimeline(repo, n, flow, pr, nodes, now.toISOString()), remaining: pts.remaining };
 }
 
 /** The timeline of pull request `n` of `repo` (owner/name), read now. A gh failure throws, naming the call. */
@@ -318,13 +330,13 @@ const notesOf = (repo: string, n: number, tl: PrTimeline) =>
 
 /** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds them). `head`, when known,
  * is the head the pull request has now: an entry read at another head is dropped. */
-async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string) {
+async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string, pts?: Points) {
   let kept: CacheEntry | undefined = cache.prs[String(n)];
   if (kept && head && (!kept.head || !(kept.head.startsWith(head) || head.startsWith(kept.head)))) kept = undefined;
   if (usable(kept, updatedAt, now)) {
     return { events: kept.final ? kept.events : (prReplay(kept.timeline!, prMachine(), { readAt: now.toISOString() }) as PrEvent[]), notes: kept.notes ?? [], remaining: Infinity };
   }
-  const r = await readTimeline(repo, n, flow, now, gh);
+  const r = await readTimeline(repo, n, flow, now, gh, pts);
   const final = r.timeline.items.some((i) => i.kind === "merge");
   const events = prReplay(r.timeline, prMachine()) as PrEvent[];
   const notes = notesOf(repo, n, r.timeline);
@@ -371,18 +383,18 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
   const file = cacheFile(repo);
   const cache = readCache(file, hashOf(repo, flow));
   const events: PrEvent[] = [];
-  let remaining = prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now)) ? await pointsLeft(gh) : Infinity;
+  const pts: Points = { remaining: Infinity };
+  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now))) pts.remaining = await pointsLeft(gh);
   let next = 0;
   const worker = async () => {
     while (next < prs.length) {
       const p = prs[next++];
       try {
-        if (!usable(cache.prs[String(p.number)], p.updatedAt, now) && remaining < LOW) {
-          unavailable.push(`${safe(repo)}#${p.number}: not read (GitHub's GraphQL budget is nearly used: ${remaining} points left)`);
+        if (!usable(cache.prs[String(p.number)], p.updatedAt, now) && pts.remaining < LOW) {
+          unavailable.push(`${safe(repo)}#${p.number}: not read (GitHub's GraphQL budget is nearly used: ${pts.remaining} points left)`);
           continue;
         }
-        const r = await loadPr(cache, repo, p.number, p.updatedAt, flow, now, gh);
-        remaining = Math.min(remaining, r.remaining);
+        const r = await loadPr(cache, repo, p.number, p.updatedAt, flow, now, gh, undefined, pts);
         events.push(...r.events);
         unavailable.push(...r.notes);
       } catch (e) {

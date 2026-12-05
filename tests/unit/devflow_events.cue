@@ -409,10 +409,17 @@ cases: {
 	]}
 }
 
-// Eleven or more facts unknown at once, and 160 instants: the replay is linear in them, not exponential.
+// Thirteen facts unknown at once, and 160 instants: the guard facts among them are searched in full (a few thousand combinations, remembered), so it stays fast.
 cases: {
 	"events: a replay with a dozen unknown facts and many instants is fast and lists only the facts that decide the state": {suite: "devflow", steps: [
-		{call: "queue.replayWide", args: [80], expect: {most: 4, events: 1, fast: true, states: [["red", ["codexPractices", "codexSecurity", "conflict", "gate"]]]}},
+		{call: "queue.replayWide", args: [80], expect: {most: 8, events: 1, fast: true, states: [["green", ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "held", "redOther"]]]}},
+	]}
+	"events: a dropped commit (ci, gate, both Codex checks, conflict, redOther, greenMin unknown) is green, and ci is unknown: the exact search, not a climb that stops at red": {suite: "devflow", steps: [
+		{call: "queue.decideCase", args: [{}, ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"]], expect: {state: "green", unknown: ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"], same: true}},
+		{call: "queue.decideCase", args: [{gate: "success"}, ["ci", "conflict", "held", "redOther"]], expect: {state: "green", unknown: ["ci", "conflict", "held", "redOther"], same: true}},
+	]}
+	"events: decide agrees with a plain exhaustive reference on 400 sampled cases of up to four unknown facts": {suite: "devflow", steps: [
+		{call: "queue.decideGrid", args: [400], expect: {count: 400, wrong: []}},
 	]}
 	"events: why --json says history is null, and why, when it could not be read": {suite: "devflow", steps: [
 		{call: "queue.whyHistory", args: [_prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].view, _prViews["a rerun of ci that has not finished (gh's zero completion) beats the old pass"].opts, null, "gh: boom"], expect: {history: null, unavailable: "gh: boom"}},

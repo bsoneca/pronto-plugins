@@ -163,35 +163,68 @@ function intValues(machine, fact) {
   return [...out].sort((a, b) => a - b);
 }
 
-/** The state `machine` gives `facts` when the facts of `unknown` may be anything, in time linear in the facts and their values: each
- * unknown fact is first set to the value that blocks least (the one giving the state latest in the machine, the others as they are; two
- * passes), which gives `to`. Then each unknown fact alone is varied over its values (booleans and enums in full, whole numbers at 0 and each
- * `min` of a guard) with the others as set, and `unknown` lists the facts whose value changed the state. When none does, `to` stands with
- * no unknown. Facts that change the state only together are not listed. */
+/** The facts that guard some state of `machine` (the only ones that can change which state it gives), each with the values tried for it. */
+function guardDomains(machine) {
+  const keys = new Set();
+  for (const s of machine.states) for (const g of s.when ?? []) for (const part of [g.eq, g.ne, g.min]) Object.keys(part ?? {}).forEach((k) => keys.add(k));
+  return [...keys].sort().map((k) => [k, eventsData.domains[k] ?? intValues(machine, k)]);
+}
+
+const memo = new WeakMap();
+
+/** The state `machine` gives `facts` when the facts of `unknown` may be anything. Only the unknown facts that guard a state of the machine
+ * can matter; each is searched in full (booleans and enums over every value, whole numbers at 0 and each `min` of a guard), at most a few
+ * thousand combinations. All the same state: that is it. Else `state` is the one latest in the machine (the one that blocks least, which is
+ * the state with the unknowns at their non-blocking value) and `unknown` lists the facts that alone change the state from some
+ * combination of the others. Remembered by the known guard facts and the unknown set. */
 function decide(machine, facts, unknown) {
   if (!unknown.length) {
     const s = prState(machine, facts);
     return { state: s.state, guard: s.guard, unknown: [] };
   }
+  if (!memo.has(machine)) memo.set(machine, { guards: guardDomains(machine), seen: new Map() });
+  const { guards, seen } = memo.get(machine);
+  const free = guards.filter(([k]) => unknown.includes(k));
+  const key = JSON.stringify([guards.filter(([k]) => !unknown.includes(k)).map(([k]) => facts[k]), free.map(([k]) => k)]);
+  if (seen.has(key)) return seen.get(key);
   const names = machine.states.map((s) => s.name);
-  const domain = Object.fromEntries(unknown.map((k) => [k, eventsData.domains[k] ?? intValues(machine, k)]));
-  const set = Object.fromEntries(unknown.map((k) => [k, domain[k][0]]));
-  const run = (assign) => prState(machine, { ...facts, ...assign });
-  for (let pass = 0; pass < 2; pass++) {
-    for (const k of unknown) {
-      let best = set[k];
-      let rank = names.indexOf(run(set).state);
-      for (const v of domain[k]) {
-        const r = names.indexOf(run({ ...set, [k]: v }).state);
-        if (r > rank) [best, rank] = [v, r];
-      }
-      set[k] = best;
-    }
+  const stride = [];
+  let total = 1;
+  for (const [, vals] of free) {
+    stride.push(total);
+    total *= vals.length;
   }
-  const base = run(set);
-  const relevant = unknown.filter((k) => domain[k].some((v) => run({ ...set, [k]: v }).state !== base.state));
-  return { state: base.state, guard: base.guard, unknown: relevant.sort() };
+  const results = [];
+  for (let i = 0; i < total; i++) {
+    const assign = Object.fromEntries(free.map(([k, vals], p) => [k, vals[Math.floor(i / stride[p]) % vals.length]]));
+    const s = prState(machine, { ...facts, ...assign });
+    results.push({ state: s.state, guard: s.guard });
+  }
+  const states = new Set(results.map((r) => r.state));
+  const state = [...states].sort((a, b) => names.indexOf(b) - names.indexOf(a))[0];
+  const guards2 = new Set(results.filter((r) => r.state === state).map((r) => r.guard));
+  const relevant = [];
+  free.forEach(([k, vals], p) => {
+    for (let i = 0; i < total; i++) {
+      const at = Math.floor(i / stride[p]) % vals.length;
+      if (at + 1 < vals.length && results[i].state !== results[i + stride[p]].state) {
+        relevant.push(k);
+        return;
+      }
+      for (let v = at + 2; v < vals.length; v++) if (results[i].state !== results[i + (v - at) * stride[p]].state) {
+        relevant.push(k);
+        return;
+      }
+    }
+  });
+  const out = states.size === 1 ? { state, guard: results[0].guard, unknown: [] } : { state, guard: guards2.size === 1 ? [...guards2][0] : undefined, unknown: relevant.sort() };
+  seen.set(key, out);
+  return out;
 }
+
+/** `decide` and the machine's guard facts, for the unit tests. */
+export const decideForTest = (machine, facts, unknown) => decide(machine, facts, unknown);
+export const guardFactsForTest = (machine) => guardDomains(machine).map(([k, v]) => [k, v]);
 
 const TAGS = ["merge", "close", "draft", "base", "automerge", "label", "comment", "push", "check", "deadline"];
 const KIND_TAG = { push: "push", label: "label", unlabel: "label", arm: "automerge", disarm: "automerge", ready: "draft", draft: "draft", base: "base", comment: "comment", merge: "merge", close: "close", reopen: "close" };

@@ -9,8 +9,11 @@ import * as run from '../../intents/run.ts';
 import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
-import { prReplay } from '../../devflow/replay.js';
-import { prEvents, prHistory, prTimeline } from '../../devflow/events.ts';
+import { decideForTest, guardFactsForTest, prReplay } from '../../devflow/replay.js';
+import { prEvents, prHistory, prTimeline, retryDelay } from '../../devflow/events.ts';
+
+// The one more try after a 5xx waits no time in the cases.
+retryDelay.ms = 0;
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -570,6 +573,55 @@ export async function pagedRead(flow, pr, nodes, follow, opts = {}) {
   const tl = await prTimeline('bsoneca/pronto', 7, flow, gh, new Date('2026-12-05T00:00:00Z'));
   const push = tl.items.find((i) => i.kind === 'push');
   return { runs: push.runs.map((r) => r.name), dropped: push.dropped === true, followCalls: counts.follow };
+}
+
+const DECIDE_BASE = { merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: 'success', gate: 'success', codexSecurity: 'pass', codexPractices: 'pass', redOther: false, held: false, greenMin: 0, ownerOnlyGithub: false, ownerYes: false, opusCode: true, opusSecurity: true, armed: true, leadMerges: false, round: 1, p2Unfiled: 0 };
+
+/** The plain reference for `decide`: every combination of the `unknown` facts' values, the state latest in the machine, and the facts whose value alone changes the state from some combination. */
+function decideReference(machine, facts, unknown) {
+  const names = machine.states.map((s) => s.name);
+  const dom = Object.fromEntries(guardFactsForTest(machine));
+  const free = [...unknown].sort();
+  let combos = [{}];
+  for (const k of free) combos = combos.flatMap((c) => dom[k].map((v) => ({ ...c, [k]: v })));
+  const stateOf = (c) => machine.states.find((st) => st.when.some((g) => Object.entries(g.eq ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] === v) && Object.entries(g.ne ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] !== v) && Object.entries(g.min ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] >= v))).name;
+  const at = new Map(combos.map((c) => [JSON.stringify(free.map((k) => c[k])), stateOf(c)]));
+  const states = [...new Set(at.values())];
+  const relevant = free.filter((k) => combos.some((c) => dom[k].some((v) => at.get(JSON.stringify(free.map((j) => (j === k ? v : c[j])))) !== at.get(JSON.stringify(free.map((j) => c[j]))))));
+  const state = states.sort((a, b) => names.indexOf(b) - names.indexOf(a))[0];
+  return { state, unknown: states.length === 1 ? [] : relevant };
+}
+
+function decideBoth(known, unknown) {
+  const machine = prMachine();
+  const facts = { ...DECIDE_BASE, ...known };
+  const d = decideForTest(machine, facts, [...unknown].sort());
+  const r = decideReference(machine, facts, unknown);
+  return { d, r, same: d.state === r.state && JSON.stringify(d.unknown) === JSON.stringify(r.unknown) };
+}
+
+/** `decide` and the plain reference on the same input (`known` over the base facts, and the `unknown` facts): the state and unknown facts of `decide`, and whether the reference gave the same. */
+export function decideCase(known, unknown) {
+  const { d, same } = decideBoth(known, unknown);
+  return { state: d.state, unknown: d.unknown, same };
+}
+
+/** `decide` against the plain reference over a sampled grid of `count` cases (one to four unknown facts of the machine's guards, the other guard facts at random values): how many were compared and the disagreements. */
+export function decideGrid(count) {
+  const machine = prMachine();
+  const guards = guardFactsForTest(machine);
+  let seed = 12345;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n));
+  const wrong = [];
+  for (let i = 0; i < count; i++) {
+    const pool = guards.map(([k]) => k);
+    const unknown = [];
+    for (let j = 1 + rnd(4); j > 0; j--) unknown.push(...pool.splice(rnd(pool.length), 1));
+    const known = Object.fromEntries(guards.map(([k, vals]) => [k, vals[rnd(vals.length)]]));
+    const r = decideCase(known, unknown);
+    if (!r.same) wrong.push({ known, unknown, got: [r.state, r.unknown], want: [r.state, r.unknown] });
+  }
+  return { count, wrong };
 }
 
 /** A pull request created before every marker existed, whose only push has `n` runs and was `dropped` (so every check is unknown), replayed:
