@@ -729,12 +729,75 @@
                 "actor": "agent",
                 "steps": [
                     {
+                        "name": "lead-merge",
+                        "says": "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "actor": "lead",
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "ci": "success"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "wait-ci",
+                        "says": "wait for ci to pass its head: the lead merges it then",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "actor": "automerge",
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "ci": "none"
+                                }
+                            },
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "ci": "pending"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "fix-ci",
+                        "says": "ci failed on its head: fix what fails and push, the lead merges it once ci passes",
+                        "src": {
+                            "owner": "2026-12-05",
+                            "says": "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": true,
+                                    "ci": "failure"
+                                }
+                            }
+                        ]
+                    },
+                    {
                         "name": "remove-label",
                         "says": "remove the no-automerge label once its reason is gone",
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "A draft or a `no-automerge` label"
-                        }
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": false
+                                }
+                            }
+                        ]
                     },
                     {
                         "name": "wait",
@@ -742,7 +805,14 @@
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "A draft or a `no-automerge` label"
-                        }
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "leadMerges": false
+                                }
+                            }
+                        ]
                     }
                 ]
             },

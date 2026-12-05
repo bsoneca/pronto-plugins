@@ -44,6 +44,7 @@ _ready: {
 	p2Unfiled:       *0 | #Facts.p2Unfiled
 	armed:           *true | #Facts.armed
 	greenMin:        *5 | #Facts.greenMin
+	leadMerges:      *false | #Facts.leadMerges
 }
 
 prCases: {
@@ -62,6 +63,18 @@ prCases: {
 	"the no-automerge label holds it": {
 		facts: _ready & {noAutomerge: true}
 		want: {state: "labelled", steps: ["remove-label", "wait"], before: [], actor: "agent", guard: 0}
+	}
+	"pronto-plugins: the label is policy, ci green: the lead merges it": {
+		facts: _ready & {noAutomerge: true, leadMerges: true}
+		want: {state: "labelled", steps: ["lead-merge"], before: [], actor: "lead", guard: 0}
+	}
+	"pronto-plugins: the label is policy, ci running: wait for ci": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, ci: "pending"}
+		want: {state: "labelled", steps: ["wait-ci"], before: [], actor: "automerge", guard: 0}
+	}
+	"pronto-plugins: the label is policy, ci failed: fix it": {
+		facts: _ready & {noAutomerge: true, leadMerges: true, ci: "failure"}
+		want: {state: "labelled", steps: ["fix-ci"], before: [], actor: "agent", guard: 0}
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}

@@ -109,6 +109,10 @@ devFlow: #DevFlow
 	prs: {
 		repos: *["bsoneca/pronto", "bsoneca/pronto-plugins"] | [...(string & =~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
 		idleHours: *1 | (number & >0)
+		// The repositories where a `no-automerge` label is permanent policy and the lead merges a pull request by its
+		// sha once ci passes the head and an Opus marker is posted (pronto-plugins): there the label is no blocker to
+		// remove, and the PR machine's `labelled` state names the lead's move (`leadMerges` fact).
+		leadMerges: *["bsoneca/pronto-plugins"] | [...(string & =~"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
 		// The names of the checks the PR machine reads (`board.ts prstate`, workflow_pr.cue): ci and the gate
 		// decide checking, green and red; `codex` lists the two Codex reviews, security first and practices second.
 		checks: {

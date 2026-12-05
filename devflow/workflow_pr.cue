@@ -30,6 +30,8 @@ package devflow
 	p2Unfiled:       int & >=0
 	armed:           bool
 	greenMin:        int & >=0
+	// The repository is one where the lead merges a `no-automerge` pull request by its sha (schema.cue prs.leadMerges).
+	leadMerges: bool
 }
 
 #FactName: or([for k, _ in #Facts {k}])
@@ -146,6 +148,7 @@ _pr: {
 	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
 	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
 	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	leadMerge: {owner: "2026-12-05", says: "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"}
 	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
@@ -197,8 +200,11 @@ workflow: pr: #Machine & {
 			src:   _pr.draft
 			actor: "agent"
 			steps: [
-				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft},
-				{name: "wait", says: "wait while the label stays", src: _pr.draft},
+				{name: "lead-merge", says: "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, ci: "success"}}]},
+				{name: "wait-ci", says: "wait for ci to pass its head: the lead merges it then", src: _pr.leadMerge, actor: "automerge", when: [{eq: {leadMerges: true, ci: "none"}}, {eq: {leadMerges: true, ci: "pending"}}]},
+				{name: "fix-ci", says: "ci failed on its head: fix what fails and push, the lead merges it once ci passes", src: _pr.leadMerge, when: [{eq: {leadMerges: true, ci: "failure"}}]},
+				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
+				{name: "wait", says: "wait while the label stays", src: _pr.draft, when: [{eq: {leadMerges: false}}]},
 			]
 		},
 		{

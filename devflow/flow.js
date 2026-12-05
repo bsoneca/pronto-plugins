@@ -979,7 +979,7 @@ const BOT = "github-actions[bot]";
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
  * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
  * comments (`view.comments`: `[{body, author: {login}, authorAssociation, createdAt, updatedAt}]`, all pages: prs.ts
- * reads them with `gh api --paginate`). `opts`: `repo` (`owner/name`), `now`, `checks` (`{ci, gate, codex: [security,
+ * reads them with `gh api --paginate`). `opts`: `repo` (`owner/name`), `now`, `leadMerges` (the repository is one the lead merges `no-automerge` pull requests of), `checks` (`{ci, gate, codex: [security,
  * practices]}`, schema.cue's prs.checks). `{head, headFull, facts}`, `head` the head's first 8 hex digits.
  * A check is read from the newest run of its name: an unfinished run is the newest (gh exports its `completedAt` as
  * year 1, which is no time), else the latest completion. none when absent, pending until it completed, success on
@@ -1095,6 +1095,7 @@ export function prFactsOf(view, opts) {
       opusSecurity: opus?.[3] === "pass" || opus?.[3] === "n/a",
       p2Unfiled,
       armed: view.autoMergeRequest != null,
+      leadMerges: opts.leadMerges === true,
       greenMin: ci === "success" && gate === "success" && doneAt ? Math.max(0, Math.floor((now - doneAt) / 60000)) : 0,
     },
   };

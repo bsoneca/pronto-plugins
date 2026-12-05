@@ -48,7 +48,7 @@ export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date 
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
   const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
   const view = JSON.parse(v.out);
-  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks }) as PrFacts;
+  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.includes(repo) }) as PrFacts;
   const state = (prState(prMachine(), pr.facts) as { state: string }).state;
   return { ...pr, since: prSince(view, comments, state, pr.head, repo) };
 }

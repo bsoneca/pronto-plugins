@@ -90,7 +90,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
 			]
 		}
-		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, leadMerges: false, greenMin: 90}
 	}
 	"a rerun of ci that has not finished (gh's zero completion) beats the old pass": {
 		opts: _prOpts
@@ -104,6 +104,12 @@ _prViews: {
 			]
 		}
 		facts: {ci: "pending", gate: "success", codexSecurity: "none", codexPractices: "none", greenMin: 0}
+	}
+	"a repository where the lead merges no-automerge pull requests: the fact is set from the opts": {
+		opts: _prOpts & {leadMerges: true}
+		head: "abcdef01"
+		view: _clean & {labels: [{name: "no-automerge"}]}
+		facts: {noAutomerge: true, leadMerges: true}
 	}
 	"commit statuses: ci passed, the gate is pending, a failed lint status is red, its older pass is not": {
 		opts: _prOpts
@@ -152,7 +158,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
@@ -246,7 +252,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
 			]
 		}
-		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, greenMin: 90}
+		facts: {merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: "success", gate: "success", codexSecurity: "pass", codexPractices: "pass", round: 0, redOther: false, held: true, ownerOnlyGithub: true, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 0, armed: true, leadMerges: false, greenMin: 90}
 	}
 	"a rerun of ci that has not finished (gh's zero completion) beats the old pass": {
 		opts: _prOpts
@@ -308,7 +314,7 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
