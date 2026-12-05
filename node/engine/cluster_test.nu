@@ -49,6 +49,8 @@ def main [] {
 	test_the_swap_retires_the_old_guards_before_any_right $part
 	test_fixed_names_the_manager_made_are_retired_and_foreign_ones_stop_the_release $part
 	test_a_new_rule_that_admits_what_the_old_one_denies_is_caught_after_the_swap $part
+	test_the_old_generations_denial_does_not_meet_the_strict_probe $part
+	test_a_failed_put_back_keeps_the_new_bindings $part
 	test_a_staged_check_writes_nothing $part
 	print "\nAll cluster part tests passed."
 }
@@ -711,5 +713,35 @@ def test_a_new_rule_that_admits_what_the_old_one_denies_is_caught_after_the_swap
 	assert equal (held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) null "the new binding stayed"
 	assert equal (held $w Namespace studio-system) null "a right was written"
 	assert equal (calls $w | where {|c| $c.write and ($c.args | any {|a| $a | str contains "validatingadmissionpolicies/" }) } | length) 0 "an old policy was deleted"
+	done $w
+}
+
+def test_the_old_generations_denial_does_not_meet_the_strict_probe [part: record] {
+	print "test an old hashed policy that still refuses after the swap (a lagging watch) does not meet the strict probe: the release fails and the old bindings are put back..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
+	seed-old-set $w $old
+	verdicts [denied] --policy $old.policy.metadata.name | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "the old generation's denial passed the strict probe"
+	assert ((held $w ValidatingAdmissionPolicyBinding $old.binding.metadata.name) | is-not-empty) "the old binding was not put back"
+	assert equal (held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) null "the new binding stayed"
+	assert equal (held $w Namespace studio-system) null "a right was written"
+	done $w
+}
+
+def test_a_failed_put_back_keeps_the_new_bindings [part: record] {
+	print "test when an old binding cannot be put back, the new bindings are kept, so the guards that still enforce are not removed too..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
+	seed-old-set $w $old
+	verdicts [denied admitted] --policy $old.policy.metadata.name | to json | save -f ($w.state | path join probes.json)
+	"ValidatingAdmissionPolicyBinding" | save -f ($w.state | path join apply_fail_after_delete)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "the release passed"
+	assert ($r.stderr | str contains "the new bindings were kept") $r.stderr
+	assert ((held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) | is-not-empty) "the new binding was taken back with the old gone"
 	done $w
 }

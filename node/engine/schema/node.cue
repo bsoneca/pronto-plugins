@@ -1106,7 +1106,7 @@ import (
 // writes is refused as forbidden on a first grant: that probe is asked again after the rights. Anything else (a CRD that is missing, an impersonation refused, a name that exists) fails the release at once. The object is never written.
 #ClusterProbe: {
 	name:   =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
-	policy?: string
+	policy?: =~"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
 	as:     string & !=""
 	object: {apiVersion: string, kind: string, metadata: {name: string, namespace?: string, ...}, ...}
 	expect:   "denied" | "admitted"
