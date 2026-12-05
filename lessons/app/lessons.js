@@ -17,7 +17,6 @@
 
 const enc = new TextEncoder();
 
-/** FNV-1a, 32 bits, of the text's UTF-8 bytes: h = 2166136261; per byte h = ((h ^ b) * 16777619) mod 2^32. */
 /** A fresh attempt id: `crypto.randomUUID()`, which only a secure context has, else 16 random bytes as hex. */
 function attemptId() {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
