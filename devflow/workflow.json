@@ -1204,7 +1204,7 @@
             },
             {
                 "name": "auto-merge-unarmed",
-                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: the automerge sweep disarms native auto-merge on such a pull request the next time it visits it, and an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes",
+                "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto), the label going on starts the automerge sweep at once (automerge-signal), and the sweep disarms native auto-merge on any pull request it holds, the gate's files included while ci still runs. Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes",
                 "src": {
                     "owner": "2026-12-05",
                     "says": "agents can trigger auto merge"
@@ -1215,7 +1215,25 @@
                             "open": true,
                             "armed": false,
                             "noAutomerge": false,
-                            "held": false
+                            "held": false,
+                            "baseMain": true
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "armed-off-main",
+                "says": "auto-merge is armed on a stacked pull request (into another branch, which no ruleset or sweep guards): GitHub could merge it into its parent at once, before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main",
+                "src": {
+                    "owner": "2026-12-05",
+                    "says": "agents can trigger auto merge"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true,
+                            "armed": true,
+                            "baseMain": false
                         }
                     }
                 ]
