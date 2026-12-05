@@ -2572,7 +2572,8 @@ import (
 	out: {
 		for k, v in in if k != "spec" {(k): v}
 		spec: {
-			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) {(k): v}
+			// switchoverDelay is the render's where there is more than one instance (set below): an input that names it (3600, CloudNativePG's default, say) is not copied, or it could not unify with 120.
+			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) if k != "switchoverDelay" || db.instances == 1 {(k): v}
 			instances: db.instances
 			storage: {
 				for k, v in in.spec.storage if k != "size" {(k): v}
