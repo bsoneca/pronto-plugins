@@ -34,6 +34,7 @@ def main [] {
 	test_a_replay_name_must_be_nnn_snake_sql
 	test_jail_google_and_egress_are_studios_builders_alone
 	test_the_release_rule_is_written_only_when_asked
+	test_the_release_rule_runs_before_upstreams_deployment_rule
 	test_a_tenant_release_writes_only_what_its_publisher_may
 	test_a_cluster_part_is_an_allow_list_of_labelled_objects_for_the_live_release
 	print "\nAll node schema tests passed."
@@ -192,17 +193,41 @@ def test_the_release_rule_is_written_only_when_asked [] {
 	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
 	assert equal $ruled.exit_code 0 $ruled.stderr
 	let say = (($ruled.stdout | from json | get ".say.json").text | from json)
-	assert equal ($say.say.release.rulemap | columns) ["node-engine"]
-	assert equal $say.say.release.rulemap."node-engine".platform "k8s"
+	assert equal ($say.say.release.rulemap | columns) ["deploy-node"]
+	assert equal $say.say.release.rulemap."deploy-node".platform "k8s"
 	# write.nu over an app that holds the rule, from the files without the flag: .say.json is not touched
 	let app = (mktemp -d -t node-rule.XXXXXX | str trim | path expand)
-	let held = '{"say":{"release":{"rulemap":{"node-engine":{"platform":"k8s","priority":-1,"stop":true,"cmds":[{"do":"kept"}]}}}}}\n'
+	let held = '{"say":{"release":{"rulemap":{"deploy-node":{"platform":"k8s","priority":-1,"stop":true,"cmds":[{"do":"kept"}]}}}}}\n'
 	$held | save -f ($app | path join .say.json)
 	$plain.stdout | save -f ($app | path join plain.json)
 	let w = (do { cd ($engine_dir | path join ../..); ^$nu.current-exe --no-config-file bin/write.nu ($app | path join plain.json) $app } | complete)
 	assert equal $w.exit_code 0 $w.stderr
 	assert equal (open --raw ($app | path join .say.json)) $held "an app that holds the rule keeps it"
 	rm -rf $app
+}
+
+def test_the_release_rule_runs_before_upstreams_deployment_rule [] {
+	print "test the engine's release rule, resolved as sayt does with upstream 1.28's .say.yaml rules, is the first rule that stops and comes after omnishell-bundle-k8s..."
+	let sayt_dir = if ($env.SAYT_049_DIR? | is-not-empty) { $env.SAYT_049_DIR } else { (^mise where github:bonisoft3/sayt@0.49.7 | str trim) }
+	assert ($sayt_dir | path join config.cue | path exists) $"sayt 0.49.7 is not installed at ($sayt_dir): mise install github:bonisoft3/sayt@0.49.7"
+	let ruled = (cue-in export -t releaseRule=true ./node/engine/export -e files --out json)
+	assert equal $ruled.exit_code 0 $ruled.stderr
+	# sayt's config.cue uses postfix aliases, so this runs under the cue 0.18 the node engine's tests already run under, from a directory outside the repo's module (whose language version is older)
+	let dir = (mktemp -d -t say-rules.XXXXXX | str trim | path expand)
+	($ruled.stdout | from json | get ".say.json").text | save -f ($dir | path join say.json)
+	# the release rules upstream 1.28 writes into an app's .say.yaml
+	let upstream = '{"say":{"release":{"rulemap":{"omnishell-bundle-k8s":{"platform":"k8s","priority":-2,"cmds":[{"do":"bundle"}]},"deployment-k8s":{"platform":"k8s","priority":-1,"stop":true,"cmds":[{"do":"upstream"}]},"k8s":{"platform":"k8s","stop":true,"cmds":[{"do":"k8s"}]}}}}}'
+	$upstream | save -f ($dir | path join say.yaml)
+	let out = (do { cd $dir; ^cue export ($sayt_dir | path join config.cue) say.yaml say.json -e say.release.rules --out json } | complete)
+	rm -rf $dir
+	assert equal $out.exit_code 0 $out.stderr
+	let rules = ($out.stdout | from json)
+	let dos = ($rules | each {|r| $r.cmds.0.do })
+	let first_stop = ($rules | where {|r| ($r.stop? | default false) } | first | get cmds.0.do)
+	assert ($first_stop | str contains "node/release.nu") $"the first rule that stops is not the engine's: ($dos)"
+	let bundle_at = ($dos | enumerate | where item == "bundle" | first | get index)
+	let engine_at = ($dos | enumerate | where {|e| $e.item | str contains "node/release.nu" } | first | get index)
+	assert ($bundle_at < $engine_at) $"omnishell-bundle-k8s does not run before the engine: ($dos)"
 }
 
 def test_a_tenant_release_writes_only_what_its_publisher_may [] {
