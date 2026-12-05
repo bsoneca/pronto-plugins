@@ -756,6 +756,16 @@ cases: "a failed gate keeps its logs trimmed and drops the served tree": {
 		{get: "bigEnd", expect: "END"},
 	]
 }
+cases: "the gate's script removes its work folder only on a pass, so a failure leaves the stack's logs": {
+	suite: "machine"
+	steps: [
+		{call: "machine.workKept"},
+		{keep: "r"},
+		{get: "script", matches: "if \\$ok \\{ try \\{ rm -rf \\$work \\} catch \\{ \\} \\}"},
+		{use: "r"},
+		{get: "refused", matches: "has no `rm -rf"},
+	]
+}
 cases: "past the size cap the oldest dead run folders go first and a live pid's never": {
 	suite: "machine"
 	steps: [
