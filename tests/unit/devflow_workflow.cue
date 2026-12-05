@@ -422,7 +422,7 @@ cases: {
 	]}
 	for n, c in df.prCases {
 		"devflow workflow: PR machine, \(n)": {suite: "devflow", steps: [
-			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}]}},
+			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}], actor: c.want.actor, guard: c.want.guard, if c.want.blockedBy != _|_ {blockedBy: c.want.blockedBy}}},
 		]}
 	}
 	for n, c in _prViews {

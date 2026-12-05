@@ -906,17 +906,70 @@ function guardHolds(g, facts) {
 }
 const anyHolds = (when, facts) => when === undefined || when.some((g) => guardHolds(g, facts));
 
-/** The state of a pull request: `{state, says, src, steps, before}`: the first state of `machine` whose `when`
- * holds on `facts`, the names of its steps that hold, and what a merge still misses (`[{name, says}]`). */
+/** The facts of `g` that hold it, in the order #Derive of workflow_pr.cue names them: those of `eq`, then `ne`, then `min`. */
+const guardFacts = (g) => [...Object.keys(g.eq ?? {}), ...Object.keys(g.ne ?? {}), ...Object.keys(g.min ?? {})];
+
+/** The state of a pull request: `{state, says, src, actor, guard, steps, before, blockedBy}`: the first state of
+ * `machine` whose `when` holds on `facts`, `guard` the index of the guard of that `when` that held first, `actor`
+ * whose move it is (that of the first of its steps that holds, a step with none taking the state's; no step: the state's), the names of its steps that
+ * hold, what a merge still misses (`[{name, says}]`) and, for each of those, `blockedBy[name]`: the facts of its
+ * first guard that holds. */
 export function prState(machine, facts) {
   const s = machine.states.find((x) => anyHolds(x.when, facts));
+  const before = machine.before.filter((b) => anyHolds(b.when, facts));
+  const steps = s.steps.filter((st) => anyHolds(st.when, facts));
   return {
     state: s.name,
     says: s.says,
     src: s.src,
-    steps: s.steps.filter((st) => anyHolds(st.when, facts)).map((st) => st.name),
-    before: machine.before.filter((b) => anyHolds(b.when, facts)).map((b) => ({ name: b.name, says: b.says })),
+    actor: steps[0]?.actor ?? s.actor,
+    guard: s.when.findIndex((g) => guardHolds(g, facts)),
+    steps: steps.map((st) => st.name),
+    before: before.map((b) => ({ name: b.name, says: b.says })),
+    blockedBy: Object.fromEntries(before.map((b) => [b.name, guardFacts(b.when.find((g) => guardHolds(g, facts)))])),
   };
+}
+
+/** A guard as a line: `ci=pending, gate!=failure, round>=3`, `{}` (holds on any facts) as `always`. */
+export function guardText(g) {
+  const parts = [
+    ...Object.entries(g?.eq ?? {}).map(([k, v]) => `${k}=${v}`),
+    ...Object.entries(g?.ne ?? {}).map(([k, v]) => `${k}!=${v}`),
+    ...Object.entries(g?.min ?? {}).map(([k, v]) => `${k}>=${v}`),
+  ];
+  return parts.length ? parts.join(", ") : "always";
+}
+
+/** When a pull request entered its current state, as near as the data says: `{at, by}`, `at` an ISO time or null (unknown:
+ * callers print "since push"), `by` what dates it: `marker` (the held comment of this head), `check` (the check completion
+ * that made it green, red or a Codex fix) or `push` (the head's commit). `view` is `gh pr view --json commits,
+ * statusCheckRollup` and `comments` the pull request's comments (`{body, author: {login}, createdAt}`); `state` its PR-machine
+ * state and `head` the head's 8 hex digits. */
+export function prSince(view, comments, state, head, repo = "") {
+  const time = (x) => {
+    const t = Date.parse(x ?? "");
+    return t > Date.UTC(2000, 0, 1) ? t : 0;
+  };
+  const iso = (t) => new Date(t).toISOString();
+  const commits = view.commits ?? [];
+  const push = time(commits.at(-1)?.committedDate);
+  const checks = (view.statusCheckRollup ?? []).map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion ?? c.state, at: time(c.completedAt) }));
+  const after = (t) => (t >= push ? t : 0);
+  const owner = String(repo).split("/")[0].toLowerCase();
+  if (state === "held") {
+    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && String(c.body ?? "").includes(`<!-- automerge: gate-changed-${head} -->`));
+    const at = Math.max(0, ...marks.map((c) => time(c.createdAt)));
+    if (at) return { at: iso(at), by: "marker" };
+  }
+  if (state === "green" || state === "automerge-stuck") {
+    const at = Math.max(0, ...checks.filter((c) => PASS.includes(c.conclusion)).map((c) => after(c.at)));
+    if (at) return { at: iso(at), by: "check" };
+  }
+  if (state === "red" || state === "codex-fix") {
+    const at = Math.max(0, ...checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
+    if (at) return { at: iso(at), by: "check" };
+  }
+  return push ? { at: iso(push), by: "push" } : { at: null, by: null };
 }
 
 const PASS = ["SUCCESS", "NEUTRAL", "SKIPPED"];

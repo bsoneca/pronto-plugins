@@ -13,20 +13,23 @@
 //   board.ts suggestion <repo> <INBOX-n>                 the text of an item in Refine (and only Refine), as one quoted, untrusted line: the designer's one way to read it
 //   board.ts prs <repo>                                 the open pull requests nobody is driving (`forgotten PRs:`, devflow/prs.ts), each repository of the flow's prs.repos; exit 1 when there are any, for the hourly scheduled check. Needs no board token. `status` prints the same line.
 //   board.ts prstate <owner/repo>#<n>                   where one pull request stands in the PR machine (workflow_pr.cue): `<repo>#<n> <state> (head <sha8>[, round N]): <says>`, `  next: a | b | c` and `  before merge: ...`; reads the flow of the current directory for the check names (prs.checks); exit 0, or 1 when gh fails. Needs no board token.
+//   board.ts now <repo> [--json]                        what blocks merges and whose move it is (devflow/now.ts): the open pull requests of the flow's prs.repos read as `prstate` reads them; the first line is the verdict, `N merging by themselves, M need someone; idle: <session → next Ready key, ...> | none idle`, then one row for each pull request that needs someone: `repo#n  state  time in state (BRT)  actor  next: first step` (`since push` when no time is known). A source that is missing (gh, the board) is named on stderr, the rest is shown and the verdict says it is partial; exit 1 then. Needs no board token for the pull requests, only for the idle sessions.
+//   board.ts why <owner/repo#n | KEY> [--json]          why a pull request is held or an issue stuck: for a pull request its facts, state, the guard that matched (index and text), steps, what holds each item before merge, its actor and the `next:` list `prstate` prints; for an issue (needs the board) its state and age, which stuckOf cause applies, its moves with BRT times and durations, then `why` for each linked open pull request.
 //   board.ts flags <repo> [--new] [--notes]             the flags merged to main and not on for everyone in production (`pending flags:`, devflow/flags.ts): the apps of the flow's flagsRepo at origin/main, minus the flags the owner holds (flagsHeld), and `; drift:` for a flag live true that the spec says off; exit 1 when there are any, for the hourly scheduled check. --new lists only those not reported before; --notes adds each one's note. `status` prints the same line.
 //   board.ts alerts <repo> [--new] [--dry-run]          the Cloud Monitoring incidents of the flow's alerts.projects (devflow/alerts.ts), one bug filed on the board for each alert policy that is down (outage), flapping or left open (stale), once: the first line is `alerts: N filed, M known, K unavailable`, then one JSON line for each issue filed (and each already known, unless --new): {"key","class","policy","app","cue"}; exit 1 when it filed anything or could not read a project (`alerts: unavailable (...)`, never none). --dry-run files nothing and prints what it would.
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { esc } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, waitPlan } from "./flow.js";
+import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, stuckOf, waitPlan } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { move as hookMove } from "./hook.ts";
-import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
+import { contextOf, file as fileIssue, flowStatus, idleNow, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
+import { brt, dur, ghOr, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
 
 const [verb, repoArg, ...rest] = Deno.args;
 const GONE: Record<string, string> = {
@@ -52,10 +55,28 @@ if (verb === "prstate") {
     Deno.exit(1);
   }
 }
-const repo = repoArg ? await Deno.realPath(repoArg) : "";
+if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "")) {
+  const m = /^(.+)#(\d+)$/.exec(repoArg)!;
+  const own = await devflowOf(Deno.cwd());
+  if (!own) {
+    console.error(`${Deno.cwd()} has no devflow/devflow.cue`);
+    Deno.exit(2);
+  }
+  try {
+    const pr = await prFacts(m[1], Number(m[2]), own, new Date(), ghOr);
+    if (rest.includes("--json")) console.log(JSON.stringify(whyPrData(m[1], Number(m[2]), pr), null, 2));
+    else for (const line of whyPrLines(m[1], Number(m[2]), pr)) console.log(line);
+    Deno.exit(0);
+  } catch (e) {
+    console.error(`${safe(repoArg)} unavailable (${safe((e as Error).message)})`);
+    Deno.exit(1);
+  }
+}
+// `why KEY [<repo>]` names its issue first; the repository is the next argument that is no flag, else the current directory.
+const repo = verb === "why" ? await Deno.realPath(rest.find((a) => !a.startsWith("--")) ?? Deno.cwd()) : repoArg ? await Deno.realPath(repoArg) : "";
 const flow = repo ? await devflowOf(repo) : null;
 if (!verb || !flow) {
-  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
+  console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");
   Deno.exit(2);
 }
 if (verb === "prs") {
@@ -68,6 +89,25 @@ if (verb === "prs") {
     console.log(`forgotten PRs: unavailable (${(e as Error).message})`);
     Deno.exit(1);
   }
+}
+if (verb === "now") {
+  const at = new Date();
+  const json = rest.includes("--json");
+  const { prs, unavailable } = await nowPrs(flow.prs.repos, flow, at);
+  // The idle sessions need the board: with no token or no answer the verdict says so, never "none idle".
+  let idle: { session: string; key: string; next: string | null }[] | null = null;
+  try {
+    const b = await boardOf(flow);
+    if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
+    else idle = (await idleNow(b.board, flow, b.project, at)).map((s) => ({ session: s.session, key: s.key, next: s.next }));
+  } catch (e) {
+    unavailable.push(`board: ${safe((e as Error).message)}: idle sessions unknown`);
+  }
+  const d = nowData(prs, idle, unavailable, at);
+  if (json) console.log(JSON.stringify(d, null, 2));
+  else for (const l of nowLines(d, at)) console.log(l);
+  for (const u of unavailable) console.error(`now: ${u}`);
+  Deno.exit(unavailable.length ? 1 : 0);
 }
 if (verb === "flags") {
   try {
@@ -364,11 +404,56 @@ async function wait(k: string, url: string) {
     : `${k} holds no slot; its app's next release finishes it`);
 }
 
+/** Why an issue is where it is: its state and age, which stuckOf cause applies (flow.js: no PR, no recent commit, or a red or unarmed
+ * PR), its moves with BRT times and durations, then `why` for each linked pull request that is open. */
+async function whyIssue(k: string) {
+  k = own(k);
+  const json = rest.includes("--json");
+  const now = new Date();
+  const ctx = await contextOf(board, flow!, project);
+  const issue = await board.issue(k);
+  const state = ctx.stateName(issue.state);
+  const role = ctx.roleAt(issue.state);
+  const moves = board.stateMoves ? (await board.stateMoves(project, issue.id)).map((m) => ({ to: ctx.stateName(m.to), at: m.at })) : null;
+  const into = (moves ?? []).filter((m) => m.to === state && Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+  const since = into?.at ?? issue.updated_at ?? "";
+  const refs = prRefs((await board.links(project, issue.id)).map((l) => l.url));
+  const prs: { ref: { repo: string; n: number }; facts?: Awaited<ReturnType<typeof prFacts>>; error?: string }[] = [];
+  for (const ref of refs) {
+    try {
+      const f = await prFacts(ref.repo, ref.n, flow!, now, ghOr);
+      if (f.facts.open) prs.push({ ref, facts: f });
+    } catch (e) {
+      prs.push({ ref, error: safe((e as Error).message) });
+    }
+  }
+  let stuck: { why: string } | null = null;
+  const holds = ["implementing", "review"].includes(role ?? "") && !waits(ctx, issue);
+  if (holds) {
+    const ci = prs.find((p) => p.facts)?.facts;
+    const pr = ci ? { ci: ci.facts.ci === "failure" || ci.facts.redOther || ci.facts.codexSecurity === "block" || ci.facts.codexPractices === "block" ? "fail" as const : ci.facts.ci === "success" ? "pass" as const : "pending" as const, auto: ci.facts.armed === true } : null;
+    stuck = stuckOf({ key: k, state, since, pr, commit: pr ? null : await lastCommit(k) }, now, flow!.stuckHours);
+  }
+  const cause = !holds ? `stuckOf does not apply: ${state} holds no slot` : stuck ? stuck.why : "not stuck";
+  if (json) {
+    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, stuck: holds ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
+  } else {
+    console.log(`${k} ${state}, ${ageOf(since, now)} (since ${brt(since)})`);
+    console.log(`  stuck: ${cause}`);
+    console.log(moves ? "  moves:" : "  moves: unavailable (this board gives no state moves)");
+    for (const l of moveLines(moves ?? [], now)) console.log(l);
+    if (!prs.length) console.log("  open pull requests: none linked");
+    for (const p of prs) for (const l of p.facts ? whyPrLines(p.ref.repo, p.ref.n, p.facts) : [`${p.ref.repo}#${p.ref.n} unavailable (${p.error})`]) console.log(`  ${l}`);
+  }
+  if (prs.some((p) => p.error)) Deno.exit(1);
+}
+
 switch (verb) {
   case "status": await statusVerb(); break;
   case "start": await start(rest[0], flagsOf(rest.slice(1))); break;
   case "pull": await pull(flagsOf(rest)); break;
   case "flow": await flowVerb(); break;
+  case "why": await whyIssue(repoArg ?? ""); break;
   case "move": await move(rest[0], rest[1], flagsOf(rest.slice(2)).why ?? ""); break;
   case "file": await file(); break;
   case "wait": await wait(rest[0], flagsOf(rest.slice(1)).pr ?? ""); break;

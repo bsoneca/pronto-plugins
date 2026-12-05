@@ -58,8 +58,9 @@ const never = (forbid, ...ruled) => rules("Never:", (forbid ?? []).filter((f) =>
 function statesMd(states) {
   const entries = Array.isArray(states) ? states.map((s) => [s.name, s]) : Object.entries(states);
   return entries.map(([name, s]) => {
-    const next = s.next ?? (s.steps ? s.steps.map((x) => x.name) : []);
-    return `- **${name}**: ${next.length ? `${stop(s.says)} Next: ${next.join(" | ")}.` : s.says}${cite(s.src)}`;
+    const next = s.next ?? (s.steps ? s.steps.map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name)) : []);
+    const mine = s.actor && s.actor !== "none" ? ` Default actor: ${s.actor}.` : "";
+    return `- **${name}**: ${next.length ? `${stop(s.says)} Next: ${next.join(" | ")}.${mine}` : s.says}${cite(s.src)}`;
   });
 }
 

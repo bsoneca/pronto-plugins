@@ -14,6 +14,7 @@
                     }
                 }
             ],
+            "actor": "none",
             "steps": []
         },
         {
@@ -31,6 +32,7 @@
                     }
                 }
             ],
+            "actor": "none",
             "steps": []
         },
         {
@@ -47,6 +49,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "ready",
@@ -72,6 +75,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "remove-label",
@@ -105,6 +109,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "wait-base",
@@ -146,6 +151,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "merge-main",
@@ -200,6 +206,7 @@
                     }
                 }
             ],
+            "actor": "automerge",
             "steps": [
                 {
                     "name": "wait",
@@ -230,6 +237,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "push-fix",
@@ -288,6 +296,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "push-fix",
@@ -321,6 +330,7 @@
                     }
                 }
             ],
+            "actor": "owner",
             "steps": [
                 {
                     "name": "admin-merge",
@@ -329,6 +339,7 @@
                         "file": "pronto:AGENTS.md",
                         "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                     },
+                    "actor": "agent",
                     "when": [
                         {
                             "eq": {
@@ -349,6 +360,7 @@
                         "file": "pronto:AGENTS.md",
                         "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                     },
+                    "actor": "agent",
                     "when": [
                         {
                             "eq": {
@@ -369,6 +381,7 @@
                         "file": "pronto:AGENTS.md",
                         "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                     },
+                    "actor": "agent",
                     "when": [
                         {
                             "eq": {
@@ -403,6 +416,7 @@
                         "file": "pronto:AGENTS.md",
                         "quote": "any other held file still needs a yes for that head"
                     },
+                    "actor": "owner",
                     "when": [
                         {
                             "eq": {
@@ -454,6 +468,7 @@
                     }
                 }
             ],
+            "actor": "agent",
             "steps": [
                 {
                     "name": "fix-automerge",
@@ -483,6 +498,7 @@
             "when": [
                 {}
             ],
+            "actor": "automerge",
             "steps": [
                 {
                     "name": "wait",
