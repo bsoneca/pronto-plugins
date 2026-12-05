@@ -299,13 +299,13 @@ export async function budgetHint() {
   const moves = SCRIPT;
   const server = {
     row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints, budget: { lives: 3, hints: 3 - hints }, over: false, played: [] }),
-    async move(step, token) {
-      return { step: token === moves[step] ? step + 2 : step, wrongs: token === moves[step] ? 0 : 1, step_wrongs: 0, pool_said: 0, hints, budget: { lives: 3, hints: 3 - hints }, over: false, played: token === moves[step] ? moves.slice(0, step + 2) : moves.slice(0, step), verdict: token === moves[step] ? "right" : "wrong" };
+    move(step, token) {
+      return Promise.resolve({ step: token === moves[step] ? step + 2 : step, wrongs: token === moves[step] ? 0 : 1, step_wrongs: 0, pool_said: 0, hints, budget: { lives: 3, hints: 3 - hints }, over: false, played: token === moves[step] ? moves.slice(0, step + 2) : moves.slice(0, step), verdict: token === moves[step] ? "right" : "wrong" });
     },
-    async hint(step) {
+    hint(step) {
       asked.push(step);
       if (hinted !== step) { hints++; hinted = step; }
-      return { ...server.row(), token: moves[step] };
+      return Promise.resolve({ ...server.row(), token: moves[step] });
     },
   };
   const c = { ...course(8), budget: true };
