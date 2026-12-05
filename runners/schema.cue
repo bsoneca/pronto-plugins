@@ -103,7 +103,10 @@ setups: [Name=string]: #Setup & {name: Name}
 	// runner name, folder, daemon and registration of its own; it must name an account another runner (not itself a sharer) already has. Applying either quiesces the account, so it is done
 	// between releases.
 	_hostUsers:     [for _, r in hostRunners if r.user != "" && !r.sharesAccount {r.user}]
-	_sharersHaveHost: true & list.And([for _, r in hostRunners if r.sharesAccount {list.Contains(_hostUsers, r.user)}])
+	_sharerOrphans: [for _, r in hostRunners if r.sharesAccount && (r.user == "" || !list.Contains(_hostUsers, r.user)) {r.user}] & []
+	// At most one sharer per account (a third instance would need its own reasoning about the quiesce).
+	_sharers:       [for _, r in hostRunners if r.sharesAccount {r.user}]
+	_sharersOnce:   true & list.UniqueItems(_sharers)
 	_hostUsersOnce: true & list.UniqueItems(_hostUsers)
 	hostRunners: [Name=#DNS]: {
 		// The macOS account the runner runs as, a LaunchDaemon's UserName (host.cue). Empty: the
