@@ -524,7 +524,7 @@ export function eventShape(events) {
 export const absentFacts = (events, names) => events.map((e) => names.filter((n) => !(n in e.facts)));
 
 /** `prEvents` on a fake gh and a cache of its own: for each of `steps` (`{now, updatedAt}`), the reads of the pull request so far, the states and what was unavailable.
- * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends). */
+ * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends), `http5xx` (the first that many reads answer HTTP 502). */
 export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const dir = Deno.makeTempDirSync();
   const was = Deno.env.get('XDG_CACHE_HOME');
@@ -538,6 +538,7 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
         const q = args.find((a) => a.startsWith('query='));
         if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
         counts.reads++;
+        if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
         return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
       const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit);

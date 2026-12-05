@@ -215,7 +215,9 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
   let more = false;
   for (let after: string | null = null, page = 0; page < MAX_PAGES; page++) {
     const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${o}`, "-f", `n=${name}`, "-F", `num=${n}`, "-F", `first=${page === 0}`, ...(after ? ["-f", `after=${after}`] : [])];
-    const r = await gh(args);
+    let r = await gh(args);
+    // GitHub answers a large GraphQL read with a 5xx now and then; one more try before the pull request is unavailable.
+    if (!r.ok && /HTTP 5\d\d/.test(r.err || r.out)) r = await gh(args);
     if (!r.ok) throw new Error(`gh api graphql ${repo}#${n}: ${first(r.err || r.out)}`);
     let d: Node;
     try {

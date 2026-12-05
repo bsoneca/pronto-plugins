@@ -369,6 +369,10 @@ cases: {
 	"events: what a read leaves out is named, never silent": {suite: "devflow", steps: [
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {listFails: true}], holds: {states: [[]]}},
 		{get: "unavailable.0.0", matches: "gh pr list bsoneca/pronto: boom: no network"},
+		// GitHub answers a 5xx now and then: one more try reads the pull request; two in a row leave it unavailable.
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {http5xx: 1}], holds: {reads: [2], states: [["checking", "green"]], unavailable: [[]]}},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {http5xx: 2}], holds: {reads: [2], states: [[]]}},
+		{get: "unavailable.0.0", matches: "gh api graphql bsoneca/pronto#7: gh: HTTP 502"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8], limit: 2}]},
 		{get: "unavailable.0.0", matches: "2 pull requests, the list's limit"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {forever: true}]},
