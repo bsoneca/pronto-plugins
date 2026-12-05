@@ -103,19 +103,21 @@ cases: {
 		{value: _rnReal.host["pronto-release-2"].user, expect: "pronto-cd-2"},
 		{value: _rnReal.host["pronto-release-2"].service.path, expect: "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-release-2.plist"},
 		{call: "probe.includes", args: [_rnReal.host["pronto-release-2"].hook.text, "cd.yml@refs/heads/main|workflow_run"], expect: true},
+		{value: [_rnReal.host["pronto-release-2b"].user, _rnReal.host["pronto-release-2b"].labels[0], _rnReal.host["pronto-release-2b"].service.path], expect: ["pronto-cd-2", "pronto-release-2", "/Library/LaunchDaemons/actions.runner.bsoneca-pronto.pronto-release-2b.plist"], why: "aprende's second instance: the account and label of pronto-release-2, a daemon and folder of its own (PRONTO-2544)"},
+		{value: [for k in ["STACK_POOL", "STACK_HOLD_POOLS", "STACK_RELEASE_HOLD_POOLS", "PRONTO_CD_AGE_KEY_FILE", "DEVELOPER_DIR"] {_rnReal.host["pronto-release-2b"].service.plist.EnvironmentVariables[k] == _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables[k]}], expect: [true, true, true, true, true], why: "the same pool, hold lists and key file: one account"},
 		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE, expect: "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"},
 		{value: _rnReal.host["pronto-release-2"].service.plist.UserName, expect: "pronto-cd-2"},
 	]}
 	"only cd's runners have accounts in the real setups: the planner and the release runner, each admitting cd.yml at main and nothing else (PRONTO-2540)": {suite: "runners", steps: [
 		{call: "probe.lacksKeys", args: [rn.plans["bsoneca-mac-studio-apps"], ["accounts", "files"]], expect: true},
-		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-release-2", "pronto-plan"]},
+		{value: [for n, h in _rnReal.host if h.user != _|_ {n}], expect: ["pronto-release", "pronto-release-2", "pronto-release-2b", "pronto-plan"]},
 		{value: [for a in rn.plans["bsoneca-mac"].accounts {a.login + ":" + a.role}], expect: ["pronto-cd-1:trusted", "pronto-cd-2:trusted", "pronto-cd-plan:trusted"]},
 		{value: _rnReal.host["pronto-release"].path, expect: "/usr/local/pronto-cd-1/bin:/usr/bin:/bin"},
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE, expect: "/Users/pronto-cd-1/.config/pronto/cd-sops-age.key"},
 		{value: _rnReal.host["pronto-release-2"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE != _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.PRONTO_CD_AGE_KEY_FILE, expect: true},
 		{value: _rnReal.host["pronto-plan"].path, expect: "/usr/local/pronto-cd-plan/bin:/usr/bin:/bin"},
 		{value: [for n, h in _rnReal.host if h.user != _|_ {h.hook.text}]},
-		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true, true]},
+		{map: {call: "probe.includes", args: ["$", "cd.yml@refs/heads/main|workflow_run"]}, expect: [true, true, true, true]},
 	]}
 	"each release runner reads bruno's pool and the other release account's for holds, in lists of path:uid (PRONTO-2701, PRONTO-2544)": {suite: "runners", steps: [
 		{value: _rnReal.host["pronto-release"].service.plist.EnvironmentVariables.STACK_RELEASE_HOLD_POOLS, expect: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-2:522"},

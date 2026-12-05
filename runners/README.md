@@ -178,6 +178,8 @@ jobs:
     anything outside /usr/lib and /System (`otool -L`), then renamed onto its place; the state check compares
     the installed file to the pin. git and jq are the system's (/usr/bin), never Homebrew's, whose libraries
     the applier can write. Which tools are trusted is data in the setup.
+  - a second runner of one account is a `sharesAccount: true` runner with the same `user` and a name of its own (a folder, daemon and registration of its own; it needs another runner of that account that is
+    not a sharer): two jobs of one account at once, as the label of both runners names, such as pronto-release-2 and pronto-release-2b. Applying either stops the account's processes: a step that does is held while any runner of that account is busy, and the other instance's daemon is started again afterwards (runners.ts).
   - an account's `uid` can be pinned (`accounts.<login>.uid`, 510 to 999) when something must name it before it exists, such as
     another account's pool uid in `STACK_HOLD_POOLS`; `apply` keeps it, or refuses when the machine already has that uid or gid.
   - every file root installs (hook, plist, gh) is checked against the sha256 the plan renders before it is

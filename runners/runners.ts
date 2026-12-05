@@ -323,6 +323,11 @@ if (plan.host) {
     }
     // A runner in the middle of a job is left alone: unregistering it or restarting its service would
     // cut the job. Its steps wait for the next apply, which says so.
+    // The steps that stop an account's processes (plan.js's quiesce), and the accounts they stopped: the other instances of such an account are started again at the end.
+    const quiescing = ["install-as", "unregister-as", "register-as", "unlock", "lock", "remove-daemon"];
+    // The runners whose process an account stop killed, and which no daemon step of their own has started since: started again at the end.
+    const needsRestart = new Set<string>();
+    const anyBusy = async (names: string[]) => { for (const n of names) if (await busy(runners[n], n)) return true; return false; };
     const busy = async (r: HostRunner, name: string) => (await run("gh", ["api", r.api, "--jq", `.runners[] | select(.name == "${name}") | .busy`])).out === "true";
     const held = new Set<string>();
     const todo = hostSteps(plan, seen);
@@ -382,6 +387,7 @@ if (plan.host) {
     if (asRoot.length && !(await sudoOk())) {
       say(`${asRoot.map((s) => s.name).filter((n, i, a) => a.indexOf(n) === i).join(", ")}: an account's runner is the system's: sudo asks for a password here.`);
       const made = new Set<string>();
+      const printRestart = new Set<string>();
       console.log("  Run these as an administrator, in this order (apply drains and unregisters the old runner itself, once it can run sudo -n):");
       for (const step of todo) {
         const r = runners[step.name];
@@ -392,10 +398,23 @@ if (plan.host) {
           console.log(`  printf '%s\\n' "$t" | ( cd ${r.previous!.dir} && IFS= read -r ACTIONS_RUNNER_INPUT_TOKEN && export ACTIONS_RUNNER_INPUT_TOKEN && ./config.sh remove )`);
         } else if (needsSudo(step) && !(step.do === "account" && made.has(r.user!))) {
           if (step.do === "account") made.add(r.user!);
+          // A step that stops the account stops its other instances' jobs too: wait for them, and start their daemons again below.
+          if (r.user && quiescing.includes(step.do)) {
+            for (const [n, x] of Object.entries(runners)) {
+              if (n === step.name || x.user !== r.user) continue;
+              console.log(`  # wait until ${n} is idle (the next step stops every process of ${r.user}): gh api ${x.api} --jq '.runners[] | select(.name == "${n}") | .busy'`);
+              printRestart.add(n);
+            }
+          }
+          if (step.do === "daemon") printRestart.delete(step.name);
           const cmds = await commands(step.name, step.do);
           if (step.do === "register-as" || step.do === "unregister-as") console.log(`  ${tokenHelp(plan, step.name, step.do === "register-as" ? "registration" : "remove")}`);
           for (const c of cmds) console.log(`  ${shell(c)}`);
         }
+      }
+      for (const n of printRestart) {
+        console.log(`  # ${n}'s process was stopped with its account: start its daemon again`);
+        for (const c of await commands(n, "daemon")) console.log(`  ${shell(c)}`);
       }
       console.log(`  Then apply again.`);
       Deno.exit(3);
@@ -404,6 +423,13 @@ if (plan.host) {
     for (const step of todo) {
       const r = runners[step.name];
       if (held.has(step.name)) continue;
+      // A step that stops an account (every process of it, the other instance's job among them: `sharesAccount`) is held while any runner of that account is busy, as its own is.
+      if (quiescing.includes(step.do) && r.user && await anyBusy(Object.entries(runners).filter(([n, x]) => n !== step.name && x.user === r.user).map(([n]) => n))) {
+        say(`${step.name}: another runner of ${r.user} is running a job; left as it is (apply again once it is idle)`);
+        held.add(step.name);
+        continue;
+      }
+      if (r.user && quiescing.includes(step.do)) for (const [n, x] of Object.entries(runners)) if (n !== step.name && x.user === r.user) needsRestart.add(n);
       if (gatedByBusy(step) && await busy(r, step.name)) {
         say(`${step.name}: running a job; left as it is (apply again once it is idle)`);
         held.add(step.name);
@@ -512,8 +538,18 @@ if (plan.host) {
         case "daemon":
           say(`${step.name}: launchd daemon ${r.service.label} as ${r.user}`);
           await exec(await commands(step.name, "daemon"));
+          needsRestart.delete(step.name);
           break;
       }
+    }
+    // An account that was stopped for one runner's step stopped its other instance too (launchd does not restart a daemon whose process was killed): each one no daemon step of its own has
+    // started since is started again, unless it picked up a job meanwhile.
+    for (const n of needsRestart) {
+      const x = runners[n];
+      if (held.has(n)) continue;
+      if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
+      say(`${n}: launchd daemon ${x.service.label} started again (its account was stopped for another runner)`);
+      await exec(await commands(n, "daemon"));
     }
     Deno.removeSync(stageRoot, { recursive: true });
     const runsOn = Object.values(runners).map((r) => `[${[...plan.runsOn, ...r.labels].join(", ")}]`);

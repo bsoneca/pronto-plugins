@@ -99,12 +99,21 @@ setups: [Name=string]: #Setup & {name: Name}
 	// and the runner's `labels`.
 	// No two runners share an account: an account's processes are quiesced for one runner's lock, and a second
 	// runner's jobs of the same account would be among them.
-	_hostUsers:     [for _, r in hostRunners if r.user != "" {r.user}]
+	// One exception: a runner that says `sharesAccount` is a second instance of an account's runner (two jobs of one app's account at once: PRONTO-2544's aprende beside Studio), under a
+	// runner name, folder, daemon and registration of its own; it must name an account another runner (not itself a sharer) already has. Applying either quiesces the account, so it is done
+	// between releases.
+	_hostUsers:     [for _, r in hostRunners if r.user != "" && !r.sharesAccount {r.user}]
+	_sharerOrphans: [for _, r in hostRunners if r.sharesAccount && (r.user == "" || !list.Contains(_hostUsers, r.user)) {r.user}] & []
+	// At most one sharer per account (a third instance would need its own reasoning about the quiesce).
+	_sharers:       [for _, r in hostRunners if r.sharesAccount {r.user}]
+	_sharersOnce:   true & list.UniqueItems(_sharers)
 	_hostUsersOnce: true & list.UniqueItems(_hostUsers)
 	hostRunners: [Name=#DNS]: {
 		// The macOS account the runner runs as, a LaunchDaemon's UserName (host.cue). Empty: the
 		// applier's own, a LaunchAgent in their session, exactly as before.
 		user: *"" | #Login
+		// A second runner of the same account (see _hostUsersOnce): same `user`, another name.
+		sharesAccount: *false | bool
 		// What a runner takes: the workflows (at their ref, on their events) its job-started hook lets
 		// run. A runner of a non-`pr` account must name at least one (it fails closed: such a runner
 		// without a policy cannot be written), and a `repo`, since an organization's runner has no
