@@ -69,7 +69,7 @@ States, in the order their guards are tried:
 - **merged**: merged: nothing left to do (AGENTS.md: "requests are never reverted on their own.")
 - **closed**: closed without merging (AGENTS.md: "automerge, or closes the pull request with the reason")
 - **draft**: a draft holds it: automerge never takes it. Next: ready. (AGENTS.md: "A draft or a `no-automerge` label")
-- **labelled**: the no-automerge label holds it. Next: remove-label | wait. (AGENTS.md: "A draft or a `no-automerge` label")
+- **labelled**: the no-automerge label holds it. Next: disarm | remove-label | wait. (AGENTS.md: "A draft or a `no-automerge` label")
 - **stacked**: its base is not main: stacked pull requests merge base first. Next: wait-base | retarget | new-head. (AGENTS.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
 - **conflict**: it conflicts with main. Next: merge-main | regenerate. (AGENTS.md: "merges main in, generates and pushes")
 - **checking**: ci or gate has not finished on this head. Next: wait. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
@@ -82,7 +82,7 @@ States, in the order their guards are tried:
 Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:
 - **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it (owner, 2026-12-04: "the Opus marker is reported by status, not enforced by automerge")
 - **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
-- **auto-merge-unarmed**: auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it. Arming merges nothing by itself: main's Studio: gate ruleset asks a code owner's approval and a pronto-gate check (a runner label; no job is named so), so GitHub's own auto-merge never completes there. Only an admin merge passes it: the automerge sweep's --admin merge of the owner's pull requests (it skips no-automerge and holds the gate's files), or the owner's by hand for anything else, a collaborator's included (owner, 2026-12-04: "merge method --auto --squash")
+- **auto-merge-unarmed**: auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: the automerge sweep disarms native auto-merge on such a pull request the next time it visits it, and an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes (owner, 2026-12-05: "agents can trigger auto merge")
 - **round-warn**: Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
 
 Never:

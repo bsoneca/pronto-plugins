@@ -131,6 +131,7 @@ _pr: {
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
 	method: {owner: "2026-12-04", says: "merge method --auto --squash"}
+	armOwner: {owner: "2026-12-05", says: "agents can trigger auto merge"}
 	p2line: {owner: "2026-12-04", says: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"}
 	green: {owner: "2026-12-04", says: "automerge-stuck after 60 minutes of green"}
 }
@@ -174,6 +175,7 @@ workflow: pr: #Machine & {
 			when: [{eq: {noAutomerge: true}}]
 			src: _pr.draft
 			steps: [
+				{name: "disarm", says: "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too", src: _pr.draft, when: [{eq: {armed: true}}]},
 				{name: "remove-label", says: "remove the no-automerge label once its reason is gone", src: _pr.draft},
 				{name: "wait", says: "wait while the label stays", src: _pr.draft},
 			]
@@ -265,7 +267,7 @@ workflow: pr: #Machine & {
 	before: [
 		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
 		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
-		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms it with gh pr merge <n> --auto --squash; status reports it. Arming merges nothing by itself: main's Studio: gate ruleset asks a code owner's approval and a pronto-gate check (a runner label; no job is named so), so GitHub's own auto-merge never completes there. Only an admin merge passes it: the automerge sweep's --admin merge of the owner's pull requests (it skips no-automerge and holds the gate's files), or the owner's by hand for anything else, a collaborator's included", src: _pr.method, when: [{eq: {open: true, armed: false}}]},
+		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files: the automerge sweep disarms native auto-merge on such a pull request the next time it visits it, and an agent that labels a pull request no-automerge disarms it first (gh pr merge <n> --disable-auto). Today main's Studio: gate ruleset also blocks native auto-merge (a code owner's approval and a pronto-gate check no job reports), so only an admin merge passes", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false}}]},
 		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
 	]
 
