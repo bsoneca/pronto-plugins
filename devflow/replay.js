@@ -217,7 +217,8 @@ function decide(machine, facts, unknown) {
       }
     }
   });
-  const out = states.size === 1 ? { state, guard: results[0].guard, unknown: [] } : { state, guard: guards2.size === 1 ? [...guards2][0] : undefined, unknown: relevant.sort() };
+  // A guard is recorded only when every combination reaching the state reached it by the same rule.
+  const out = Object.freeze({ state, guard: guards2.size === 1 ? [...guards2][0] : undefined, unknown: Object.freeze(states.size === 1 ? [] : relevant.sort()) });
   seen.set(key, out);
   return out;
 }
@@ -291,7 +292,7 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
       ...(d.guard === undefined ? {} : { guard: d.guard }),
       head: pr.head,
       facts,
-      ...(d.unknown.length ? { unknown: d.unknown } : {}),
+      ...(d.unknown.length ? { unknown: [...d.unknown] } : {}),
       src: { kind: tags[0].tag, ...(ref ? { ref: refOf(ref) } : {}) },
     });
     prev = d.state;

@@ -618,8 +618,8 @@ export function decideGrid(count) {
     const unknown = [];
     for (let j = 1 + rnd(4); j > 0; j--) unknown.push(...pool.splice(rnd(pool.length), 1));
     const known = Object.fromEntries(guards.map(([k, vals]) => [k, vals[rnd(vals.length)]]));
-    const r = decideCase(known, unknown);
-    if (!r.same) wrong.push({ known, unknown, got: [r.state, r.unknown], want: [r.state, r.unknown] });
+    const { d, r, same } = decideBoth(known, unknown);
+    if (!same) wrong.push({ known, unknown, got: [d.state, d.unknown], want: [r.state, r.unknown] });
   }
   return { count, wrong };
 }
