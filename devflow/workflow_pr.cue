@@ -201,6 +201,7 @@ workflow: pr: #Machine & {
 			src:   _pr.draft
 			actor: "agent"
 			steps: [
+				// No disarm in a repository where the lead merges by sha (pronto-plugins: no auto-merge there, its pull requests are not armed).
 				{name: "disarm", says: "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too", src: _pr.draft, when: [{eq: {armed: true, leadMerges: false}}]},
 				{name: "lead-merge", says: "the lead merges it by sha once ci passes its head and an Opus marker is posted: here the label is permanent policy", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "success"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "none"}}]},
 				{name: "wait-ci", says: "wait for ci and the gate to pass its head: the lead merges it then", src: _pr.leadMerge, actor: "lead", when: [{eq: {leadMerges: true, conflict: false, baseMain: true, ci: "none"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "pending"}, ne: {gate: "failure"}}, {eq: {leadMerges: true, conflict: false, baseMain: true, ci: "success", gate: "pending"}}]},

@@ -940,6 +940,17 @@ export function guardText(g) {
   return parts.length ? parts.join(", ") : "always";
 }
 
+/** Whether the automerge sweep holds a pull request by policy, so its native auto-merge is expected unarmed: the no-automerge
+ * label, or a `gate-changed` or `fork` marker for its head (first 8 hex digits) in a comment of github-actions[bot] or the
+ * repository's owner (`repo` is `owner/name`; a stranger's marker counts for nothing). `view`: `gh pr view --json
+ * labels,headRefOid,comments` (a comment is `{body, author: {login}}`). */
+export function heldByPolicy(view, repo) {
+  if ((view.labels ?? []).some((l) => l.name === "no-automerge")) return true;
+  const h8 = String(view.headRefOid ?? "").slice(0, 8);
+  const owner = String(repo ?? "").split("/")[0].toLowerCase();
+  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => String(c.body ?? "").includes(m)));
+}
+
 /** A pull request's checks as status reads them (board.ts openPr): `fail` when any check run ended in failure, a timeout, a
  * cancellation, a failed start or an action it needs; else `pending` when any has not completed; else `pass`.
  * `rollup` is gh's `statusCheckRollup`. */
