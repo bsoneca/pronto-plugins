@@ -380,6 +380,7 @@ def main [] {
 	test_a_collection_that_may_still_run_keeps_its_lock
 	test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed
 	test_a_renewal_that_lands_after_the_previous_hold_is_lost
+	test_a_renewal_must_leave_the_next_step_its_time
 	test_the_prune_stops_before_deleting_a_tag_when_a_renewal_fails
 	test_every_keep_tag_delete_is_guarded_by_a_renewal
 	test_prune_runs_only_the_maintenance
@@ -2438,7 +2439,7 @@ def test_a_digest_still_lost_after_the_restart_fails_before_the_rollout [] {
 	assert (has $r.stderr "still does not serve them after a restart and a second push") $r.stderr
 	assert equal (bakes $w) 2
 	assert equal (restarts $w) 1
-	assert equal (writes $w) ["rollout restart -n pronto-registry deploy/registry"] "only the registry was touched, nothing applied"
+	assert equal (writes $w) ["rollout restart -n pronto-registry deploy/registry --request-timeout=30s"] "only the registry was touched, nothing applied"
 	assert (calls $w | any {|c| $c | str starts-with "delete lease registry-lease-aprende-" }) "the lease was deleted"
 	rm -rf $w.dir
 }
@@ -2981,20 +2982,43 @@ def test_a_collector_that_lost_its_lock_neither_restarts_nor_goes_on_collecting 
 }
 
 def test_a_collection_that_may_still_run_keeps_its_lock [] {
-	print "test a collection whose exec ended non-zero is killed and confirmed gone before its lock is released, and its lock is kept when that cannot be confirmed..."
+	print "test an exec that failed without the script's word keeps the lock whatever a count finds, and a script that ended is killed and confirmed gone before the lock is released..."
 	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
-	# the stream dropped, the process is gone once killed: the failure is told and the lock released
+	# the stream dropped before any word of the script: its command may still be delivered, so the lock stays even when no process is found
 	let w = (sandbox)
 	"" | save -f ($w.state | path join gc_fail)
 	let r = (in-world $w -c $"($use) registry collect $build ''")
 	assert ($r.exit_code != 0) "a dropped stream fails the collection"
-	assert (has $r.stderr "garbage collection failed") $r.stderr
-	assert (not (($w.state | path join lease registry-gc-lock) | path exists)) "and, its process confirmed gone, the lock is released"
+	assert (has $r.stderr "[lock kept]") $r.stderr
+	assert (has $r.stderr "may still be delivered") $r.stderr
+	assert (($w.state | path join lease registry-gc-lock) | path exists) "the lock is not released, though no process was there to count"
+	assert (open --raw ($w.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity | str starts-with "collector-") "and is still the collector's"
+	assert (not ((calls $w) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
 	assert ((calls $w) | any {|c| $c | str starts-with "exec -n pronto-registry pod/registry-0 -- env PRONTO_GC_HOLDER=" }) "the collection runs in the pod resolved once, by name"
+	assert (($w.state | path join registry_pending) | path exists) "and the restart stays owed"
 	rm -rf $w.dir
+	# the script ended and said so, its process is gone: the failure is told and the lock released
+	let e = (sandbox)
+	"" | save -f ($e.state | path join gc_exit)
+	let ended = (in-world $e -c $"($use) registry collect $build ''")
+	assert ($ended.exit_code != 0) "a collection that ended non-zero fails"
+	assert (has $ended.stderr "garbage collection failed") $ended.stderr
+	assert (not (has $ended.stderr "[lock kept]")) $ended.stderr
+	assert (not (($e.state | path join lease registry-gc-lock) | path exists)) "and, its end confirmed, the lock is released"
+	rm -rf $e.dir
+	# the script said it ended but a process is still there after the kill: nothing confirms it, so its lock stays to expire
+	let z = (sandbox)
+	"" | save -f ($z.state | path join gc_exit)
+	"" | save -f ($z.state | path join gc_zombie)
+	let k = (in-world $z -c $"($use) registry collect $build ''")
+	assert ($k.exit_code != 0) "an unconfirmed stop fails the collection"
+	assert (has $k.stderr "[lock kept]") $k.stderr
+	assert equal (open --raw ($z.state | path join killed) | lines) ["4242" "4242"] "its collection (the child, not the watchdog's shell) was asked to stop, then killed outright"
+	assert (($z.state | path join lease registry-gc-lock) | path exists) "the lock is not released"
+	rm -rf $z.dir
 	# the pod is gone (NotFound) when the kill and the count look: nothing of the collection is left, so the lock is released
 	let g = (sandbox)
-	"" | save -f ($g.state | path join gc_fail)
+	"" | save -f ($g.state | path join gc_exit)
 	"" | save -f ($g.state | path join gc_zombie)
 	"" | save -f ($g.state | path join pod_gone)
 	let gone = (in-world $g -c $"($use) registry collect $build ''")
@@ -3002,98 +3026,96 @@ def test_a_collection_that_may_still_run_keeps_its_lock [] {
 	assert (not (has $gone.stderr "[lock kept]")) $gone.stderr
 	assert (not (($g.state | path join lease registry-gc-lock) | path exists)) "and a pod that is not there releases the lock"
 	rm -rf $g.dir
-	# the process is still there after the kill: nothing confirms the collection ended, so its lock stays to expire
-	let z = (sandbox)
-	"" | save -f ($z.state | path join gc_fail)
-	"" | save -f ($z.state | path join gc_zombie)
-	let k = (in-world $z -c $"($use) registry collect $build ''")
-	assert ($k.exit_code != 0) "an unconfirmed stop fails the collection"
-	assert (has $k.stderr "its lock is kept until it expires") $k.stderr
-	assert equal (open --raw ($z.state | path join killed) | lines) ["4242" "4242"] "its process was asked to stop, then killed outright"
-	assert (($z.state | path join lease registry-gc-lock) | path exists) "the lock is not released"
-	assert (open --raw ($z.state | path join lease registry-gc-lock) | from json | get spec.holderIdentity | str starts-with "collector-") "and is still the collector's"
-	assert (not ((calls $z) | any {|c| $c | str starts-with "rollout restart" })) "and nothing was restarted"
-	rm -rf $z.dir
 }
 
 def test_the_in_pod_watchdog_stops_a_collection_whose_lock_is_not_renewed [] {
-	print "test the collection's script is refused on a stale first stamp, kills the collection once its stamp is older than the deadline, and a renewing stamp keeps it alive..."
+	print "test the collection's script reads the renewer's stamp without rewriting it, refuses a stale or missing one, marks only its child, always has the last word, and kills the collection once its stamp is older than the deadline..."
 	let d = (mktemp -d -t gc-watchdog.XXXXXX | str trim)
 	let stamp = ($d | path join stamp)
 	let epoch = {|| date now | format date "%s" | into int }
-	# the scripts carry a placeholder for the first stamp, put right before each run (as the collector samples the pod clock just before
-	# the renewal), so a loaded machine's delay between making and running a script is not a stale stamp
-	let make = {|file: string, deadline: int, at: int| ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-script '($file)' ($deadline) 1234567890" | complete }
-	"#!/bin/sh\nsh -c \"$(sed \"s/1234567890/$(( $(date +%s) - ${GC_OFFSET:-0} ))/g\" \"$1\")\"\n" | save -f ($d | path join run.sh)
-	let run = ($d | path join run.sh)
-	mkdir ($d | path join bin)
-	# a registry that "collects" for FAKE_GC_SECONDS, recording its pid (exec: the pid is the collection's own)
-	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f ($d | path join bin registry)
-	^chmod +x ($d | path join bin registry)
-	let made = (do $make $stamp 3 (do $epoch))
+	let write_stamp = {|at: int|
+		rm -f $stamp
+		let st = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($stamp)' ($at)" | complete)
+		^sh -c $st.stdout
+	}
+	let made = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-script '($stamp)' 16" | complete)
 	assert equal $made.exit_code 0 $made.stderr
-	$made.stdout | save -f ($d | path join script.sh)
+	let script = ($d | path join script.sh)
+	$made.stdout | save -f $script
+	mkdir ($d | path join bin)
+	let registry_stub = ($d | path join bin registry)
+	# a registry that "collects" for FAKE_GC_SECONDS: it records its pid (exec: the pid is the collection's own), the stamp it found, and its child mark
+	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\n[ -n \"$FAKE_SEEN\" ] && cat \"$FAKE_STAMP\" > \"$FAKE_SEEN\"\necho \"${PRONTO_GC_CHILD:-}\" > \"${FAKE_ENV:-/dev/null}\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f $registry_stub
+	^chmod +x $registry_stub
 	let path = $"($d | path join bin):($env.PATH | str join ':')"
-	# nothing renews it: stopped within a few seconds of the deadline, exit 143, the process gone
+	let env_base = {PATH: $path, FAKE_PID: ($d | path join pid), FAKE_STAMP: $stamp, PRONTO_GC_HOLDER: "collector-test"}
+	let gone = {|| (^sh -c $"kill -0 (open --raw ($d | path join pid) | str trim) 2>/dev/null" | complete).exit_code != 0 }
+	# nothing renews it: stopped within a few seconds of the deadline, exit 143, the process gone, and the script's last word said so
+	# (a stamp aged 8 s of the 16 s deadline: it starts, and is stopped after about 8 s; a loaded machine's delay of up to 8 s still starts it)
+	do $write_stamp ((do $epoch) - 8)
 	let began = (date now)
-	let stopped = (with-env {PATH: $path, FAKE_GC_SECONDS: "60", FAKE_PID: ($d | path join pid)} { ^sh $run ($d | path join script.sh) | complete })
+	let stopped = (with-env ($env_base | merge {FAKE_GC_SECONDS: "60"}) { ^sh $script | complete })
 	assert equal $stopped.exit_code 143 $"($stopped.stdout)($stopped.stderr)"
 	assert (has $stopped.stderr "garbage collection stopped by its watchdog") $stopped.stderr
+	assert (has $stopped.stdout "pronto-gc-done rc=143") $stopped.stdout
+	let word = {|out: string| with-env {OUT: $out} { ^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry gc-done-rc $env.OUT | to json" | complete } | get stdout | str trim }
+	assert equal (do $word $stopped.stdout) "143" "the collector reads the script's own last word: stopped by the watchdog"
 	assert (((date now) - $began) < 20sec) "and well before the collection would have ended"
-	assert ((^sh -c $"kill -0 (open --raw ($d | path join pid) | str trim) 2>/dev/null" | complete).exit_code != 0) "the collection's process is gone"
-	# a collection that ignores SIGTERM is killed outright after the grace (a script whose stamp is fresh)
-	let again = (do $make $stamp 3 (do $epoch))
-	$again.stdout | save -f ($d | path join script.sh)
-	"#!/bin/sh\ntrap '' TERM\necho $$ > \"$FAKE_PID\"\nwhile true; do sleep 1; done\n" | save -f ($d | path join bin registry)
-	let stubborn = (with-env {PATH: $path, FAKE_PID: ($d | path join pid)} { ^sh $run ($d | path join script.sh) | complete })
+	assert (do $gone) "the collection's process is gone"
+	# a collection that ignores SIGTERM is killed outright after the grace
+	"#!/bin/sh\ntrap '' TERM\necho $$ > \"$FAKE_PID\"\nwhile true; do sleep 1; done\n" | save -f $registry_stub
+	do $write_stamp ((do $epoch) - 8)
+	let stubborn = (with-env $env_base { ^sh $script | complete })
 	assert equal $stubborn.exit_code 143 $"($stubborn.stdout)($stubborn.stderr)"
-	assert ((^sh -c $"kill -0 (open --raw ($d | path join pid) | str trim) 2>/dev/null" | complete).exit_code != 0) "a collection that ignores SIGTERM is gone"
-	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f ($d | path join bin registry)
-	# the first stamp is the pod's clock sampled before the renewal: one already past the deadline (the command was delivered late) does not start the collection
-	let stale = (do $make $stamp 3 ((do $epoch) - 5))
-	$stale.stdout | save -f ($d | path join stale.sh)
+	assert (do $gone) "a collection that ignores SIGTERM is gone"
+	"#!/bin/sh\necho $$ > \"$FAKE_PID\"\n[ -n \"$FAKE_SEEN\" ] && cat \"$FAKE_STAMP\" > \"$FAKE_SEEN\"\necho \"${PRONTO_GC_CHILD:-}\" > \"${FAKE_ENV:-/dev/null}\"\nexec sleep \"$FAKE_GC_SECONDS\"\n" | save -f $registry_stub
+	# a stamp past the deadline (a start delivered late) does not start the collection, and says it did not
+	do $write_stamp ((do $epoch) - 20)
 	rm -f ($d | path join pid)
-	let refused = (with-env {PATH: $path, FAKE_GC_SECONDS: "60", FAKE_PID: ($d | path join pid), GC_OFFSET: "5"} { ^sh $run ($d | path join stale.sh) | complete })
-	assert equal $refused.exit_code 1 $"($refused.stdout)($refused.stderr)"
+	let refused = (with-env ($env_base | merge {FAKE_GC_SECONDS: "60"}) { ^sh $script | complete })
+	assert equal $refused.exit_code 2 $"($refused.stdout)($refused.stderr)"
 	assert (has $refused.stderr "garbage collection not started") $refused.stderr
+	assert (has $refused.stdout "pronto-gc-done rc=2") $refused.stdout
+	assert equal (do $word $refused.stdout) "2" "and not started"
 	assert (not (($d | path join pid) | path exists)) "and the collection never ran"
-	# one that is half way to it starts, and is stopped by the watchdog
-	let near = (do $make $stamp 8 0)
-	$near.stdout | save -f ($d | path join near.sh)
-	let began2 = (date now)
-	let nearly = (with-env {PATH: $path, FAKE_GC_SECONDS: "60", FAKE_PID: ($d | path join pid), GC_OFFSET: "4"} { ^sh $run ($d | path join near.sh) | complete })
-	assert equal $nearly.exit_code 143 $"($nearly.stdout)($nearly.stderr)"
-	assert (((date now) - $began2) < 20sec) "and is stopped by its watchdog"
-	assert (has $nearly.stderr "garbage collection stopped by its watchdog") $nearly.stderr
-	# a stamp that cannot be written: the collection does not start
-	let nowhere = (do $make $"($d)/no/such/dir/stamp" 3 (do $epoch))
-	$nowhere.stdout | save -f ($d | path join nowhere.sh)
-	rm -f ($d | path join pid)
-	let unwritable = (with-env {PATH: $path, FAKE_GC_SECONDS: "60", FAKE_PID: ($d | path join pid)} { ^sh $run ($d | path join nowhere.sh) | complete })
-	assert equal $unwritable.exit_code 1 $"($unwritable.stdout)($unwritable.stderr)"
-	assert (has $unwritable.stderr "cannot be written") $unwritable.stderr
-	assert (not (($d | path join pid) | path exists)) "and the collection never ran"
+	# no stamp at all is the same
+	rm -f $stamp
+	let unstamped = (with-env ($env_base | merge {FAKE_GC_SECONDS: "60"}) { ^sh $script | complete })
+	assert equal $unstamped.exit_code 2 $"($unstamped.stdout)($unstamped.stderr)"
+	assert (not (($d | path join pid) | path exists)) "a missing stamp does not start it either"
+	# the script reads the stamp it is given and never rewrites it: a newer renewal's stamp is not replaced by an older one
+	let older = ((do $epoch) - 2)
+	do $write_stamp $older
+	let read = (with-env ($env_base | merge {FAKE_GC_SECONDS: "1", FAKE_SEEN: ($d | path join seen), FAKE_ENV: ($d | path join childenv)}) { ^sh $script | complete })
+	assert equal $read.exit_code 0 $"($read.stdout)($read.stderr)"
+	assert equal (open --raw ($d | path join seen) | str trim | into int) $older "the collection saw the stamp it was given, not one the start wrote"
+	assert (has $read.stdout "pronto-gc-done rc=0") $read.stdout
+	assert equal (do $word $read.stdout) "0" "and finished"
+	assert equal (do $word "") "null" "no word is said when the exec said nothing"
+	assert equal (do $word "garbage\nnot the word\n") "null" "and noise is not the word"
+	# only the collection (the child) carries the child mark: the watchdog's shell, which must outlive a signal to it, does not
+	assert equal (open --raw ($d | path join childenv) | str trim) "collector-test" "the collection is marked for external cancellation"
+	assert (not ($script | open --raw | str contains "PRONTO_GC_CHILD=\"$PRONTO_GC_HOLDER\" sh")) "and nothing else is"
 	# a renewal's stamp is the epoch it was sampled at, whenever it is delivered, and never moves the deadline back
+	rm -f ($d | path join st)
 	let sampled = ((do $epoch) - 100)
 	let st = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($d)/st' ($sampled)" | complete)
 	^sh -c $st.stdout
 	assert equal (open --raw ($d | path join st) | str trim | into int) $sampled "a stamp delivered late is dated by its sample, not by its delivery"
-	let older = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($d)/st' ($sampled - 50)" | complete)
-	^sh -c $older.stdout
+	let earlier = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($d)/st' ($sampled - 50)" | complete)
+	^sh -c $earlier.stdout
 	assert equal (open --raw ($d | path join st) | str trim | into int) $sampled "and an older one does not move it back"
 	# the renewer's own stamp command (its epoch is a placeholder here, the current one at each run), every second beside the script
 	let tpl = (^$nu.current-exe --no-config-file -c $"use ($engine_dir | path join registry.nu); registry stamp-command '($stamp)' 1234567890" | complete)
 	$tpl.stdout | save -f ($d | path join stampcmd.tpl)
-	"#!/bin/sh\n( i=0; while [ $i -lt 12 ]; do sh -c \"$(sed \"s/1234567890/$(date +%s)/g\" \"$3\")\"; sleep 1; i=$((i+1)); done ) &\nsh \"$4\" \"$2\"\n" | save -f ($d | path join drive.sh)
-	let fresh = (do $make $stamp 3 (do $epoch))
-	$fresh.stdout | save -f ($d | path join script.sh)
-	let alive = (with-env {PATH: $path, FAKE_GC_SECONDS: "8", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join drive.sh) $stamp ($d | path join script.sh) ($d | path join stampcmd.tpl) $run | complete })
+	"#!/bin/sh\n( i=0; while [ $i -lt 12 ]; do sh -c \"$(sed \"s/1234567890/$(date +%s)/g\" \"$2\")\"; sleep 1; i=$((i+1)); done ) &\nsh \"$1\"\n" | save -f ($d | path join drive.sh)
+	do $write_stamp (do $epoch)
+	let alive = (with-env ($env_base | merge {FAKE_GC_SECONDS: "8"}) { ^sh ($d | path join drive.sh) $script ($d | path join stampcmd.tpl) | complete })
 	assert equal $alive.exit_code 0 $"($alive.stdout)($alive.stderr)"
 	# many writers at once, the collection starting in the middle of them: no write is lost to another's temp file, none fails
-	"#!/bin/sh\ncmd=$(cat \"$1\")\n( for k in 1 2 3 4 5 6; do pids=\"\"; for i in $(seq 1 40); do sh -c \"$(echo \"$cmd\" | sed \"s/1234567890/$(date +%s)/g\")\" & pids=\"$pids $!\"; done; for p in $pids; do wait $p || echo writer-failed; done; done ) > \"$3\" 2>&1 &\nbg=$!\nsleep 1\nsh \"$4\" \"$2\"; rc=$?\nwait $bg\nexit $rc\n" | save -f ($d | path join hammer.sh)
-	let hammer_script = (do $make $stamp 3 (do $epoch))
-	$hammer_script.stdout | save -f ($d | path join script.sh)
-	let hammered = (with-env {PATH: $path, FAKE_GC_SECONDS: "3", FAKE_PID: ($d | path join pid)} { ^sh ($d | path join hammer.sh) ($d | path join stampcmd.tpl) ($d | path join script.sh) ($d | path join writers.log) $run | complete })
+	"#!/bin/sh\ncmd=$(cat \"$1\")\n( for k in 1 2 3 4 5 6; do pids=\"\"; for i in $(seq 1 40); do sh -c \"$(echo \"$cmd\" | sed \"s/1234567890/$(date +%s)/g\")\" & pids=\"$pids $!\"; done; for p in $pids; do wait $p || echo writer-failed; done; done ) > \"$3\" 2>&1 &\nbg=$!\nsleep 1\nsh \"$2\"; rc=$?\nwait $bg\nexit $rc\n" | save -f ($d | path join hammer.sh)
+	do $write_stamp (do $epoch)
+	let hammered = (with-env ($env_base | merge {FAKE_GC_SECONDS: "3"}) { ^sh ($d | path join hammer.sh) ($d | path join stampcmd.tpl) $script ($d | path join writers.log) | complete })
 	assert equal $hammered.exit_code 0 $"the collection started and ended among 240 writers: ($hammered.stdout)($hammered.stderr)"
 	assert (not (open --raw ($d | path join writers.log) | str contains "writer-failed")) (open --raw ($d | path join writers.log))
 	assert (not (open --raw ($d | path join writers.log) | str contains "cannot stat")) "no writer lost its temp file"
@@ -3104,12 +3126,40 @@ def test_a_renewal_that_lands_after_the_previous_hold_is_lost [] {
 	print "test a renewal whose patch is acknowledged after the previous hold ended is lost ownership, though the patch succeeded..."
 	let w = (sandbox)
 	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
-	# 1 s into a 10 s hold passes its margin (5 s: half a short hold); the API server answers 12 s later, past the hold's end
-	seed-lease $w registry-gc-lock collector-late 1 --duration 10
-	"12" | save -f ($w.state | path join lease_patch_slow)
+	# 1 s into a 14 s hold passes its margin (7 s: half a short hold); the API server answers 16 s later, past the hold's end
+	seed-lease $w registry-gc-lock collector-late 1 --duration 14
+	"16" | save -f ($w.state | path join lease_patch_slow)
 	let r = (in-world $w -c $"($use) registry lock-renew $build collector-late")
 	assert ($r.exit_code != 0) "a late renewal is not an ownership"
 	assert (has $r.stderr "came back after the previous hold") $r.stderr
+	rm -rf $w.dir
+}
+
+def test_a_renewal_must_leave_the_next_step_its_time [] {
+	print "test a renewal acknowledged with less of its new hold left than the next step needs is refused, though the patch succeeded..."
+	let w = (sandbox)
+	let use = $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}};"
+	seed-lease $w registry-gc-lock collector-need 1 --duration 600
+	# a fresh renewal leaves about the whole 600 s: it covers a 590 s step, not a 700 s one (the stand-in for a patch that ate its hold)
+	let covered = (in-world $w -c $"($use) registry lock-renew $build collector-need --strict --need 590sec")
+	assert equal $covered.exit_code 0 $"($covered.stdout)($covered.stderr)"
+	let short = (in-world $w -c $"($use) registry lock-renew $build collector-need --strict --need 700sec")
+	assert ($short.exit_code != 0) "a renewed hold that does not cover the next step is refused"
+	assert (has $short.stderr "renewed too late to cover the next step") $short.stderr
+	# a restart is made only after a renewal that leaves it its time (the patch comes before the rollout)
+	rm -f ($w.state | path join calls.jsonl) ($w.state | path join lease registry-gc-lock)
+	let alone = (in-world $w -c $"($use) registry restart-alone $build ''")
+	assert equal $alone.exit_code 0 $"($alone.stdout)($alone.stderr)"
+	let order = (calls $w | where {|c| ($c | str starts-with "patch lease registry-gc-lock") or ($c | str starts-with "rollout restart") } | each {|c| $c | split row " " | first 2 | str join " " })
+	assert equal $order ["patch lease" "rollout restart"] "the lock is renewed, then the registry restarted"
+	# a restart that does not finish keeps the lock: its rollout may go on, and the lock is not released under it
+	let x = (sandbox)
+	"registry" | save -f ($x.state | path join rollout_fail)
+	let failed = (in-world $x -c $"($use) registry restart-alone $build ''")
+	assert ($failed.exit_code != 0) "a rollout that does not finish fails the restart"
+	assert (has $failed.stderr "[lock kept]") $failed.stderr
+	assert (($x.state | path join lease registry-gc-lock) | path exists) "and its lock is not released"
+	rm -rf $x.dir
 	rm -rf $w.dir
 }
 
@@ -3133,17 +3183,21 @@ def with-tag-registry [w: record, tags: list<string>, body: closure]: nothing ->
 	r#'
 import http.server, json
 class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     def reply(self, code, body=None):
-        self.send_response(code); self.send_header("Content-Type", "application/json"); self.end_headers()
-        if body is not None: self.wfile.write(json.dumps(body).encode())
+        data = json.dumps(body).encode() if body is not None else b""
+        self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(data))); self.end_headers()
+        self.wfile.write(data)
     def do_GET(self):
         if self.path.startswith("/v2/_catalog"): self.reply(200, {"repositories": ["r"]})
         elif self.path.endswith("/tags/list"): self.reply(200, {"name": "r", "tags": @TAGS@})
         else: self.reply(404)
     def do_DELETE(self):
-        open('@DIR@/deleted', 'a').write(self.path + "\n"); self.reply(202)
+        import os
+        open('@DIR@/deleted', 'a').write(self.path + "\n")
+        self.reply(500 if os.path.exists('@DIR@/delete_fail') else 202)
     def log_message(self, *a): pass
-s = http.server.HTTPServer(('127.0.0.1', 0), H)
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
 open('@DIR@/port', 'w').write(str(s.server_address[1]))
 s.serve_forever()
 '# | str replace '@TAGS@' ($tags | to json --raw) | str replace -a '@DIR@' $w.dir | save -f $script
@@ -3176,6 +3230,16 @@ def test_every_keep_tag_delete_is_guarded_by_a_renewal [] {
 	assert equal (open --raw ($w.state | path join .. deleted) | lines | length) 2 "only the deletes a renewal covered happened"
 	assert (not ((calls $w) | any {|c| $c | str contains "garbage-collect" })) "and nothing was collected"
 	rm -rf $w.dir
+	# a delete the registry answers with an error (it may still have been applied) keeps the lock
+	let k = (sandbox)
+	"" | save -f ($k.dir | path join delete_fail)
+	let kept = (with-tag-registry $k $tags {|port|
+		in-world $k -c $"use ($engine_dir | path join registry.nu); let build = {registry: {host: '127.0.0.1:5000', namespace: 'pronto-registry', deployment: 'registry'}}; registry prune '127.0.0.1:($port)' $build"
+	})
+	assert ($kept.exit_code != 0) "a failed delete stops the prune"
+	assert (has $kept.stderr "[lock kept]") $kept.stderr
+	assert (($k.state | path join lease registry-gc-lock) | path exists) "and the lock is not released under a delete that may still land"
+	rm -rf $k.dir
 	# every renewal succeeding: all three keep tags are deleted, one renewal each
 	let o = (sandbox)
 	let all = (with-tag-registry $o $tags {|port|

@@ -45,6 +45,10 @@ sells runs their own ([Running it](#running-it)) and names it in the app's `rele
    never overwrites a newer one.
 6. The broker answers Stripe's webhook only once the tenant has taken the push, so Stripe's
    retries redeliver what a tenant missed.
+   A live tenant's refusal (a 4xx) is never final: it is answered 502 and alerted until the tenant takes it. A sandbox
+   tenant is an app's preview, taken down when its run ends: its 404 or 410 means it is gone for good, so that event is
+   answered 200 and remembered (a warning, no alert), or Stripe's sandbox endpoint would fail on every event of a
+   removed preview until Stripe disables it.
 
 Managing or cancelling goes through `POST /portal {tenant, account, manage, return?}`, with the
 `manage` token the tenant was given. `POST /resync` reads an account's entitlement again for a
