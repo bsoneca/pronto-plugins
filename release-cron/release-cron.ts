@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun } from "./cron.js";
+import { appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -53,6 +53,9 @@ const oldWts = [`${state}/wt`, `${home}/.local/share/pronto/release-cron/${app}/
 const label = `dev.pronto.release-cron.${app}`;
 const agent = `${home}/Library/LaunchAgents/${label}.plist`;
 const units = `${home}/.config/systemd/user/${label}`;
+// PRONTO-2544 B: asked to rehearse as a keyless account, the rehearsal and android spawns go through the root wrapper, never as this account.
+const keyless = rehearseAs(Deno.env.toObject());
+const handoff = "/Library/pronto-handoff";
 const uid = decode(new Deno.Command("id", { args: ["-u"], stdout: "piped" }).outputSync().stdout).trim();
 Deno.mkdirSync(`${state}/runs`, { recursive: true });
 
@@ -409,6 +412,8 @@ if (verb === "bisect") {
   let ran = 0, step = next(list, known), why = "";
   // Skipped at the start, not only before a later check: a run holds the lock, a later run released, or main is already green for the failure.
   if (!dry) { const h = halt(); if (h) stop(h); }
+  // The check runs the old commits' code as this account, which a keyless rehearsal exists to keep from it: records only, nothing run.
+  if (keyless) stop(`PRONTO_REHEARSE_AS is set: the bisect would run old commits' code as the release account, so it is skipped; no commit named`);
   const verdicts = (sha: string, v: string) => Deno.writeTextFileSync(`${dir}/verdicts.v2.jsonl`, JSON.stringify({ commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() }) + "\n", { append: true });
   // The failing check on a commit's tree: ONLY the failed scenarios, slowed as the rehearsal runs
   // them, in its own process group, with no time limit (a line every 5 minutes says it is still running).
@@ -772,7 +777,8 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
     return env;
   };
   const script = exists(`${wt}/${appRel}/release-cron/release-cron.ts`) ? `${wt}/${appRel}/release-cron/release-cron.ts` : `${here}release-cron.ts`;
-  if (bisects) {
+  if (bisects && keyless) say("PRONTO_REHEARSE_AS is set: the bisect is not started (it would run old commits' code as the release account)");
+  else if (bisects) {
     try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os)], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
   }
   // The last 50 runs' output kept.
@@ -882,6 +888,8 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     // release@k8s while the preview's `down` starts on the same namespace. It runs to its end, the probes are skipped (`interrupted`),
     // `down` runs, and the lock waits for all of it (signalStep).
     const groups = [...children].filter(([, tag]) => tag !== "down" && tag !== "preview").map(([pgid]) => pgid);
+    // Wrapped, the rehearsal runs in the keyless account, out of this account's reach: the wrapper stops it.
+    if (keyless) sh("/usr/bin/sudo", ["-n", rehearseWrapper, "stop", keyless.n], undefined, {}, 60);
     for (const pgid of groups) stop(pgid, STOP_GRACE);
     for (const t = Date.now();;) {
       const s = signalStep(groups.some(alive), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
@@ -920,10 +928,12 @@ function stop(pgid: number, grace = 60_000) {
 }
 // Every running child that carries `tag` stopped (the loser of the rehearsal and preview's race).
 const stopTagged = (tag: string, grace?: number) => { for (const [pgid, t] of children) if (t === tag) stop(pgid, grace); };
-async function child(cmd: string, args: string[], cwd: string, env: Record<string, string>, watch: (l: string) => void = () => {}, tag = "", clearEnv = false) {
+async function child(cmd: string, args: string[], cwd: string, env: Record<string, string>, watch: (l: string) => void = () => {}, tag = "", clearEnv = false, stdinFile = "") {
   // Nothing new starts once a signal came, but the preview's `down`, which the handler waits for.
   if (interrupted && tag !== "down") throw new Error(causes.signal);
-  const p = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", cmd, ...args], cwd, env, clearEnv, stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+  const p = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", cmd, ...args], cwd, env, clearEnv, stdin: stdinFile ? "piped" : "null", stdout: "piped", stderr: "piped" }).spawn();
+  // A file given as stdin (the wrapper's git bundle) is piped in and closed.
+  if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${cmd} ${args.join(" ")}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
@@ -1062,6 +1072,27 @@ try {
   if (cloud) say(`GCP.rehearsal: the rehearsal runs in the cloud, job ${gcp!.rehearsal!.job}, inside release@gcp`);
   else if (!rehearse) say("no rehearsal: releaseCron.rehearsal.command is null");
   let newFailing: string[] = [];
+  // PRONTO-2544 B: the wrapper must be a root-owned regular file nobody else can write; else the run ends with no verdict (gate code 3)
+  // and never falls back to running as this account.
+  const wrapperSafe = () => { try { const w = Deno.lstatSync(rehearseWrapper); return w.isFile && w.uid === 0 && ((w.mode ?? 0o777) & 0o022) === 0; } catch { return false; } };
+  if (keyless && !dry && (own || androidRuns(cron.android, Deno.build.os)) && !wrapperSafe()) {
+    const f = failureOf("noVerdict", { code: 3, downFailed: "" });
+    end(outcomes.failed, `${f.why}: keyless account asked, wrapper missing`, 1, f.cause);
+  }
+  // The thing run through the wrapper: the commit as a git bundle on stdin (thin over what the account already has, its `.have`), the
+  // verdict read back from the account's handoff and believed only when it names this commit, this kind and the exit seen.
+  const wrapped = async (kind: "rehearsal" | "android", argv: string[], spawn: { env: Record<string, string> }, watch: (l: string) => void, tag: string) => {
+    const bundle = `${state}/handoff.bundle`;
+    const have = (() => { try { return Deno.readTextFileSync(`${handoff}/${keyless!.n}/out/${app}.have`).trim(); } catch { return ""; } })();
+    const thin = /^[0-9a-f]{40}$/.test(have) && sh("git", ["cat-file", "-e", `${have}^{commit}`], wt).ok;
+    if (!(thin && sh("git", ["bundle", "create", bundle, `^${have}`, head], wt, {}, 300).ok) && !sh("git", ["bundle", "create", bundle, head], wt, {}, 300).ok) { say("the git bundle for the keyless account could not be made"); return { code: 3 }; }
+    const w = wrapSpawn(kind, argv, spawn, { ...keyless!, app, appRel, sha: head, lockpid: Deno.pid }) as unknown as { cmd: string; args: string[]; env: Record<string, string>; clearEnv: boolean };
+    const { code } = await child(w.cmd, w.args, dir, w.env, watch, tag, w.clearEnv, bundle);
+    const line = (() => { try { return Deno.readTextFileSync(`${handoff}/${keyless!.n}/out/${app}.verdict`); } catch { return ""; } })();
+    const agreed = handoffCode(line, head, kind, code);
+    if (agreed !== code) say(`the ${kind} verdict line does not agree with its exit ${code} (${line.trim() || "none"}): no verdict`);
+    return { code: agreed };
+  };
   // The rehearsal to its verdict: its slot waited for, then the command run. `got`: whether the slot was taken (or none was wanted).
   const rehearsalRun = async () => {
     let got = !wantSlot;
@@ -1071,7 +1102,9 @@ try {
     if (wantSlot) active("slot");
     else if (own && !dry) { step(cron.steps.slot); active("rehearse"); say("rehearsal.slot is false: run without waiting for a slot"); }
     // The slot is taken once a live slot of the pool names this rehearsal as its owner.
-    const pool = Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks";
+    // Wrapped, the slot is the keyless account's: its pool and its checkout, a holder in another account (no pid of ours).
+    const pool = keyless ? rehearsePool(keyless.n) : Deno.env.get("STACK_POOL") || "/tmp/pronto-stacks";
+    const holdDir = keyless ? rehearseDir(keyless.n, app, appRel) : dir;
     const look = setInterval(() => {
       if (got) return;
       for (const e of (() => { try { return [...Deno.readDirSync(pool)]; } catch { return []; } })()) {
@@ -1079,8 +1112,8 @@ try {
         const owner = (() => { try { return Deno.readTextFileSync(`${pool}/${e.name}/owner`); } catch { return ""; } })();
         const pid = (() => { try { return Deno.readTextFileSync(`${pool}/${e.name}/pid`).trim(); } catch { return ""; } })();
         // The holder alive and started by this run: not a slot a dead or stray rehearsal left.
-        const ours = pid && [...children.keys()].some((g) => tree(g).pids.includes(Number(pid)));
-        if (ours && holds(owner, dir, cron.rehearsal.holder) && owner.startsWith(`${pid} `)) { got = true; admitted = Date.now(); step(cron.steps.slot); active("rehearse"); say(`slot taken: ${e.name}`); return; }
+        const ours = pid && (!!keyless || [...children.keys()].some((g) => tree(g).pids.includes(Number(pid))));
+        if (ours && holds(owner, holdDir, cron.rehearsal.holder) && owner.startsWith(`${pid} `)) { got = true; admitted = Date.now(); step(cron.steps.slot); active("rehearse"); say(`slot taken: ${e.name}`); return; }
       }
     }, 5000);
     // STACK_PRIORITY=release puts its claim at the head of the pool's line, ahead of every claim a
@@ -1092,7 +1125,8 @@ try {
     const base0 = rehearsalBase(readLive, live, head);
     if (base0.moved) say(`production moved since this run read it: ${live?.slice(0, 8)} then, ${base0.live?.slice(0, 8)} now; the rehearsal takes ${base0.live?.slice(0, 8)} as its baseline`);
     const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed);
-    const gate = !own || dry ? { code: 0 } : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, (l) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; }, "rehearsal", spawn.clearEnv);
+    const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
+    const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);
     // Every check passed already for this tree: the rehearsal took no slot and waited for none.
     if (!got && gate.code === 0) { got = true; admitted = began; step(cron.steps.slot); active("rehearse"); }
@@ -1175,7 +1209,8 @@ try {
     const cmd = cron.android!.command;
     // Only what cron.js's androidSpawn lets through: the credentials the bisect's env drops, and a Cloudflare token, are not the step's.
     const { env, clearEnv } = androidSpawn(Deno.env.toObject());
-    const phoneRun = await child(cmd[0], cmd.slice(1), dir, env, (l) => { failedNames = [...new Set([...failedNames, ...androidFailed(l)])]; }, "", clearEnv);
+    const watchPhone = (l: string) => { failedNames = [...new Set([...failedNames, ...androidFailed(l)])]; };
+    const phoneRun = keyless ? await wrapped("android", cmd, { env }, watchPhone, "") : await child(cmd[0], cmd.slice(1), dir, env, watchPhone, "", clearEnv);
     step(cron.steps.android);
     if (dry) end(outcomes.dry, phoneRun.code === 0 ? "the android step passed" : androidWhy(phoneRun.code, failedNames), phoneRun.code === 0 ? 0 : 1);
     if (phoneRun.code !== 0) end(outcomes.failed, androidWhy(phoneRun.code, failedNames), 1, "androidFailed");
