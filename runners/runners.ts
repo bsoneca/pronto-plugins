@@ -324,8 +324,9 @@ if (plan.host) {
     // A runner in the middle of a job is left alone: unregistering it or restarting its service would
     // cut the job. Its steps wait for the next apply, which says so.
     // The steps that stop an account's processes (plan.js's quiesce), and the accounts they stopped: the other instances of such an account are started again at the end.
-    const quiescing = ["install-as", "unregister-as", "register-as", "unlock", "lock", "daemon", "remove-daemon"];
-    const touchedUsers = new Set<string>();
+    const quiescing = ["install-as", "unregister-as", "register-as", "unlock", "lock", "remove-daemon"];
+    // The runners whose process an account stop killed, and which no daemon step of their own has started since: started again at the end.
+    const needsRestart = new Set<string>();
     const anyBusy = async (names: string[]) => { for (const n of names) if (await busy(runners[n], n)) return true; return false; };
     const busy = async (r: HostRunner, name: string) => (await run("gh", ["api", r.api, "--jq", `.runners[] | select(.name == "${name}") | .busy`])).out === "true";
     const held = new Set<string>();
@@ -414,7 +415,7 @@ if (plan.host) {
         held.add(step.name);
         continue;
       }
-      if (r.user && quiescing.includes(step.do)) touchedUsers.add(r.user);
+      if (r.user && quiescing.includes(step.do)) for (const [n, x] of Object.entries(runners)) if (n !== step.name && x.user === r.user) needsRestart.add(n);
       if (gatedByBusy(step) && await busy(r, step.name)) {
         say(`${step.name}: running a job; left as it is (apply again once it is idle)`);
         held.add(step.name);
@@ -523,15 +524,18 @@ if (plan.host) {
         case "daemon":
           say(`${step.name}: launchd daemon ${r.service.label} as ${r.user}`);
           await exec(await commands(step.name, "daemon"));
+          needsRestart.delete(step.name);
           break;
       }
     }
-    // An account that was stopped for one runner's step stopped its other instance too (launchd does not restart a daemon its process was killed under): each is started again, by its own daemon step.
-    for (const [n, x] of Object.entries(runners)) {
-      if (x.user && touchedUsers.has(x.user) && !held.has(n) && !todo.some((st) => st.name === n && st.do === "daemon")) {
-        say(`${n}: launchd daemon ${x.service.label} started again (its account was stopped for another runner)`);
-        await exec(await commands(n, "daemon"));
-      }
+    // An account that was stopped for one runner's step stopped its other instance too (launchd does not restart a daemon whose process was killed): each one no daemon step of its own has
+    // started since is started again, unless it picked up a job meanwhile.
+    for (const n of needsRestart) {
+      const x = runners[n];
+      if (held.has(n)) continue;
+      if (await busy(x, n)) { say(`${n}: running a job after its account was stopped for another runner; its daemon is left as it is (apply again once it is idle)`); continue; }
+      say(`${n}: launchd daemon ${x.service.label} started again (its account was stopped for another runner)`);
+      await exec(await commands(n, "daemon"));
     }
     Deno.removeSync(stageRoot, { recursive: true });
     const runsOn = Object.values(runners).map((r) => `[${[...plan.runsOn, ...r.labels].join(", ")}]`);
