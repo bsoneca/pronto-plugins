@@ -369,6 +369,49 @@ export function staleRuns(names: string[], isDead: (pid: number) => boolean, mti
     return pid !== undefined && isDead(pid) && (mtimes[name] ?? now) < now - keepMs;
   });
 }
+// The folders to remove, oldest first, to bring the run folders' total size (bytes, in `sizes`) under capBytes: only dead ones (a live
+// pid's folder is never removed), by mtime. A failed gate keeps its logs (keepFailed), so a run of failures must not fill the disk.
+export function overCap(names: string[], isDead: (pid: number) => boolean, sizes: Record<string, number>, mtimes: Record<string, number>, capBytes: number): string[] {
+  let total = names.reduce((n, name) => n + (sizes[name] ?? 0), 0);
+  const out: string[] = [];
+  for (const name of names.filter((n) => { const pid = runPid(n); return pid !== undefined && isDead(pid); }).sort((x, y) => (mtimes[x] ?? 0) - (mtimes[y] ?? 0))) {
+    if (total <= capBytes) break;
+    out.push(name);
+    total -= sizes[name] ?? 0;
+  }
+  return out;
+}
+// What a failed gate keeps of its run folder: its logs, trimmed. The served tree (work/served) goes, the bulky part, and no file stays
+// over maxBytes: its last maxBytes do. Nothing is copied in (the folder is 0700 and may hold what the stack read), so no .env file appears.
+export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promise<void> {
+  await Deno.remove(`${dir}/work/served`, { recursive: true }).catch(() => {});
+  const walk = async (d: string): Promise<void> => {
+    const entries: Deno.DirEntry[] = [];
+    try { for await (const e of Deno.readDir(d)) entries.push(e); } catch { return; }
+    for (const e of entries) {
+      const path = `${d}/${e.name}`;
+      const st = await Deno.lstat(path).catch(() => null);
+      if (!st || st.isSymlink) { if (st) await Deno.remove(path).catch(() => {}); continue; }
+      if (st.isDirectory) await walk(path);
+      else if (st.isFile && st.size > maxBytes) {
+        const f = await Deno.open(path, { read: true }).catch(() => null);
+        if (!f) continue;
+        try {
+          await f.seek(st.size - maxBytes, Deno.SeekMode.Start);
+          const tail = new Uint8Array(maxBytes);
+          let n = 0;
+          while (n < maxBytes) { const r = await f.read(tail.subarray(n)); if (!r) break; n += r; }
+          await Deno.writeFile(path, tail.subarray(0, n));
+        } finally { f.close(); }
+      }
+    }
+  };
+  await walk(dir);
+}
+const sizeOf = async (path: string): Promise<number> => {
+  const out = await new Deno.Command("du", { args: ["-sk", path], stdout: "piped", stderr: "null" }).output().catch(() => null);
+  return out?.success ? Number(new TextDecoder().decode(out.stdout).split(/\s/)[0]) * 1024 || 0 : 0;
+};
 // Removes them; cheap, and never throws.
 async function reapRuns(): Promise<void> {
   try {
@@ -391,6 +434,13 @@ async function reapRuns(): Promise<void> {
     for (const name of staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep)) {
       await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
     }
+    // Past STACK_RUNS_CAP_GB (2) in all, the oldest dead runs go too, whatever their age.
+    const capBytes = Number(Deno.env.get("STACK_RUNS_CAP_GB") ?? 2) * 1024 ** 3, left = names.filter((n) => !staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep).includes(n));
+    const sizes: Record<string, number> = {};
+    for (const n of left) sizes[n] = await sizeOf(`${base}/${n}`);
+    const deadNow = new Set<number>(dead);
+    for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
+    for (const name of overCap(left, (pid) => deadNow.has(pid), sizes, mtimes, capBytes)) await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
   } catch { /* no runs folder, or unreadable: nothing to reap */ }
 }
 // The System V shared memory segments a dead postgres left. Every postgres cluster takes one (its
@@ -3102,7 +3152,9 @@ if (import.meta.main) {
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
     code = (await ownRun(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
-    if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
+    // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them by age and size.
+    if (tmp && code !== 0 && code !== 129 && code !== 130) { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp} (reaped after a day)`); }
+    else if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {
       const after = await gateSteps.key();

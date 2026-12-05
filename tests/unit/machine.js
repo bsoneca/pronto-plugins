@@ -640,6 +640,25 @@ export async function runFoldersReaped() {
     return Object.fromEntries(Object.entries(names).map(([k, n]) => [k, left.includes(n) ? "kept" : "reaped"]));
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// A failed gate's kept folder: the served tree gone, a log of 5 MB cut to its last 2 MB, a small log whole.
+export async function failedGateKept() {
+  const { keepFailed } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/work/served' && echo page > '${tmp}/work/served/index.html' && echo small > '${tmp}/process-compose.log' && head -c 5242880 /dev/zero | tr '\\0' 'a' > '${tmp}/big.log' && printf 'END' >> '${tmp}/big.log'`);
+    await keepFailed(tmp);
+    const big = await Deno.readFile(`${tmp}/big.log`);
+    return { served: (await sh(`ls '${tmp}/work'`)).includes("served") ? "kept" : "gone", small: (await Deno.readTextFile(`${tmp}/process-compose.log`)).trim(), bigBytes: big.length, bigEnd: new TextDecoder().decode(big.subarray(big.length - 3)) };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// The size cap on run folders: the oldest dead ones go first, a live pid's never, and none once the total fits.
+export async function runsOverCap() {
+  const { overCap } = await import("../../harness/files/tests/slot.ts");
+  const live = Deno.pid, names = ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb", "gate.999993.cccccccccc", `slot.${live}.dddddddddd`];
+  const sizes = Object.fromEntries(names.map((n) => [n, 100])), mtimes = { [names[0]]: 1, [names[1]]: 2, [names[2]]: 3, [names[3]]: 0 };
+  const dead = (pid) => pid !== live;
+  return { over: overCap(names, dead, sizes, mtimes, 250), fits: overCap(names, dead, sizes, mtimes, 400), all: overCap(names, dead, sizes, mtimes, 0) };
+}
 // The run folder's name, read only as a whole in runDir's format.
 export async function runPids() {
   const { runPid } = await import("../../harness/files/tests/slot.ts");
