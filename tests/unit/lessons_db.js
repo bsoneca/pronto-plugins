@@ -100,7 +100,8 @@ CREATE TABLE test.flags (flag text NOT NULL, player uuid);
 CREATE TABLE test.plan (account uuid PRIMARY KEY, price int);
 CREATE TABLE test.wallet (account uuid PRIMARY KEY, gold int NOT NULL);
 CREATE TABLE test.calls (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL, entry_key text NOT NULL, sum int NOT NULL);
-CREATE TABLE test.budget (account uuid NOT NULL, course text NOT NULL, lives int, hints int, refuse boolean NOT NULL DEFAULT false, PRIMARY KEY (account, course));
+CREATE TABLE test.budget (account uuid NOT NULL, course text NOT NULL, lives int, hints int, refuse boolean NOT NULL DEFAULT false, shape text, PRIMARY KEY (account, course));
+CREATE TABLE test.budget_reads (n serial PRIMARY KEY, locked boolean NOT NULL);
 CREATE TABLE test.spends (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL);
 CREATE SCHEMA pronto_flags;
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -149,12 +150,23 @@ REVOKE ALL ON FUNCTION lessons_app.reward(uuid, text, int) FROM PUBLIC;
 `;
 const HOOKS = HOOK_PRICE + HOOK_REST;
 
-// An app's budget hooks (PRONTO-2859), over a row a case sets per account and course: what is left (no row: no answer, which the plugin reads as
-// unlimited), and a spend that is recorded, taken off, and refused when none is left or the row says `refuse`.
+// An app's budget hooks (PRONTO-2859), over a row a case sets per account and course: what is left (no row: `{}`, unlimited, as an app's hook says it
+// explicitly), and a spend that is recorded, taken off, and refused when none is left or the row says `refuse`. The row's `shape` makes the hook
+// misbehave: 'null' answers SQL NULL, 'array' and 'scalar' a json that is no object, 'null_after_spend' NULL once a spend was recorded. Each read records
+// whether this transaction holds the account's progress row locked (its xmax is this transaction's: PRONTO-2949), the lock the plugin takes before it reads.
 const HOOK_BUDGET = `
 DROP FUNCTION IF EXISTS lessons_app.budget(uuid, text);
-CREATE FUNCTION lessons_app.budget(who uuid, course text) RETURNS jsonb LANGUAGE sql STABLE AS $h$
-  SELECT jsonb_build_object('lives', b.lives, 'hints', b.hints) FROM test.budget b WHERE b.account = who AND b.course = budget.course $h$;
+CREATE FUNCTION lessons_app.budget(who uuid, course text) RETURNS jsonb LANGUAGE plpgsql AS $h$
+DECLARE b test.budget;
+BEGIN
+  INSERT INTO test.budget_reads (locked) VALUES (EXISTS (SELECT 1 FROM public.lesson_progress lp WHERE lp.owner_id = who AND lp.course = budget.course AND lp.xmax::text = pg_current_xact_id()::xid::text));
+  SELECT * INTO b FROM test.budget x WHERE x.account = who AND x.course = budget.course;
+  IF NOT FOUND THEN RETURN '{}'::jsonb; END IF;
+  IF b.shape = 'null' OR (b.shape = 'null_after_spend' AND EXISTS (SELECT 1 FROM test.spends sp WHERE sp.account = who)) THEN RETURN NULL; END IF;
+  IF b.shape = 'array' THEN RETURN '[1]'::jsonb; END IF;
+  IF b.shape = 'scalar' THEN RETURN '3'::jsonb; END IF;
+  RETURN jsonb_build_object('lives', b.lives, 'hints', b.hints);
+END $h$;
 DROP FUNCTION IF EXISTS lessons_app.spend(uuid, text, text);
 CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void LANGUAGE plpgsql AS $h$
 DECLARE b test.budget;
@@ -304,9 +316,24 @@ export async function ledger(pg) {
 }
 
 /** The budget row the app's hooks read for the account and the course `budget`: {lives, hints, refuse} (null: unlimited). */
-export async function setBudget(pg, who, { lives = null, hints = null, refuse = false } = {}) {
-  await pg.query('INSERT INTO test.budget (account, course, lives, hints, refuse) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (account, course) DO UPDATE SET lives = $3, hints = $4, refuse = $5', [uuidOf(who), 'budget', lives, hints, refuse]);
+export async function setBudget(pg, who, { lives = null, hints = null, refuse = false, shape = null } = {}) {
+  await pg.query('INSERT INTO test.budget (account, course, lives, hints, refuse, shape) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (account, course) DO UPDATE SET lives = $3, hints = $4, refuse = $5, shape = $6', [uuidOf(who), 'budget', lives, hints, refuse, shape]);
   return 'set';
+}
+
+/** The reads of the budget hook so far: how many, and whether every one was made with the progress row locked by the reading transaction. */
+export async function reads(pg) {
+  const r = (await pg.query('SELECT count(*)::int AS n, coalesce(bool_and(locked), false) AS locked FROM test.budget_reads')).rows[0];
+  return { n: r.n > 0, locked: r.locked };
+}
+
+/** How many lesson_move functions there are (the old signature must not linger), after `old` made the 4-argument one an earlier release had and a replay. */
+export async function moveOverloads(pg, old) {
+  if (old) {
+    await pg.exec(`CREATE OR REPLACE FUNCTION public.lesson_move(course text, chapter text, step int, token text) RETURNS json LANGUAGE sql AS 'SELECT NULL::json'`);
+    await rerun(pg);
+  }
+  return (await pg.query("SELECT count(*)::int AS n, bool_and(pg_get_function_arguments(p.oid) LIKE '%attempt text%') AS has FROM pg_proc p WHERE p.proname = 'lesson_move' AND p.pronamespace = 'public'::regnamespace")).rows[0];
 }
 
 /** The budget hook's spends so far, as it recorded them: "<life|hint> <account>". */
