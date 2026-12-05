@@ -96,6 +96,8 @@ def main [] {
 	check "an owner account, existing, is fine" (not (refused $"($acc)accounts: me: {role: \"owner\", existing: true}\nhostRunners: h: {repo: \"r\"}"))
 	check "no runner runs as an owner account" (refused $"($acc)accounts: me: {role: \"owner\", existing: true}\nhostRunners: h: {repo: \"r\", user: \"me\"}")
 	check "two runners never share an account" (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\"}}")
+	check "a runner that says sharesAccount needs another runner of that account" (refused $"($acc)hostRunners: {b: {repo: \"r\", user: \"pr\", sharesAccount: true}}")
+	check "a sharer may follow the runner it shares an account with" (not (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"pr\", sharesAccount: true}}"))
 	check "two runners of different accounts are fine" (not (refused $"($acc)hostRunners: {a: {repo: \"r\", user: \"pr\"}, b: {repo: \"r\", user: \"tr\", admits: [($ok)]}}"))
 	check "the applier's own runners may be many" (not (refused $"($acc)hostRunners: {a: {repo: \"r\"}, b: {repo: \"r\"}}"))
 	check "a runner's work folder is a plain name" (refused $"($acc)hostRunners: h: {repo: \"r\", work: \"a b\"}")

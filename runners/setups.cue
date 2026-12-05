@@ -79,6 +79,19 @@ setups: "bsoneca-mac": {
 			PRONTO_CD_AGE_KEY_FILE:   "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"
 		}
 	}
+	// A second instance of pronto-release-2 under the same account and label (PRONTO-2544): Studio's release takes hours and aprende must not queue behind it. cd.yml's concurrency
+	// group is per app, so each app still releases one at a time; both instances' jobs run as pronto-cd-2, whose state is per app (an app's release-cron folder, a pool shared by claims).
+	hostRunners: "pronto-release-2b": {
+		repo: "pronto", user: "pronto-cd-2", labels: ["pronto-release-2"], sharesAccount: true
+		admits: [{workflow: ".github/workflows/cd.yml", events: ["workflow_run", "schedule", "workflow_dispatch"]}]
+		env: {
+			STACK_POOL:               "/Library/pronto-pools/pronto-cd-2"
+			DEVELOPER_DIR:            "/Library/Developer/CommandLineTools"
+			STACK_HOLD_POOLS:         "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521"
+			STACK_RELEASE_HOLD_POOLS: "/tmp/pronto-stacks:501,/Library/pronto-pools/pronto-cd-1:521"
+			PRONTO_CD_AGE_KEY_FILE:   "/Users/pronto-cd-2/.config/pronto/cd-sops-age.key"
+		}
+	}
 	// cd's jobs of seconds (cd.yml's plan, mirror and release-plan, the 10-min tick's): they never
 	// queue behind ci on pronto-mac, nor behind a release on pronto-release (the user, 2026-11-07:
 	// "cd must not compete with ci. They must use different queues."). One runner is enough: each
