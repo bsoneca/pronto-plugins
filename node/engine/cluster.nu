@@ -182,7 +182,7 @@ export def check-part [part: record, app: string] {
 def canonical [v: any]: nothing -> any {
 	match ($v | describe | str replace -r '<.*' '') {
 		"record" => ($v | columns | sort | reduce -f {} {|k, acc| $acc | insert $k (canonical ($v | get $k)) })
-		"list" => ($v | each {|x| canonical $x })
+		"list" | "table" => ($v | each {|x| canonical $x })
 		_ => $v
 	}
 }
@@ -212,16 +212,60 @@ export def stage-names [part: record]: nothing -> record {
 }
 
 # What a failed staged apply takes back: the bindings this run created (absent when it read), so the old ones alone enforce. A policy no binding names enforces nothing and stays.
+# Every binding is tried; the failures are reported together.
 def unstage [created: list]: nothing -> list<string> {
 	mut gone = []
+	mut failed = []
 	for b in $created {
-		let live = (read-one $b)
-		if $live == null { continue }
-		print $"node: (stamp) cluster part: taking back (name-of $b)"
-		delete-options $live false | kubectl-ok delete --raw $"(path-of $b.kind)/($b.metadata.name)" -f -
-		$gone = ($gone | append (name-of $b))
+		let r = (try {
+			let live = (read-one $b)
+			if $live != null {
+				print $"node: (stamp) cluster part: taking back (name-of $b)"
+				delete-options $live false | kubectl-ok delete --raw $"(path-of $b.kind)/($b.metadata.name)" -f -
+				"taken"
+			} else { "" }
+		} catch {|e| $"(name-of $b): ($e.msg)" })
+		if $r == "taken" { $gone = ($gone | append (name-of $b)) } else if ($r | is-not-empty) { $failed = ($failed | append $r) }
 	}
+	if ($failed | is-not-empty) { error make {msg: $"taking back failed: ($failed | str join '; ')"} }
 	$gone
+}
+
+# A binding as it was read, as `create` takes it back: nothing the cluster set.
+def restorable [live: record]: nothing -> record {
+	$live | reject -o status
+	| update metadata {|o| $o.metadata | reject -o uid resourceVersion generation creationTimestamp managedFields selfLink }
+}
+
+# The swap of a staged part, in its two halves. The old bindings go first and the probes run again, so that only the new generation can refuse (a probe met by the old guard in the
+# overlap proved nothing of the new); if they fail, or a delete does, the old bindings are created again from what step 1 read (their policies still exist) and the new ones taken back.
+# The old policies are retired by the caller, once this returns. Returns the first-grant probes still deferred, and the old bindings retired.
+def swap-bindings [part: record, old: list, created: list, end: datetime, poll: duration]: nothing -> record {
+	mut deleted = []
+	mut failure = ""
+	for b in $old {
+		if $failure == "" {
+			let r = (try { retire-leftovers $part [$b] false | ignore; "" } catch {|e| $e.msg })
+			if ($r | is-empty) { $deleted = ($deleted | append $b) } else { $failure = $r }
+		}
+	}
+	let strict = ($part.probes? | default [] | each {|p| $p | upsert only_new true })
+	let asked = if $failure == "" { try { {msg: "", deferred: (run-probes $strict $end $poll --first)} } catch {|e| {msg: $e.msg, deferred: []} } } else { {msg: "", deferred: []} }
+	if ($asked.msg | is-not-empty) { $failure = $asked.msg }
+	let deferred = $asked.deferred
+	if $failure != "" {
+		mut notes = []
+		for b in $deleted {
+			let r = (try { print $"node: (stamp) cluster part: putting back (name-of $b)"; as-list [(restorable $b)] | kubectl-ok create -f -; "" } catch {|e| $"(name-of $b): ($e.msg)" })
+			if ($r | is-not-empty) { $notes = ($notes | append $r) }
+		}
+		let undone = (try { {msg: "", back: (unstage $created | str join ', ')} } catch {|u| {msg: $u.msg, back: ""} })
+		if ($undone.msg | is-not-empty) { $notes = ($notes | append $undone.msg) }
+		let back = $undone.back
+		let tail = if ($notes | is-empty) { $"the old bindings were put back, the bindings this run created taken back: ($back)" } else { $"and putting the old guards back failed: ($notes | str join '; ')" }
+		error make {msg: $"($failure) \(($tail)\)"}
+	}
+	{deferred: $deferred, retired: ($deleted | each {|b| name-of $b })}
 }
 
 # --- the type check ---
@@ -274,7 +318,8 @@ def probe-met [p: record, got: record]: nothing -> bool {
 	let msg = ($p.message? | default "")
 	let pol = ($p.policy? | default "")
 	let by_policy = if ($pol | is-empty) { true } else if ($p.staged? | default false) {
-		let re = ("ValidatingAdmissionPolicy '" + ($pol | str replace -a '.' '\.') + "(-[0-9a-f]{10})?'")
+		let tail = if ($p.only_new? | default false) { "-[0-9a-f]{10}'" } else { "(-[0-9a-f]{10})?'" }
+		let re = ("ValidatingAdmissionPolicy '" + ($pol | str replace -a '.' '\.') + $tail)
 		$got.said =~ $re
 	} else { $got.said | str contains $"ValidatingAdmissionPolicy '($pol)'" }
 	(($msg | is-empty) or ($got.said | str contains $msg)) and $by_policy
@@ -364,11 +409,16 @@ def apply-part [part: record, states: record, swap: list, check: bool, deadline:
 	} catch {|e|
 		if $staged and not $check {
 			let back = (try { unstage $created } catch {|u| error make {msg: $"($e.msg); and taking back the new bindings failed: ($u.msg)"} })
-			error make {msg: $"($e.msg)\(the bindings this run created were taken back: ($back | str join ', ')\)"}
+			error make {msg: $"($e.msg) \(the bindings this run created were taken back: ($back | str join ', ')\)"}
 		}
 		error make {msg: $e.msg}
 	}
-	let swapped = if $staged { retire-leftovers $part $swap $check } else { [] }
+	# staged: the old bindings go, the probes run again for the new generation alone, then the old policies go; all before the first right
+	let old_bindings = ($swap | where kind == ValidatingAdmissionPolicyBinding)
+	let old_policies = ($swap | where kind == ValidatingAdmissionPolicy)
+	let halves = if $staged and not $check { swap-bindings $part $old_bindings $created $end $poll } else { {deferred: $deferred, retired: []} }
+	let deferred = $halves.deferred
+	let swapped = if $staged { $halves.retired | append (retire-leftovers $part (if $check { $swap } else { $old_policies }) $check) } else { [] }
 	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
 	create-only $part ($part.objects | where kind == Secret) $states $check
 	apply-kinds $part [ClusterRoleBinding] $check "applying rights bindings"

@@ -48,6 +48,7 @@ def main [] {
 	test_a_staged_probe_failure_takes_the_new_bindings_back $part
 	test_the_swap_retires_the_old_guards_before_any_right $part
 	test_fixed_names_the_manager_made_are_retired_and_foreign_ones_stop_the_release $part
+	test_a_new_rule_that_admits_what_the_old_one_denies_is_caught_after_the_swap $part
 	test_a_staged_check_writes_nothing $part
 	print "\nAll cluster part tests passed."
 }
@@ -277,8 +278,8 @@ def probes []: nothing -> list {
 	]
 }
 
-def verdicts [first: list, then: list = []]: nothing -> record {
-	{"Namespace/probe-foreign": {verdicts: $first, message: "the foreign host is refused", policy: "studio-tenant-hosts"}} | merge (if ($then | is-empty) { {} } else { {"Namespace/probe-good": {verdicts: $then}} })
+def verdicts [first: list, then: list = [], --policy: string = "studio-tenant-hosts"]: nothing -> record {
+	{"Namespace/probe-foreign": {verdicts: $first, message: "the foreign host is refused", policy: $policy}} | merge (if ($then | is-empty) { {} } else { {"Namespace/probe-good": {verdicts: $then}} })
 }
 
 def probe-calls [w: record]: nothing -> list { calls $w | where {|c| $c.args | any {|a| $a | str starts-with "--as=" } } }
@@ -589,6 +590,8 @@ def test_staged_names_are_content_hashes [part: record] {
 	assert equal ($a.policy.metadata.annotations | get "pronto.dev/cluster-part-base") "studio-tenant-hosts"
 	# the order of a spec's keys is not part of its hash
 	assert equal (cluster content-name x {a: 1, b: {c: 2, d: 3}}) (cluster content-name x {b: {d: 3, c: 2}, a: 1})
+	# nor is the order of the keys of records inside a list
+	assert equal (cluster content-name x {l: [{a: 1, b: 2}, {c: 3, d: 4}]}) (cluster content-name x {l: [{b: 2, a: 1}, {d: 4, c: 3}]})
 	# an unchanged part applied twice writes the same names and retires nothing
 	let w = (world (staged-part $part "rule one"))
 	assert equal (release-part $w).exit_code 0
@@ -639,7 +642,7 @@ def test_the_swap_retires_the_old_guards_before_any_right [part: record] {
 	let new = (guards-of (staged-part $part "rule two"))
 	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
 	seed-old-set $w $old
-	verdicts [denied] | to json | save -f ($w.state | path join probes.json)
+	verdicts [denied] --policy $new.policy.metadata.name | to json | save -f ($w.state | path join probes.json)
 	let r = (release-part $w)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal (writes $w | each {|c| shape $c }) [
@@ -689,5 +692,24 @@ def test_a_staged_check_writes_nothing [part: record] {
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	assert equal (writes $w | length) 0 (writes $w | each {|c| shape $c } | str join '; ')
 	assert ((held $w ValidatingAdmissionPolicy $old.policy.metadata.name) | is-not-empty)
+	done $w
+}
+
+def test_a_new_rule_that_admits_what_the_old_one_denies_is_caught_after_the_swap [part: record] {
+	print "test a probe the old guard denies in the overlap, that the new rule would admit, fails once only the new generation answers: the old bindings are put back, no policy or right goes..."
+	let old = (guards-of (staged-part $part "rule one"))
+	let new = (guards-of (staged-part $part "rule two"))
+	let w = (world ((staged-part $part "rule two") | upsert probes (probes | first 1)))
+	seed-old-set $w $old
+	# denied by the old policy while both are bound, admitted once only the new one is
+	verdicts [denied admitted] --policy $old.policy.metadata.name | to json | save -f ($w.state | path join probes.json)
+	let r = (release-part $w --deadline 300ms --poll 20ms)
+	assert ($r.exit_code != 0) "a new rule that admits what it must deny passed"
+	assert ($r.stderr | str contains "put back") $r.stderr
+	assert ((held $w ValidatingAdmissionPolicyBinding $old.binding.metadata.name) | is-not-empty) "the old binding was not put back"
+	assert ((held $w ValidatingAdmissionPolicy $old.policy.metadata.name) | is-not-empty) "the old policy was retired"
+	assert equal (held $w ValidatingAdmissionPolicyBinding $new.binding.metadata.name) null "the new binding stayed"
+	assert equal (held $w Namespace studio-system) null "a right was written"
+	assert equal (calls $w | where {|c| $c.write and ($c.args | any {|a| $a | str contains "validatingadmissionpolicies/" }) } | length) 0 "an old policy was deleted"
 	done $w
 }
