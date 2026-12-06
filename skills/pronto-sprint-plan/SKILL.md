@@ -17,13 +17,16 @@ replaced them and exit 2.
 
 ## The loop
 
-Start each pass with `pronto-devflow now .`: its first line says how many pull requests merge by themselves and how many need
-someone, and which sessions are idle; each row after it is a pull request that needs someone: its state, how long, whose move it is
-and the first step. It reads the open pull requests of `prs.repos` through `gh`; the idle sessions need the board token. A source it
-could not read is named on stderr and the verdict says it is partial (exit 1): fix that before you trust the rest.
-`pronto-devflow why <owner/repo>#<n>` or `pronto-devflow why PRONTO-<n> .` says why one pull request is held or one issue is stuck:
-the guard that matched, what holds it before merge, whose move it is, its history and what to do next. Run it from the repository
-(`.`), which is where it reads the flow's rules. An issue's `why` needs the board token.
+Start each pass with `pronto-devflow now .`. Its first line counts the pull requests that merge by themselves (ci still running
+included) and those that need someone, and names the idle sessions, each with its next Ready key. Each row after it is one that needs
+someone: its state, how long, whose move it is and the first step. Exit 1 means a source could not be read; stderr names it. Without
+the board token only the idle sessions are unknown: use the rows and go on (Rules, below). When `gh` failed, rows are missing and the
+counts are low: do not report them as complete.
+
+`pronto-devflow why <owner/repo>#<n>` says why a pull request is held: the guard that matched, what is missing before merge, whose move
+it is, its history and the next steps. `pronto-devflow why PRONTO-<n> .` (needs the board token) says why an issue in Implementing or
+Review is stuck, its history, and the same for each linked open pull request. Run both from the repository: its
+`devflow/devflow.cue` has the settings they read.
 
 `pronto-devflow status .` is the lead's whole view of the queue: the `queue order:` in force, the slots busy, `stuck:` issues, each lane's
 queue (`ready to pull, <lane>: KEY title (age); ...`, a jumping bug marked `P1 bug`), `starving:`
@@ -46,11 +49,12 @@ issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the op
    (`pronto-devflow file . --title "..." --app <app>`). Designed issues (the product manager's, the
    pronto-design skill) are already Ready.
 2. **Watch what starves.** `starving: KEY Ready 4d (over 3d)` names an issue that has waited in Ready
-   longer than `queue.starvingDays` (3). Find what is in the way (`pronto-devflow why PRONTO-<n> .` names the cause): its lane's slots are all busy
-   (more builders, or a long issue holding one), its lane has no builder, or it needs something the
-   owner must do (then move it back to the Backlog with the question, below). Say what you found.
-3. **Watch what is stuck.** A `stuck:` line is an issue holding a slot that no work moves. Run `pronto-devflow why PRONTO-<n> .` first: it says which cause
-   applies and what its pull request waits on. Tell its
+   longer than `queue.starvingDays` (3). Find what is in the way from `status` (its slots line and the lane's `ready to pull` line):
+   its lane's slots are all busy (more builders, or a long issue holding one), its lane has no builder, or it needs something the
+   owner must do (then move it back to the Backlog with the question, below). `pronto-devflow why PRONTO-<n> .` adds only its history
+   and its linked open pull requests: it names no cause for an issue in Ready. Say what you found.
+3. **Watch what is stuck.** A `stuck:` line is an issue holding a slot that no work moves. The line ends with the cause; `pronto-devflow why PRONTO-<n> .` adds its
+   history and what its open pull request waits on. Tell its
    session (SendMessage), or free the slot by moving the issue back (`move . PRONTO-<n> Ready` or
    `Backlog`) when its session is gone. An issue moved back to Ready queues again from that moment, so it
    goes to the back of its lane's queue.
@@ -59,9 +63,10 @@ issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the op
    forgotten PR is an open, non-draft PR of `prs.repos` (`bsoneca/pronto` and `bsoneca/pronto-plugins`)
    with no commit, comment, review or finished check for `prs.idleHours` (1), or a failed check
    (Codex's reviews included) and no push since. Each entry reads `repo#n (age) idle 2h` or
-   `red: review (security) 2h, no push since`. Before giving one away, `pronto-devflow why <owner/repo>#<n>` says why it is held
-   and whose move it is (`now .` lists the same rows). Give every one to a lane: tell the session that owns it
-   (SendMessage), or start an engineer on it when its session is gone. That lane drives the PR to
+   `red: review (security) 2h, no push since`. Run `pronto-devflow why <owner/repo>#<n>` first: it says why it is held and whose
+   move it is. `now` is no substitute for this list: it leaves out what it counts as merging by itself, even when that has stalled. The lead's move (`lead-merge`) is yours; the
+   owner's is a question to him; give every other one to a lane: tell the session that owns it (SendMessage), or start an engineer on
+   it when its session is gone. A `next:` step never overrides the rules below. The lane that takes it drives the PR to
    merged or closed under the repository's rules: no admin merge without the owner's yes at a pinned
    head, and past two Codex rounds, P1s on code a PR merely touches become follow-ups. Never leave a
    forgotten PR to the next hour.
@@ -72,7 +77,7 @@ issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the op
    released or flipped that day, counted late; today's number is exact),
    what went Live, which flags went on (Done), what starves or is stuck, which PRs were forgotten and what you did about it.
    Do not wait for an answer.
-7. **Back to 1.** The loop never ends while the board has work. With the Backlog empty and nothing in
+7. **Back to the top**, from `now`. The loop never ends while the board has work. With the Backlog empty and nothing in
    Refine, say so to the owner and stop; the next issue filed starts it again.
 
 ## The team
@@ -107,6 +112,6 @@ only when the owner asks; a change there is a pull request.
 - Stop and ask the owner only before what cannot be undone: production data, deleting what is
   his, spending money, anything sent outside. Everything else goes on.
 - Without a board token, `pronto-devflow` says so: point the user at `pronto connect plane .`.
-- A scheduled task may run this skill as a safety net (every few hours: `status`, then refine or
+- A scheduled task may run this skill as a safety net (every few hours: `now`, `status`, then refine or
   file as it says). The loop does not depend on it. The PR watch is the exception: the lead's
   scheduled check runs `pronto-devflow prs .` every hour, so no PR is forgotten between turns.
