@@ -290,8 +290,8 @@ cases: {
 	}
 }
 
-// Every case's `got` holds `want`.
-_held: {for n, c in cases {(n): c._got & c._want}}
+// Every case's `got` holds `want`. A regular field, so `cue vet` sees an incomplete or failing case (cue 0.16 reports nothing of a hidden one).
+held: {for n, c in cases {(n): c._got & c._want}}
 
 // Node.auth.oidc (PRONTO-740 H0c): Bonk's override holds, and a release without one has no `auth` at all (every other app's render is as it was).
 authOverride: (schema.#Release & _base & {auth: oidc: {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_GOOGLE_INTERNAL: "https://id.bonkchess.com", OIDC_LEGACY_COOKIE: "off"}}).auth.oidc
