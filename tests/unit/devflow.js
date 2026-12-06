@@ -1579,6 +1579,20 @@ export function wrapperRuns(argvs, outer) {
   }
 }
 
+/** What the real devflow/board.ts does for each `argv`, run from a directory of its own with no environment but PATH: `exit <code>|<first line of stderr>`.
+ * Only calls that end before anything is read belong here. */
+export function boardRuns(argvs) {
+  const root = Deno.realPathSync(Deno.makeTempDirSync());
+  try {
+    return argvs.map((argv) => {
+      const out = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, ...argv], cwd: root, clearEnv: true, env: { PATH: '/usr/bin:/bin' }, stdout: 'piped', stderr: 'piped' }).outputSync();
+      return `exit ${out.code}|${new TextDecoder().decode(out.stderr).split('\n')[0]}`;
+    });
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
+}
+
 /** board.ts's directory resolution: `[env, cwd, repoArg]` each to `[callerDir, repoDir]`. */
 export function callerRuns(rows) {
   return rows.map(([env, cwd, arg]) => {

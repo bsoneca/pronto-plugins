@@ -594,6 +594,23 @@ cases: {
 			"exit 2",
 		]},
 	]}
+	// board.ts itself: a flag first and no --from names no repository, which is a usage error before realPath and before any read.
+	"devflow board: flow with a flag first and no --from is a usage error that needs a repository, exit 2, not a crash": {suite: "devflow", steps: [
+		{call: "queue.boardRuns", args: [[
+			["flow", "--days", "3"],
+			["flow", "--json"],
+			["flow"],
+		]], expect: [
+			"exit 2|flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>",
+			"exit 2|flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>",
+			"exit 2|usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...",
+		]},
+	]}
+	// mcp-flow takes <repo> like mcp: it runs devflow/mcp_flow.ts from the checkout, whatever the caller's PRONTO_DEVFLOW_CWD.
+	"devflow wrapper: mcp-flow <repo> runs mcp_flow.ts with the repository, with or without an outer PRONTO_DEVFLOW_CWD": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[["mcp-flow", "REPO"]]], expect: ["here|none|devflow/mcp_flow.ts REPO"]},
+		{call: "queue.wrapperRuns", args: [[["mcp-flow", "REPO"]], "/elsewhere"], expect: ["here|none|devflow/mcp_flow.ts REPO"]},
+	]}
 	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
 		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
 	]}

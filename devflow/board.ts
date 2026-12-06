@@ -103,6 +103,11 @@ if (verb === "flow" && flagsOf(flowArgs).whatif !== undefined) {
     Deno.exit(2);
   }
 }
+// A flag first and no --from names no repository: a usage error before realPath and before anything is read.
+if (verb === "flow" && repoArg?.startsWith("--") && flagsOf(flowArgs).from === undefined) {
+  console.error("flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>");
+  Deno.exit(2);
+}
 if (verb === "flow" && flagsOf(flowArgs).from !== undefined) {
   // A saved snapshot rendered as a page: nothing is read but the snapshot, so it needs no repository, no board, no gh and no token.
   const f = flagsOf(flowArgs);
