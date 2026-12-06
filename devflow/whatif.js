@@ -461,7 +461,7 @@ const rawFigures = {
 
 /** The figures each parameter shows, by name (devflow/stats.cue #WhatIfFigure). */
 const FIGURES = {
-  gap: ["readyToRelease", "gapStage", "released", "releaseRun", "waitingGap"],
+  gap: ["readyToRelease", "gapStage", "released", "releaseRun", "waitingGap", "restore"],
   slots: ["readyStage", "readyToMerge", "readyToRelease", "waitingAt"],
   rounds: ["prToMerge", "prStage", "readyToMerge", "readyToRelease"],
   fixFirst: ["restore", "restoreOpen", "readyToRelease", "fixFirstReady"],
@@ -549,7 +549,7 @@ function driftOf(world) {
 /** The release figures taken on the runs OBSERVED to end in the window, each followed to wherever its policy put it (`world.apps[app].moves`, matched by the line's place): the run-length, the wait for the
  * gap that followed each, and the time to restore of each failure that began a streak, to the end of the next released run on the same moved lines. A failure whose release ends after now, or never, is censored:
  * it counts (in `open`) and enters the percentiles at the time it has waited so far, so `atLeast` says the figure is a lower bound, never dropped. `eventsOf(app)` are the events the waiting-gap stays are read from. */
-function releaseCohort(reads, world, eventsOf, win) {
+function releaseCohort(reads, world, eventsOf, win, origin = "observed") {
   const from = Date.parse(win.from);
   const to = Date.parse(win.to);
   const readAt = reads.now.getTime();
@@ -577,12 +577,14 @@ function releaseCohort(reads, world, eventsOf, win) {
         }
         if (run.outcome === "failed" && prev !== "failed") {
           const next = order.slice(k + 1).find((n) => a.runs[n.i].outcome === "released" && !n.dropped);
-          // The restore is measured from the end of the failure as observed, so a policy that only delays runs cannot shorten it. A failure that itself moves past now has no restore to measure: it counts as open and is left out of the samples.
+          // The restore is measured on one timeline. `origin` "observed" (a policy that only delays runs, fixFirst): from the failure's end as observed, so it cannot shorten. "moved" (gap, which moves a failure earlier too): from its moved end,
+          // and the lock keeps the next release after it. A failure that itself moves past now has no restore to measure: it counts as open and is left out of the samples.
+          const from0 = origin === "moved" ? m.e2 : m.e;
           if (m.dropped) open++;
-          else if (next) restores.push(next.e2 - m.e);
+          else if (next) restores.push(next.e2 - from0);
           else {
             open++;
-            restores.push(Math.max(0, readAt - m.e));
+            restores.push(Math.max(0, readAt - from0));
           }
         }
       }
@@ -592,28 +594,36 @@ function releaseCohort(reads, world, eventsOf, win) {
   return { releaseRun: pctOf(lengths), waitingGap: { ...pctOf(gaps), atLeast: gapsOpen > 0 }, restore: { ...pctOf(restores), open, atLeast: open > 0 }, restoreOpen: open };
 }
 
-/** The lead figures taken on the issues observed to be released in the window: each is followed into `rows` (leadRows of the moved events, the cohort pinned), and one whose release the policy moves past now, or that leaves
- * the cohort, is censored at what it has waited (from its Ready, and from its merge for the gap), counted in `censored`, and the figures say `atLeast`. `released` counts those still released by now. */
-function leadCohort(obsRows, rows, readAt) {
-  const by = new Map(rows.map((r) => [r.key, r]));
+/** The lead figures taken on the issues of the cohort: each is followed into `rows` (leadRows of the moved events, the cohort pinned). `released` counts every row released by now, including one only the policy releases. An issue observed released
+ * whose release the policy moves past now (`pushed`: its row is there, with no release) or that is no longer in the rows (`absent`) is censored at what it has waited, from its Ready, and from its merge for the gap when the moved row merged by
+ * now, and the figures say `atLeast`. */
+export function leadCohort(obsRows, rows, readAt) {
+  const obs = new Map(obsRows.map((o) => [o.key, o]));
   const toRelease = [];
   const gaps = [];
   let released = 0;
-  let censored = 0;
-  for (const o of obsRows) {
-    if (o.tEnd === null) continue;
-    const r = by.get(o.key);
-    if (r && r.tEnd !== null) {
+  let pushed = 0;
+  let absent = 0;
+  for (const r of rows) {
+    if (r.tEnd !== null) {
       toRelease.push(r.tEnd - r.tReady);
       if (r.stages.gap > 0) gaps.push(r.stages.gap);
       released++;
-    } else {
-      censored++;
-      toRelease.push(Math.max(0, readAt - (r ? r.tReady : o.tReady)));
-      gaps.push(Math.max(0, readAt - (r ? r.tMerge : o.tMerge)));
+    } else if (obs.get(r.key)?.tEnd !== null && obs.has(r.key)) {
+      pushed++;
+      toRelease.push(Math.max(0, readAt - r.tReady));
+      if (readAt - r.tMerge > 0) gaps.push(readAt - r.tMerge);
     }
   }
-  return { readyToRelease: { ...pctOf(toRelease), atLeast: censored > 0 }, gapStage: { ...pctOf(gaps), atLeast: censored > 0 }, released, censored };
+  const have = new Set(rows.map((r) => r.key));
+  for (const o of obsRows) {
+    if (o.tEnd !== null && !have.has(o.key)) {
+      absent++;
+      toRelease.push(Math.max(0, readAt - o.tReady));
+    }
+  }
+  const atLeast = pushed + absent > 0;
+  return { readyToRelease: { ...pctOf(toRelease), atLeast }, gapStage: { ...pctOf(gaps), atLeast }, released, pushed, absent };
 }
 
 /** One what-if: `spec` `{param, lane?, value}` (parseWhatIf) on `reads` (flowsnap.ts FlowReads), pure and reading nothing. `value` is moved on its own; the figures are those of the observed events, of the
@@ -695,9 +705,9 @@ export function whatIfOf(reads, spec) {
     todayFigs = figuresOf(param, todayW);
     valueFigs = figuresOf(param, valW);
     valueVal = spec.value;
-    obsPinned = releaseCohort(reads, base, (app) => reads.releaseEvents.filter((e) => e.id === app), win);
-    todayPinned = releaseCohort(reads, base, (app) => base.apps[app].events, win);
-    valPinned = releaseCohort(reads, val, (app) => val.apps[app].events, win);
+    obsPinned = releaseCohort(reads, base, (app) => reads.releaseEvents.filter((e) => e.id === app), win, "moved");
+    todayPinned = releaseCohort(reads, base, (app) => base.apps[app].events, win, "moved");
+    valPinned = releaseCohort(reads, val, (app) => val.apps[app].events, win, "moved");
     releaseBounds(val);
     add("earlyKept", val.kinds.early);
     add("earlyUnknown", val.bounds.earlyUnknown);
@@ -768,7 +778,7 @@ export function whatIfOf(reads, spec) {
   const leadObs = reads.issue ? leadCohort(obsW.rows, obsW.rows, reads.now.getTime()) : null;
   const leadToday = reads.issue ? leadCohort(obsW.rows, todayW.rows, reads.now.getTime()) : null;
   const leadVal = reads.issue ? leadCohort(obsW.rows, valW.rows, reads.now.getTime()) : null;
-  if (leadVal) add("issuesPushedOut", leadVal.censored);
+  if (leadVal) add("issuesCensored", leadVal.pushed);
   const pinnedObs = { ...(obsPinned ?? {}), ...leadPart(leadObs) };
   const pinnedToday = { ...(todayPinned ?? {}), ...leadPart(leadToday) };
   const pinnedVal = { ...(valPinned ?? {}), ...leadPart(leadVal) };
@@ -843,6 +853,7 @@ export const ASSUMPTION_SAYS = {
   unknownRound: (n) => `${n} ${pl(n, "pull request has a Codex round the log cannot say and is", "pull requests have a Codex round the log cannot say and are")} left whole`,
   recheckCut: (n) => `${n} ${pl(n, "recheck is", "rechecks are")} taken out with the extra round that caused ${pl(n, "it", "them")}`,
   runsPushedOut: (n) => `${n} ${pl(n, "run moved", "runs moved")} past now and ${pl(n, "is", "are")} left out`,
+  issuesCensored: (n) => `${n} ${pl(n, "issue", "issues")} observed released ${pl(n, "has", "have")} no release by now: counted at what ${pl(n, "it has", "they have")} waited so far`,
   issuesPushedOut: (n) => `${n} ${pl(n, "issue is", "issues are")} no longer in the cohort by now and ${pl(n, "is", "are")} left out`,
   couplingIgnored: (n) => `${n} ${pl(n, "retry is", "retries are")} moved alone: the fix ${pl(n, "it", "they")} waited for is not modelled`,
 };
@@ -859,15 +870,16 @@ function todayName(w) {
 }
 
 /** A name from a saved snapshot as one printable line: control characters and anything but ASCII are `?`. */
-const printable = (x) => String(x).replace(/[^\x20-\x7e]/g, "?").slice(0, 40);
+const plain = (x, n = 400) => String(x).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, n);
+const printable = (x, n = 40) => String(x).replace(/[^\x20-\x7e]/g, "?").slice(0, n);
 
 /** The lines the terminal prints for a what-if (`#WhatIf`): `what if gap=60 (today 120; exact):`, one line of the figures, and the assumptions. */
 export function whatIfLines(w) {
-  const head = `what if ${whatIfName(w)} (today ${todayName(w)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "replays today: yes" : `replays today: no, differs in ${(w.differs ?? []).map(printable).join(", ")}`})${w.partial ? ` partial data${w.missing?.length ? ` (${w.missing.map(printable).join(", ")} not read)` : ""}` : ""}:`;
+  const head = plain(`what if ${printable(whatIfName(w), 80)} (today ${printable(todayName(w), 40)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "replays today: yes" : `replays today: no, differs in ${(w.differs ?? []).map((x) => printable(x)).join(", ")}`})${w.partial ? ` partial data${w.missing?.length ? ` (${w.missing.map((x) => printable(x)).join(", ")} not read)` : ""}` : ""}:`);
   if (!w.exact) return [head, "  values withheld: today's policy replayed does not give the observed figures"];
-  const out = [head, `  ${w.figures.map((f) => `${FIGURE_LABELS[f.name]} ${f.say}`).join("; ")}`];
+  const out = [head, plain(`  ${w.figures.map((f) => `${FIGURE_LABELS[f.name] ? FIGURE_LABELS[f.name] : printable(f.name)} ${plain(f.say, 200)}`).join("; ")}`, 2000)];
   const said = Object.entries(w.bounds ?? {}).filter(([id, n]) => n > 0 && Object.hasOwn(ASSUMPTION_SAYS, id)).map(([id, n]) => ASSUMPTION_SAYS[id](n, w));
-  if (said.length) out.push(`  assumed: ${said.join("; ")}`);
+  if (said.length) out.push(plain(`  assumed: ${said.join("; ")}`, 2000));
   return out;
 }
 

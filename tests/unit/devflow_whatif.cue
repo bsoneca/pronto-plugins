@@ -462,6 +462,7 @@ cases: {
 			["released", 1, 1],
 			["releaseRun", 2700000, 2700000],
 			["waitingGap", 7200000, 7200000],
+			["restore", 4500000, 4500000],
 		]},
 	]}
 	"whatif: gap=180 moves the first failed run and with it the early retry (the lock), and the issue is released by that run": {suite: "devflow", steps: [
@@ -474,6 +475,7 @@ cases: {
 			["released", 1, 1],
 			["releaseRun", 2700000, 2700000],
 			["waitingGap", 7200000, 10800000],
+			["restore", 4500000, 2700000],
 		]},
 		{use: "r"},
 		{get: "bounds", expect: {tickLag: 2, durationsKept: 4, lockBound: 1, startDrift: 3, earlyKept: 1}},
@@ -520,7 +522,7 @@ cases: {
 		{pick: ["exact", "differs"], expect: [false, ["waitingGap"]]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["whatif", "delta"]}, expect: [[null, null], [null, null], [null, null], [null, null], [null, null]]},
+		{map: {pick: ["whatif", "delta"]}, expect: [[null, null], [null, null], [null, null], [null, null], [null, null], [null, null]]},
 		{use: "r"},
 		{get: "bounds", expect: {}},
 	]}
@@ -687,7 +689,7 @@ cases: {
 		{pick: ["exact", "partial", "missing"], expect: [true, true, ["board"]], why: "the lead's figures are null for want of the board, and that is said, as for fixFirst without the queue"},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyToRelease", null, null], ["gapStage", null, null], ["released", null, null], ["releaseRun", 2700000, 2700000], ["waitingGap", 7200000, 10800000]]},
+		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyToRelease", null, null], ["gapStage", null, null], ["released", null, null], ["releaseRun", 2700000, 2700000], ["waitingGap", 7200000, 10800000], ["restore", 4500000, 2700000]]},
 	]}
 	"whatif: a what-if that cannot be made is named, one that is not exact is named too, and each is against today's alone": {suite: "devflow", steps: [
 		{call: "queue.whatIfsFrom", args: [_wFix & {dropKind: "deadline"}, [{param: "gap", value: 60}, {param: "slots", lane: "engineer", value: 3}, {param: "rounds", value: null}]]},
@@ -839,7 +841,9 @@ cases: {
 		{use: "r"},
 		{get: "figures.2", holds: {name: "released", observed: 1, whatif: 0}},
 		{use: "r"},
-		{get: "bounds", holds: {issuesPushedOut: 1, runsPushedOut: 2}},
+		{get: "bounds", holds: {issuesCensored: 1, runsPushedOut: 2}},
+		{use: "r"},
+		{get: "bounds.issuesPushedOut", matches: "^undefined$", why: "its row is there, with no release: censored, not also left out"},
 	]}
 	"whatif: a gap still going at now is a waiting-gap sample censored at what it has lasted, and says at least": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wFixEarly, {param: "gap", value: 120}]},
@@ -855,7 +859,7 @@ cases: {
 		{get: "figures.0", holds: {name: "restore", observed: 18000000, whatif: 18000000}},
 		{call: "queue.whatIfFrom", args: [_wFixEarly, {param: "gap", value: 120}]},
 		{get: "figures"},
-		{map: {pick: ["observed", "whatif"]}, expect: [[11700000, 11700000], [1200000, 1200000], [1, 1], [3360000, 3360000], [2700000, 2700000]]},
+		{map: {pick: ["observed", "whatif"]}, expect: [[11700000, 11700000], [1200000, 1200000], [1, 1], [3360000, 3360000], [2700000, 2700000], [4500000, 4500000]]},
 	]}
 	"whatif: a failure that itself moves past now has no restore to measure: it counts as open and is left out of the samples, not taken as zero": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wDropFix, {param: "fixFirst", value: false}]},
@@ -874,5 +878,76 @@ cases: {
 	"whatif: the terminal prints a name from a snapshot as one printable line": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: false, differs: ["a\u001bb"], partial: true, missing: ["c\u001bd"], figures: [], bounds: {}}]},
 		{get: "0", expect: "what if gap=60 (today 120; replays today: no, differs in a?b) partial data (c?d not read):"},
+	]}
+}
+
+// --- One timeline for a restore, one count for an issue, and the lead's cohort followed one by one. ---
+// A gap that shrinks along a chain of five spaced runs moves the failure F far earlier (obs end 16:00, moved 06:50), and R, a tick after it, ends at 07:30: measured from F's observed end that restore would be negative.
+_wChainFix: {
+	now: "2026-12-05T00:00:00Z", days: 7
+	runs: "brawl-chess": [
+		_wRel & {started: "2026-12-04T00:00:00.000Z", ended: "2026-12-04T01:00:00.000Z", commit: "a0000001"},
+		_wRel & {started: "2026-12-04T03:04:00.000Z", ended: "2026-12-04T04:00:00.000Z", commit: "a0000002"},
+		_wRel & {started: "2026-12-04T06:04:00.000Z", ended: "2026-12-04T07:00:00.000Z", commit: "a0000003"},
+		_wRel & {started: "2026-12-04T09:04:00.000Z", ended: "2026-12-04T10:00:00.000Z", commit: "a0000004"},
+		_wRel & {started: "2026-12-04T12:04:00.000Z", ended: "2026-12-04T13:00:00.000Z", commit: "a0000005"},
+		_wFail & {started: "2026-12-04T15:04:00.000Z", ended: "2026-12-04T16:00:00.000Z", commit: "a0000006"},
+		_wRel & {started: "2026-12-04T18:04:00.000Z", ended: "2026-12-04T18:30:00.000Z", commit: "a0000007"},
+	]
+}
+// An issue merged at 05:30 that no run released by now (12:00): the loop wrote no line after B, whose tick at 04:04 was before the merge. With a gap of 240 minutes B moves to 06:04, after the merge, and releases it.
+_wLateFix: {
+	now: "2026-12-01T12:00:00Z", days: 7
+	runs: "brawl-chess": [
+		_wRel & {started: "2026-12-01T00:00:00.000Z", ended: "2026-12-01T02:00:00.000Z", commit: "a0000001"},
+		_wRel & {started: "2026-12-01T04:04:00.000Z", ended: "2026-12-01T05:00:00.000Z", commit: "a0000002"},
+	]
+	issueEvents: [
+		#QE & {id: "PRONTO-1", at: "2026-12-01T03:00:00Z", from: "backlog", to: "ready"},
+		#QE & {id: "PRONTO-1", at: "2026-12-01T03:30:00Z", from: "ready", to: "implementing"},
+		#QE & {id: "PRONTO-1", at: "2026-12-01T04:00:00Z", from: "implementing", to: "review"},
+		#QE & {id: "PRONTO-1", at: "2026-12-01T05:30:00Z", from: "review", to: "merged"},
+	]
+	prEvents: [
+		#PE & {id: "bsoneca/pronto#1", at: "2026-12-01T04:00:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#1", at: "2026-12-01T05:30:00Z", from: "checking", to: "merged", facts: {round: 0}},
+	]
+	links: {"bsoneca/pronto#1": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}
+}
+
+cases: {
+	"whatif: under gap a restore is measured on the moved timeline, so a shorter gap along a chain of spaced runs never gives a negative one": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wChainFix, {param: "gap", value: 10}]},
+		{keep: "r"},
+		{get: "figures.5", holds: {name: "restore", observed: 9000000, whatif: 2400000}, why: "F ends 06:50 moved, R 07:30: 40 minutes; observed 16:00 to 18:30"},
+		{use: "r"},
+		{get: "figures.5.delta", matches: "^(null|-\\d+)$"},
+	]}
+	"whatif: an issue the policy alone releases is counted released: with a gap of 240 minutes the run that was before the merge moves after it": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wLateFix, {param: "gap", value: 240}]},
+		{keep: "r"},
+		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 1}},
+		{use: "r"},
+		{get: "figures.0", holds: {name: "readyToRelease", whatif: 14400000}, why: "03:00 to 07:00"},
+		{use: "r"},
+		{get: "bounds.issuesCensored", matches: "^undefined$"},
+	]}
+	"whatif: the lead's cohort: an issue released only by the policy is counted, one observed released whose row has no release is pushed, one with no row is absent and has no gap to censor": {suite: "devflow", steps: [
+		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: null, tReady: 0, tMerge: 2}], [{key: "A", tEnd: 10, tReady: 0, tMerge: 2, stages: {gap: 3}}], 20]},
+		{pick: ["released", "pushed", "absent", "gapStage.atLeast"], expect: [1, 0, 0, false]},
+		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [{key: "A", tEnd: null, tReady: 0, tMerge: 2, stages: {gap: 0}}], 20]},
+		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "gapStage.p50", "gapStage.count"], expect: [0, 1, 0, 20, 18, 1]},
+		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [], 20]},
+		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "gapStage.count", "readyToRelease.atLeast"], expect: [0, 0, 1, 20, 0, true]},
+	]}
+	"whatif: the sentence for an issue censored at what it has waited says so, and a name the terminal prints is made of printable characters": {suite: "devflow", steps: [
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0\u001b"}], bounds: {issuesCensored: 2}}]},
+		{get: "2", expect: "  assumed: 2 issues observed released have no release by now: counted at what they have waited so far"},
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0\u001b"}], bounds: {}}]},
+		{get: "1", expect: "  released, of the window's issues 1 → 0?"},
+	]}
+	"whatif: slots=0 holds back the cohort issues: they are counted once, as left out": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wQFix, {param: "slots", lane: "engineer", value: 0}]},
+		{get: "bounds.issuesPushedOut", expect: 2},
 	]}
 }
