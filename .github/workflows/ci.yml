@@ -92,6 +92,8 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/prerelease_test.sh
           # each app's run fetches main into a ref of its own: another git's lock on origin/main does not stop it: PRONTO-962
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/fetchref_test.sh
+          # the owner's pause latch and the private pause each stop a run, neither clearing the other; a cd.cue naming another app refuses: PRONTO-2544, PRONTO-3185
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/latch_test.sh
           sayt --script tools.nu cue vet -c ./prod-watch
           sayt --script tools.nu cue vet -c -t package=check ./prod-watch/export
           sayt --script tools.nu cue vet -c ./status

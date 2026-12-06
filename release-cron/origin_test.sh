@@ -12,7 +12,10 @@ cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps
 cp "$here/release-cron.ts" "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
+printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
 git add -A; git -c user.email=t@t -c user.name=t commit -qm x
+# A run reads the app's config before its pause check (releaseCron.pauseLatch, PRONTO-2544): a stub `mise` answers it, with no latch set.
+mkdir -p "$T/bin"; printf '#!/bin/sh\ncase "$*" in *"cue export"*) echo '"'"'{"cron": {"target": {"kind": "command"}, "watch": []}}'"'"' ;; *) exit 1 ;; esac\n' > "$T/bin/mise"; chmod +x "$T/bin/mise"
 sha=$(git rev-parse HEAD); unknown=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 # origin's main is one commit past the failed one: main has moved, so the wake goes on to judge the change.
 git clone -q --bare . "$T/origin.git"; git -c user.email=t@t -c user.name=t commit -qm y --allow-empty; git push -q "$T/origin.git" main
@@ -22,7 +25,7 @@ pass=0
 wake() {
   printf '%s 600 %s %s\n' "$(($(date +%s) * 1000))" "$2" "$2" > "$state/last"; printf '%s %s -\n' "$2" "$unknown" > "$state/retry"
   cp "$state/last" "$T/last.before"; cp "$state/retry" "$T/retry.before"
-  local code=0; (cd apps/demo && deno run -A release-cron/release-cron.ts demo run > "$T/out" 2>&1) || code=$?
+  local code=0; (cd apps/demo && env PATH="$T/bin:$PATH" deno run -A release-cron/release-cron.ts demo run > "$T/out" 2>&1) || code=$?
   [ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "$1: the wake must exit 0, not $code"; }
   grep -qE " demo: main could not be read \($3 \(exit [0-9]+\): .+\): the gap is waited\$" "$T/out" || { cat "$T/out" >&2; fail "$1: the line names $3"; }
   # The drivers' outcome pattern (.github/cd/release-cron.sh, ~/.claude/bin/release-cron-session.sh): the line must not match it.

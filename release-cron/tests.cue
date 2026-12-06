@@ -70,6 +70,11 @@ schedulerSystemd: _systemd.scheduler & {kind: "systemd"}
 _actions: #Cron & {watch: ["x"], probes: {}, scheduler: kind: "actions"}
 schedulerActions: _actions.scheduler & {kind: "actions"}
 hooksDefault: _defaults.hooks & []
+// The owner's pause latch is unset unless an app names it (README.md, "Install, pause, remove").
+_latchApp: #Cron & {watch: ["x"], probes: {}}
+latchUnset: [if _latchApp.pauseLatch == _|_ {"unset"}, "set"][0] & "unset"
+_latchSet: #Cron & {watch: ["x"], probes: {}, pauseLatch: "/Library/pronto-cd/pause"}
+latchSet: _latchSet.pauseLatch & "/Library/pronto-cd/pause"
 _hook: #Cron & {watch: ["x"], probes: {}, hooks: [{on: "released", command: ["deno", "run", "hook.ts"]}]}
 hook: _hook.hooks[0].command & ["deno", "run", "hook.ts"]
 // The command that records the served release's flags (pronto-flags `released`) is none unless the app names it.

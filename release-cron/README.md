@@ -326,6 +326,12 @@ deno run -A release-cron/release-cron.ts brawl-chess uninstall  # the launchd jo
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.
+The owner can also pause with a latch, where the app sets `releaseCron.pauseLatch` (pronto's Bonk Chess and Studio: `/Library/pronto-cd/pause`): a folder only root writes, in which any entry named for the app pauses it. A run
+reads it locally, no token, right after the `paused` file and before anything else (the lock, the fetch); the two are independent, each enough alone, and `pause`, `resume` and the run never write or remove the latch (its
+maker and remover are the owner's, outside this script). Unset (the default), the latch is not consulted and the config is not read for it. Set, every doubt is a pause (`cron.js` `latched`): a folder or its parent that cannot
+be looked at; a folder that is not a real directory (a link is not) of uid 0 with mode 750 (the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Nothing at the
+folder or its parent: no latch yet, not paused. A config that cannot be read fails the run. Where the app has a `cd.cue`, every verb also refuses an app name other than the one its `releaseCron: "<name>"` names
+(a CLI name that is another's would take that app's state, lock and pause), before anything reads or writes state; an app with no `cd.cue` is not checked.
 `launchctl bootout gui/$(id -u)/dev.pronto.release-cron.brawl-chess` stops the job until the
 next `install`. A run whose script changed on the main it just fetched hands over to main's, so a
 merged change to the plugin's files applies from the next run.
@@ -368,6 +374,7 @@ bash release-cron/pause_test.sh   # pause and resume against a publisher (PRONTO
 bash release-cron/origin_test.sh  # a failed ls-remote, fetch or diff in the wake ends it with exit 0, the state as it was (PRONTO-905)
 bash release-cron/prerelease_test.sh  # a target's preRelease check: refused is no verdict and nothing released, passing is followed by the release (PRONTO-933)
 bash release-cron/fetchref_test.sh  # a run fetches main into refs/release-cron/<app>/main, so a lock on origin/main does not stop it (PRONTO-962)
+bash release-cron/latch_test.sh  # the owner's latch and the private pause each stop a run, neither clearing the other; the app's own name (PRONTO-2544)
 ```
 
 `deno run -A tests/unit.ts cron` runs the same cases (the runner starts the `deno test` itself); a suite with no cases fails with "no cases ran".

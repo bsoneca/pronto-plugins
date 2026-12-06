@@ -57,6 +57,30 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
+// The owner's pause latch (PRONTO-2544), `dir` being releaseCron.pauseLatch: whether it pauses `app`. `look(path)` is lstat's answer for a path: `{isDirectory, uid, mode}`, "notfound", or "error" (any other
+// failure to look). Nothing exists at `dir` or its parent: not paused (the owner has made no latch folder yet). Otherwise every doubt is a pause: a parent or folder that cannot be looked at, a folder that is
+// not a real directory (a link included) of uid 0 with the group's and others' bits exactly r-x---, any entry at the app's name (a link included), a name that is no app name.
+export const latched = (look, dir, app) => {
+  if (!/^[a-z0-9-]+$/.test(app ?? "")) return true;
+  const parent = dir.replace(/\/[^/]*$/, "") || "/";
+  let seen = false;
+  for (const p of [parent, dir]) { const r = look(p); if (r === "error") return true; if (r !== "notfound") seen = true; }
+  if (!seen) return false;
+  const d = look(dir);
+  if (d === "notfound" || d === "error" || !d.isDirectory || d.uid !== 0 || ((d.mode ?? 0) & 0o077) !== 0o050) return true;
+  return look(`${dir}/${app}`) !== "notfound";
+};
+// `latched` over a table of paths to lstat answers (the cases' data); a path the table lacks is "notfound".
+export const latchedIn = (table, dir, app) => latched((p) => table[p] ?? "notfound", dir, app);
+
+// The refusal of an app name that is not the one its cd.cue names (`releaseCron: "<name>"`), else null: a name that is another's would take that app's state, lock and pause for this app's
+// release (PRONTO-2544). `text` is the cd.cue's text, null where the app has none (nothing to name it: not checked).
+export const ownRefusal = (text, app) => {
+  if (text === null || text === undefined) return null;
+  const own = /^\s*releaseCron:\s*"([a-z0-9-]+)"/m.exec(text)?.[1];
+  return own === app ? null : `this is ${own ?? "an app whose cd.cue has no releaseCron name"}'s release-cron.ts, not ${app}'s: name its own app`;
+};
+
 // The reason of a git call that failed and is no answer (release-cron.ts GitFailed): its name, exit code and the first `fatal:` or `error:` line of its
 // stderr (else its first line), with anything from `//` to the last `@` of a word cut out, so a credential in a URL (even one holding a `/` or an
 // `@`) is never printed (PRONTO-905).

@@ -137,6 +137,10 @@ releaseCron: #Cron
 	// folder appended: once production serves the release's commit, and when a run finds main already serving. A command that fails
 	// is logged and never changes the run's outcome. Null (the default): none.
 	flagsReleased: *null | [string, ...string]
+	// The owner's pause latch (PRONTO-2544): a folder only root writes, in which a root-made entry named for the app pauses it (pronto: `/Library/pronto-cd/pause`). A run reads it locally,
+	// beside the `paused` file (neither clears the other), before anything else. Unset (the default): the latch is not consulted. Set, every doubt about it is a pause: a folder or its parent that cannot
+	// be read, a folder that is not a real directory of uid 0 with mode 750 (group may read, nobody else anything), anything at the app's name, a link included.
+	pauseLatch?: string & =~"^(/[^/\\s]+)+$"
 	// What production must answer once the release is serving, each fetched from the release's domain.
 	probes: [string]~(Name,_): #Probe
 }

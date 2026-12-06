@@ -350,6 +350,31 @@ cases: {
 		{call: "cron.rehearsalSpawn", args: [{A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "abc123", true, "def456", "/wt/apps/x"], expect: {env: {A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller:/wt/apps/x", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}},
 		{call: "cron.rehearsalSpawn", args: [{A: "1"}, "abc123", true, "def456"], expect: {env: {A: "1", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}, why: "no folder given: the env is as it was"},
 	]}
+	"the owner's latch pauses an app, and every doubt about it is a pause": {suite: "cron", steps: [
+		{call: "cron.latchedIn", args: [{}, "/L/pause", "app"], expect: false, why: "nothing at the folder or its parent: the owner has made no latch yet, so not paused"},
+		{call: "cron.latchedIn", args: [{"/L/pause/x": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: false, why: "only a path that is not the folder or its parent exists: nothing there to read"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app"], expect: false, why: "a root folder of mode 750 with no entry for the app: not paused"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/other": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: false, why: "another app's latch is not this app's"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: true, why: "a latch at the app's name"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 501, mode: 41471}}, "/L/pause", "app"], expect: true, why: "anything at the app's name, a link or another account's included, reads as a latch"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": "error"}, "/L/pause", "app"], expect: true, why: "an entry that cannot be looked at"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app"], expect: true, why: "the parent there and the folder not (yet): a pause"},
+		{call: "cron.latchedIn", args: [{"/L": "error"}, "/L/pause", "app"], expect: true, why: "a parent that cannot be searched"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": "error"}, "/L/pause", "app"], expect: true, why: "a folder that cannot be looked at"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: false, uid: 0, mode: 41471}}, "/L/pause", "app"], expect: true, why: "a folder that is a link (lstat: not a directory)"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 501, mode: 16872}}, "/L/pause", "app"], expect: true, why: "a folder that is not root's"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16888}}, "/L/pause", "app"], expect: true, why: "a folder its group can write: an account of the group could remove a latch"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16877}}, "/L/pause", "app"], expect: true, why: "a folder others can read"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16832}}, "/L/pause", "app"], expect: true, why: "a folder the group cannot read (mode 700)"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "a b"], expect: true, why: "a name that is no app name is a pause"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "../x"], expect: true, why: "a name that climbs out of the folder is a pause"},
+	]}
+	"an app name other than the one its cd.cue names is refused, and an app with no cd.cue is not checked": {suite: "cron", steps: [
+		{call: "cron.ownRefusal", args: [null, "demo"], expect: null, why: "no cd.cue: nothing names the app, so nothing is checked"},
+		{call: "cron.ownRefusal", args: ["package x\nreleaseCron: \"demo\"\n", "demo"], expect: null},
+		{call: "cron.ownRefusal", args: ["releaseCron: \"studio\"\n", "brawl-chess"], expect: "this is studio's release-cron.ts, not brawl-chess's: name its own app", why: "a session could pass studio to Bonk Chess's script: it would take studio's state, lock and pause"},
+		{call: "cron.ownRefusal", args: ["name: \"demo\"\n", "demo"], expect: "this is an app whose cd.cue has no releaseCron name's release-cron.ts, not demo's: name its own app", why: "a cd.cue that names no app fails closed"},
+	]}
 	"the records say whether a commit is good or bad for the failure's kind, the newest evidence counting, a dirty tree none": {suite: "cron", steps: [
 		{call: "cron.verdict", args: ["c1", {kind: "release", names: []}, {releases: [{commit: "c1", dirty: false, outcome: "live", started: "1"}]}], expect: "good"},
 		{call: "cron.verdict", args: ["c1", {kind: "rehearsal", names: []}, {rehearsals: [{commit: "c1", dirty: false, outcome: "passed", queued: "1"}]}], expect: "good", why: "an app whose records say no mode keeps every clean record"},
