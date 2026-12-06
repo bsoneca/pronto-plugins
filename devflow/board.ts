@@ -31,8 +31,7 @@ import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
 import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
 import { type AnyEvent, eventLines, type PrCost, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
-import { reachedKeys } from "./flow.js";
-import { doraFrom, flowTextLines, pageFromSnapshot, pageOf, snapshotOf } from "./flowsnap.ts";
+import { doraFrom, flowTextLines, pageFromSnapshot, pageOf, snapshotOf, wantedOf } from "./flowsnap.ts";
 import { cmp, issueReplay } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
@@ -457,16 +456,18 @@ async function flowVerb() {
   const unavailable: string[] = [];
   const notes: string[] = [];
   const reads = { reads: 0 };
-  const cost: PrCost = { spent: 0, reads: 0 };
+  const cost: PrCost = { spent: 0, reads: 0, cached: 0 };
   // What this run costs, said every 30 s and at the end: GraphQL points spent on pull requests and Plane's activity reads.
-  const say = () => console.error(`flow: progress: ${reads.reads} Plane activity reads, ${cost.reads} pull requests read (${cost.spent} GraphQL points spent)`);
+  const say = () => console.error(`flow: progress: ${reads.reads} Plane activity reads, ${cost.reads} pull requests read from GitHub, ${cost.cached} from the cache (${cost.spent} GraphQL points spent)`);
   const ticker = setInterval(say, 30000);
   let issue: Awaited<ReturnType<typeof flowStatus>> | null = null;
   let stateRoles: Record<string, string> = {};
   const prs: AnyEvent[] = [];
   const links: Record<string, { keys: string[]; apps: string[] }> = {};
+  // With no repository configured there is nothing to read and nothing partial.
   let prRead = flow!.prs.repos.length > 0;
   let prPartial = false;
+  let prRefused = false;
   let rel: ReturnType<typeof releaseEvents> = { events: [], unavailable: [] };
   let releaseRead = true;
   let dora = null;
@@ -490,13 +491,8 @@ async function flowVerb() {
       }
     }
     // The last window and the one before it: both read at once, from the same caches `events` and `why` keep. A pull request that is open and not cached is not read
-    // (nothing here measures an open one), the previous window reads only pull requests naming an issue that finished in it, and a run stops spending at 1000 GraphQL points.
-    const nowMs = now.getTime();
-    const wanted = (() => {
-      if (!issue) return undefined;
-      const prevKeys = new Set(reachedKeys(issue.issueEvents, { from: new Date(nowMs - 2 * days * 86400000).toISOString(), to: new Date(nowMs - days * 86400000).toISOString() }));
-      return (p: { updatedAt: string; link?: { keys: string[] } }) => Date.parse(p.updatedAt) >= nowMs - days * 86400000 || (p.link?.keys ?? []).some((k) => prevKeys.has(k));
-    })();
+    // (nothing here measures an open one), the previous window reads only pull requests naming an issue that finished in it, and the whole run, every repository together, stops starting reads at 1000 GraphQL points.
+    const wanted = issue ? wantedOf(issue.issueEvents, now, days) : undefined;
     for (const r of flow!.prs.repos) {
       const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true, terminalOnly: true, maxPoints: 1000, wanted, cost });
       prs.push(...got.events);
@@ -505,6 +501,7 @@ async function flowVerb() {
       notes.push(...got.notes);
       if (!got.listed) prRead = false;
       if (got.coverage.partial) prPartial = true;
+      if (got.coverage.refused) prRefused = true;
     }
     rel = releaseEvents(null, 2 * days, now, f.runs, { full: true });
     unavailable.push(...rel.unavailable);
@@ -522,7 +519,7 @@ async function flowVerb() {
   } finally {
     clearInterval(ticker);
   }
-  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, prPartial, releaseEvents: rel.events, releaseRead, dora, unavailable, notes });
+  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, prPartial, prRefused, releaseEvents: rel.events, releaseRead, dora, unavailable, notes });
   if (issue) {
     try {
       const file = flowFile();

@@ -387,15 +387,19 @@ cases: {
 		{call: "devflow.leadRows", args: [_bounce, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1", "PRONTO-9"], apps: ["brawl-chess"]}}, _win]}, {pick: ["0.stages.ready", "0.stages.work", "0.stages.pr", "0.status"], expect: [3600000, 3600000, 14400000, "released"]},
 		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-9", "PRONTO-1"], apps: []}}, _win]}, {pick: ["0.status"], expect: ["noRelease"], why: "the second key is the one that matches"},
 	]}
-	"compare: when the pull requests read were partial, what rests on them is not compared, in either window, and a delta that rounds to nothing says 0": {suite: "devflow", steps: [
+	"compare: a partial list suppresses every metric that rests on pull requests, a refusal in the last window only the pull request figures, unread PRs the lead, and a delta that rounds to nothing says 0": {suite: "devflow", steps: [
 		{call: "devflow.compareWindows", args: [
-			{lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.8, outcomes: {released: 8, failed: 2}}}},
-			{lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.7, outcomes: {released: 7, failed: 3}}}},
+			{prPartial: true, lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.8, outcomes: {released: 8, failed: 2}}}},
+			{prPartial: true, lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.7, outcomes: {released: 7, failed: 3}}}},
 		]}, {pick: ["0.say", "0.delta", "1.say", "2.say", "3.say"], expect: ["partial data: not compared", null, "partial data: not compared", "partial data: not compared", "+10 pts"], why: "the release machine is read apart from the pull requests"},
 		{call: "devflow.compareWindows", args: [
-			{lead: {toMerge: {p50: 3599000, count: 9}}, machines: {pr: {red: {share: 0.1996}, count: 9}}},
-			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {partial: true, red: {share: 0.2}, count: 9}}},
-		]}, {pick: ["0.say"], expect: ["partial data: not compared"], why: "partial in the last window alone is enough"},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}}},
+		]}, {pick: ["0.say", "1.say", "2.say"], expect: ["0.0h", "partial data: not compared", "partial data: not compared"], why: "pull requests nobody asked for in the last window leave only the pull request figures incomplete: the lead is compared"},
+		{call: "devflow.compareWindows", args: [
+			{lead: {unread: 1, toMerge: {p50: 3600000, count: 9}}, machines: {}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {}},
+		]}, {pick: ["0.say"], expect: ["partial data: not compared"], why: "an issue whose linked pull requests were not read: its lead is a guess"},
 		{call: "devflow.compareWindows", args: [
 			{lead: {toMerge: {p50: 3599000, count: 9}}, machines: {pr: {red: {share: 0.1996}, count: 9}}},
 			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {red: {share: 0.2}, count: 9}}},
@@ -406,7 +410,9 @@ cases: {
 		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.3.say"], expect: [true, true, "partial data: not compared", "too few to compare (3 vs 0, floor 7)"]},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
-		{call: "queue.snapshotRuns", args: [_reads & {prRead: false}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "partial data: not compared", "partial data: not compared"], why: "no list, no links: the lead rests on pull requests that were never read"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "partial data: not compared", "partial data: not compared"], why: "no list, no links: the lead rests on pull requests that were never read"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, links: {}}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "too few to compare (3 vs 0, floor 7)", "too few to compare (0 vs 0, floor 7)"], why: "no repository configured: nothing was left out, so nothing is partial"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRefused: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.1.say"], expect: [false, true, "too few to compare (3 vs 0, floor 7)", "partial data: not compared"], why: "a refusal makes only the last window's pull request figures partial"},
 		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, issue: null}]}, {pick: ["machines.pr", "lead", "summary"], expect: [null, null, "flow 7d: the board could not be read"]},
 	]}
 	"page: the unread and follow-up counts, the notes, and a partial pull request panel are shown, and the notes never touch the verdict": {suite: "devflow", steps: [
@@ -415,5 +421,30 @@ cases: {
 	]}
 	"verb: --from takes its flags with no repository first, as `flow --from s.json --html p.html`": {suite: "devflow", steps: [
 		{call: "queue.flowFromSnapshot", args: [_snap, ["--no-repo"]], holds: {code: 0}},
+	]}
+	"wanted: a pull request is read when it was updated in the last window, or names an issue that reached Merged in either window, whatever its own age": {suite: "devflow", steps: [
+		{call: "queue.wantedRuns", args: [_ev.issue, "2026-12-05T20:00:00Z", 7, [
+										{updatedAt: "2026-12-04T10:00:00Z", keys: []},
+										{updatedAt: "2026-11-25T10:00:00Z", keys: ["PRONTO-1"]},
+										{updatedAt: "2026-11-25T10:00:00Z", keys: ["PRONTO-9", "PRONTO-3"]},
+										{updatedAt: "2026-11-25T10:00:00Z", keys: ["PRONTO-9"]},
+										{updatedAt: "2026-11-25T10:00:00Z", keys: ["PRONTO-4"]},
+										{updatedAt: "2026-11-25T10:00:00Z", keys: ["PRONTO-5"]},
+		]], expect: [true, true, true, false, false, false], why: "PRONTO-1 merged in the last window and its pull request was last updated before it: wanted. PRONTO-4 reached Merged on the 20th, before both windows; PRONTO-5 is in work"
+		},
+	]}
+	"lead: a pull request created exactly when the issue reached Merged stays, one created before it and merged after has its merge capped, and one read plus one unread that is a follow-up is unread": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_lead.issue, [
+			#PE & {id: "bsoneca/pronto#15", at: "2026-11-30T18:00:00Z", from: null, to: "checking"},
+			#PE & {id: "bsoneca/pronto#15", at: "2026-11-30T18:00:00Z", from: "checking", to: "merged"},
+		], _lead.release, {"bsoneca/pronto#15": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "released", "unlinked", "stages.pr.count"], expect: [0, 1, 0, 0], why: "at the instant, not after it"},
+		{call: "devflow.leadStages", args: [_lead.issue, [
+			#PE & {id: "bsoneca/pronto#16", at: "2026-11-30T14:00:00Z", from: null, to: "checking"},
+			#PE & {id: "bsoneca/pronto#16", at: "2026-12-02T10:00:00Z", from: "checking", to: "merged"},
+		], _lead.release, {"bsoneca/pronto#16": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "toMerge.p50", "stages.pr.p50"], expect: [0, 28800000, 14400000], why: "its merge on the 2nd is capped at the instant the issue reached Merged"},
+		{call: "devflow.leadStages", args: [_lead.issue, _followUp, _lead.release, {"bsoneca/pronto#14": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, "bsoneca/pronto#99": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "unread", "unlinked"], expect: [1, 1, 0], why: "the one read is a follow-up and #99 was never read: not a lead from no pull request at all"},
+	]}
+	"page: a note is escaped like any other string": {suite: "devflow", steps: [
+		{call: "queue.flowHtmlHas", args: [_flowData & {at: "2026-12-05T20:00:00Z", notes: ["<script>alert(1)</script>"]}, {}, ["&lt;script&gt;alert(1)&lt;/script&gt;"], ["<script"]], expect: {missing: [], present: []}},
 	]}
 }

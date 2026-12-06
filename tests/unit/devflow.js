@@ -12,7 +12,7 @@ import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
-import { snapshotOf } from '../../devflow/flowsnap.ts';
+import { snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -578,24 +578,27 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
-  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [] };
+  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [], cost: null };
+  // `opts.sharedCost`: one cost kept across the steps, as `flow` keeps one across its repositories.
+  const cost = opts.sharedCost ? { spent: 0, reads: 0, cached: 0 } : undefined;
   try {
     for (const step of steps) {
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
-        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
+        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((step.numbers ?? opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
         const q = args.find((a) => a.startsWith('query='));
-        if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
+        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: step.remaining ?? opts.remaining ?? 4000 } } }), err: '' };
         counts.reads++;
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
-        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: (step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
-      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);
       out.states.push(r.events.map((e) => e.to));
       out.unavailable.push([...r.unavailable, ...r.notes]);
       out.links.push(r.links);
       out.coverage.push(r.coverage);
+      out.cost = cost ? { ...cost } : null;
       // `opts.leak`: strings (a title, a branch, a path) that must be nowhere in what was returned, nor in the cache kept on disk.
       const kept = [...Deno.readDirSync(dir)].flatMap((d) => (d.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}`)].flatMap((e) => (e.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}/${e.name}`)].map((g) => `${dir}/${d.name}/${e.name}/${g.name}`) : [`${dir}/${d.name}/${e.name}`])) : [`${dir}/${d.name}`]));
       const text = JSON.stringify(r.events) + JSON.stringify(r.unavailable) + JSON.stringify(r.links) + kept.map((f) => Deno.readTextFileSync(f)).join('');
@@ -954,4 +957,10 @@ export function vetSnapshot(snapshot) {
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** What `wantedOf` says of each probe `{updatedAt, keys}` for the issue events, a clock and a window. */
+export function wantedRuns(events, now, days, probes) {
+  const wanted = wantedOf(events, new Date(now), days);
+  return probes.map((p) => wanted({ updatedAt: p.updatedAt, link: { keys: p.keys } }));
 }

@@ -2,7 +2,7 @@
 // Ready, each for this window and the last, their comparison and the verdict. Built from events only (flow.js, pure) and read by two surfaces, the terminal (`flowTextLines`) and the page
 // (render.js flowHtml), so they cannot differ; a snapshot saved with `--json` renders later with no read at all (`pageFromSnapshot`). Titles, branches, paths and comments never get here:
 // the events and links hold keys, states and times, and everything printed goes through `safe`.
-import { compareWindows, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf } from "./flow.js";
+import { compareWindows, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { safe } from "./now.ts";
 import type { AnyEvent, PrLink } from "./events.ts";
@@ -22,8 +22,10 @@ export type FlowReads = {
   prEvents: AnyEvent[];
   links: Record<string, PrLink>;
   prRead: boolean;
-  /** The pull requests read left some out (the list's limit, the budget, a skipped read): what rests on them is not compared. */
+  /** The list of pull requests or its read was partial or failed (the list's limit, the budget, an error): what rests on them is not compared. */
   prPartial: boolean;
+  /** Pull requests a `wanted` refused (none names an issue of the window): only the last window's pull request figures are then incomplete. */
+  prRefused: boolean;
   releaseEvents: AnyEvent[];
   releaseRead: boolean;
   dora: Json | null;
@@ -32,20 +34,26 @@ export type FlowReads = {
   notes: string[];
 };
 
+/** Which pull requests `flow` reads: every one updated in the last window, and an older one only when it names an issue that reached Merged, Live or Done in either window (`now - 2 * days` to now), as its keys say. */
+export function wantedOf(issueEvents: AnyEvent[], now: Date, days: number): (p: { updatedAt: string; link?: { keys: string[] } }) => boolean {
+  const keys = new Set(reachedKeys(issueEvents, { from: new Date(now.getTime() - 2 * days * DAY).toISOString(), to: now.toISOString() }));
+  return (p) => Date.parse(p.updatedAt) >= now.getTime() - days * DAY || (p.link?.keys ?? []).some((k) => keys.has(k));
+}
+
 /** The snapshot of `reads`. `stats` and `summary` are those of the last `days` days, as `status` keeps them. */
 export function snapshotOf(r: FlowReads): Json {
   const at = (back: number) => new Date(r.now.getTime() - back * r.days * DAY).toISOString();
   const cur = { from: at(1), to: at(0) };
   const prev = { from: at(2), to: at(1) };
   const issueEvents = r.issue?.issueEvents ?? [];
-  const machinesOf = (win: { from: string; to: string }, open?: Record<string, number>) => ({
-    ...(r.prRead ? { pr: { ...machineStats(r.prEvents, "pr", win), partial: r.prPartial } } : {}),
+  const machinesOf = (win: { from: string; to: string }, open?: Record<string, number>, prPartial = r.prPartial) => ({
+    ...(r.prRead ? { pr: { ...machineStats(r.prEvents, "pr", win), partial: prPartial } } : {}),
     ...(r.releaseRead ? { release: machineStats(r.releaseEvents, "release", win) } : {}),
     ...(r.issue ? { issue: machineStats(issueEvents, "issue", win, open ? { open } : {}) } : {}),
   });
   const leadOf = (win: { from: string; to: string }) => (r.issue ? leadStages(issueEvents, r.prEvents, r.releaseEvents, r.links, win) : null);
   const machines = machinesOf(cur, r.issue?.open);
-  const previous = { machines: machinesOf(prev), lead: leadOf(prev) };
+  const previous = { machines: machinesOf(prev, undefined, r.prPartial || r.prRefused), lead: leadOf(prev) };
   const lead = leadOf(cur);
   const stats = r.issue?.stats ?? flowStats([], r.now, r.days, {});
   const snap: Json = {
@@ -59,7 +67,7 @@ export function snapshotOf(r: FlowReads): Json {
     machines,
     previous,
     lead,
-    compare: compareWindows({ machines, lead, prPartial: !r.prRead || r.prPartial }, { ...previous, prPartial: !r.prRead || r.prPartial }),
+    compare: compareWindows({ machines, lead, prPartial: r.prPartial }, { ...previous, prPartial: r.prPartial }),
     unavailable: r.unavailable,
     notes: r.notes,
     ...(r.dora ? { dora: r.dora } : {}),

@@ -822,7 +822,7 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
     const apps = [...new Set(ids.flatMap((id) => links[id].apps ?? []))];
     // A multi-app pull request takes the first released run of any of its apps.
     const run = apps.length ? ends.find((r) => apps.includes(r.app) && r.start >= tMerge && r.end <= to) : undefined;
-    const status = ids.length ? (!apps.length ? "noRelease" : run ? "released" : "notReleased") : all.length && !read.length ? "unread" : "unlinked";
+    const status = ids.length ? (!apps.length ? "noRelease" : run ? "released" : "notReleased") : all.length > read.length ? "unread" : "unlinked";
     const tStart = run ? run.start : null;
     const tEnd = run ? run.end : null;
     const prStates = ids.length ? prSplit(ids, prs, prStays, tPr, tMerge) : {};
@@ -888,7 +888,7 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
   };
 }
 
-/** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead, prPartial?}` (`prPartial`: the pull requests could not be read at all, so no `machines.pr` carries the flag) (machineStats and leadStages of each window). A metric whose
+/** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead, prPartial?}` (`prPartial`: the list of pull requests or its read was partial or failed, so no `machines.pr` may carry the flag) (machineStats and leadStages of each window). A metric whose
  * sample is under `floor` in either window gets no delta (and one resting on pull requests, when either window's read of them was partial, says `partial data: not compared`) and says `too few to compare (5 vs 9, floor 7)` (FLOW-9); else `delta` is `cur - prev` and `say` reads `+0.4d` or `-6 pts`. */
 export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
   const dur = (delta, a, b) => {
@@ -906,12 +906,16 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
     ["redShare", (w) => [w.machines?.pr?.red?.share, w.machines?.pr?.count ?? 0], (d) => pts(d)],
     ["releaseSuccess", (w) => [w.machines?.release?.success, (w.machines?.release?.outcomes?.released ?? 0) + (w.machines?.release?.outcomes?.failed ?? 0)], (d) => pts(d)],
   ];
-  // The pull request read left some out (the list's limit, the budget, a read that failed): what rests on them is not compared.
-  const partial = [cur, prev].some((w) => w?.prPartial === true || w?.machines?.pr?.partial === true);
+  // `prPartial`: the list or the read of pull requests left some out. `machines.pr.partial` is that and, for the last window, the pull requests nobody asked for (so its figures are incomplete).
+  // The lead rests on the pull requests only through the list: it is not compared when the list is partial or when issues have PRs that were not read.
+  const listPartial = [cur, prev].some((w) => w?.prPartial === true);
+  const unread = [cur, prev].some((w) => (w?.lead?.unread ?? 0) > 0);
+  const machinePartial = listPartial || [cur, prev].some((w) => w?.machines?.pr?.partial === true);
   return metrics.map(([name, get, say]) => {
     const [c, nc] = get(cur ?? {});
     const [p, np] = get(prev ?? {});
-    if (partial && name !== "releaseSuccess") return { name, cur: Number.isFinite(c) ? c : null, prev: Number.isFinite(p) ? p : null, n: [nc, np], delta: null, say: "partial data: not compared" };
+    const skip = name === "readyToMerge" ? listPartial || unread : name === "releaseSuccess" ? false : machinePartial;
+    if (skip) return { name, cur: Number.isFinite(c) ? c : null, prev: Number.isFinite(p) ? p : null, n: [nc, np], delta: null, say: "partial data: not compared" };
     const ok = Number.isFinite(c) && Number.isFinite(p) && nc >= floor && np >= floor;
     return {
       name,

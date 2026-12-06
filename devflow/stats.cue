@@ -26,9 +26,9 @@ package devflow
 	states: {[#PrStateName]: #StateStat}
 	// The share of the pull requests that had a red stay; `fix` is each red stay's length when it ended in anything but a close, `unfixed` the red stays that ended in one.
 	red: {share: #Share, prs: int & >=0, fix: #Pct, unfixed: int & >=0}
-	// The Codex round of each merged pull request (the largest it knew); `unknown` those with none known, never counted as 0.
-	// The pull requests read left some out (the list's limit, the budget, a read skipped): nothing resting on them is compared (flow.js compareWindows).
+	// The pull requests read left some out (the list's limit, the budget, an error; for the last window also those no issue of the windows names): the figures resting on them are not compared (flow.js compareWindows).
 	partial?: bool
+	// The Codex round of each merged pull request (the largest it knew); `unknown` those with none known, never counted as 0.
 	rounds: {#Pct, max: int & >=0, dist: {"0": int & >=0, "1": int & >=0, "2": int & >=0, "3+": int & >=0}, unknown: int & >=0}
 }
 
