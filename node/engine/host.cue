@@ -66,7 +66,8 @@ _run: {
 			release: "deploy-node": {platform: "k8s", priority: -1, stop: true, cmds: [{do: (_run & {#script: "node/release.nu"}).out}]}
 		}
 		// No verify rule: the runtime's own verify@k8s (verify/verify.ts) checks the app's public address (--target,
-		// APP_URL, or the app's meta.domain), which is what a release on the node serves.
+		// APP_URL, or, from upstream 1.32, the k8s deployment's own `domain` in config.json, not meta.domain), which must be what a release on the node serves:
+		// the engine refuses a release whose deployment's domain is not the host it serves, Node.host (hosts.production, or a tenant's host) (release.nu `refuse`).
 	}
 	files: {
 		for path, body in #Files {(path): {seed: false, text: body}}

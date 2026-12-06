@@ -734,6 +734,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "A draft or a `no-automerge` label"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -928,6 +977,55 @@
                                 }
                             }
                         ]
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -947,6 +1045,14 @@
                 ],
                 "actor": "agent",
                 "steps": [
+                    {
+                        "name": "hold-it",
+                        "says": "hold a stacked PR until its base is main: draft it or add no-automerge (disarm auto-merge first), or retarget it",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A PR whose base is another lane's branch stays a draft, or keeps the `no-automerge` label, until its base is main."
+                        }
+                    },
                     {
                         "name": "wait-base",
                         "says": "wait for its base to merge",
@@ -970,6 +1076,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1004,6 +1159,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "merges main in, generates and pushes"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1051,6 +1255,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "both to pass the head, saying on the pull request what it waits for"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1105,6 +1358,55 @@
                                 }
                             }
                         ]
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1149,6 +1451,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "is answered where it lives (an allowlist or ignore with its reason)"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1283,6 +1634,55 @@
                                 }
                             }
                         ]
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1321,6 +1721,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "automerge, or closes the pull request with the reason"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -1343,6 +1792,55 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "both to pass the head, saying on the pull request what it waits for"
                         }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
                     }
                 ]
             }
@@ -2196,7 +2694,8 @@
                 "noVerdict",
                 "rehearsalStopped",
                 "signal",
-                "treeMoved"
+                "treeMoved",
+                "preReleaseRefused"
             ],
             "noVerdict": {
                 "says": "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected",

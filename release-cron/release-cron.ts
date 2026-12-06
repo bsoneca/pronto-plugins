@@ -704,8 +704,8 @@ const enc = new TextEncoder();
 const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() - t0) / 1000)}s ${s}\n`; log(enc.encode(l)); Deno.stdout.writeSync(enc.encode(l)); };
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
-type Command = { release: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -1285,7 +1285,18 @@ try {
     if (now !== head) { const f = failureOf("treeMoved", { from: head.slice(0, 8), to: now.slice(0, 8) }); end(outcomes.failed, f.why, 1, f.cause); }
   }
 
-  // 3. The release, on the tree the rehearsal passed.
+  // 3. The release, on the tree the rehearsal passed. A target's `preRelease` check runs first, as its own step: a non-zero exit, whatever
+  // it is, means nothing is released and says nothing of the tree, so the bisect never takes the run up (noVerdictRun). The release
+  // command's own exit 3 is not read this way: the node engine exits 3 after a release that landed.
+  if (target?.preRelease) {
+    const tree = () => `${must("git", ["rev-parse", "HEAD"], wt)}\n${must("git", ["status", "--porcelain"], wt)}`;
+    const treeBefore = tree();
+    const pre = await child(target.preRelease[0], target.preRelease.slice(1), dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" });
+    step(cron.steps.preRelease);
+    if (pre.code !== 0) { const f = failureOf("preRelease", { code: pre.code }); end(outcomes.failed, f.why, 1, f.cause); }
+    // A check reads the tree; one that changed it (HEAD, or any file) released a tree nobody rehearsed.
+    if (tree() !== treeBefore) { const f = failureOf("preRelease", { code: 0, changed: true }); end(outcomes.failed, f.why, 1, f.cause); }
+  }
   active("release");
   const rel = await child(target ? target.release[0] : "./saytw", target ? target.release.slice(1) : ["release@gcp"], dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" }, (l) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; });
   step(cron.steps.release);
