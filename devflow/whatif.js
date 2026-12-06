@@ -459,16 +459,16 @@ const rawFigures = {
   waitingAt: (w) => w.extra?.waitingAt ?? null,
 };
 
-/** The sources each figure rests on, by the names `missing` uses. The cohort is the issues that reached Merged, Live or Done in the window, from the board alone, so the stages and Ready to merge need only the board (an issue with no pull request
- * read has its review and merged entries stand for it, and the snapshot says so); the gap, Ready to release and what was released also need the pull requests (which apps an issue touches) and the release lines (the runs). */
+/** The sources each figure rests on, by the names `missing` uses. The cohort is the issues that reached Merged, Live or Done in the window, from the board; but an issue's pull request fixes its PR stage and its merge (`leadRows`
+ * takes `tPr` and `tMerge` from the pull requests, and picks its Ready entry by them), so every issue figure rests on the pull requests too; the gap, Ready to release and what was released also need the release lines (the runs). */
 const NEEDS = {
   readyToRelease: ["board", "pullRequests", "releaseLines"],
-  readyToMerge: ["board"],
+  readyToMerge: ["board", "pullRequests"],
   gapStage: ["board", "pullRequests", "releaseLines"],
-  readyStage: ["board"],
-  prStage: ["board"],
+  readyStage: ["board", "pullRequests"],
+  prStage: ["board", "pullRequests"],
   released: ["board", "pullRequests", "releaseLines"],
-  fixFirstReady: ["board"],
+  fixFirstReady: ["board", "pullRequests"],
   prToMerge: ["pullRequests"],
   releaseRuns: ["releaseLines"],
   releaseRun: ["releaseLines"],
@@ -504,6 +504,12 @@ function shownOf(v) {
   return { x: (v.count ?? 0) > 0 ? v.p50 ?? null : null, n: v.count ?? 0, atLeast: v.atLeast === true || v.open > 0, read: true };
 }
 
+/** The figures taken over the issues (the lead's), as opposed to the pull request and release machines'. */
+const ISSUE_FIGURES = ["readyToRelease", "readyToMerge", "gapStage", "readyStage", "prStage", "released", "fixFirstReady"];
+
+/** What a rounds figure says when the pull requests were not read in full. */
+const ROUNDS_WITHHELD = "values withheld: the pull requests were not read in full, so what rounds would change for this figure is not known";
+
 /** The figures that are counts, not times (a time is a p50 in ms). */
 export const COUNT_FIGURES = ["released", "restoreOpen", "waitingAt"];
 
@@ -520,8 +526,14 @@ export function sayOf(name, obs, wh, floor) {
   const n = Math.min(obs.n, wh.n);
   const at = (o) => (o.x === null ? "none" : `${o.atLeast ? "≥ " : ""}${dur(o.x)}`);
   if (obs.x === null || wh.x === null) return `p50 ${at(obs)} → ${at(wh)}`;
-  const bound = obs.atLeast && wh.atLeast ? "so far " : obs.atLeast ? "at most " : wh.atLeast ? "at least " : "";
-  return n < floor ? `p50 ${at(obs)} → ${at(wh)} (too few to compare (n ${n}, floor ${floor}))` : `p50 ${at(obs)} → ${at(wh)} (${bound}${sign(wh.x - obs.x)}, n ${n})`;
+  if (n < floor) return `p50 ${at(obs)} → ${at(wh)} (too few to compare (n ${n}, floor ${floor}))`;
+  const d = wh.x - obs.x;
+  // Today's side open: what was observed is at least that, so the true change is at most the one shown (a fall is at least that much less). The what-if's side open: the change is at least the one shown (a fall is at most that much less). Both open: neither bounds it.
+  let change = sign(d);
+  if (obs.atLeast && wh.atLeast) change = `so far ${change}`;
+  else if (obs.atLeast) change = d >= 0 ? `at most ${change}` : `at least ${dur(-d)} less`;
+  else if (wh.atLeast) change = d >= 0 ? `at least ${change}` : `at most ${dur(-d)} less`;
+  return `p50 ${at(obs)} → ${at(wh)} (${change}, n ${n})`;
 }
 
 /** The figures of `reads`' events, or of `evs` in place of them, over the current window and the cohort pinned to the observed one. */
@@ -639,8 +651,8 @@ export function whatIfOf(reads, spec, probe = null) {
   const observed = { issueEvents, prEvents: reads.prEvents, releaseEvents: reads.releaseEvents };
   // The one issue cohort, first: the issues that reached Merged, Live or Done in the window, from the observed rows (leadRows, the snapshot's own). Every issue figure, on every side, is over it.
   const obsRows = reads.issue ? leadRows(issueEvents, reads.prEvents, reads.releaseEvents, reads.links, win) : [];
-  const { keys, ships } = leadCohortOf(obsRows);
-  const cohort = { keys, ships, obsRows, ids: reachedPrIds(reads.prEvents, win), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
+  const { keys, ships, entered } = leadCohortOf(obsRows);
+  const cohort = { keys, ships, entered, obsRows, ids: reachedPrIds(reads.prEvents, win), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
   const bounds = {};
   const add = (k, n) => {
     if (n > 0) bounds[k] = (bounds[k] ?? 0) + n;
@@ -773,7 +785,7 @@ export function whatIfOf(reads, spec, probe = null) {
   const observedFigs = figuresOf(param, obsW);
   const leadVal = valW.issue;
   // What a test can look at: for each side, each issue figure and the keys it was taken over.
-  if (probe) probe.issues = { observed: obsW.issue?.sampled ?? {}, today: todayW.issue?.sampled ?? {}, whatif: leadVal?.sampled ?? {}, cohort: [...keys], ships: [...ships] };
+  if (probe) probe.issues = { observed: obsW.issue?.sampled ?? {}, today: todayW.issue?.sampled ?? {}, whatif: leadVal?.sampled ?? {}, cohort: [...keys], ships: [...ships], entered };
   if (probe) probe.leadFigs = { observed: obsW.issue?.figs ?? null, released: obsW.issue?.released ?? null };
   if (leadVal) {
     add("issuesCensored", leadVal.pushed);
@@ -792,13 +804,16 @@ export function whatIfOf(reads, spec, probe = null) {
   const exact = differs.length === 0;
   // A figure as shown: with no sample and a source it rests on not read (or read in part), it is not read, so n/a and never none in the window.
   // It is the observed side that says so: a figure with samples shows the what-if's side as it is, so a real zero stays a zero.
-  const unreadFig = (name, obsV) => shownOf(obsV).n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src));
+  // The PR stage is the time in the pull requests: with none read it has no figure, whatever the review entries stand in for.
+  const unreadFig = (name, obsV) => (shownOf(obsV).n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src))) || (name === "prStage" && !reads.prRead);
   const shownAs = (name, v, obsV) => (unreadFig(name, obsV) ? { x: null, n: 0, atLeast: false, read: false } : shownOf(v));
   // Nothing was compared at all, shown or only checked (time figures, counts, the runs and outcomes the oracle holds): today's replay matching the observed then checked nothing.
   const empty = exact && [...FIGURES[param], ...ORACLE_ONLY[param]].every((name) => shownOf(shownFrom(observedFigs, pinnedObs, name)).n === 0);
   const figures = FIGURES[param].map((name) => {
     const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name), shownFrom(observedFigs, pinnedObs, name));
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
+    // Rounds move the pull requests that were read, so with some left out no issue figure's change can be taken on the issues as a whole (it would say +0m at full n): the observed value stays, the what-if's is withheld.
+    if (param === "rounds" && unread.pullRequests && ISSUE_FIGURES.includes(name) && o.read) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: ROUNDS_WITHHELD };
     const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name), shownFrom(observedFigs, pinnedObs, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };

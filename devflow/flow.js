@@ -828,7 +828,7 @@ export function reachedKeys(issueEvents, win) {
 
 /** The lead from Ready to release, issue by issue (exported for the bottleneck ranking and the tests): for each issue that reached Merged, Live or Done in `win`, the instants `tReady`, `tImpl`, `tPr`,
  * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage (`prStates`), the release states' ms of the gap and of the run (`gapStates`, `runStates`: those of the releasing run's app) and how the issue joined: `released` (a run that ended by `win.to` released it), `notReleased` (it is still waiting: one of its apps has a release event by `win.to`, no run has released it and the board does not have it Live or Done then; its gap runs to `win.to` and its `gapStates` are those of the first such app by name, whatever state it is in, paused included), `noRun` (its apps have no release event by `win.to`, or the board already had it Live or Done: no run to wait for, and no gap), `noRelease` (its pull requests touch no `apps/<x>/`) or `unread` (pull requests name its key but none was read) or `unlinked` (no pull request names its key:
- * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{keys, apps}`) names its key, and one opened after the issue reached Merged is a follow-up (`followUps`), not part of the lead. */
+ * its review and merged entries stand for them). `entered` says which of `ready`, `work` and `pr` the issue entered (a Ready entry, an Implementing entry, a pull request or a Review entry): only those are samples of the stage. A pull request is an issue's when `links` (`owner/repo#n` to `{keys, apps}`) names its key, and one opened after the issue reached Merged is a follow-up (`followUps`), not part of the lead. */
 export function leadRows(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
   const from = Date.parse(win.from);
   const to = Date.parse(win.to);
@@ -861,10 +861,13 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win, opts 
     const created = ids.map((id) => Date.parse(prs.get(id)[0].at));
     const merged = ids.flatMap((id) => prs.get(id).filter((e) => e.to === "merged").map((e) => Date.parse(e.at)));
     let tMerge = merged.length ? Math.min(Math.max(...merged), reached) : reached;
-    let tPr = created.length ? Math.min(...created) : entries("review")[0] ?? tMerge;
+    // Which stages the issue entered: a stage is a sample only for an issue that entered it (an issue made in Review has no Ready or work, whatever the contiguous instants below make of them).
+    const reviewAt = entries("review")[0];
+    let tPr = created.length ? Math.min(...created) : reviewAt ?? tMerge;
     // The last Ready before the pull request, and the first Implementing at or after it.
     const ready = entries("ready").filter((t) => t <= Math.max(tPr, tMerge)).pop() ?? null;
-    let tImpl = entries("implementing").find((t) => ready === null || t >= ready) ?? tPr;
+    const implAt = entries("implementing").find((t) => ready === null || t >= ready);
+    let tImpl = implAt ?? tPr;
     const tReady = ready ?? tImpl;
     tImpl = Math.max(tImpl, tReady);
     tPr = Math.max(tPr, tImpl);
@@ -883,7 +886,8 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win, opts 
     // The release states of the app while the issue waited for its run (the gap: to the run's start, or for an issue still waiting to the window's end) and while the run ran.
     const gapStates = run ? releaseSplit(run.app, relStays, tMerge, tStart) : waiting ? releaseSplit(waitApps[0], relStays, tMerge, to) : {};
     const runStates = run ? releaseSplit(run.app, relStays, tStart, tEnd) : {};
-    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, followUps, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : waiting ? Math.max(0, to - tMerge) : 0, run: run ? tEnd - tStart : 0 }, prStates, gapStates, runStates });
+    const entered = { ready: ready !== null, work: implAt !== undefined, pr: created.length > 0 || reviewAt !== undefined };
+    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, followUps, entered, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : waiting ? Math.max(0, to - tMerge) : 0, run: run ? tEnd - tStart : 0 }, prStates, gapStates, runStates });
   }
   return rows;
 }
@@ -929,13 +933,14 @@ function releaseSplit(app, releaseStays, a, b) {
 }
 
 /** The cohort of the lead figures from its observed rows (leadRows): `keys`, every issue that reached Merged, Live or Done in the window, and `ships`, those of them that were released or are waiting for a release (the only ones with a gap, a run and
- * a Ready to release). Sorted. A policy that moves a release does not move the board's Live event, so a what-if takes both from the observed rows, whatever side it computes the figures on. */
+ * a Ready to release), and `entered` (`{ready, work, pr}`), those that entered each stage (the only samples of it). Sorted. A policy that moves a release does not move the board's Live event, so a what-if takes both from the observed rows, whatever side it computes the figures on. */
 export function leadCohortOf(rows) {
-  return { keys: rows.map((r) => r.key).sort(), ships: rows.filter((r) => r.status === "released" || r.status === "notReleased").map((r) => r.key).sort() };
+  const keysOf = (pick) => rows.filter(pick).map((r) => r.key).sort();
+  return { keys: keysOf(() => true), ships: keysOf((r) => r.status === "released" || r.status === "notReleased"), entered: { ready: keysOf((r) => r.entered.ready), work: keysOf((r) => r.entered.work), pr: keysOf((r) => r.entered.pr) } };
 }
 
 /** The one lead-time calculation, for the snapshot (`leadStages`), the bottleneck ranking and every side of a what-if: the figures over `cohort` (leadCohortOf of the observed rows `obsRows`), taken on `rows` (leadRows of the observed
- * events or of a what-if's moved ones; the same rows for the snapshot), `to` the window's end in ms. Each figure is `{p50, p85, count, open}`: `ready`, `work`, `pr` (the stages, a sample for every issue, zero included),
+ * events or of a what-if's moved ones; the same rows for the snapshot), `to` the window's end in ms. Each figure is `{p50, p85, count, open}`: `ready`, `work`, `pr` (the stages, a sample for every issue that entered the stage, zero included, none for one that did not),
  * `toMerge` (Ready to merge, every issue), and for the ships `gap` (merge to the run's start), `run` and `toRelease` (Ready to the run's end). A ship that has not reached the end by now (waiting, or a policy moved its release past `to`) is censored at what it
  * has waited since the figure's start, and counted in `open`, so the figure is a lower bound; one with no row at all (`absent`) is censored from its observed start. The run has no sample until a releasing run is known, and no bound either.
  * `fixFirstReady` is the Ready stage of `opts.fixKeys` only; `opts.events` are the issue events of this side, where an issue with no row ends its Ready stage (its first Implementing by now). `sampled` holds the keys each figure was taken over,
@@ -943,6 +948,7 @@ export function leadCohortOf(rows) {
 export function leadFigures(cohort, obsRows, rows, to, opts = {}) {
   const fix = new Set(opts.fixKeys ?? []);
   const ships = new Set(cohort.ships);
+  const entered = Object.fromEntries(["ready", "work", "pr"].map((n) => [n, new Set(cohort.entered[n])]));
   const obs = new Map(obsRows.map((o) => [o.key, o]));
   const by = new Map(rows.map((r) => [r.key, r]));
   const ended = (r) => r.tEnd !== null;
@@ -953,14 +959,14 @@ export function leadFigures(cohort, obsRows, rows, to, opts = {}) {
     return at === undefined ? null : at;
   };
   const spec = {
-    ready: { start: (x) => x.tReady, value: (r) => r.stages.ready, noRowEnd: implemented },
-    work: { start: (x) => x.tImpl, value: (r) => r.stages.work },
-    pr: { start: (x) => x.tPr, value: (r) => r.stages.pr },
+    ready: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: entered.ready, noRowEnd: implemented },
+    work: { start: (x) => x.tImpl, value: (r) => r.stages.work, only: entered.work },
+    pr: { start: (x) => x.tPr, value: (r) => r.stages.pr, only: entered.pr },
     gap: { start: (x) => x.tMerge, value: (r) => r.stages.gap, only: ships, ended },
     run: { value: (r) => r.stages.run, only: ships, ended, noBound: true },
     toMerge: { start: (x) => x.tReady, value: (r) => r.tMerge - r.tReady },
     toRelease: { start: (x) => x.tReady, value: (r) => r.tEnd - r.tReady, only: ships, ended },
-    fixFirstReady: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: fix, noRowEnd: implemented },
+    fixFirstReady: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: new Set([...fix].filter((k) => entered.ready.has(k))), noRowEnd: implemented },
   };
   const figs = {};
   const sampled = {};
@@ -1032,7 +1038,8 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win, opt
     followUps: gone(noPr, rows.reduce((a, r) => a + r.followUps, 0)),
     toMerge: figs.toMerge,
     toRelease: gone(noRuns, figs.toRelease),
-    stages: Object.fromEntries(names.map((n) => [n, { p50: figs[n].p50, p85: figs[n].p85, count: figs[n].count, share: shares[n], unknownShare: n === "pr" && totals.pr ? round3(prUnk / totals.pr) : 0, open: figs[n].open }])),
+    // The gap and the run rest on which apps a pull request touches and on the release runs: with either unread they are null, not 0.
+    stages: Object.fromEntries(names.map((n) => [n, noRuns && (n === "gap" || n === "run") ? null : { p50: figs[n].p50, p85: figs[n].p85, count: figs[n].count, share: shares[n], unknownShare: n === "pr" && totals.pr ? round3(prUnk / totals.pr) : 0, open: figs[n].open }])),
     prStates: Object.fromEntries(Object.keys(prShares).map((k) => [k, { share: prShares[k], unknownShare: prSum[k].ms ? round3(prSum[k].unk / prSum[k].ms) : 0 }])),
   };
 }
@@ -1047,8 +1054,8 @@ const STAGE_ORDER = ["ready", "work", "pr", "gap", "run"];
  * `{machine, stage, state, kind, ms, share, items, p50, p85, unknownShare}`: the issue's Ready wait and work, each PR state of the `pr` stage, each release state of the gap and of the run. Whether a row is
  * work or wait is data, never here: `opts.machine.lead.stages` (the stage's kind, `byState` for `pr`) and `opts.pr.measure` (each PR state); a state of neither, and the time of a stage no state covers
  * (an unlinked issue's `pr` stage, a gap no stay of the app covers), is `unknown` in the state `none`. Each stage's rows add up to its ms, and `share` is one sharesOf over every row, so they add up to 1;
- * `wait`, `work` and `unknown` and `byMachine` are the sums of the rows' shares, so each adds up to 1 too. An issue still waiting for a release is in the gap at its wait so far, up to the window's end (`open` counts them) and adds nothing to the run. The issue's Ready wait and work count every issue,
- * zeros included (a row's `items` and percentiles), and a row that totals 0 ms is left out. Ranked by ms, then machine, stage and state. */
+ * `wait`, `work` and `unknown` and `byMachine` are the sums of the rows' shares, so each adds up to 1 too. An issue still waiting for a release is in the gap at its wait so far, up to the window's end (`open` counts them) and adds nothing to the run. The issue's Ready wait and work count every issue that entered the stage,
+ * zeros included (a row's `items` and percentiles), and a row that totals 0 ms is left out. With `opts.unread` (`{pr, release}`) `open` is null: what is waiting is not known. Ranked by ms, then machine, stage and state. */
 export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
   const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win, { cohort: opts.cohort });
   if (!rows.length) return null;
@@ -1077,8 +1084,9 @@ export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, op
     add(machine, stage, "none", "unknown", total - covered, 0);
   };
   for (const r of rows) {
-    add("issue", "ready", "ready", stageKind("ready"), r.stages.ready, 0, true);
-    add("issue", "work", "implementing", stageKind("work"), r.stages.work, 0, true);
+    // A stage is a sample (a zero too) only for an issue that entered it.
+    add("issue", "ready", "ready", stageKind("ready"), r.stages.ready, 0, r.entered.ready);
+    add("issue", "work", "implementing", stageKind("work"), r.stages.work, 0, r.entered.work);
     split("pr", "pr", r.prStates, r.stages.pr, kinds.pr === "byState" ? prKind : () => stageKind("pr"));
     split("release", "gap", r.gapStates, r.stages.gap, () => stageKind("gap"));
     split("release", "run", r.runStates, r.stages.run, () => stageKind("run"));
@@ -1101,7 +1109,7 @@ export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, op
   const sum = (pick) => out.filter(pick).reduce((a, r) => a + Math.round(r.share * 1000), 0) / 1000;
   return {
     count: rows.length,
-    open: rows.filter((r) => r.status === "notReleased").length,
+    open: opts.unread?.pr === true || opts.unread?.release === true ? null : rows.filter((r) => r.status === "notReleased").length,
     total: out.reduce((a, r) => a + r.ms, 0),
     wait: sum((r) => r.kind === "wait"),
     work: sum((r) => r.kind === "work"),

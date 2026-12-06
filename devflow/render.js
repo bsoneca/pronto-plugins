@@ -444,7 +444,9 @@ export function flowHtml(data, opts = {}) {
   let leadSection = un.board ? "<p>The board was not read, so there is no lead time.</p>" : "<p>No issue reached Merged, Live or Done in the window.</p>";
   if (lead) {
     const stages = lead.stages ?? {};
-    const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, durB(stages[id]), durB(stages[id], "p85"), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
+    // A stage that is null (the gap and the run, with the pull requests or the releases not read) says which source, never 0.
+    const unreadWhich = `${un.release ? "releases" : "pull requests"} not read`;
+    const rowsL = STAGES.map(([id, name, wait]) => (stages[id] === null ? td(`${id} (${name}, ${wait ? "wait" : "work"})`, `n/a (${unreadWhich})`, "n/a", "n/a", "n/a") : td(`${id} (${name}, ${wait ? "wait" : "work"})`, durB(stages[id]), durB(stages[id], "p85"), sh(stages[id]?.share), sh(stages[id]?.unknownShare)))).join("");
     const prParts = entries(lead.prStates).map(([name, v]) => [name, v?.share, false]);
     const prRows = entries(lead.prStates).map(([name, v]) => td(name, sh(v?.share), sh(v?.unknownShare))).join("");
     const dora = data.dora && typeof data.dora === "object" ? data.dora : null;
@@ -474,7 +476,7 @@ ${doraBox}`;
 ${bar5(["issue", "pr", "release"].map((m) => [m, bn.byMachine?.[m], false]), "share of the lead time in each machine")}
 <p class="key">${plural(cnt(bn.count), "issue")} from Ready: waiting ${sh(bn.wait)}, working ${sh(bn.work)}, unknown ${sh(bn.unknown)}. By machine: issue ${sh(bn.byMachine?.issue)}, pull request ${sh(bn.byMachine?.pr)}, release ${sh(bn.byMachine?.release)}. Whether a row is wait or work is data in workflow_pr.cue and workflow.cue, never decided here.</p>
 ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind === "unknown") ? table("Unknown", "unknown") : ""}
-<p class="key">${num(bn.open) === null ? "Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run." : `An issue still waiting for a release counts at its wait so far, up to the end of the window: ${cnt(bn.open)} waiting.`} Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
+<p class="key">${bn.open === null ? `Time waiting for a release is not known: the ${un.release ? "releases" : "pull requests"} were not read.` : num(bn.open) === null ? "Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run." : `An issue still waiting for a release counts at its wait so far, up to the end of the window: ${cnt(bn.open)} waiting.`} Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
   }
 
   // What if (whatif.js): one box for each what-if, each against today's policy alone. Every figure is a number through dur/cnt, every name through esc, and the sentences are fixed ones keyed by id.

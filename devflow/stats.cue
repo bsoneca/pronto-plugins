@@ -80,7 +80,8 @@ package devflow
 	// Ready to merge for all of them, Ready to the release run's end for the released (and the wait so far for those still waiting).
 	toMerge:   #LeadPct
 	toRelease: #LeadPct | null
-	stages: {ready: #LeadStage, work: #LeadStage, pr: #LeadStage, gap: #LeadStage, run: #LeadStage}
+	// The gap and the run are null when the pull requests or the releases were not read (a 0 would say nothing was waiting).
+	stages: {ready: #LeadStage, work: #LeadStage, pr: #LeadStage, gap: #LeadStage | null, run: #LeadStage | null}
 	// The split of the `pr` stage by the PR machine's states.
 	prStates: {[#PrStateName]: {share: #Share, unknownShare: #Share}}
 }
@@ -108,7 +109,8 @@ package devflow
 	// Issues: lead.count.
 	count: int & >=0
 	// Issues still waiting for a release, counted at their wait so far in the gap. Absent in a snapshot saved before it was counted.
-	open?: int & >=0
+	// The issues still waiting for a release, counted in the gap at their wait so far; null when the pull requests or the releases were not read (absent in a snapshot saved before it).
+	open?: int & >=0 | null
 	// ms: the lead stages' total.
 	total:   int & >=0
 	wait:    #Share

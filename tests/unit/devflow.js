@@ -1166,6 +1166,15 @@ export function bottleneckStages(rows) {
 }
 
 /** The rows no state covers (state `none`): `{machine, stage, kind, ms}` of each. */
+/** The ranked row of one machine's state: its issues, ms and p50 (null when it is not ranked). */
+export const bottleneckRow = (rows, machine, state) => {
+  const r = rows.find((x) => x.machine === machine && x.state === state);
+  return r ? { items: r.items, ms: r.ms, p50: r.p50 } : null;
+};
+
+/** The lead of a fixture's snapshot (whatIfReads, snapshotRuns). */
+export const leadOfFix = (fix) => snapshotRuns(whatIfReads(fix)).lead;
+
 export const bottleneckNone = (rows) => rows.filter((r) => r.state === 'none').map(({ machine, stage, kind, ms }) => ({ machine, stage, kind, ms }));
 
 /** `bottlenecks` over the same events given in the opposite order: the ranking does not depend on the order they were read in. */
@@ -1251,10 +1260,11 @@ export function issueSetCheck(fix, spec) {
   const i = probe.issues;
   const figures = Object.keys(i.observed);
   const j = (x) => JSON.stringify(x);
-  const want = (f) => (['gap', 'run', 'toRelease'].includes(f) ? i.ships : i.cohort);
+  const want = (f) => (['gap', 'run', 'toRelease'].includes(f) ? i.ships : ['ready', 'work', 'pr'].includes(f) ? i.entered[f] : i.cohort);
   return {
     cohort: i.cohort,
     ships: i.ships,
+    entered: i.entered,
     figures,
     same: figures.every((f) => j(i.observed[f]) === j(i.today[f]) && j(i.observed[f]) === j(i.whatif[f])),
     equalCohort: ['observed', 'today', 'whatif'].every((side) => figures.filter((f) => f !== 'fixFirstReady').every((f) => j(i[side][f]) === j(want(f)))),
@@ -1304,14 +1314,17 @@ export function leadFuzz(trials) {
     for (let i = 0, n = ri(2, 8); i < n; i++) {
       const key = `ACME-${i}`;
       facts[key] = { key, sequence: i, lane: 'engineer', bug: false, priority: 'none', feature: false, filedAt: iso(now - 9 * DAY), fixFirst: rnd() < 0.1 };
+      // Some issues are made straight into Implementing or Review, so they never entered Ready (or Implementing): no sample of that stage, and no zero.
+      const noReady = rnd() < 0.3;
+      const noImpl = noReady && rnd() < 0.5;
       const ready = now - ri(0, 6 * 24 * 60) * MIN - 30 * MIN;
       const impl = ready + (rnd() < 0.3 ? 0 : ri(1, 600) * MIN);
       const review = impl + ri(10, 600) * MIN;
       const merged = review + ri(10, 900) * MIN;
       const ev = (from, to, at) => at <= now && issueEvents.push({ machine: 'issue', id: key, at: iso(at), from, to, facts: { lane: 'engineer' }, src: { kind: 'move' } });
-      ev('backlog', 'ready', ready);
-      ev('ready', 'implementing', impl);
-      ev('implementing', 'review', review);
+      if (!noReady) ev('backlog', 'ready', ready);
+      if (!noImpl) ev(noReady ? 'backlog' : 'ready', 'implementing', impl);
+      ev(noImpl ? 'backlog' : 'implementing', 'review', review);
       ev('review', 'merged', merged);
       if (rnd() < 0.3) ev('merged', 'live', merged + ri(30, 3000) * MIN);
       if (rnd() < 0.85 && merged <= now) {
@@ -1337,6 +1350,13 @@ export function leadFuzz(trials) {
       let r;
       try {
         r = snapshotVsWhatIf(fix, spec);
+        // What the stages' samples must be, counted from the events alone: an issue is a sample of Ready if it entered Ready, of work if it entered Implementing, of the PR stage if it has a pull request or entered Review.
+        const lead = snapshotRuns(whatIfReads(fix)).lead;
+        const cohort = r.keys;
+        const has = (k, role) => issueEvents.some((e) => e.id === k && e.to === role);
+        const linked = (k) => Object.values(links).some((l) => l.keys.includes(k));
+        const want = { ready: cohort.filter((k) => has(k, 'ready')).length, work: cohort.filter((k) => has(k, 'implementing')).length, pr: cohort.filter((k) => linked(k) || has(k, 'review')).length };
+        for (const st of ['ready', 'work', 'pr']) if ((lead?.stages[st].count ?? 0) !== want[st]) r.diffs.push(`${st} count ${lead?.stages[st].count} not ${want[st]}`), (r.same = false);
       } catch (e) {
         r = { same: false, diffs: [`threw ${String(e?.message ?? e).slice(0, 80)}`] };
       }

@@ -57,11 +57,12 @@ export function snapshotOf(r: FlowReads, opts: { whatif?: Json[] } = {}): Json {
     ...(r.releaseRead ? { release: machineStats(r.releaseEvents, "release", win) } : {}),
     ...(r.issue ? { issue: machineStats(issueEvents, "issue", win, open ? { open } : {}) } : {}),
   });
-  const leadOf = (win: { from: string; to: string }) => (r.issue ? leadStages(issueEvents, r.prEvents, r.releaseEvents, r.links, win, { unread: { pr: !r.prRead, release: !r.releaseRead } }) : null);
+  const unreadSources = { pr: !r.prRead, release: !r.releaseRead };
+  const leadOf = (win: { from: string; to: string }) => (r.issue ? leadStages(issueEvents, r.prEvents, r.releaseEvents, r.links, win, { unread: unreadSources }) : null);
   const machines = machinesOf(cur, r.issue?.open);
   const previous = { machines: machinesOf(prev, undefined, r.prPartial || r.prRefused), lead: leadOf(prev) };
   const lead = leadOf(cur);
-  const ranked = r.issue ? bottlenecks(issueEvents, r.prEvents, r.releaseEvents, r.links, cur) : null;
+  const ranked = r.issue ? bottlenecks(issueEvents, r.prEvents, r.releaseEvents, r.links, cur, { unread: unreadSources }) : null;
   const stats = r.issue?.stats ?? flowStats([], r.now, r.days, {});
   const snap: Json = {
     at: r.now.toISOString(),
@@ -111,7 +112,11 @@ export function flowTextLines(s: Json): string[] {
     ].join(", ");
     out.push(`lead from Ready (${plural(l.count, "issue")}: ${counts}${un.pr ? "" : `; ${l.followUps} follow-up PRs left out`}):`);
     out.push(`  Ready to merge p50 ${dw(l.toMerge)} p85 ${dw(l.toMerge, "p85")}; Ready to release ${un.release || un.pr || !l.toRelease ? `n/a (${un.release ? "releases" : "pull requests"} not read)` : `p50 ${dw(l.toRelease)} p85 ${dw(l.toRelease, "p85")} (${l.toRelease.count}${l.toRelease.open > 0 ? `, ${l.toRelease.open} still waiting` : ""})`}`);
-    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${dw(v)} p85 ${dw(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}${v.open > 0 ? ` (${plural(v.count, "issue")}, ${v.open} still waiting, counted to the window's end)` : ""}`);
+    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) {
+      // A stage null is a source not read (the gap and the run rest on the pull requests and the releases), never 0.
+      if (v === null) out.push(`  ${safe(k)}: n/a (${un.release ? "releases" : "pull requests"} not read)`);
+      else out.push(`  ${safe(k)}: p50 ${dw(v)} p85 ${dw(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}${v.open > 0 ? ` (${plural(v.count, "issue")}, ${v.open} still waiting, counted to the window's end)` : ""}`);
+    }
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
   }
   const b = s.bottlenecks;
