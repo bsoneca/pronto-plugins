@@ -169,7 +169,7 @@ _android: #Cron & {watch: ["x"], probes: {}, android: command: ["sh", "-c", "./s
 androidDeclared: _android.android.command & ["sh", "-c", "./saytw integrate@android"]
 
 // The step names runs.jsonl carries are written once, here, and never change under an app: the combined step is "rehearse+preview".
-stepNames: _defaults.steps & {prepare: "prepare", slot: "slot", rehearse: "rehearse", android: "android", preview: "preview", beside: "rehearse+preview", release: "release", confirm: "confirm", error: "error"}
+stepNames: _defaults.steps & {prepare: "prepare", slot: "slot", rehearse: "rehearse", android: "android", preview: "preview", beside: "rehearse+preview", preRelease: "pre-release", release: "release", confirm: "confirm", error: "error"}
 errorStep: _defaults.steps.error & "error"
 besideStep: _defaults.steps.beside & "rehearse+preview"
 noRenamedStep: [if (#Cron & {watch: ["x"], probes: {}, steps: beside: "both"}) == _|_ {"refused"}, "accepted"][0] & "refused"
@@ -183,3 +183,9 @@ causesModule: (_causesFile == _causesJS && _t.files["release-cron/causes.js"].te
 // The outcome names are fixed (records on disk carry them) and closed like the causes.
 outcomeNames: _defaults.outcomes & {released: "released", failed: "failed", skipped: "skipped", dry: "dry", bisect: "bisect", stopped: "stopped"}
 noNewOutcome: [if (#Cron & {watch: ["x"], probes: {}, outcomes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// A target may name a check to run right before the release (PRONTO-933); one without it is as before, and an empty command is refused.
+_preT: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example"}}
+preReleaseNone: (_preT.target.preRelease == _|_) & true
+preReleaseSet:  (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "check"]}}).target.preRelease & ["sh", "-c", "check"]
+preReleaseEmptyRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: []}}) == _|_ {"refused"}, "accepted"][0] & "refused"

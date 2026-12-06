@@ -56,6 +56,7 @@ releaseCron: #Cron
 		android:  "android"
 		preview:  "preview"
 		beside:   "rehearse+preview"
+		preRelease: "pre-release"
 		release:  "release"
 		confirm:  "confirm"
 		error:    "error"
@@ -74,6 +75,7 @@ releaseCron: #Cron
 		signal:           "stopped by a signal"
 		treeMoved:        "the run's tree moved"
 		androidFailed:    "the android step failed"
+		preReleaseRefused: "the pre-release check refused"
 	}
 	// The names a run's `outcome` takes in runs.jsonl and release-cron.log, written once here and exported with the causes
 	// (causes.js, the export package): release-cron.ts and cron.js build every outcome from them, and pronto's metrics imports
@@ -165,6 +167,10 @@ releaseCron: #Cron
 	// (PRONTO-758) by what `serving` prints. A `serving` that reads a worktree's HEAD does not qualify: the release
 	// moves that HEAD first, so a drop after the checkout would count as released while the old pods still serve.
 	servingAfterRelease: *false | true
+	// A check run right before the release, on the tree the rehearsal passed (Studio: its apt snapshot age, PRONTO-854, PRONTO-933). Any
+	// non-zero exit means nothing is released and gives no verdict on the tree: the run ends `preReleaseRefused` and its bisect never
+	// takes it up. It is its own step, never the release command's exit 3, which the node engine uses after a release that landed.
+	preRelease?: [string, ...string]
 	origin!:             string & =~"^https://"
 	// A release preview (rc) proven before the release: `up` releases it (the node's release@k8s --preview=rc), `reach`
 	// makes it answer at `origin` for as long as it runs (a port-forward, killed when the check is done), `down`
