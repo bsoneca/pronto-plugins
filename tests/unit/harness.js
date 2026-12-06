@@ -249,6 +249,26 @@ export async function imageGuard() {
   }
 }
 
+// The tests guard of the shared tests/lint.ts: `lint tests` in a stand-in git app holding `files` (tracked).
+export async function testsGuard(files) {
+  const dir = await Deno.makeTempDir();
+  const lint = new URL("../../harness/files/tests/lint.ts", import.meta.url).pathname;
+  try {
+    for (const f of files) {
+      await Deno.mkdir(`${dir}/${f.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+      await Deno.writeTextFile(`${dir}/${f}`, "x\n");
+    }
+    const git = (...args) => new Deno.Command("git", { args, cwd: dir, stdout: "null", stderr: "null" }).output();
+    await git("init", "-q");
+    await git("add", "-f", "-A");
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lint, "tests"], cwd: dir, stdout: "piped", stderr: "piped" }).output();
+    const say = new TextDecoder();
+    return { code: out.code, out: say.decode(out.stdout).trim(), err: say.decode(out.stderr).split("\n").slice(0, 2).join("|") };
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
 // How a close ends (harness/files/tests/scenarios/verdict.ts closing): a close that finishes, one Playwright rejects (with a stack behind its
 // first line) and one that never answers, waited for 20 ms.
 import { closing, settleRun } from "../../harness/files/tests/scenarios/verdict.ts";
