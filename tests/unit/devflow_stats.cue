@@ -615,7 +615,7 @@ cases: {
 		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["throughput", "Oldest in each wait state", "items reached Merged, Live or Done"], ["The board was not read"]], expect: {missing: [], present: []}, why: "a board that was read keeps its sections"},
 	]}
 	"page: pull requests and releases that were not read are said so, and the lead breakdown does not count them as nothing": {suite: "devflow", steps: [
-		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Pull requests were not read.", "the pull requests were not read, so none is counted as linked"], ["with no linked pull request", "follow-up pull requests"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Pull requests were not read.", "the pull requests were not read, so what was released is not known, and none is counted as linked"], ["with no linked pull request", "follow-up pull requests", "0 released", "0 not yet released", "were not read, so none"]], expect: {missing: [], present: []}},
 		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Releases were not read.", "releases were not read"], ["0 not yet released", "No release ran in the window."]], expect: {missing: [], present: []}},
 	]}
 	"page: a saved snapshot's what-if figure and share over no sample show n/a, never 0m or 0.0%": {suite: "devflow", steps: [

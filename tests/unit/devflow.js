@@ -896,10 +896,22 @@ export async function flowReadsRun(seed, opts = {}) {
   const f = boardOf(seed);
   const dir = Deno.makeTempDirSync();
   try {
-    const flow = { ...flowOf(seed), prs: { repos: [] } };
+    const flow = { ...flowOf(seed), prs: { repos: opts.repos ?? [] } };
     const kept = new Map();
-    const r = await flowReadsOf({ flow, board: opts.noBoard ? null : f.board, project: 'p-acme', readCache: () => ({ get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} }) }, { days: opts.days ?? 3, now: new Date(seed.now), runs: dir, queue: opts.queue === true });
-    return { issue: r.issue ? { events: r.issue.issueEvents.length, open: r.issue.open } : null, queue: r.queue ? { keys: Object.keys(r.queue.facts), events: r.queue.events.length, today: r.queue.today, unread: r.queue.unread } : null, unavailable: r.unavailable, notes: r.notes, releaseRuns: r.releaseRuns, prRead: r.prRead };
+    // `opts.failing` is a repository whose `gh pr list` fails; every other lists no pull request. The gh is a script in a fresh temporary directory at the head of PATH, for this read only.
+    const path = Deno.env.get('PATH');
+    if (opts.failing) {
+      Deno.writeTextFileSync(`${dir}/gh`, `#!/bin/sh\ncase "$*" in *"--repo ${opts.failing} --state"*) echo "gh: boom" >&2; exit 1;; esac\necho '[]'\n`);
+      Deno.chmodSync(`${dir}/gh`, 0o755);
+      Deno.env.set('PATH', `${dir}:/usr/bin:/bin`);
+    }
+    let r;
+    try {
+      r = await flowReadsOf({ flow, board: opts.noBoard ? null : f.board, project: 'p-acme', readCache: () => ({ get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} }) }, { days: opts.days ?? 3, now: new Date(seed.now), runs: dir, queue: opts.queue === true });
+    } finally {
+      Deno.env.set('PATH', path);
+    }
+    return { issue: r.issue ? { events: r.issue.issueEvents.length, open: r.issue.open } : null, queue: r.queue ? { keys: Object.keys(r.queue.facts), events: r.queue.events.length, today: r.queue.today, unread: r.queue.unread } : null, unavailable: r.unavailable, notes: r.notes, releaseRuns: r.releaseRuns, prRead: r.prRead, prPartial: r.prPartial };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

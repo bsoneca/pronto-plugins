@@ -1194,6 +1194,14 @@ cases: {
 		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3}]},
 		{pick: ["prRead"], expect: [true]},
 	]}
+	"whatif: a repository whose list fails makes the pull requests unread, whichever order the repositories are in": {suite: "devflow", steps: [
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, repos: ["acme/bad", "acme/good"], failing: "acme/bad"}]},
+		{pick: ["prRead", "prPartial", "unavailable"], expect: [false, true, ["gh pr list acme/bad: gh: boom"]], why: "the failing one first"},
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, repos: ["acme/good", "acme/bad"], failing: "acme/bad"}]},
+		{pick: ["prRead", "prPartial", "unavailable"], expect: [false, true, ["gh pr list acme/bad: gh: boom"]], why: "the failing one last: a later good list does not make it read"},
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, repos: ["acme/good", "acme/other"], failing: "acme/none"}]},
+		{pick: ["prRead", "prPartial", "unavailable"], expect: [true, false, []], why: "both list"},
+	]}
 }
 // One issue merged at 01:00 and released by the tick at 01:34 (_wPush's runs): a gap of 1440 puts that run past now.
 _wFixPart: {now: _wFix.now, days: 1, runs: _wPush.runs, prRead: true, prPartial: true
