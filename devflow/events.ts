@@ -6,7 +6,7 @@
 // only when it changed. Reads only; nothing is written to GitHub.
 import { createHash } from "node:crypto";
 import { prMachine } from "./flow.js";
-import { cmp, marksOf, prReplay } from "./replay.js";
+import { cmp, marksOf, prReplay, releaseReplay } from "./replay.js";
 import eventsData from "./events.json" with { type: "json" };
 import { brt, ghOr, safe } from "./now.ts";
 import type { DevFlow } from "./spec.ts";
@@ -54,6 +54,32 @@ export type PrEvent = {
   unknown?: string[];
   src: { kind: string; ref?: string };
 };
+
+/** An issue event (events.cue #IssueEvent): the issue's key, its role before and after, and `create` or `move`; the lane as read now. */
+export type IssueEvent = {
+  machine: "issue";
+  id: string;
+  at: string;
+  from: string | null;
+  to: string;
+  facts?: { lane?: string };
+  src: { kind: string; ref?: string };
+};
+/** A release event (events.cue #ReleaseEvent): the app, its loop's state before and after, the run's commit, the machine's facts and, on a run's `end`, its outcome, cause, steps and gap. */
+export type ReleaseEvent = {
+  machine: "release";
+  id: string;
+  at: string;
+  from: string | null;
+  to: string;
+  head?: string;
+  guard?: number;
+  facts: Record<string, unknown>;
+  unknown?: string[];
+  src: { kind: string; ref?: string };
+};
+/** What `eventLines` reads of an event of any machine. */
+export type AnyEvent = { id: string; at: string; from: string | null; to: string; unknown?: string[]; src: { kind: string; ref?: string } };
 
 const RUN = `name status conclusion startedAt completedAt`;
 const COMMIT = `id oid committedDate checkSuites(first:10){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}} status{contexts{context state createdAt}}`;
@@ -410,6 +436,118 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
 
 /** The lines of `board.ts events`: one for each event, oldest first, `<time BRT>  <id>  <from> → <to>[?]  <what moved it>`, a state whose
  * facts were not all known marked `?` with `(<facts> unknown)`. */
-export function eventLines(events: PrEvent[]): string[] {
+export function eventLines(events: AnyEvent[]): string[] {
   return events.map((e) => `${brt(e.at)}  ${safe(e.id)}  ${e.from === null ? "-" : safe(e.from)} → ${safe(e.to)}${e.unknown ? "?" : ""}  ${safe(e.src.kind)}${e.src.ref ? ` ${safe(e.src.ref)}` : ""}${e.unknown ? `  (${e.unknown.map(safe).join(", ")} unknown)` : ""}`);
+}
+
+/** A line of an app's runs.jsonl, reduced to what the replay reads: times as ISO (UTC), the steps in the order run, the gap, the commit's first 8 hex digits, whether the
+ * run made its own record (`notes`) and whether it is a paused skip (`why` is exactly `paused`). Nothing else of the line is kept, `why` above all: it is free text, often a
+ * shell line holding local paths. */
+export type ReleaseRun = {
+  started: string;
+  ended: string | null;
+  outcome: string;
+  cause: string;
+  steps: [string, number][];
+  gapMin: number | null;
+  commit: string | null;
+  record: boolean;
+  paused: boolean;
+};
+
+const OUTCOMES = ["released", "failed", "skipped", "dry", "bisect", "stopped"];
+
+/** The reduced lines of an app's runs.jsonl `text`, and the lines that could not be (named by app and line number, never by content): not JSON, no outcome the loop names, no start
+ * time, an end time that is no time, a step the loop has not, a step time that is not a number, a cause that is no name. */
+export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; invalid: string[] } {
+  const runs: ReleaseRun[] = [];
+  const invalid: string[] = [];
+  const steps = Object.keys(eventsData.release.stepPhase);
+  text.split("\n").forEach((raw, i) => {
+    if (!raw.trim()) return;
+    const bad = (why: string) => void invalid.push(`${safe(app)} line ${i + 1}: ${why}`);
+    // deno-lint-ignore no-explicit-any
+    let r: any;
+    try {
+      r = JSON.parse(raw);
+    } catch {
+      return bad("not JSON");
+    }
+    if (!r || typeof r !== "object" || Array.isArray(r)) return bad("not an object");
+    if (typeof r.outcome !== "string" || !OUTCOMES.includes(r.outcome)) return bad("no outcome the loop names");
+    if (typeof r.started !== "string" || !Number.isFinite(Date.parse(r.started))) return bad("no start time");
+    let ended: string | null = null;
+    if (r.ended !== undefined && r.ended !== null) {
+      if (typeof r.ended !== "string" || !Number.isFinite(Date.parse(r.ended))) return bad("an end time that is no time");
+      ended = new Date(Date.parse(r.ended)).toISOString();
+    }
+    const done: [string, number][] = [];
+    if (r.steps !== undefined && r.steps !== null) {
+      if (typeof r.steps !== "object" || Array.isArray(r.steps)) return bad("steps that are no object");
+      for (const [name, secs] of Object.entries(r.steps)) {
+        if (!steps.includes(name)) return bad("a step the loop has not");
+        if (typeof secs !== "number" || !Number.isFinite(secs) || secs < 0) return bad("a step time that is not a number");
+        done.push([name, Math.round(secs)]);
+      }
+    }
+    if (r.cause !== undefined && r.cause !== null && (typeof r.cause !== "string" || !/^[A-Za-z]{1,32}$/.test(r.cause))) return bad("a cause that is no name");
+    runs.push({
+      started: new Date(Date.parse(r.started)).toISOString(),
+      ended,
+      outcome: r.outcome,
+      cause: r.cause ?? "",
+      steps: done,
+      gapMin: typeof r.gap === "number" && Number.isFinite(r.gap) && r.gap >= 0 ? r.gap : null,
+      commit: typeof r.commit === "string" && /^([0-9a-f]{8}|[0-9a-f]{40})$/i.test(r.commit) ? r.commit.slice(0, 8).toLowerCase() : null,
+      record: typeof r.notes === "string" && r.notes !== "",
+      paused: r.why === "paused",
+    });
+  });
+  return { runs, invalid };
+}
+
+/** Where release-cron keeps each app's state (release-cron.ts), `<dir>/<app>/runs.jsonl`. */
+export const runsDir = () => `${Deno.env.get("HOME") ?? "."}/.cache/pronto/release-cron`;
+
+/** The release events of `apps` (null: every app with a runs.jsonl under `dir`) of the last `days` days, oldest first. Each app's whole file is read, a few ms, and replayed
+ * (replay.js releaseReplay), so the state at the start of the window is right; the events that fell in the window are kept. Local reads only: no network, no cache. A file
+ * that is missing, a line that could not be reduced and a run line left out are named in `unavailable`, and the other apps are still read. */
+export function releaseEvents(apps: string[] | null, days: number, now: Date, dir: string = runsDir()): { events: ReleaseEvent[]; unavailable: string[] } {
+  const unavailable: string[] = [];
+  const events: ReleaseEvent[] = [];
+  const sinceMs = now.getTime() - days * 86400000;
+  let names = apps;
+  if (names === null) {
+    try {
+      names = [...Deno.readDirSync(dir)].filter((e) => e.isDirectory).map((e) => e.name).filter((n) => {
+        try {
+          return Deno.statSync(`${dir}/${n}/runs.jsonl`).isFile;
+        } catch {
+          return false;
+        }
+      }).sort(cmp);
+    } catch (e) {
+      return { events, unavailable: [`release-cron: cannot read ${safe(dir)}: ${safe((e as Error).message)}`] };
+    }
+  }
+  for (const app of names) {
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(app)) {
+      unavailable.push(`${safe(app)}: not an app name`);
+      continue;
+    }
+    let text: string;
+    try {
+      text = Deno.readTextFileSync(`${dir}/${app}/runs.jsonl`);
+    } catch (e) {
+      unavailable.push(`${app}: cannot read ${safe(dir)}/${app}/runs.jsonl: ${e instanceof Deno.errors.NotFound ? "no such file" : safe((e as Error).message)}`);
+      continue;
+    }
+    const red = reduceRuns(text, app);
+    unavailable.push(...red.invalid.map((m) => `${m}: left out`));
+    const r = releaseReplay(red.runs, app, { readAt: now.toISOString() }) as { events: ReleaseEvent[]; notes: { at: string; text: string }[] };
+    events.push(...r.events.filter((e) => Date.parse(e.at) >= sinceMs));
+    unavailable.push(...r.notes.filter((n) => Date.parse(n.at) >= sinceMs).map((n) => n.text));
+  }
+  events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
+  return { events, unavailable };
 }

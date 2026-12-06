@@ -3,14 +3,14 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
-import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
-import { decideForTest, guardFactsForTest, prReplay } from '../../devflow/replay.js';
-import { prEvents, prHistory, prTimeline, retryDelay } from '../../devflow/events.ts';
+import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
+import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
@@ -62,7 +62,7 @@ function flowOf(seed) {
 /** An in-memory Board of the seed: `inboxMade` (default true) makes the inbox project with its three
  * states (else it is absent, or with Plane's own five when `connect` makes it); `items` the inbox's
  * issues `{seq, state, title, html, created}`; `issues` the board's `{seq, name, state, module, priority, bug, feature, hold (the on-hold label), ready, created, parent (a seq), completed, moves}; `order`, `jump` and `childrenAtUmbrella` set the flow's queue` (`ready`
- * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
+ * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failMovesFor` (the seqs whose stateMoves reject), a move's `from` (the state it left), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
  * `modules` its modules; `failOnce` a write method that throws its first call (`issues` instead: the
  * inbox's list of issues, failing as Plane's 500 does, with a body); `failAfter` a method whose first
  * call does its work, writes included, then throws, as a lost answer does. Writes are logged. */
@@ -95,7 +95,7 @@ function boardOf(seed) {
       id: `i-acme-${i.seq}`, name: i.name ?? `issue ${i.seq}`, sequence_id: i.seq, state: `s-acme-${i.state ?? 'Backlog'}`, priority: i.priority ?? 'none', project: 'p-acme',
       created_at: i.created, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
     });
-    moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at }))];
+    moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at, ...(m.from ? { from: `s-acme-${m.from}` } : {}) }))];
     if (i.comments) comments[`i-acme-${i.seq}`] = i.comments.map((c) => ({ ...c }));
     if (i.module) (modIssues[i.module] ??= []).push(`i-acme-${i.seq}`);
   }
@@ -147,7 +147,7 @@ function boardOf(seed) {
     comments: (_p, iid) => (comments[iid] ?? []).map((c) => ({ ...c })),
     setLabels: (p, iid, labels) => { const hit = issues[p].find((i) => i.id === iid); write('setLabels', `${byId(p).identifier}-${hit.sequence_id}`, labels.join(',')); hit.labels = [...labels]; },
     stateMoves: (_p, iid) => {
-      if (seed.failMoves) throw new Error('plane GET activities: 500');
+      if (seed.failMoves || (seed.failMovesFor ?? []).includes(Number(iid.replace('i-acme-', '')))) throw new Error('plane GET activities: 500');
       return (moves[iid] ?? []).map((m) => ({ ...m }));
     },
     moveIssue: (p, iid, state) => {
@@ -506,6 +506,7 @@ export function eventShape(events) {
   const out = [];
   events.forEach((e, i) => {
     const bad = (m) => out.push(`${i}: ${m}`);
+    if (e.machine === 'issue' || e.machine === 'release') return shapeOther(e, bad);
     for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'guard', 'head', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
     if (e.machine !== 'pr') bad('machine');
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(e.id)) bad('id');
@@ -521,6 +522,42 @@ export function eventShape(events) {
     if (!kinds.includes(e.src?.kind) || (e.src.ref !== undefined && !/^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(e.src.ref))) bad('src');
   });
   return out;
+}
+
+/** The problems of an issue or release event against events.cue's #IssueEvent and #ReleaseEvent (the keys, shapes and words a case reads), reported with `bad`. */
+function shapeOther(e, bad) {
+  const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+  const ref = (r) => r === undefined || /^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(r);
+  if (e.machine === 'issue') {
+    const roles = [...workflowJson().issue.roles, 'cancelled'];
+    for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'facts', 'src'].includes(k)) bad(`field ${k}`);
+    if (!/^[A-Z]{2,12}-\d+$/.test(e.id)) bad('id');
+    if (!time.test(e.at)) bad('at');
+    if (!(e.from === null || roles.includes(e.from)) || !roles.includes(e.to)) bad('role');
+    for (const [k, v] of Object.entries(e.facts ?? {})) if (k !== 'lane' || !['engineer', 'SRE', 'architect'].includes(v)) bad(`fact ${k}=${v}`);
+    if (!['create', 'move'].includes(e.src?.kind) || e.src.ref !== undefined) bad('src');
+    return;
+  }
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const states = Object.keys(workflowJson().release.states);
+  for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'head', 'guard', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(e.id)) bad('id');
+  if (!time.test(e.at)) bad('at');
+  if (!(e.from === null || states.includes(e.from)) || !states.includes(e.to)) bad('state');
+  if (e.head !== undefined && !/^[0-9a-f]{8}$/.test(e.head)) bad('head');
+  if (e.guard !== undefined && !(Number.isInteger(e.guard) && e.guard >= 0)) bad('guard');
+  const flat = { running: [true, false], phase: ['', 'slot', 'rehearse', 'android', 'preview', 'release', 'confirm'], unhandled: ['', 'released', 'failed'], paused: [true, false], due: [true, false] };
+  for (const [k, v] of Object.entries(e.facts ?? {})) {
+    if (k in flat) flat[k].includes(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'outcome') ['released', 'failed', 'stopped'].includes(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'cause') /^[A-Za-z]{0,32}$/.test(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'gapMin') (Number.isInteger(v) && v > 0) || bad(`fact ${k}=${v}`);
+    else if (k === 'steps') for (const [n, secs] of Object.entries(v)) (n in data.release.stepPhase && Number.isInteger(secs) && secs >= 0) || bad(`step ${n}=${secs}`);
+    else bad(`fact ${k}`);
+  }
+  if (!e.facts || typeof e.facts !== 'object') bad('facts');
+  for (const k of e.unknown ?? []) if (k !== 'unhandled' || 'unhandled' in e.facts) bad(`unknown ${k}`);
+  if (!['start', 'step', 'end', 'skip', 'deadline'].includes(e.src?.kind) || !ref(e.src.ref)) bad('src');
 }
 
 /** For each event, which of `names` its facts do not hold. */
@@ -671,4 +708,78 @@ export async function prHistoryRuns(flow, pr, nodes, steps) {
 export function whyHistory(view, opts, history, unavailable) {
   const d = whyPrData(opts.repo, 1, prFactsOf(view, opts), history, unavailable);
   return { history: 'history' in d ? d.history : 'absent', unavailable: d.historyUnavailable ?? null };
+}
+
+/** The events and notes of an issue's `issueReplay`, `map` giving each state id's role (absent: none). */
+export function issueReplayOf(issue, map) {
+  return issueReplay(issue, (id) => map[id] ?? null);
+}
+
+/** `issueReplay` twice, and on the moves reversed: whether they are the same, and how many events. */
+export function issueReplayStable(issue, map) {
+  const a = issueReplayOf(issue, map);
+  const b = issueReplayOf(structuredClone(issue), map);
+  const c = issueReplayOf({ ...issue, moves: [...issue.moves].reverse() }, map);
+  return { same: JSON.stringify(a) === JSON.stringify(b), reversed: JSON.stringify(a.events) === JSON.stringify(c.events), count: a.events.length };
+}
+
+/** `issueEvents` `runs` times on the seed's board with a read cache kept between runs (`kept` the entries it starts with): each run's events as `[key, from, to]`, what it named unavailable and the activity reads it made. */
+export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const kept = new Map(Object.entries(opts.kept ?? {}));
+  const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
+  const out = [];
+  for (let r = 0; r < runs; r++) {
+    delete f.served.stateMoves;
+    const all = await f.board.issues('p-acme', true);
+    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads);
+    out.push({ events: res.events.map((e) => [e.id, e.from, e.to, e.src.kind, e.facts?.lane ?? null]), unavailable: res.unavailable, activity: f.served.stateMoves ?? 0 });
+  }
+  return out;
+}
+
+/** The release events of `runs` (reduced lines) at or after `opts.since` (default all), and the notes (text only), as `releaseReplay` gives them. */
+export function releaseReplayOf(runs, app, opts = {}) {
+  const r = releaseReplay(runs, app, { readAt: opts.readAt });
+  const since = opts.since ? Date.parse(opts.since) : -Infinity;
+  return { events: r.events.filter((e) => Date.parse(e.at) >= since), notes: r.notes.map((n) => n.text) };
+}
+
+/** `releaseReplay` twice: whether the two runs are the same, and how many events. */
+export function releaseReplayTwice(runs, app) {
+  const a = releaseReplay(runs, app, {});
+  const b = releaseReplay(structuredClone(runs), app, {});
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: a.events.length };
+}
+
+/** The step names `devflow/events.json` takes a phase for, and those release-cron/schema.cue writes into a run's `steps`: a renamed step shows as two lists that differ (`same` false). */
+export function releaseStepNames() {
+  const schema = Deno.readTextFileSync(new URL('../../release-cron/schema.cue', import.meta.url));
+  const block = /\n\tsteps: \{\n([^}]*)\n\t\}/.exec(schema)?.[1] ?? '';
+  const names = [...block.matchAll(/^\s*\w+:\s*"([^"]+)"/gm)].map((m) => m[1]).sort();
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const events = Object.keys(data.release.stepPhase).sort();
+  return { same: names.length > 0 && JSON.stringify(names) === JSON.stringify(events), schema: names, events };
+}
+
+/** `releaseEvents` on a temporary state directory of `files` (`{app: runs.jsonl text}`; a value null makes the app's directory with no file): the events as `[id, from, to, kind]`, what was unavailable, and, as text, whether anything printed holds `leak`. */
+export function releaseEventsRuns(files, apps, days, now, leak) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    for (const [app, text] of Object.entries(files)) {
+      Deno.mkdirSync(`${dir}/${app}`, { recursive: true });
+      if (text !== null) Deno.writeTextFileSync(`${dir}/${app}/runs.jsonl`, text);
+    }
+    const r = releaseEvents(apps, days, new Date(now), dir);
+    return { events: r.events.map((e) => [e.id, e.from, e.to, e.src.kind]), unavailable: r.unavailable.map((u) => u.replaceAll(dir, '<dir>')), leaked: leak ? JSON.stringify(r).includes(leak) : false };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `reduceRuns` of `lines` (objects, or a string kept as it is) joined one to a line. */
+export function reduced(lines, app = 'brawl-chess') {
+  return reduceRuns(lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n'), app);
 }

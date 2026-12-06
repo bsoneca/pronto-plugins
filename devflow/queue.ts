@@ -8,6 +8,9 @@
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
 import { featureOf, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
+import type { IssueEvent } from "./events.ts";
+import { safe } from "./now.ts";
+import { cmp, issueReplay } from "./replay.js";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
 const DAY = 86400000;
@@ -509,6 +512,63 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   };
 }
 
+/** An issue's state moves as the board gives them, `from` the state it left (null: the board does not say). */
+export type Move = { to: string; at: string; from: string | null };
+
+/** The moves kept for the issue's current `updated_at`, or undefined: none kept, or one written before `from` was kept (it is read again). */
+function keptMoves(i: Issue, cache?: ReadCache): Move[] | undefined {
+  const k = i.updated_at ? `moves:${i.id}@${i.updated_at}` : null;
+  const kept = k ? cache?.get(k) : undefined;
+  if (kept === undefined) return undefined;
+  try {
+    const m = JSON.parse(kept);
+    return Array.isArray(m) && m.every((x) => x && typeof x === "object" && "from" in x) ? m : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The state moves of issue `i`, from `cache` while the issue is unchanged (`moves:<id>@<updated_at>`) else from the board's activity (one read), kept in `cache`.
+ * `flow` and `events` share the entries. */
+export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCache): Promise<Move[]> {
+  const kept = keptMoves(i, cache);
+  if (kept) return kept;
+  const moves: Move[] = (await board.stateMoves!(ctx.project, i.id)).map((m) => ({ to: m.to, at: m.at, from: m.from ?? null }));
+  if (i.updated_at) cache?.set(`moves:${i.id}@${i.updated_at}`, JSON.stringify(moves));
+  return moves;
+}
+
+/** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
+ * its `updated_at`; at most 4 at a time and `maxReads` reads in all) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
+ * What could not be read or mapped is named in `unavailable`, and the other issues are still read. */
+export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
+  if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"] };
+  const sinceMs = now.getTime() - days * DAY;
+  const unavailable: string[] = [];
+  const events: IssueEvent[] = [];
+  let reads = 0;
+  await pool(all.filter((i) => Date.parse(i.updated_at ?? "") >= sinceMs), 4, async (i) => {
+    const key = ctx.key(i);
+    try {
+      let moves = keptMoves(i, cache);
+      if (!moves) {
+        if (reads >= maxReads) {
+          unavailable.push(`${key}: not read (this run's ${maxReads} activity reads are used; the cache keeps what was read, so run again)`);
+          return;
+        }
+        reads++;
+        moves = await movesOf(board, ctx, i, cache);
+      }
+      const r = issueReplay({ key, createdAt: i.created_at ?? "", state: i.state, ...(ctx.lanes ? { lane: ctx.laneOf(i) } : {}), moves }, (id: string) => ctx.roleAt(id));
+      events.push(...(r.events as IssueEvent[]));
+      unavailable.push(...r.notes);
+    } catch (e) {
+      unavailable.push(`${key}: ${safe((e as Error).message)}`);
+    }
+  });
+  return { events: events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
+}
+
 /** How the flow ran in the last `days` (`flow` verb): the issues completed in the window (Merged, Live or Done, by
  * `completed_at`, which is never earlier than the merge), their state moves read with a pool of 8 and kept in `cache`
  * while an issue is unchanged (`updated_at`), and flow.js `flowStats` over them. `transitions` is every move of those
@@ -519,21 +579,14 @@ export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   const since = now.getTime() - days * DAY;
   const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);
-  const movesOf = async (i: Issue) => {
-    const k = i.updated_at ? `moves:${i.id}@${i.updated_at}` : null;
-    const kept = k ? cache?.get(k) : undefined;
-    const moves: { to: string; at: string }[] = kept !== undefined ? JSON.parse(kept) : (await board.stateMoves!(ctx.project, i.id)).map((m) => ({ to: m.to, at: m.at }));
-    if (k && kept === undefined) cache?.set(k, JSON.stringify(moves));
-    return moves;
-  };
-  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(i) }));
+  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache) }));
   // The open issues in each wait state: the `WAITING` oldest by `updated_at` of each state (an issue entered its state no
   // later than it was updated) have their moves read, and the ten oldest by when they entered it are the dashboard's.
   const candidates = measureOf().wait.flatMap((role: string) =>
     all.filter((i) => ctx.roleAt(i.state) === role).sort((a, b) => Date.parse(a.updated_at ?? "") - Date.parse(b.updated_at ?? "")).slice(0, WAITING).map((i) => ({ i, role }))
   );
   const waiting = await pool(candidates, 8, async ({ i, role }) => {
-    const into = (await movesOf(i)).filter((m) => m.to === i.state).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    const into = (await movesOf(board, ctx, i, cache)).filter((m) => m.to === i.state).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     return { key: ctx.key(i), state: ctx.stateName(i.state), role, since: into?.at ?? i.updated_at ?? i.created_at ?? "" };
   });
   const roleOfState = Object.fromEntries(ctx.states.map((s) => [s.id, ctx.roleAt(s.id)]));

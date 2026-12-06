@@ -5,7 +5,7 @@
 // flow.js's (`prFactsOf`, `prState`): nothing of those rules is here. What the timeline cannot say for an instant
 // is left out of `facts` and, when it decides the state, listed in `unknown`; it is never guessed.
 import { createHash } from "node:crypto";
-import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, prFactsOf, prMachine, prState } from "./flow.js";
+import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, prFactsOf, prMachine, prState, releaseState, workflowJson } from "./flow.js";
 import { ASK_KINDS, OWNER_ASK_RE, OWNER_YES_RE, ownLines } from "./notify.js";
 import eventsData from "./events.json" with { type: "json" };
 
@@ -298,4 +298,188 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     prev = d.state;
   }
   return dedupeEvents(out);
+}
+
+const LANES = ["engineer", "SRE", "architect"];
+
+/** The events of an issue (events.cue #IssueEvent), oldest first, and what was left out (`notes`). `issue`: `{key, createdAt, state, lane?, moves}`, `state` the
+ * id of its state now, `moves` its state moves `{to, from?, at}` (ids; `from` is the state it left, when the board says), in any order. `roleOf` maps a state's id to
+ * the flow's role, or null for a state the flow names none for. One event for each change of role: the creation first (`from: null`, `src.kind: create`, in the
+ * role of the first move's `from`, else of `state` when there is no move), then each move (`move`); a move into the role the issue is in gives none, and one into a
+ * state with no role is left out, the next move continuing from the last role. A first move that does not say where it came from gives no creation event: the history starts at the
+ * first move, `from: null`. Moves of one time keep the order given, so a replay is the same twice. The lane is read now, not at the time of each move. Nothing of a
+ * title or a comment is read. */
+export function issueReplay(issue, roleOf) {
+  const moves = [...issue.moves].filter((m) => Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const notes = [];
+  const out = [];
+  const roleless = () => {
+    const note = `${issue.key}: a move into a state the flow names no role for is left out`;
+    if (!notes.includes(note)) notes.push(note);
+  };
+  const facts = LANES.includes(issue.lane) ? { facts: { lane: issue.lane } } : {};
+  const iso = (at) => new Date(Date.parse(at)).toISOString();
+  const push = (at, from, to, kind) => out.push({ machine: "issue", id: issue.key, at: iso(at), from, to, ...facts, src: { kind } });
+  const first = moves[0];
+  const began = moves.length ? first.from ?? null : issue.state;
+  let prev = null;
+  if (began !== null && Number.isFinite(Date.parse(issue.createdAt))) {
+    const role = roleOf(began);
+    if (role) {
+      push(issue.createdAt, null, role, "create");
+      prev = role;
+    } else roleless();
+  }
+  for (const m of moves) {
+    const role = roleOf(m.to);
+    if (!role) {
+      roleless();
+      continue;
+    }
+    if (role === prev) continue;
+    push(m.at, prev, role, "move");
+    prev = role;
+  }
+  return { events: dedupeEvents(out), notes };
+}
+
+const RELEASE_TAGS = ["end", "start", "step", "skip", "deadline"];
+
+/** The last item of `sorted` (ascending by `key`) whose key is at or before `t`, or undefined. */
+function lastAtOrBefore(sorted, key, t) {
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (key(sorted[mid]) <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return sorted[lo - 1];
+}
+
+/** The events of an app's release loop (events.cue #ReleaseEvent), oldest first, and what was left out (`notes`, each `{at, text}`). `runs` are the reduced
+ * lines of its runs.jsonl (events.ts reduceRuns: times as ISO, no free text), oldest first; `opts.readAt` (ISO or ms, default now) is the last instant read.
+ * The loop's state at each instant something happened (a run's start, each step's end, its end, the end of the gap after a released or failed one, and a
+ * skipped or dry line) is flow.js `releaseState` on the #ReleaseIn the lines give for that instant: no rule is here, and one event is emitted for each change
+ * of state, and for each run's end (its outcome, cause, steps and gap are facts of that event: a run that ends in the state it began in is still the end of a run).
+ * Bisect lines are the bisect's own machine and a line with no end is left out. A skipped or dry line is one instant, never a run. The phase of a run is that of
+ * the step that holds the instant (`events.release.stepPhase`), the last holding after the last recorded step; the whole machine's `release-active` file is not read.
+ * `forceNow` and `mainMovedConcerning` are `events.release.assumed` (false). `unhandled` is known at a failed run's end (true), after a released run that made its
+ * own record (false) and after any other line (false); after a failed run until the next line, and after a released run with no record, it is unknown: `to` is the state
+ * with it at the first of `events.release.unknownDomains.unhandled` (false, the value that blocks least) and `unknown` lists it when the other value gives another state. */
+export function releaseReplay(runs, app, opts = {}) {
+  const cfg = eventsData.release;
+  const machine = workflowJson().release;
+  const until = toMs(opts.readAt ?? Date.now());
+  const notes = [];
+  const lines = [];
+  for (const r of runs) {
+    if (r.outcome === "bisect") continue;
+    const s = Date.parse(r.started);
+    const e = r.ended === null || r.ended === undefined ? NaN : Date.parse(r.ended);
+    if (!Number.isFinite(s)) continue;
+    if (!Number.isFinite(e)) {
+      notes.push({ at: new Date(s).toISOString(), text: `${app}: a run line with no end time is left out` });
+      continue;
+    }
+    lines.push({ ...r, s, e: Math.max(e, s), isRun: ["released", "failed", "stopped"].includes(r.outcome) });
+  }
+  lines.sort((a, b) => a.e - b.e || a.s - b.s);
+  const runLines = lines.filter((l) => l.isRun).sort((a, b) => a.s - b.s);
+  const spaced = lines.filter((l) => l.outcome === "released" || l.outcome === "failed");
+  const instants = new Map();
+  const add = (t, tag, ref) => {
+    if (!Number.isFinite(t) || t > until) return;
+    if (!instants.has(t)) instants.set(t, []);
+    instants.get(t).push({ tag, ref });
+  };
+  // The phase the run is in at `t` and, for each step, where it ends (clamped to the run's end).
+  const phaseOf = (l, t) => {
+    let acc = l.s;
+    let phase = "";
+    for (const [name, secs] of l.steps) {
+      const ph = cfg.stepPhase[name];
+      if (ph !== null && ph !== undefined) phase = ph;
+      acc = Math.min(acc + secs * 1000, l.e);
+      if (t < acc) return phase;
+    }
+    return phase;
+  };
+  for (const l of lines) {
+    if (!l.isRun) {
+      add(l.e, "skip", l.paused ? "paused" : undefined);
+      continue;
+    }
+    add(l.s, "start", l.commit ?? undefined);
+    let acc = l.s;
+    let phase = "";
+    l.steps.forEach(([name, secs], i) => {
+      const ph = cfg.stepPhase[name];
+      if (ph !== null && ph !== undefined) phase = ph;
+      acc = Math.min(acc + secs * 1000, l.e);
+      if (i + 1 < l.steps.length) {
+        const next = cfg.stepPhase[l.steps[i + 1][0]];
+        add(acc, "step", (next ?? phase) || undefined);
+      }
+    });
+    add(l.e, "end", l.outcome);
+    if (l.outcome === "released" || l.outcome === "failed") {
+      const gap = l.gapMin ?? machine.gapMin;
+      // The gap runs from the newest released or failed line: another that ends before this one's gap does has moved it.
+      const newer = spaced[spaced.indexOf(l) + 1];
+      if (!newer || newer.e > l.e + gap * 60000) add(l.e + gap * 60000, "deadline", `gapMin ${gap}`);
+    }
+  }
+  const out = [];
+  let prev = null;
+  for (const t of [...instants.keys()].sort((a, b) => a - b)) {
+    const last = lastAtOrBefore(lines, (l) => l.e, t);
+    const spacedLast = lastAtOrBefore(spaced, (l) => l.e, t);
+    const run = lastAtOrBefore(runLines, (l) => l.s, t);
+    const running = run !== undefined && t < run.e;
+    const phase = running ? phaseOf(run, t) : "";
+    let unhandled = false;
+    if (last?.outcome === "failed") unhandled = t === last.e ? true : null;
+    else if (last?.outcome === "released") unhandled = last.record ? false : null;
+    const base = {
+      app,
+      now: t,
+      running,
+      active: running && phase ? { app, phase } : null,
+      lastRun: last ? { outcome: last.outcome, cause: last.cause } : null,
+      lastEnd: spacedLast ? spacedLast.e : null,
+      gapMin: spacedLast ? spacedLast.gapMin ?? machine.gapMin : machine.gapMin,
+      paused: last?.paused === true,
+      forceNow: cfg.assumed.forceNow,
+      mainMovedConcerning: cfg.assumed.mainMovedConcerning,
+    };
+    const tried = (unhandled === null ? cfg.unknownDomains.unhandled : [unhandled]).map((u) => releaseState({ ...base, unhandled: u }, machine));
+    const first = tried[0];
+    const unknown = tried.some((x) => x.state !== first.state);
+    const tags = instants.get(t).sort((a, b) => RELEASE_TAGS.indexOf(a.tag) - RELEASE_TAGS.indexOf(b.tag) || cmp(String(a.ref), String(b.ref)));
+    const isEnd = tags[0].tag === "end";
+    if (first.state === prev && !isEnd) continue;
+    const unhandledUnknown = unhandled === null;
+    const facts = Object.fromEntries(Object.entries(first.facts).filter(([k]) => !(unhandledUnknown && k === "unhandled")));
+    const lineOfRun = ["end", "start", "step"].includes(tags[0].tag) ? run : undefined;
+    if (isEnd) {
+      const l = lineOfRun;
+      Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });
+    }
+    const guards = new Set(tried.map((x) => x.guard));
+    out.push({
+      machine: "release",
+      id: app,
+      at: new Date(t).toISOString(),
+      from: prev,
+      to: first.state,
+      ...(lineOfRun?.commit ? { head: lineOfRun.commit } : {}),
+      ...(unknown || guards.size !== 1 ? {} : { guard: first.guard }),
+      facts,
+      ...(unknown ? { unknown: ["unhandled"] } : {}),
+      src: { kind: tags[0].tag, ...(tags[0].ref ? { ref: refOf(tags[0].ref) } : {}) },
+    });
+    prev = first.state;
+  }
+  return { events: dedupeEvents(out), notes };
 }

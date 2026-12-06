@@ -72,10 +72,10 @@ export interface Board {
   /** Moves a cycle's end (a board whose cycles never close, as GitHub's iterations, has none). */
   setCycleEnd?(project: string, cycle: string, end: string): Promise<unknown>;
 
-  /** An issue's moves between states, `to` the state's id and `at` when (ISO), in any order: what
+  /** An issue's moves between states, `to` the state's id and `at` when (ISO), `from` the state it left when the board says (null: it does not), in any order: what
    * says when it became Ready (flow.js readySince). A board that cannot say leaves it out, and the
    * queue falls back to when the issue was made. */
-  stateMoves?(project: string, id: string): Promise<{ to: string; at: string }[]>;
+  stateMoves?(project: string, id: string): Promise<{ to: string; at: string; from?: string | null }[]>;
 
   /** The project's issues; `light`, only id, name, sequence_id, state and priority (the board's
    * verbs read no more, and a board may answer that much faster). */
