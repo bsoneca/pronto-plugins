@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -71,6 +71,9 @@ const safeRead = (path: string, since: number): string | null => {
 const uid = decode(new Deno.Command("id", { args: ["-u"], stdout: "piped" }).outputSync().stdout).trim();
 Deno.mkdirSync(`${state}/runs`, { recursive: true });
 
+// `mise trust` is not run: its trust file is written in each mise version's own form and a newer mise rewrites it (PRONTO-3063). The app folder is named to
+// every mise this process starts, and (cron.js) to each spawn's own env.
+const trust = (dir: string) => Deno.env.set("MISE_TRUSTED_CONFIG_PATHS", trustedPaths(Deno.env.toObject(), Deno.realPathSync(dir)));
 // A command and its output, killed (SIGALRM, which survives exec) past `seconds`: a hung fetch or
 // gcloud must not hold the run, and its lock, forever.
 const sh = (cmd: string, args: string[], cwd?: string, env: Record<string, string> = {}, seconds = 300) => {
@@ -342,7 +345,10 @@ if (verb === "bisect") {
   const runHolder = () => { try { return Number(Deno.readTextFileSync(`${state}/lock/pid`)); } catch { return 0; } };
   const starter = Number(Deno.env.get("RELEASE_CRON_BISECT_BY") ?? 0);
   const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
-  { const f = fetchOrigin(repo, runRef(app).args); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
+  // A bisect started by a cd run has no GitHub login it can read (the job's token is not handed on, and the login Keychain
+  // is locked with the screen: -25308, PRONTO-888): it works on what the run that started it fetched into this same
+  // repository (the app's own ref, refs/release-cron/<app>/main), which holds every commit between the green one and the failed one, and says so.
+  { const f = fetchOrigin(repo, runRef(app).args); if (!f.ok) { if (!keychainLocked(f.err || f.out)) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); say("git fetch origin could not read the Keychain (locked): the bisect goes on with the commits the failed run fetched"); } }
   const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
   const { gcp: g, cron } = config(top);
   const gcpName = g?.name as string | undefined;
@@ -385,7 +391,7 @@ if (verb === "bisect") {
     if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, failed.commit]);
     must("git", ["checkout", "-q", "--detach", "-f", failed.commit], bwt);
     must("git", ["clean", "-ffdq"], bwt);
-    sh(mise, ["trust", "-q", `${bwt}/${appRel}/.mise.toml`]);
+    trust(`${bwt}/${appRel}`);
     const sdir = `${bwt}/${appRel}/tests/scenarios`;
     let files: string[] = [];
     try { files = [...Deno.readDirSync(sdir)].filter((f) => f.name.endsWith(".cue")).map((f) => `${sdir}/${f.name}`).sort(); } catch (e) { unknown(`${sdir} could not be read (${e})`); }
@@ -450,7 +456,7 @@ if (verb === "bisect") {
     if (!repoWt) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, sha]);
     must("git", ["checkout", "-q", "--detach", "-f", sha], bwt);
     must("git", ["clean", "-ffdq"], bwt);
-    sh(mise, ["trust", "-q", `${bwt}/${appRel}/.mise.toml`]);
+    trust(`${bwt}/${appRel}`);
     // verdicts.v2.jsonl: a check now runs its scenarios fresh (SCENARIOS_ALL) and as asked (no inherited ONLY), so a
     // verdict an earlier rule saved is never read again (PRONTO-683).
     // Nothing inherited narrows or hands off the check (ONLY, ONLY_ABSENT, a SCENARIOS_QUEUE another run claims from), and
@@ -466,7 +472,7 @@ if (verb === "bisect") {
     for (const k of ["ONLY", "ONLY_ABSENT", "SCENARIOS_QUEUE", "SCENARIOS_VERDICT", "INTEGRATE_LOCAL_DRIVERS", "STACK_SLOT", "STACK_JOB", "STACK_WEIGHT", "APP_URL", "ORIGIN", "PRONTO_GATE_DIR", "STUDIO_K8S_ONLY", "STUDIO_K8S_CANDIDATE_REF", "GITHUB_ACTIONS", "INTEGRATE_K8S_SLOTTED"]) delete inherited[k];
     // A named check is judged on the scenarios' own verdict, in a directory of its own (no other user can take its path).
     verdictDir = sig.names.length ? Deno.makeTempDirSync({ prefix: "bisect-verdict." }) : "";
-    const env: Record<string, string> = { ...inherited, SLOW: "1", STACK_WAIT_MINUTES: "525600", SCENARIOS_ALL: "1", ...(sig.names.length ? { ONLY: sig.names.join(","), ONLY_ABSENT: "pass", SCENARIOS_VERDICT: `${verdictDir}/verdict.json` } : {}) };
+    const env: Record<string, string> = { ...inherited, MISE_TRUSTED_CONFIG_PATHS: trustedPaths(inherited, Deno.realPathSync(`${bwt}/${appRel}`)), SLOW: "1", STACK_WAIT_MINUTES: "525600", SCENARIOS_ALL: "1", ...(sig.names.length ? { ONLY: sig.names.join(","), ONLY_ABSENT: "pass", SCENARIOS_VERDICT: `${verdictDir}/verdict.json` } : {}) };
     // SCENARIOS_ALL=1: a named scenario runs whatever an older green record of the same inputs says (release runs no
     // longer refresh the selection cache, so it can be stale for exactly the scenario that failed).
     // ONLY_ABSENT=pass: the harness (cddde28) fails a run whose ONLY names a scenario the tree lacks; an older commit
@@ -645,7 +651,7 @@ function worktree() {
   must("git", ["checkout", "-q", "--detach", "-f", ref], wt);
   // Clean as main is; what git ignores (builds, caches) is kept, as in any checkout.
   must("git", ["clean", "-ffdq"], wt);
-  sh(mise, ["trust", "-q", `${wt}/${appRel}/.mise.toml`]);
+  trust(`${wt}/${appRel}`);
   return must("git", ["rev-parse", "HEAD"], wt);
 }
 
@@ -1181,7 +1187,7 @@ try {
     const readLive = (() => { if (!target || !own || dry) return live; const r = sh(target.serving[0], target.serving.slice(1), `${wt}/${appRel}`, Deno.env.toObject(), 20); const c = r.ok ? r.out.split(/\s+/)[0] : ""; return c && sh("git", ["cat-file", "-e", `${c}^{commit}`], wt).ok ? c : undefined; })();
     const base0 = rehearsalBase(readLive, live, head);
     if (base0.moved) say(`production moved since this run read it: ${live?.slice(0, 8)} then, ${base0.live?.slice(0, 8)} now; the rehearsal takes ${base0.live?.slice(0, 8)} as its baseline`);
-    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed);
+    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed, Deno.realPathSync(dir));
     const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
     const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);
@@ -1265,7 +1271,7 @@ try {
     let failedNames: string[] = [];
     const cmd = cron.android!.command;
     // Only what cron.js's androidSpawn lets through: the credentials the bisect's env drops, and a Cloudflare token, are not the step's.
-    const { env, clearEnv } = androidSpawn(Deno.env.toObject());
+    const { env, clearEnv } = androidSpawn(Deno.env.toObject(), Deno.realPathSync(dir));
     const watchPhone = (l: string) => { failedNames = [...new Set([...failedNames, ...androidFailed(l)])]; };
     const phoneRun = keyless ? await wrapped("android", cmd, { env }, watchPhone, "") : await child(cmd[0], cmd.slice(1), dir, env, watchPhone, "", clearEnv);
     step(cron.steps.android);

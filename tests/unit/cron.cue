@@ -337,6 +337,19 @@ cases: {
 			{sha: "ccc", subject: "PRONTO-2693: release claims (#2209)", pr: 2209, branch: null},
 		]},
 	]}
+	"a squash of a branch whose title began as a GitHub merge is its own pull request's, not the merge's": {suite: "cron", steps: [
+		{call: "cron.merges", args: [["ccc Merge pull request #12 from o/b (#2210)", "bbb Merge pull request #12 from o/b"]], expect: [
+			{sha: "bbb", subject: "Merge pull request #12 from o/b", pr: 12, branch: "b"},
+			{sha: "ccc", subject: "Merge pull request #12 from o/b (#2210)", pr: 2210, branch: null},
+		], why: "a squash keeps its branch's title as the subject: reading the merge form first named #12, a pull request long closed, as the culprit's"},
+	]}
+	"a spawn names the checkout's app folder to mise by env, the caller's value first, and none when no folder is given": {suite: "cron", steps: [
+		{call: "cron.trustedPaths", args: [{}, "/wt/apps/x"], expect: "/wt/apps/x", why: "PRONTO-3063: a mise version's trust file is rewritten by a newer mise, so the checkout is trusted by env, not by `mise trust`"},
+		{call: "cron.trustedPaths", args: [{MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "/wt/apps/x"], expect: "/caller:/wt/apps/x"},
+		{call: "cron.androidSpawn", args: [{PATH: "/p", MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "/wt/apps/x"], expect: {env: {PATH: "/p", MISE_TRUSTED_CONFIG_PATHS: "/caller:/wt/apps/x", STACK_WAIT_MINUTES: "525600"}, clearEnv: true}},
+		{call: "cron.rehearsalSpawn", args: [{A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "abc123", true, "def456", "/wt/apps/x"], expect: {env: {A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller:/wt/apps/x", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}},
+		{call: "cron.rehearsalSpawn", args: [{A: "1"}, "abc123", true, "def456"], expect: {env: {A: "1", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}, why: "no folder given: the env is as it was"},
+	]}
 	"the records say whether a commit is good or bad for the failure's kind, the newest evidence counting, a dirty tree none": {suite: "cron", steps: [
 		{call: "cron.verdict", args: ["c1", {kind: "release", names: []}, {releases: [{commit: "c1", dirty: false, outcome: "live", started: "1"}]}], expect: "good"},
 		{call: "cron.verdict", args: ["c1", {kind: "rehearsal", names: []}, {rehearsals: [{commit: "c1", dirty: false, outcome: "passed", queued: "1"}]}], expect: "good", why: "an app whose records say no mode keeps every clean record"},
@@ -535,6 +548,9 @@ cases: {
 		{call: "cron.servingRetryable", args: [142], expect: false, why: "killed by the alarm"},
 	]}
 	"a fetch is tried again only after it lost a ref's lock": {suite: "cron", steps: [
+		{call: "cron.keychainLocked", args: ["fatal: failed to get: -25308"], expect: true, why: "PRONTO-888, ported from the copies: the cd runner's bisect, 2026-11-12 14:41 BRT"},
+		{call: "cron.keychainLocked", args: ["fatal: could not read Username for 'https://github.com': terminal prompts disabled"], expect: false},
+		{call: "cron.keychainLocked", args: ["fatal: unable to access: Could not resolve host: github.com"], expect: false},
 		{call: "cron.lockedRef", args: ["error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"], expect: true, why: "the race PRONTO-704 saw"},
 		{call: "cron.lockedRef", args: ["fatal: Unable to create '/r/refs/remotes/origin/main.lock': File exists."], expect: true},
 		{call: "cron.lockedRef", args: ["fatal: could not read Username for 'https://github.com'"], expect: false, why: "auth: said at once"},
