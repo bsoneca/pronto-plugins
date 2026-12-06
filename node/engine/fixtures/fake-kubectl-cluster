@@ -145,6 +145,8 @@ if verb in ("apply", "create"):
     manager = opt("--field-manager") if "--field-manager" in args else "kubectl-client-side-apply"
     for o in objs:
         p = PLURALS[o["kind"]]
+        if verb == "apply" and read("apply_fail_after_delete") == o["kind"] and any('"delete"' in l and '"write": true' in l for l in open(d + "/calls.jsonl")):
+            fail(f'Error from server (InternalError): the apply of {o["kind"]} failed after a delete')
         if verb == "apply" and read("apply_fail") == o["kind"]:
             fail(f'Error from server (InternalError): the apply of {o["kind"]} failed')
         cur = load(p, o["metadata"].get("namespace"), o["metadata"]["name"])

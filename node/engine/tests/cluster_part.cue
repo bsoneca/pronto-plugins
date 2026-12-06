@@ -36,3 +36,7 @@ clusterPartLabelKey: true & (clusterPartRelease.clusterPart.label == {key: "pron
 
 // an app without a cluster part has none, and a preview of it is as before
 noClusterPart: true & (schema.#Release & _base & {preview: "rc", hosts: rc: "rc.example.com"}).clusterPart == _|_
+
+// PRONTO-737: the guards are applied in place unless the part asks to stage them
+clusterPartStagedDefault: true & (clusterPartRelease.clusterPart.staged == false)
+clusterPartStaged: true & ((schema.#Release & _base & {clusterPart: {objects: _clusterPartObjects, staged: true}}).clusterPart.staged == true)
