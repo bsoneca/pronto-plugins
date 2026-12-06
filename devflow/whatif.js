@@ -870,7 +870,7 @@ function todayName(w) {
 }
 
 /** A name from a saved snapshot as one printable line: control characters and anything but ASCII are `?`. */
-const plain = (x, n = 400) => String(x).replace(/[\u0000-\u001f\u007f-\u009f]/g, "?").slice(0, n);
+const plain = (x, n = 400) => [...String(x)].map((c) => (c.codePointAt(0) < 32 || (c.codePointAt(0) >= 127 && c.codePointAt(0) < 160) ? "?" : c)).join("").slice(0, n);
 const printable = (x, n = 40) => String(x).replace(/[^\x20-\x7e]/g, "?").slice(0, n);
 
 /** The lines the terminal prints for a what-if (`#WhatIf`): `what if gap=60 (today 120; exact):`, one line of the figures, and the assumptions. */
