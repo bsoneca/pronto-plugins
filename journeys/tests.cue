@@ -241,7 +241,8 @@ unstartedAborts: strings.Contains(_k.collector.transforms.ended.source, "if .sta
 // A moment's tens of milliseconds read as a number: finer buckets below 50 ms.
 finerBuckets: _j.collector.sinks.metrics.buckets[0:4] & [0.005, 0.01, 0.025, 0.05]
 
-// A journey's burnFloor gates its burn alerts on the long window's run count: a
+// A journey's burnFloor gates its burn alerts on the long window's count of what
+// each ratio reads (runs for availability, timed moments for latency): a
 // journey with 1-3 runs a day must not page on one slow or refused run
 // (PRONTO-2961), and one with runs enough still pages. The default (1) leaves
 // every expression as it was (fastPages above holds it exactly).

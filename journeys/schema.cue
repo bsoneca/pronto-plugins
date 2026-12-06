@@ -237,9 +237,10 @@ _journeysHours: {
 		},
 		if j.slo.latency != _|_ {
 			kind:  "latency"
-			// What the ratio reads, the timed moments: a refused run that
-			// recorded no timing would otherwise lift the count the floor
-			// judges while the ratio reads far fewer moments (PRONTO-2974).
+			// What the ratio reads, the timed moments: a run's count differs
+			// from it both ways (a refused run records no timing, a run of
+			// several moments records each), so the floor reads the ratio's
+			// own denominator (PRONTO-2974).
 			count: "sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[$W]))"
 			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
