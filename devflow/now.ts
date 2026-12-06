@@ -3,7 +3,7 @@
 // is still shown (the caller exits 1). Nothing a stranger wrote is printed but ids that were matched against a pattern
 // (a session, a key, a repository); `safe` strips any control character from them all the same.
 import { cmd } from "../intents/shell.ts";
-import { guardText, prMachine, prState } from "./flow.js";
+import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi } from "./flow.js";
 import { prFacts, type PrFacts } from "./prs.ts";
 import type { DevFlow } from "./spec.ts";
 
@@ -228,4 +228,32 @@ export function moveLines(moves: { to: string; at: string }[], at: Date | string
     const end = i + 1 < ms.length ? Date.parse(ms[i + 1].at) : now.getTime();
     return `  ${brt(m.at)}  ${safe(m.to)}  ${dur(end - Date.parse(m.at))}${i + 1 < ms.length ? "" : " (now)"}`;
   });
+}
+
+/** The newest commit, an ISO time, on a branch of the repository at `repo` whose name carries the issue key `k` (local and remote refs); `id` is the board project's identifier. */
+export async function lastCommitIn(repo: string, id: string, k: string, run: typeof cmd = cmd): Promise<string | null> {
+  const r = await run("git", ["-C", repo, "for-each-ref", "--sort=-committerdate", "--format=%(refname)\t%(committerdate:iso-strict)", "refs/heads", "refs/remotes"]);
+  if (!r.ok) return null;
+  for (const l of r.out.split("\n")) {
+    const [ref, at] = l.split("\t");
+    if (ref && at && keyOf(id, ref.replace(/^refs\/(heads|remotes)\//, "")) === k) return at;
+  }
+  return null;
+}
+
+/** A pull request as status reads it: `read` false when gh cannot read it, else whether it is open and, when it is, its ci
+ * (flow.js rollupCi) and whether auto-merge counts as armed. A pull request the automerge sweep holds by policy (the
+ * no-automerge label, a fork, the gate's files) has its native auto-merge disarmed by the sweep: unarmed is its expected state
+ * there, never "stuck" (re-arming it would loop), so it counts as armed. */
+export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null }> {
+  const r = await gh(["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup,labels,headRefOid,comments"]);
+  if (!r.ok) return { read: false };
+  try {
+    const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
+    if (p.state !== "OPEN") return { read: true, pr: null };
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(url)?.[1] ?? "";
+    return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest || heldByPolicy(JSON.parse(r.out), repo) } };
+  } catch {
+    return { read: false };
+  }
 }
