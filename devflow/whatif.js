@@ -459,6 +459,23 @@ const rawFigures = {
   waitingAt: (w) => w.extra?.waitingAt ?? null,
 };
 
+/** The sources each figure rests on, by the names `missing` uses. An issue figure rests on the pull requests (its PR stage) and on the release lines (the cohort is the issues observed released). */
+const NEEDS = {
+  readyToRelease: ["board", "pullRequests", "releaseLines"],
+  readyToMerge: ["board", "pullRequests", "releaseLines"],
+  gapStage: ["board", "pullRequests", "releaseLines"],
+  readyStage: ["board", "pullRequests", "releaseLines"],
+  prStage: ["board", "pullRequests", "releaseLines"],
+  released: ["board", "pullRequests", "releaseLines"],
+  fixFirstReady: ["board", "pullRequests", "releaseLines"],
+  prToMerge: ["pullRequests"],
+  releaseRuns: ["releaseLines"],
+  releaseRun: ["releaseLines"],
+  waitingGap: ["releaseLines"],
+  restore: ["releaseLines"],
+  restoreOpen: ["releaseLines"],
+};
+
 /** The figures each parameter shows, by name (devflow/stats.cue #WhatIfFigure). */
 const FIGURES = {
   gap: ["readyToRelease", "gapStage", "released", "releaseRun", "waitingGap", "restore"],
@@ -496,10 +513,11 @@ const sign = (ms) => `${ms < 0 ? "-" : "+"}${dur(Math.abs(ms))}`;
 function sayOf(name, obs, wh, floor) {
   const isCount = COUNT_FIGURES.includes(name);
   if (!obs.read || !wh.read) return "n/a";
-  if (obs.x === null || wh.x === null) return "none in the window";
+  if (obs.x === null && wh.x === null) return "none in the window";
   if (isCount) return `${obs.x} → ${wh.x}`;
   const n = Math.min(obs.n, wh.n);
-  const at = (o) => `${o.atLeast ? "≥ " : ""}${dur(o.x)}`;
+  const at = (o) => (o.x === null ? "none" : `${o.atLeast ? "≥ " : ""}${dur(o.x)}`);
+  if (obs.x === null || wh.x === null) return `p50 ${at(obs)} → ${at(wh)}`;
   const bound = obs.atLeast || wh.atLeast;
   return n < floor ? `p50 ${at(obs)} → ${at(wh)} (too few to compare (n ${n}, floor ${floor}))` : `p50 ${at(obs)} → ${at(wh)} (${bound ? "at least " : ""}${sign(wh.x - obs.x)}, n ${n})`;
 }
@@ -817,6 +835,9 @@ export function whatIfOf(reads, spec, probe = null) {
     }
   } else throw new Error(`no what-if named ${String(param)}`);
 
+  // Sources that were not read, or read in part, whichever figure shows them: a figure over no sample whose source is missing is n/a, not none in the window.
+  if (!reads.prRead || reads.prPartial === true) missing.add("pullRequests");
+  if (!reads.releaseRead) missing.add("releaseLines");
   const obsW = windowOf(reads, observed, cohort, obsExtra);
   const observedFigs = figuresOf(param, obsW);
   const leadVal = valW.issue;
@@ -837,12 +858,17 @@ export function whatIfOf(reads, spec, probe = null) {
   ])];
   const shownFrom = (figs, pinned, name) => (pinned && Object.hasOwn(pinned, name) ? pinned[name] : figs[name]);
   const exact = differs.length === 0;
-  // Nothing was observed in the window for any time: today's replay matching the observed then checked nothing.
-  const empty = exact && FIGURES[param].filter((name) => !COUNT_FIGURES.includes(name)).every((name) => shownOf(shownFrom(observedFigs, pinnedObs, name)).n === 0);
+  // A figure as shown: with no sample and a source it rests on not read (or read in part), it is not read, so n/a and never none in the window.
+  const shownAs = (name, v) => {
+    const o = shownOf(v);
+    return o.n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src)) ? { x: null, n: 0, atLeast: false, read: false } : o;
+  };
+  // Nothing was compared at all, shown or only checked (time figures, counts, the runs and outcomes the oracle holds): today's replay matching the observed then checked nothing.
+  const empty = exact && [...FIGURES[param], ...ORACLE_ONLY[param]].every((name) => shownOf(shownFrom(observedFigs, pinnedObs, name)).n === 0);
   const figures = FIGURES[param].map((name) => {
-    const o = shownOf(shownFrom(observedFigs, pinnedObs, name));
+    const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name));
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
-    const v = shownOf(shownFrom(valueFigs, pinnedVal, name));
+    const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };
   });

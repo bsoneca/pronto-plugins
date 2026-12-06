@@ -1048,6 +1048,7 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
   // The lead rests on the pull requests only through the list: it is not compared when the list is partial or when issues have PRs that were not read.
   const listPartial = [cur, prev].some((w) => w?.prPartial === true);
   const unread = [cur, prev].some((w) => (w?.lead?.unread ?? 0) > 0);
+  const unreadNow = unreadOf(cur);
   const machinePartial = listPartial || [cur, prev].some((w) => w?.machines?.pr?.partial === true);
   return metrics.map(([name, get, say]) => {
     const [c0, nc] = get(cur ?? {});
@@ -1055,6 +1056,8 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
     // A figure over no sample is none: the p50 of nothing is 0 in the stats, which is no figure to show or to subtract.
     const c = nc > 0 ? c0 : null;
     const p = np > 0 ? p0 : null;
+    // A machine that was not read is not compared, whatever the counts say: not read, never "too few".
+    if (name === "readyToMerge" ? unreadNow.board : name === "releaseSuccess" ? unreadNow.release : unreadNow.pr) return { name, cur: null, prev: null, n: [nc, np], delta: null, say: "not read: not compared" };
     const skip = name === "readyToMerge" ? listPartial || unread : name === "releaseSuccess" ? false : machinePartial;
     if (skip) return { name, cur: Number.isFinite(c) ? c : null, prev: Number.isFinite(p) ? p : null, n: [nc, np], delta: null, say: "partial data: not compared" };
     const ok = Number.isFinite(c) && Number.isFinite(p) && nc >= floor && np >= floor;
@@ -1069,8 +1072,19 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
   });
 }
 
-/** Whether a snapshot's board was not read: it has its machines but not the issue machine (`snapshotOf` leaves it out when the board could not be read), so a missing lead is not an empty one. */
-export const boardUnread = (s) => !!s?.machines && typeof s.machines === "object" && !s.machines.issue;
+/** Which sources a snapshot did not read, in one place for every surface (the verdict, the comparison, the terminal, the page): `snapshotOf` leaves a machine out when its source could not be read, so a machine
+ * that is absent from `machines` was not read, and what rests on it is not empty, it is unknown. A lead means the board was read. `prPartial` is a pull request read that left some out (the list's limit, the budget).
+ * A snapshot saved before the machines (no `machines`) says nothing is unread. */
+export function unreadOf(s) {
+  const m = s?.machines && typeof s.machines === "object" && !Array.isArray(s.machines) ? s.machines : null;
+  return { board: !!m && !m.issue && !s.lead, pr: !!m && !m.pr, release: !!m && !m.release, prPartial: m?.pr?.partial === true };
+}
+
+/** Whether a snapshot's board was not read, so a missing lead is not an empty one. */
+export const boardUnread = (s) => unreadOf(s).board;
+
+/** A figure `{p50, p85, count}` over no sample has no value: null, never the 0 the stats keep for it (`key` is `p50` or `p85`). */
+export const timeOf = (v, key = "p50") => (v && typeof v === "object" && v.count === 0 ? null : v?.[key]);
 
 /** The one verdict line, from the snapshot alone (`flow` prints it and the page shows it, so they cannot differ; no time of day: the page adds `as of HH:MM BRT` from `at`):
  * `flow 7d: Ready→release p50 3.1d (9 of 12 released) · biggest wait: pr green 18% · vs last 7d: Ready→merge +0.4d` (`largest stage: pr 41%` when the snapshot has no `bottlenecks`). */
@@ -1097,10 +1111,13 @@ export function flowVerdict(s) {
     if (vs) parts.push(`vs last ${s.window}d: Ready→merge ${vs.say}`);
   }
   const un = Array.isArray(s.unavailable) ? s.unavailable.length : 0;
+  const not = unreadOf(s);
   // Partial: sources that could not be read, and pull requests that were left out (a budget, a limit) so that issues' lead rests on guesses: `lead.unread` counts those issues, `machines.pr.partial` is the read's own word.
   const why = [
     ...(unread ? [`${unread} ${unread === 1 ? "issue" : "issues"} with pull requests not read`] : []),
-    ...(!unread && s.machines?.pr?.partial === true ? ["pull requests not all read"] : []),
+    ...(!unread && not.prPartial ? ["pull requests not all read"] : []),
+    ...(not.pr ? ["pull requests not read"] : []),
+    ...(not.release ? ["releases not read"] : []),
     ...(un ? [`${un} ${un === 1 ? "source" : "sources"} unavailable`] : []),
   ];
   const partial = why.length ? ` (partial: ${why.join(", ")})` : "";

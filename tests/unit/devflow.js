@@ -1217,7 +1217,7 @@ export function whatIfReads(fix) {
   const runs = fix.runs ?? {};
   const dropKind = fix.dropKind;
   const releaseEvents = Object.entries(runs).flatMap(([app, lines]) => releaseReplay(lines, app, { readAt }).events).filter((e) => e.src.kind !== dropKind).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: true, prPartial: false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
+  return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: fix.prRead ?? true, prPartial: fix.prPartial ?? false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
 }
 
 /** `whatIfsOf` on a fixture (`whatIfReads`): what the verb makes of each spec, and what it names unavailable. */
@@ -1290,6 +1290,12 @@ export function snapshotPrToMerge(fix) {
 /** A cue run's stderr without the cue wrapper's own lines (`slot: cue .: weight 0 of 15 ...`, printed on the first run in a checkout): any other line stays. */
 export function cueStderr(text) {
   return text.split('\n').filter((l) => !l.startsWith('slot: ')).join('\n');
+}
+
+/** The lines `flow` prints for a snapshot that match `re` (a source), for the claims a snapshot must not make. */
+export function textMatching(snapshot, re) {
+  const r = new RegExp(re);
+  return flowTextLines(snapshot).filter((l) => r.test(l));
 }
 
 /** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */

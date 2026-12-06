@@ -334,7 +334,7 @@ _reads: {
 	issue: *{stats: _flowData.stats, transitions: _flowData.transitions, waiting: _flowData.waiting, lines: [_snapBody.summary], issueEvents: _ev.issue, open: {engineer: 2}} | null
 	stateRoles: {Implementing: "implementing"}
 	prEvents: _ev.pr, links: {(_A): {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, (_B): {keys: ["PRONTO-2", "PRONTO-3"], apps: []}}
-	prRead: *true | bool, prPartial: *false | bool, releaseEvents: _ev.release, releaseRead: true, dora: null, unavailable: *[] | [...string], notes: ["pronto: 3 of 9 PRs not read"]
+	prRead: *true | bool, prPartial: *false | bool, releaseEvents: *_ev.release | [], releaseRead: *true | bool, dora: null, unavailable: *[] | [...string], notes: ["pronto: 3 of 9 PRs not read"]
 }
 
 cases: {
@@ -429,7 +429,7 @@ cases: {
 		{call: "devflow.compareWindows", args: [
 			{lead: {toMerge: {p50: 267840000, count: 7}}, machines: {}},
 			{lead: {toMerge: {p50: 233280000, count: 7}}, machines: {}},
-		]}, {pick: ["0.delta", "0.say", "1.say"], expect: [34560000, "+0.4d", "too few to compare (0 vs 0, floor 7)"], why: "7 and 7 is the floor: a delta of 0.4 days; a machine that was not read has no sample"},
+		]}, {pick: ["0.delta", "0.say", "1.say"], expect: [34560000, "+0.4d", "not read: not compared"], why: "7 and 7 is the floor: a delta of 0.4 days; a machine that was not read is not compared"},
 		{call: "devflow.compareWindows", args: [{lead: {toMerge: {p50: 100, count: 7}}}, {lead: {toMerge: {p50: 100, count: 7}}}, 3]}, {pick: ["0.say"], expect: ["0.0h"], why: "the floor is the caller's"},
 		{call: "devflow.compareWindows", args: [{machines: {pr: _prWant, release: _relWant}, lead: _leadWant}, {machines: {}, lead: null}], expect: _compareWant},
 	]}
@@ -439,12 +439,12 @@ cases: {
 		{call: "devflow.flowVerdict", args: [_flowData & _snapBody & {unavailable: ["x", "y"]}], expect: _verdict + " (partial: 2 sources unavailable)"},
 		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 4, released: 0, toMerge: {p50: 172800000}, stages: {ready: {share: 0.5}, work: {share: 0.5}}}, compare: [{name: "readyToMerge", say: "+0.4d"}], unavailable: []}], expect: "flow 7d: Ready→merge p50 2.0d (4) · largest stage: ready 50% · vs last 7d: Ready→merge +0.4d", why: "none released: the lead is to merge; a tie in stages keeps the first"},
 		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, compare: [], unavailable: []}], expect: "flow 3d: nothing reached Merged, Live or Done"},
-		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {}, compare: [], unavailable: []}], expect: "flow 3d: the board was not read: no lead time", why: "machines without the issue machine: the board was not read, which is not nothing reaching Merged"},
-		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {pr: {count: 0}}, compare: [], unavailable: ["board: no token"]}], expect: "flow 3d: the board was not read: no lead time (partial: 1 source unavailable)"},
-		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {issue: {count: 0}}, compare: [], unavailable: []}], expect: "flow 3d: nothing reached Merged, Live or Done", why: "the board was read and nothing reached"},
-		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 146, released: 59, unread: 49, toRelease: {p50: 86400000}, stages: {}}, machines: {issue: {count: 146}, pr: {partial: true}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 1.0d (59 of 146 released) (partial: 49 issues with pull requests not read)", why: "FLOW-10: the headline rests on pull requests that were not read, and says how many issues"},
+		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {pr: {}, release: {}}, compare: [], unavailable: []}], expect: "flow 3d: the board was not read: no lead time", why: "machines without the issue machine: the board was not read, which is not nothing reaching Merged"},
+		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {pr: {count: 0}, release: {}}, compare: [], unavailable: ["board: no token"]}], expect: "flow 3d: the board was not read: no lead time (partial: 1 source unavailable)"},
+		{call: "devflow.flowVerdict", args: [{window: 3, lead: null, machines: {issue: {count: 0}, pr: {}, release: {}}, compare: [], unavailable: []}], expect: "flow 3d: nothing reached Merged, Live or Done", why: "the board was read and nothing reached"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 146, released: 59, unread: 49, toRelease: {p50: 86400000}, stages: {}}, machines: {issue: {count: 146}, pr: {partial: true}, release: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 1.0d (59 of 146 released) (partial: 49 issues with pull requests not read)", why: "FLOW-10: the headline rests on pull requests that were not read, and says how many issues"},
 		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 1, unread: 1, toRelease: {p50: 86400000}, stages: {}}, compare: [], unavailable: ["a", "b"]}], expect: "flow 7d: Ready→release p50 1.0d (1 of 3 released) (partial: 1 issue with pull requests not read, 2 sources unavailable)"},
-		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 1, unread: 0, toRelease: {p50: 86400000}, stages: {}}, machines: {issue: {count: 3}, pr: {partial: true}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 1.0d (1 of 3 released) (partial: pull requests not all read)", why: "the list or the read was partial though no issue is left with none read"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 1, unread: 0, toRelease: {p50: 86400000}, stages: {}}, machines: {issue: {count: 3}, pr: {partial: true}, release: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 1.0d (1 of 3 released) (partial: pull requests not all read)", why: "the list or the read was partial though no issue is left with none read"},
 	]}
 	"verdict: the biggest wait is the first wait row of the ranking, and an old snapshot with no ranking keeps the largest stage": {suite: "devflow", steps: [
 		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 1, released: 0, toMerge: {p50: 3600000}, stages: {ready: {share: 0.9}}}, bottlenecks: {rows: [
@@ -521,7 +521,7 @@ cases: {
 			"Bottlenecks", "Waits", "Work", "<td>1</td><td>issue</td><td>ready</td><td>ready</td><td>18.2%</td><td>2.0h</td>", "<td>3</td><td>release</td><td>gap</td><td>waiting-gap</td><td>9.1%</td>", "<td>3</td><td>release</td><td>run</td><td>fetching</td><td>18.1%</td>", "waiting 45.5%, working 54.5%, unknown 0.0%",
 		]], expect: {missing: [], script: false}},
 		{call: "queue.flowHtmlChecks", args: [_flowData, {now: "2026-12-05T20:00:00Z"}, ["Lead time from Ready", "No issue reached Merged, Live or Done in the window.", "Pull requests", "Releases"]], expect: {missing: [], script: false}, why: "a snapshot from before change 3 still renders"},
-		{call: "queue.flowHtmlChecks", args: [_flowData & {at: "2026-12-05T20:00:00Z", unavailable: ["gh pr list x/y: no network"], machines: {release: _relWant}}, {}, ["Partial: 1 source could not be read", "gh pr list x/y: no network", "Pull requests could not be read."]], expect: {missing: [], script: false}, why: "a machine that could not be read is named, not shown as empty"},
+		{call: "queue.flowHtmlChecks", args: [_flowData & {at: "2026-12-05T20:00:00Z", unavailable: ["gh pr list x/y: no network"], machines: {release: _relWant}}, {}, ["Partial: 1 source could not be read", "gh pr list x/y: no network", "Pull requests were not read."]], expect: {missing: [], script: false}, why: "a machine that could not be read is named, not shown as empty"},
 	]}
 	"page: every untrusted string is escaped: an unavailable line, a DORA app, a state, a cause, a step, a lane, a metric and a stage name (FLOW-11)": {suite: "devflow", steps: [
 		{call: "queue.flowHtmlHas", args: [_evil, {}, ["&lt;b onmouseover=x&gt;", "&lt;i&gt;", "&lt;u&gt;", "&lt;s&gt;", "&lt;q&gt;", "&lt;l&gt;", "&lt;c&gt;", "&lt;d&gt;", "&lt;pp&gt;", "&lt;bn&gt;", "&lt;m&gt;", "&lt;g&gt;"], ["<b ", "<i>", "<u>", "<s>", "<q>", "<l>", "<c>", "<d>", "<pp>", "<bn>", "<m>", "<g>"]], expect: {missing: [], present: []}},
@@ -557,8 +557,8 @@ cases: {
 			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}}},
 		]}, {pick: ["0.say", "1.say", "2.say"], expect: ["0.0h", "partial data: not compared", "partial data: not compared"], why: "pull requests nobody asked for in the last window leave only the pull request figures incomplete: the lead is compared"},
 		{call: "devflow.compareWindows", args: [
-			{lead: {unread: 1, toMerge: {p50: 3600000, count: 9}}, machines: {}},
-			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {}},
+			{lead: {unread: 1, toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}, pr: {}}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}, pr: {}}},
 		]}, {pick: ["0.say"], expect: ["partial data: not compared"], why: "an issue whose linked pull requests were not read: its lead is a guess"},
 		{call: "devflow.compareWindows", args: [
 			{lead: {toMerge: {p50: 3599000, count: 9}}, machines: {pr: {red: {share: 0.1996}, count: 9}}},
@@ -571,6 +571,51 @@ cases: {
 		{call: "queue.cueStderr", args: ["boom: field not allowed\n"], expect: "boom: field not allowed\n"},
 		{call: "queue.cueStderr", args: ["an slot: in the middle\n"], expect: "an slot: in the middle\n"},
 	]}
+	"unread: one place says which source a snapshot did not read: the board (no issue machine and no lead), the pull requests, the releases; a snapshot with no machines says nothing": {suite: "devflow", steps: [
+		{call: "devflow.unreadOf", args: [{machines: {pr: {}, release: {}}, lead: null}], expect: {board: true, pr: false, release: false, prPartial: false}},
+		{call: "devflow.unreadOf", args: [{machines: {issue: {}, release: {}}, lead: {count: 1}}], expect: {board: false, pr: true, release: false, prPartial: false}},
+		{call: "devflow.unreadOf", args: [{machines: {issue: {}, pr: {partial: true}}, lead: {count: 1}}], expect: {board: false, pr: false, release: true, prPartial: true}},
+		{call: "devflow.unreadOf", args: [{machines: {pr: {}, release: {}}, lead: {count: 1}}], expect: {board: false, pr: false, release: false, prPartial: false}, why: "a lead means the board was read"},
+		{call: "devflow.unreadOf", args: [{window: 7, lead: null}], expect: {board: false, pr: false, release: false, prPartial: false}, why: "a snapshot saved before the machines"},
+		{call: "devflow.unreadOf", args: [null], expect: {board: false, pr: false, release: false, prPartial: false}},
+	]}
+	"unread: the verdict names pull requests and releases that were not read, beside the sources unavailable": {suite: "devflow", steps: [
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 1, released: 0, toMerge: {p50: 86400000}, stages: {}}, machines: {issue: {}, release: {}}, compare: [], unavailable: ["gh pr list x: gh: not found"]}], expect: "flow 7d: Ready→merge p50 1.0d (1) (partial: pull requests not read, 1 source unavailable)"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 1, released: 0, toMerge: {p50: 86400000}, stages: {}}, machines: {issue: {}, pr: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→merge p50 1.0d (1) (partial: releases not read)", why: "no '0 of 1 released': the releases were not read, not absent"},
+	]}
+	"compare: a machine that was not read is not compared, whatever the counts: not read, never too few": {suite: "devflow", steps: [
+		{call: "devflow.compareWindows", args: [
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}}},
+		]}, {map: {pick: ["name", "say", "cur", "delta"]}, expect: [["readyToMerge", "0.0h", 3600000, 0], ["prToMerge", "not read: not compared", null, null], ["redShare", "not read: not compared", null, null], ["releaseSuccess", "not read: not compared", null, null]]},
+		{call: "devflow.compareWindows", args: [
+			{lead: null, machines: {pr: {toMerge: {p50: 1, count: 9}, red: {share: 0}, count: 9}, release: {success: 1, outcomes: {released: 9, failed: 0}}}},
+			{lead: null, machines: {}},
+		]}, {pick: ["0.say"], expect: ["not read: not compared"], why: "no board"},
+	]}
+	"snapshot: a source that was not read is said so on every surface: the pull requests, the releases": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true, unavailable: ["gh pr list x: gh: not found"]}]}, {pick: ["compare.0.say", "compare.1.say", "compare.2.say", "verdict"], expect: ["partial data: not compared", "not read: not compared", "not read: not compared", "flow 7d: Ready→release p50 1.0d (1 of 3 released) · biggest wait: release waiting-gap 59% · vs last 7d: Ready→merge partial data: not compared (partial: pull requests not read, 1 source unavailable)"]},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true, unavailable: ["gh pr list x: gh: not found"]}]}, {call: "queue.textMatching", args: ["$", "with no linked PR|with PRs not read|follow-up PRs"], expect: [], why: "no linked PR is no fact when the pull requests were not read"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true, unavailable: ["gh pr list x: gh: not found"]}]}, {call: "queue.textMatching", args: ["$", "^lead from Ready"], expect: ["lead from Ready (3 issues: 1 released, 0 not yet, pull requests not read):"]},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {pick: ["compare.3.say"], expect: ["not read: not compared"]},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.textMatching", args: ["$", "released, |Ready to release"], expect: ["  Ready to merge p50 2.0h p85 8.0h; Ready to release n/a (releases not read)"], why: "no '0 released, 1 not yet' and no p50 of nothing"},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.textMatching", args: ["$", "^lead from Ready"], expect: ["lead from Ready (3 issues: releases not read, 2 with no release app, 0 with no linked PR, 0 with PRs not read; 0 follow-up PRs left out):"]},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+	]}
+	"page: a board that was not read shows no empty board: no throughput, no roles at 0, no completed or waiting items, one line says so": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads & {issue: null, unavailable: ["board: no token"]}]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["The board was not read, so there are no role times, completed items, waiting issues or lanes."], ["throughput", "No completed item in the window.", "No open issue waits in a wait state.", "No lane figures.", "biggest wait", "Oldest in each wait state", "p50 of each role"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["throughput", "Oldest in each wait state", "items reached Merged, Live or Done"], ["The board was not read"]], expect: {missing: [], present: []}, why: "a board that was read keeps its sections"},
+	]}
+	"page: pull requests and releases that were not read are said so, and the lead breakdown does not count them as nothing": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true, unavailable: ["gh pr list x: gh: not found"]}]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Pull requests were not read.", "the pull requests were not read, so none is counted as linked"], ["with no linked pull request", "follow-up pull requests"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Releases were not read.", "releases were not read"], ["0 not yet released", "No release ran in the window."]], expect: {missing: [], present: []}},
+	]}
+	"page: a saved snapshot's time figure over no sample shows n/a, never 0m": {suite: "devflow", steps: [
+		{call: "queue.flowHtmlChecks", args: [_flowData & {lead: {count: 1, released: 0, notReleased: 1, noRelease: 0, unlinked: 0, unread: 0, followUps: 0, toMerge: {p50: 3600000, p85: 3600000, count: 1}, toRelease: {p50: 0, p85: 0, count: 0}, stages: {ready: {p50: 0, p85: 0, count: 0, share: 0.5, unknownShare: 0}}, prStates: {}}}, {}, ["<td>ready (Ready wait, wait)</td><td>n/a</td><td>n/a</td>", "Ready to release p50 n/a p85 n/a (0)"]], expect: {missing: [], script: false}},
+	]}
+	"snapshot: a saved snapshot's text lines show n/a for a time over no sample": {suite: "devflow", steps: [
+		{call: "queue.textMatching", args: [_flowData & {lead: {count: 1, released: 0, notReleased: 1, noRelease: 0, unlinked: 0, unread: 0, followUps: 0, toMerge: {p50: 3600000, p85: 3600000, count: 1}, toRelease: {p50: 0, p85: 0, count: 0}, stages: {ready: {p50: 0, p85: 0, count: 0, share: 0.5, unknownShare: 0}}, prStates: {}}}, "^  (ready:|Ready to merge)"], expect: ["  Ready to merge p50 1.0h p85 1.0h; Ready to release p50 n/a p85 n/a (0)", "  ready: p50 n/a p85 n/a, 50.0% of lead"]},
+	]}
 	"compare: a window with no sample has no figure: its cur and prev are null, never 0, and the delta too": {suite: "devflow", steps: [
 		{call: "devflow.compareWindows", args: [
 			{lead: {toMerge: {p50: 0, count: 0}}, machines: {pr: {toMerge: {p50: 0, count: 0}, red: {share: 0}, count: 0}}},
@@ -582,8 +627,8 @@ cases: {
 		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.3.say"], expect: [true, true, "partial data: not compared", "too few to compare (3 vs 0, floor 7)"]},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
-		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "partial data: not compared", "partial data: not compared"], why: "no list, no links: the lead rests on pull requests that were never read"},
-		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, links: {}}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "too few to compare (3 vs 0, floor 7)", "too few to compare (0 vs 0, floor 7)"], why: "no repository configured: nothing was left out, so nothing is partial"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, prPartial: true}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "partial data: not compared", "not read: not compared"], why: "no list, no links: the lead rests on pull requests that were never read, and the pull request figure is not read"},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, links: {}}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "too few to compare (3 vs 0, floor 7)", "not read: not compared"], why: "no repository configured: nothing was left out, so nothing is partial, and there is no pull request figure to compare"},
 		{call: "queue.snapshotRuns", args: [_reads & {prRefused: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.1.say"], expect: [false, true, "too few to compare (3 vs 0, floor 7)", "partial data: not compared"], why: "a refusal makes only the last window's pull request figures partial"},
 		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, issue: null}]}, {pick: ["machines.pr", "lead", "summary"], expect: [null, null, "flow 7d: the board could not be read"]},
 		{call: "queue.snapshotRuns", args: [_reads & {issue: null, unavailable: ["board: no token"]}]}, {get: "verdict", expect: "flow 7d: the board was not read: no lead time (partial: 1 source unavailable)", why: "an unread board is not an empty one"},
