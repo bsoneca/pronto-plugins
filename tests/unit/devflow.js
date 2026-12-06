@@ -356,20 +356,25 @@ export function workflowMdCompact() {
     const body = section(title);
     for (const x of [...rules, ...never]) {
       all.push(x);
-      if (!body.includes(x.short ?? bare(x.says))) missing.push(`${title}: ${x.says}`);
+      if (!body.includes(x.short ?? x.says)) missing.push(`${title}: ${x.says}`);
     }
   }
   const ask = section('Owner asks (notify)');
   const askMissing = [a.marker, a.settle, ...a.kinds, ...a.never].filter((x) => !ask.includes(x));
   const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
+  const needed = [
+    ['Pull request', 'automerge enforces none of them'], ['Pull request', 'before it arms the merge'], ['Pull request', 'recorded for this head'],
+    ['Release', 'once it is on main and its run releases it'], ['Release', 'the owner pauses release-cron'], ['Release', 'filed as a P1 bug'], ['Release', '(no RETRY_FAILED)'], ['Release', 'check which revision is serving'],
+    ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'],
+  ];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1400,
+    under: md.split(/\s+/).filter(Boolean).length < 1450,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
     missing,
     askMissing,
     missingChecks: w.pr.before.map((b) => b.name).filter((n) => !section('Pull request').includes(`- ${n}: `)),
     longShorts: all.filter((x) => x.short && x.short.split(/\s+/).length >= x.says.split(/\s+/).length).map((x) => x.says),
-    missingNeedles: needles.filter((n) => !md.includes(n)),
+    missingNeedles: [...needles.filter((n) => !md.includes(n)), ...needed.filter(([s, n]) => !section(s).includes(n)).map(([s, n]) => `${s}: ${n}`)],
     cites: /\(pronto-plugins:|\(owner, |: "/.test(md),
     accepted: blockOf(`before\n${md}after\n`) === md,
     fullHeader: workflowFull(w).split('\n')[1].includes('workflow --full'),

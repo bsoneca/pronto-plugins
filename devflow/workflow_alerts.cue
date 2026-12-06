@@ -87,7 +87,7 @@ workflow: alerts: {
 
 		rules: [...#ARule] & [
 			{
-				says: "an incident closing does not close its issue"
+				says: "an incident closing does not close its issue (owner question 7, open: nothing closes it on its own)"
 				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
 			},
 		]

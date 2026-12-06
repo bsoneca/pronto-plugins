@@ -119,7 +119,8 @@ Rules:
 - a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it (AGENTS.md: "A release that must not wait, or must not happen, is the user's")
 - a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix (AGENTS.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
 - an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again (docs/release-cron.md: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run")
-- the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure (AGENTS.md: "A failed release's fix is the first work of")
+- after a failed release, at or after the release or confirm phase the new revision may already be serving: check which revision is serving before saying what is live (docs/release-cron.md: "What is serving is that ref, and empty when there is none")
+- a failed run's next run starts at once, without the gap, when main moves past the failed commit with a change that concerns the failure (docs/release-cron.md: "retried without the gap only when main's change since its commit touches what the failed checks read")
 
 Never:
 - release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases (AGENTS.md: "never `--rc`, `--preview=rc` or a rollback by hand")
@@ -189,7 +190,7 @@ Incident (Cloud Monitoring):
 - **closed**: the incident closed before anything was filed for it: only a fact (pronto-plugins:alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
 
 Rules:
-- an incident closing does not close its issue (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
+- an incident closing does not close its issue (owner question 7, open: nothing closes it on its own) (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
 
 Never:
 - reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")

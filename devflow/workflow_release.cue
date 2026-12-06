@@ -138,9 +138,13 @@ workflow: release: {
 			src: {file: "pronto:docs/release-cron.md", quote: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"}
 		},
 		{
-			says:  "the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
+			says:  "after a failed release, at or after the release or confirm phase the new revision may already be serving: check which revision is serving before saying what is live"
 			short: "after a failed release, check which revision is serving before saying what is live"
-			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
+			src: {file: "pronto:docs/release-cron.md", quote: "What is serving is that ref, and empty when there is none"}
+		},
+		{
+			says: "a failed run's next run starts at once, without the gap, when main moves past the failed commit with a change that concerns the failure"
+			src: {file: "pronto:docs/release-cron.md", quote: "retried without the gap only when main's change since its commit touches what the failed checks read"}
 		},
 	]
 
