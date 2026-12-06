@@ -6,9 +6,14 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { prFactsOf, workflowJson } from '../../devflow/flow.js';
+import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
-import { whyPrLines } from '../../devflow/now.ts';
+import { whyPrData, whyPrLines } from '../../devflow/now.ts';
+import { decideForTest, guardFactsForTest, prReplay } from '../../devflow/replay.js';
+import { prEvents, prHistory, prTimeline, retryDelay } from '../../devflow/events.ts';
+
+// The one more try after a 5xx waits no time in the cases.
+retryDelay.ms = 0;
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -516,4 +521,215 @@ export function whyNextIsPrstates(view, opts) {
   const why = nexts(whyPrLines(opts.repo, 1, pr));
   const prstate = nexts(prLines(opts.repo, 1, pr));
   return { why, prstate, equal: JSON.stringify(why) === JSON.stringify(prstate) };
+}
+
+/** The events of `timeline` replayed twice: whether the two runs are the same, how many events, and the last state. */
+export function replayTwice(timeline) {
+  const a = prReplay(timeline);
+  const b = prReplay(structuredClone(timeline));
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: a.length, last: a.at(-1)?.to ?? null };
+}
+
+/** Whether `timeline` with its items reversed, and rotated by `by`, replays to the events it does in the order given. */
+export function replayShuffled(timeline, by = 3) {
+  const a = prReplay(timeline);
+  const items = [...timeline.items].reverse();
+  const k = by % items.length;
+  const b = prReplay({ ...timeline, items: [...items.slice(k), ...items.slice(0, k)] });
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: b.length };
+}
+
+/** The states of `events`, in order. */
+export const stateOf = (events) => events.map((e) => e.to);
+
+/** Each event's state and the facts it could not say. */
+export const unknownOf = (events) => events.map((e) => [e.to, e.unknown ?? []]);
+
+/** Whether the JSON of `value` holds `needle`: a case that a reduced timeline keeps no comment text. */
+export const jsonHas = (value, needle) => JSON.stringify(value).includes(needle);
+
+/** Whether `exported` (events.cue's `events`, as the unit package evaluates it) is the committed devflow/events.json, key order aside. */
+export function eventsJsonSame(exported) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  const file = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  return JSON.stringify(canon(exported)) === JSON.stringify(canon(file));
+}
+
+/** The problems of `events` against events.cue's #PrEvent, checked here for what a case reads (the same keys, shapes and words): none is `[]`. */
+export function eventShape(events) {
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const states = prMachine().states.map((s) => s.name);
+  const ints = ['round', 'p2Unfiled', 'greenMin'];
+  const facts = [...Object.keys(data.domains), ...ints];
+  const kinds = ['push', 'check', 'comment', 'label', 'automerge', 'draft', 'base', 'merge', 'close', 'deadline'];
+  const out = [];
+  events.forEach((e, i) => {
+    const bad = (m) => out.push(`${i}: ${m}`);
+    for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'guard', 'head', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
+    if (e.machine !== 'pr') bad('machine');
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(e.id)) bad('id');
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(e.at)) bad('at');
+    if (!(e.from === null || states.includes(e.from)) || !states.includes(e.to)) bad('state');
+    if (!/^[0-9a-f]{8}$/.test(e.head)) bad('head');
+    if (e.guard !== undefined && !(Number.isInteger(e.guard) && e.guard >= 0)) bad('guard');
+    for (const [k, v] of Object.entries(e.facts ?? {})) {
+      if (!facts.includes(k)) bad(`fact ${k}`);
+      else if (ints.includes(k) ? !(Number.isInteger(v) && v >= 0) : !data.domains[k].includes(v)) bad(`fact ${k}=${v}`);
+    }
+    for (const k of e.unknown ?? []) if (!facts.includes(k) || k in e.facts) bad(`unknown ${k}`);
+    if (!kinds.includes(e.src?.kind) || (e.src.ref !== undefined && !/^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(e.src.ref))) bad('src');
+  });
+  return out;
+}
+
+/** For each event, which of `names` its facts do not hold. */
+export const absentFacts = (events, names) => events.map((e) => names.filter((n) => !(n in e.facts)));
+
+/** `prEvents` on a fake gh and a cache of its own: for each of `steps` (`{now, updatedAt}`), the reads of the pull request so far, the states and what was unavailable.
+ * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends), `http5xx` (the first that many reads answer HTTP 502). */
+export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  const counts = { reads: 0 };
+  const out = { reads: [], states: [], unavailable: [] };
+  try {
+    for (const step of steps) {
+      // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
+      const gh = async (args) => {
+        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN' }))), err: '' };
+        const q = args.find((a) => a.startsWith('query='));
+        if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
+        counts.reads++;
+        if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+      };
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit);
+      out.reads.push(counts.reads);
+      out.states.push(r.events.map((e) => e.to));
+      out.unavailable.push(r.unavailable);
+    }
+  } finally {
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+  return out;
+}
+
+/** `prTimeline` on a fake gh whose main query answers `pr` and `nodes` and whose follow-ups answer the `follow` pages (`{field, after, conn}`): the names of the runs of the first push,
+ * whether it is dropped, and how many follow-ups were asked. `opts`: `fail` (every follow-up fails), `forever` (a follow-up page always has another). */
+export async function pagedRead(flow, pr, nodes, follow, opts = {}) {
+  const counts = { follow: 0 };
+  const gh = (args) => {
+    const q = args.find((a) => a.startsWith('query='));
+    if (q.includes('pullRequest(')) return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: false }, nodes } } } } }) });
+    counts.follow++;
+    if (opts.fail) return Promise.resolve({ ok: false, out: '', err: 'boom' });
+    const field = q.includes('on CheckSuite') ? 'checkRuns' : 'checkSuites';
+    const after = args.find((a) => a.startsWith('after='))?.slice(6);
+    const page = opts.forever ? follow[0] : follow.find((p) => p.field === field && p.after === after);
+    return Promise.resolve({ ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: opts.left ?? 3999 }, node: { [field]: page.conn } } }) });
+  };
+  const tl = await prTimeline('bsoneca/pronto', 7, flow, gh, new Date('2026-12-05T00:00:00Z'));
+  const push = tl.items.find((i) => i.kind === 'push');
+  return { runs: push.runs.map((r) => r.name), dropped: push.dropped === true, followCalls: counts.follow };
+}
+
+const DECIDE_BASE = { merged: false, open: true, draft: false, noAutomerge: false, baseMain: true, conflict: false, ci: 'success', gate: 'success', codexSecurity: 'pass', codexPractices: 'pass', redOther: false, held: false, greenMin: 0, ownerOnlyGithub: false, ownerYes: false, opusCode: true, opusSecurity: true, armed: true, leadMerges: false, round: 1, p2Unfiled: 0 };
+
+/** The plain reference for `decide`: every combination of the `unknown` facts' values, the state latest in the machine, and the facts whose value alone changes the state from some combination. */
+function decideReference(machine, facts, unknown) {
+  const names = machine.states.map((s) => s.name);
+  const dom = Object.fromEntries(guardFactsForTest(machine));
+  const free = [...unknown].sort();
+  let combos = [{}];
+  for (const k of free) combos = combos.flatMap((c) => dom[k].map((v) => ({ ...c, [k]: v })));
+  const stateOf = (c) => machine.states.find((st) => st.when.some((g) => Object.entries(g.eq ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] === v) && Object.entries(g.ne ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] !== v) && Object.entries(g.min ?? {}).every(([k, v]) => ({ ...facts, ...c })[k] >= v))).name;
+  const at = new Map(combos.map((c) => [JSON.stringify(free.map((k) => c[k])), stateOf(c)]));
+  const states = [...new Set(at.values())];
+  const relevant = free.filter((k) => combos.some((c) => dom[k].some((v) => at.get(JSON.stringify(free.map((j) => (j === k ? v : c[j])))) !== at.get(JSON.stringify(free.map((j) => c[j]))))));
+  const state = states.sort((a, b) => names.indexOf(b) - names.indexOf(a))[0];
+  return { state, unknown: states.length === 1 ? [] : relevant };
+}
+
+function decideBoth(known, unknown) {
+  const machine = prMachine();
+  const facts = { ...DECIDE_BASE, ...known };
+  const d = decideForTest(machine, facts, [...unknown].sort());
+  const r = decideReference(machine, facts, unknown);
+  return { d, r, same: d.state === r.state && JSON.stringify(d.unknown) === JSON.stringify(r.unknown) };
+}
+
+/** `decide` and the plain reference on the same input (`known` over the base facts, and the `unknown` facts): the state and unknown facts of `decide`, and whether the reference gave the same. */
+export function decideCase(known, unknown) {
+  const { d, same } = decideBoth(known, unknown);
+  return { state: d.state, unknown: d.unknown, same };
+}
+
+/** `decide` against the plain reference over a sampled grid of `count` cases (one to four unknown facts of the machine's guards, the other guard facts at random values): how many were compared and the disagreements. */
+export function decideGrid(count) {
+  const machine = prMachine();
+  const guards = guardFactsForTest(machine);
+  let seed = 12345;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n));
+  const wrong = [];
+  for (let i = 0; i < count; i++) {
+    const pool = guards.map(([k]) => k);
+    const unknown = [];
+    for (let j = 1 + rnd(4); j > 0; j--) unknown.push(...pool.splice(rnd(pool.length), 1));
+    const known = Object.fromEntries(guards.map(([k, vals]) => [k, vals[rnd(vals.length)]]));
+    const { d, r, same } = decideBoth(known, unknown);
+    if (!same) wrong.push({ known, unknown, got: [d.state, d.unknown], want: [r.state, r.unknown] });
+  }
+  return { count, wrong };
+}
+
+/** A pull request created before every marker existed, whose only push has `n` runs and was `dropped` (so every check is unknown), replayed:
+ * how many facts it leaves unknown at most, the instants it replays and whether it took under two seconds, and each event's state and unknown facts. */
+export function replayWide(n) {
+  const checks = { ci: 'ci', gate: 'gate', codex: ['review (security)', 'review (practices)'] };
+  const base = Date.parse('2026-11-01T10:00:00Z');
+  const runs = Array.from({ length: n }, (_, i) => ({ name: i % 5 === 0 ? 'ci' : `run-${i}`, startedAt: new Date(base + i * 60000).toISOString(), completedAt: new Date(base + i * 60000 + 30000).toISOString(), conclusion: 'SUCCESS' }));
+  const sha = 'a'.repeat(40);
+  const tl = {
+    repo: 'bsoneca/pronto', n: 9, readAt: '2026-11-02T00:00:00Z', updatedAt: '2026-11-01T12:00:00Z', createdAt: '2026-11-01T10:00:00Z', author: 'bsoneca', crossRepo: false, leadMerges: false,
+    checks, head: 'b'.repeat(40), isDraft: false, base: 'main', labels: [], armed: false, files: { hashes: ['0a1b2c3d'], under: [{ github: false }], total: 1 },
+    items: [{ at: '2026-11-01T10:00:05Z', kind: 'push', sha, runs, statuses: ['ci', 'gate', 'review (security)'], dropped: true }],
+  };
+  const t0 = performance.now();
+  const ev = prReplay(tl);
+  const ms = performance.now() - t0;
+  return { most: Math.max(...ev.map((e) => (e.unknown ?? []).length)), events: ev.length, fast: ms < 2000, states: unknownOf(ev) };
+}
+
+/** `prHistory` on a fake gh and a cache of its own: for each of `steps` (`{now, live}`, `live` the `updatedAt` and head the caller just read), the reads of the pull request so far. */
+export async function prHistoryRuns(flow, pr, nodes, steps) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  let reads = 0;
+  const out = { reads: [] };
+  // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
+  const gh = async (args) => {
+    const q = args.find((a) => a.startsWith('query='));
+    if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: 4000 } } }), err: '' };
+    reads++;
+    return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: false }, nodes } } } } }) };
+  };
+  try {
+    for (const step of steps) {
+      await prHistory('bsoneca/pronto', 7, flow, new Date(step.now), gh, step.live);
+      out.reads.push(reads);
+    }
+  } finally {
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+  return out;
+}
+
+/** The `history` keys of `whyPrData` for a pull request `view` read with `history` (an array, or null) and `unavailable`. */
+export function whyHistory(view, opts, history, unavailable) {
+  const d = whyPrData(opts.repo, 1, prFactsOf(view, opts), history, unavailable);
+  return { history: 'history' in d ? d.history : 'absent', unavailable: d.historyUnavailable ?? null };
 }
