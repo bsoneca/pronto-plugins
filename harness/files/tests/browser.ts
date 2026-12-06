@@ -12,7 +12,7 @@
 // Only what this process started: the descendants of its own pid that carry playwright's
 // --remote-debugging-pipe, never the user's own Chrome or another run's browsers. The machine's side
 // (a claim's leftovers, orphans of a run that was killed outright) is tests/slot.ts.
-import type { Browser, LaunchOptions } from "npm:playwright@1.65.1";
+import type { Browser, LaunchOptions } from "npm:playwright@1.61.1";
 
 type Closable = { close(): Promise<void> };
 type Proc = { pid: number; ppid: number; command: string };
@@ -110,7 +110,7 @@ export function register<B extends Closable>(browser: B, roots: number[] = []): 
 
 // chromium.launch, registered. Takes playwright's launch options.
 export async function launch(options?: LaunchOptions): Promise<Browser> {
-  const { chromium } = await import("npm:playwright@1.65.1");
+  const { chromium } = await import("npm:playwright@1.61.1");
   const before = new Set(ownRoots(await processes()));
   const browser = await chromium.launch(options);
   const claimed = new Set([...open].flatMap((e) => e.roots));

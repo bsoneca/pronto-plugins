@@ -17,7 +17,7 @@
 // and a throttled page also spins about a core of the laptop to keep its slowness, which
 // rates above 4 only make worse; so a page is throttled only while a step drives it (slowCpu).
 
-import type { CDPSession } from "npm:playwright@1.65.1";
+import type { CDPSession } from "npm:playwright@1.61.1";
 
 // A pull request's gate slows only the scenarios that measure a race (`slow: true` in their CUE,
 // tests/scenarios/schema.cue), as the release rehearsal slows every one, so a race that only a slow line
