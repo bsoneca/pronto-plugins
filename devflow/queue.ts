@@ -515,14 +515,14 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
 /** An issue's state moves as the board gives them, `from` the state it left (null: the board does not say). */
 export type Move = { to: string; at: string; from: string | null };
 
-/** The moves kept for the issue's current `updated_at`, or undefined: none kept, or one written before `from` was kept (it is read again). */
-function keptMoves(i: Issue, cache?: ReadCache): Move[] | undefined {
+/** The moves kept for the issue's current `updated_at`, or undefined: none kept, or, when `needFrom`, one written before `from` was kept (it is read again; `flow` reads only `to` and `at` and keeps it). */
+function keptMoves(i: Issue, cache?: ReadCache, needFrom = true): Move[] | undefined {
   const k = i.updated_at ? `moves:${i.id}@${i.updated_at}` : null;
   const kept = k ? cache?.get(k) : undefined;
   if (kept === undefined) return undefined;
   try {
     const m = JSON.parse(kept);
-    return Array.isArray(m) && m.every((x) => x && typeof x === "object" && "from" in x) ? m : undefined;
+    return Array.isArray(m) && m.every((x) => x && typeof x === "object" && (!needFrom || "from" in x)) ? m : undefined;
   } catch {
     return undefined;
   }
@@ -530,9 +530,10 @@ function keptMoves(i: Issue, cache?: ReadCache): Move[] | undefined {
 
 /** The state moves of issue `i`, from `cache` while the issue is unchanged (`moves:<id>@<updated_at>`) else from the board's activity (one read), kept in `cache`.
  * `flow` and `events` share the entries. */
-export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCache): Promise<Move[]> {
-  const kept = keptMoves(i, cache);
+export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCache, opts: { needFrom?: boolean; gate?: () => Promise<void> } = {}): Promise<Move[]> {
+  const kept = keptMoves(i, cache, opts.needFrom ?? true);
   if (kept) return kept;
+  await opts.gate?.();
   const moves: Move[] = (await board.stateMoves!(ctx.project, i.id)).map((m) => ({ to: m.to, at: m.at, from: m.from ?? null }));
   if (i.updated_at) cache?.set(`moves:${i.id}@${i.updated_at}`, JSON.stringify(moves));
   return moves;
@@ -541,12 +542,21 @@ export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCach
 /** How `issueEvents` spaces its activity reads: `ms` between the starts of two reads, across all its workers (Plane limits a key to about 60 calls a minute, shared by every
  * session on the machine, and `contextOf` and the issue list spend some of them: 1300 ms is 46 reads a minute). A test injects `sleep` and `now`. */
 export type Pace = { ms: number; sleep: (ms: number) => Promise<void>; now: () => number };
+/** A gate that lets one caller through every `ms`: the next read starts `ms` after the one before it, whichever worker takes it. Per process: other sessions have their own. */
+export function gateOf(p: Pace): () => Promise<void> {
+  let next = 0;
+  return async () => {
+    const at = Math.max(p.now(), next);
+    next = at + p.ms;
+    if (at > p.now()) await p.sleep(at - p.now());
+  };
+}
 export const pace: Pace = { ms: 1300, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)), now: () => Date.now() };
 
 /** An issue whose `updated_at` is this close to its `created_at` was never updated since it was made. */
 const UNTOUCHED_MS = 2000;
 
-/** Whether a board error is Plane's rate limit (a 429 that its retries did not get past) or the shared breaker it set, which fails every call at once. */
+/** Whether a board error is Plane's rate limit or outage: a 429 its retries did not get past, or the shared breaker a 429 or a 5xx set, which fails every call at once. */
 const limited = (e: unknown) => /\b429\b|plane unavailable until/.test(String((e as Error)?.message ?? e));
 
 /** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
@@ -559,7 +569,7 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
   const unavailable: string[] = [];
   const events: IssueEvent[] = [];
   let reads = 0;
-  let next = 0;
+  const gate = gateOf(pacing);
   let stopped = false;
   let left = 0;
   let capped = 0;
@@ -579,10 +589,8 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
           return;
         }
         reads++;
-        // The next read starts `ms` after the one before it, whichever worker takes it.
-        const at = Math.max(pacing.now(), next);
-        next = at + pacing.ms;
-        if (at > pacing.now()) await pacing.sleep(at - pacing.now());
+        // Paced per process: the next read starts `ms` after the one before it, whichever worker takes it.
+        await gate();
         if (stopped) {
           left++;
           return;
@@ -600,7 +608,7 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
     }
   });
   if (capped) unavailable.push(`${capped} ${capped === 1 ? "issue" : "issues"} not read: this run's ${maxReads} activity reads are used, and the cache keeps what was read, so run again`);
-  if (left) unavailable.push(`${left} issues not read: Plane's rate limit (429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
+  if (left) unavailable.push(`${left} issues not read: Plane's rate limit or outage (a 429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
   return { events: events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
 }
 
@@ -610,18 +618,20 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
  * issues, for the dashboard: `{key, from, to, at}` by state name, `from` null for the first (the board does not say). `waiting` is, for each wait
  * state, the open issues (the `WAITING` least recently updated) with `{key, state, role, since}`, `since` when each entered
  * its state (its latest move into it, else its `updated_at`), the dashboard's oldest-waiting table. */
-export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache) {
+export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, pacing: Pace = pace) {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   const since = now.getTime() - days * DAY;
   const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);
-  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache) }));
+  // `flow` reads only `to` and `at`, so a read kept before `from` was kept stands; its reads are paced like the events'.
+  const read = { needFrom: false, gate: gateOf(pacing) };
+  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache, read) }));
   // The open issues in each wait state: the `WAITING` oldest by `updated_at` of each state (an issue entered its state no
   // later than it was updated) have their moves read, and the ten oldest by when they entered it are the dashboard's.
   const candidates = measureOf().wait.flatMap((role: string) =>
     all.filter((i) => ctx.roleAt(i.state) === role).sort((a, b) => Date.parse(a.updated_at ?? "") - Date.parse(b.updated_at ?? "")).slice(0, WAITING).map((i) => ({ i, role }))
   );
   const waiting = await pool(candidates, 8, async ({ i, role }) => {
-    const into = (await movesOf(board, ctx, i, cache)).filter((m) => m.to === i.state).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    const into = (await movesOf(board, ctx, i, cache, read)).filter((m) => m.to === i.state).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     return { key: ctx.key(i), state: ctx.stateName(i.state), role, since: into?.at ?? i.updated_at ?? i.created_at ?? "" };
   });
   const roleOfState = Object.fromEntries(ctx.states.map((s) => [s.id, ctx.roleAt(s.id)]));

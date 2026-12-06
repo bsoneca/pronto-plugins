@@ -383,16 +383,18 @@ export function releaseReplay(runs, app, opts = {}) {
     }
     lines.push({ ...r, s, e: Math.max(e, s), isRun: ["released", "failed", "stopped"].includes(r.outcome) });
   }
-  lines.sort((a, b) => a.e - b.e || a.s - b.s);
+  // On a tie in end time a run sorts after a skip, so a skip written in the second a run ended never hides the run.
+  lines.sort((a, b) => a.e - b.e || Number(a.isRun) - Number(b.isRun) || a.s - b.s);
   const runLines = lines.filter((l) => l.isRun).sort((a, b) => a.s - b.s);
   const spaced = lines.filter((l) => l.outcome === "released" || l.outcome === "failed");
   const instants = new Map();
-  const add = (t, tag, ref) => {
+  const add = (t, tag, ref, line) => {
     if (!Number.isFinite(t) || t > until) return;
     if (!instants.has(t)) instants.set(t, []);
-    instants.get(t).push({ tag, ref });
+    instants.get(t).push({ tag, ref, line });
   };
-  // The phase the run is in at `t` and, for each step, where it ends (clamped to the run's end).
+  const tickMs = cfg.assumed.pausedTickMin * 60000;
+  // The phase the run is in at `t`.
   const phaseOf = (l, t) => {
     let acc = l.s;
     let phase = "";
@@ -407,9 +409,11 @@ export function releaseReplay(runs, app, opts = {}) {
   for (const l of lines) {
     if (!l.isRun) {
       add(l.e, "skip", l.paused ? "paused" : undefined);
+      // A paused loop writes a line every tick: with no later one, the pause is over one tick after this.
+      if (l.paused) add(l.e + tickMs, "deadline", `paused tick ${cfg.assumed.pausedTickMin}`);
       continue;
     }
-    add(l.s, "start", l.commit ?? undefined);
+    add(l.s, "start", l.commit ?? undefined, l);
     let acc = l.s;
     let phase = "";
     l.steps.forEach(([name, secs], i) => {
@@ -418,10 +422,10 @@ export function releaseReplay(runs, app, opts = {}) {
       acc = Math.min(acc + secs * 1000, l.e);
       if (i + 1 < l.steps.length) {
         const next = cfg.stepPhase[l.steps[i + 1][0]];
-        add(acc, "step", (next ?? phase) || undefined);
+        add(acc, "step", (next ?? phase) || undefined, l);
       }
     });
-    add(l.e, "end", l.outcome);
+    add(l.e, "end", l.outcome, l);
     if (l.outcome === "released" || l.outcome === "failed") {
       const gap = l.gapMin ?? machine.gapMin;
       // The gap runs from the newest released or failed line: another that ends before this one's gap does has moved it.
@@ -448,7 +452,8 @@ export function releaseReplay(runs, app, opts = {}) {
       lastRun: last ? { outcome: last.outcome, cause: last.cause } : null,
       lastEnd: spacedLast ? spacedLast.e : null,
       gapMin: spacedLast ? spacedLast.gapMin ?? machine.gapMin : machine.gapMin,
-      paused: last?.paused === true,
+      // A run start proves the pause was lifted; a paused line holds for the one tick it stands for.
+      paused: !running && last?.paused === true && t < last.e + tickMs,
       forceNow: cfg.assumed.forceNow,
       mainMovedConcerning: cfg.assumed.mainMovedConcerning,
     };
@@ -460,7 +465,8 @@ export function releaseReplay(runs, app, opts = {}) {
     if (first.state === prev && !isEnd) continue;
     const unhandledUnknown = unhandled === null;
     const facts = Object.fromEntries(Object.entries(first.facts).filter(([k]) => !(unhandledUnknown && k === "unhandled")));
-    const lineOfRun = ["end", "start", "step"].includes(tags[0].tag) ? run : undefined;
+    // The run an end, start or step is of is the line the tag names, never the one found by time: a run that starts the second the last ended is another.
+    const lineOfRun = tags[0].line;
     if (isEnd) {
       const l = lineOfRun;
       Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });

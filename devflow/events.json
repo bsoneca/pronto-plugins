@@ -135,8 +135,20 @@
         },
         "assumed": {
             "forceNow": false,
-            "mainMovedConcerning": false
+            "mainMovedConcerning": false,
+            "pausedTickMin": 10
         },
+        "causes": [
+            "noVerdict",
+            "rehearsalFailed",
+            "rehearsalStopped",
+            "previewFailed",
+            "previewStopped",
+            "endedBeforeSlot",
+            "signal",
+            "treeMoved",
+            "androidFailed"
+        ],
         "unknownDomains": {
             "unhandled": [
                 false,

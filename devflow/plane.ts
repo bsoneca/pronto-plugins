@@ -65,6 +65,14 @@ async function giveToken(t: { path: string; nonce: string }) {
   } catch { /* already gone */ }
 }
 
+/** Opens the shared breaker for a failure that says Plane is down (30 s) or that the key is limited (a 429: what Plane's Retry-After says, else a minute, at most 2): new calls wait it out instead of asking again at once. It never shortens a breaker already open. */
+export async function tripBreaker(dir: string, failure: number | "timeout" | "network", retryAfter: number | null, now = Date.now()) {
+  const ms = tripsBreaker(failure) ? 30_000 : failure === 429 ? Math.min(retryAfter ?? 60_000, 120_000) : 0;
+  if (!ms) return;
+  const open = await downUntil(dir);
+  await Deno.writeTextFile(`${dir}/down-until`, String(Math.max(now + ms, Number.isFinite(open) ? open! : 0))).catch(() => {});
+}
+
 export class Plane implements Board {
   constructor(readonly origin: string, readonly workspace: string, private readonly token: string) {}
 
@@ -108,9 +116,7 @@ export class Plane implements Board {
       } finally {
         await giveToken(token);
       }
-      if (tripsBreaker(failure)) await Deno.writeTextFile(`${dir}/down-until`, String(Date.now() + 30_000)).catch(() => {});
-      // A 429 is the key's limit, shared by every session on the machine: new calls wait it out (what Plane says, else a minute, at most 2) instead of asking again at once.
-      else if (failure === 429) await Deno.writeTextFile(`${dir}/down-until`, String(Date.now() + Math.min(retryAfter ?? 60_000, 120_000))).catch(() => {});
+      await tripBreaker(dir, failure, retryAfter);
       if (ok) {
         if (!text) return null;
         try {

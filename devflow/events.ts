@@ -459,9 +459,10 @@ const OUTCOMES = ["released", "failed", "skipped", "dry", "bisect", "stopped"];
 
 /** The reduced lines of an app's runs.jsonl `text`, and the lines that could not be (named by app and line number, never by content): not JSON, no outcome the loop names, no start
  * time, an end time that is no time, a step the loop has not, a step time that is not a number, a cause that is no name. */
-export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; invalid: string[] } {
+export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; invalid: string[]; notes: string[] } {
   const runs: ReleaseRun[] = [];
   const invalid: string[] = [];
+  const notes: string[] = [];
   const steps = Object.keys(eventsData.release.stepPhase);
   text.split("\n").forEach((raw, i) => {
     if (!raw.trim()) return;
@@ -491,11 +492,14 @@ export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; inv
       }
     }
     if (r.cause !== undefined && r.cause !== null && (typeof r.cause !== "string" || !/^[A-Za-z]{1,32}$/.test(r.cause))) return bad("a cause that is no name");
+    // A cause this version does not know is read as none, and said.
+    const known = typeof r.cause === "string" && (eventsData.release.causes as string[]).includes(r.cause);
+    if (typeof r.cause === "string" && !known) notes.push(`${safe(app)} line ${i + 1}: a cause this version does not know is read as none`);
     runs.push({
       started: new Date(Date.parse(r.started)).toISOString(),
       ended,
       outcome: r.outcome,
-      cause: r.cause ?? "",
+      cause: known ? r.cause : "",
       steps: done,
       gapMin: typeof r.gap === "number" && Number.isFinite(r.gap) && r.gap >= 0 ? r.gap : null,
       commit: typeof r.commit === "string" && /^([0-9a-f]{8}|[0-9a-f]{40})$/i.test(r.commit) ? r.commit.slice(0, 8).toLowerCase() : null,
@@ -503,7 +507,7 @@ export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; inv
       paused: r.why === "paused",
     });
   });
-  return { runs, invalid };
+  return { runs, invalid, notes };
 }
 
 /** Where release-cron keeps each app's state (release-cron.ts), `<dir>/<app>/runs.jsonl`. */
@@ -516,6 +520,8 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
   const unavailable: string[] = [];
   const events: ReleaseEvent[] = [];
   const sinceMs = now.getTime() - days * 86400000;
+  // What is printed of the directory: the default as `~/.cache/...`, never the expanded home; `--runs` as given.
+  const shown = dir === runsDir() ? "~/.cache/pronto/release-cron" : dir;
   let names = apps;
   if (names === null) {
     try {
@@ -527,7 +533,7 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
         }
       }).sort(cmp);
     } catch (e) {
-      return { events, unavailable: [`release-cron: cannot read ${safe(dir)}: ${safe((e as Error).message)}`] };
+      return { events, unavailable: [`release-cron: cannot read ${safe(shown)}: ${safe((e as Error).message)}`] };
     }
   }
   for (const app of names) {
@@ -539,11 +545,11 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
     try {
       text = Deno.readTextFileSync(`${dir}/${app}/runs.jsonl`);
     } catch (e) {
-      unavailable.push(`${app}: cannot read ${safe(dir)}/${app}/runs.jsonl: ${e instanceof Deno.errors.NotFound ? "no such file" : safe((e as Error).message)}`);
+      unavailable.push(`${app}: cannot read ${safe(shown)}/${app}/runs.jsonl: ${e instanceof Deno.errors.NotFound ? "no such file" : safe((e as Error).message)}`);
       continue;
     }
     const red = reduceRuns(text, app);
-    unavailable.push(...red.invalid.map((m) => `${m}: left out`));
+    unavailable.push(...red.invalid.map((m) => `${m}: left out`), ...red.notes);
     const r = releaseReplay(red.runs, app, { readAt: now.toISOString() }) as { events: ReleaseEvent[]; notes: { at: string; text: string }[] };
     events.push(...r.events.filter((e) => Date.parse(e.at) >= sinceMs));
     unavailable.push(...r.notes.filter((n) => Date.parse(n.at) >= sinceMs).map((n) => n.text));

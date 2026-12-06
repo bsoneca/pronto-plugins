@@ -135,7 +135,11 @@ events: release: {
 	// The two facts the log never says. They are taken as false at every instant, never listed as unknown: their only effect is to start a run before
 	// the gap ends (`forceNow`: RELEASE_CRON_NOW; `mainMovedConcerning`: main moved past a failed commit by a change that concerns it), and every run start
 	// is in the log. The replay can miss at most one tick (poll, 10 minutes) of `fetching` before such a run. Listing them unknown would put `?` on every gap.
-	assumed: {forceNow: false, mainMovedConcerning: false}
+	assumed: {forceNow: false, mainMovedConcerning: false, pausedTickMin: 10}
+	// `paused` is held from the newest line for one tick (`pausedTickMin`, the poll): a paused loop writes a line every tick, so the pause is over one tick after the last
+	// paused line, and a run's start proves it over. The error left: a pause lifted inside the gap shows for up to one tick, and the loop's `paused` file is never read.
+	// The causes a run's `cause` may name (#ReleaseCause): any other is read as none.
+	causes: _releaseCauses
 	// The values `unhandled` (the loop has not handled the last run) is tried at when it is unknown.
 	unknownDomains: {unhandled: [false, true]}
 }

@@ -10,6 +10,7 @@ import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
+import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -275,18 +276,19 @@ export async function starts(seed, key, claim = false, session = undefined) {
 
 /** The flow verb's work (devflow/queue.ts flowStatus) `runs` times on the seed's board with a read cache kept between runs:
  * each run's lines, stats and transitions, and the activity reads it made (the cache's saving). `days` is the window. */
-export async function flowRuns(seed, days = 7, runs = 1) {
+export async function flowRuns(seed, days = 7, runs = 1, opts = {}) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
   const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
-  const kept = new Map();
+  const kept = new Map(Object.entries(opts.kept ?? {}));
   const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
+  const sleeps = [];
   const out = [];
   for (let r = 0; r < runs; r++) {
     delete f.served.stateMoves;
     const all = await f.board.issues('p-acme', true);
-    const res = await flowStatus(f.board, ctx, all, new Date(seed.now), days, cache);
-    out.push({ ...res, activity: f.served.stateMoves ?? 0 });
+    const res = await flowStatus(f.board, ctx, all, new Date(seed.now), days, cache, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 });
+    out.push({ ...res, activity: f.served.stateMoves ?? 0, sleeps: sleeps.splice(0) });
   }
   return out;
 }
@@ -766,20 +768,27 @@ export function releaseStepNames() {
   const names = [...block.matchAll(/^\s*\w+:\s*"([^"]+)"/gm)].map((m) => m[1]).sort();
   const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
   const events = Object.keys(data.release.stepPhase).sort();
-  return { same: names.length > 0 && JSON.stringify(names) === JSON.stringify(events), schema: names, events };
+  const causeBlock = /\n\tcauses: \{\n([^}]*)\n\t\}/.exec(schema)?.[1] ?? '';
+  const causes = [...causeBlock.matchAll(/^\s*(\w+):\s*"/gm)].map((m) => m[1]).sort();
+  return { same: names.length > 0 && JSON.stringify(names) === JSON.stringify(events), causesSame: causes.length > 0 && JSON.stringify(causes) === JSON.stringify([...data.release.causes].sort()), schema: names, events };
 }
 
 /** `releaseEvents` on a temporary state directory of `files` (`{app: runs.jsonl text}`; a value null makes the app's directory with no file): the events as `[id, from, to, kind]`, what was unavailable, and, as text, whether anything printed holds `leak`. */
-export function releaseEventsRuns(files, apps, days, now, leak) {
+export function releaseEventsRuns(files, apps, days, now, leak, home = false) {
   const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('HOME');
+  // `home`: the state directory is the default one under a temporary HOME, and what is printed must never name it.
+  const root = home ? `${dir}/.cache/pronto/release-cron` : dir;
+  if (home) Deno.env.set('HOME', dir);
   try {
     for (const [app, text] of Object.entries(files)) {
-      Deno.mkdirSync(`${dir}/${app}`, { recursive: true });
-      if (text !== null) Deno.writeTextFileSync(`${dir}/${app}/runs.jsonl`, text);
+      Deno.mkdirSync(`${root}/${app}`, { recursive: true });
+      if (text !== null) Deno.writeTextFileSync(`${root}/${app}/runs.jsonl`, text);
     }
-    const r = releaseEvents(apps, days, new Date(now), dir);
-    return { events: r.events.map((e) => [e.id, e.from, e.to, e.src.kind]), unavailable: r.unavailable.map((u) => u.replaceAll(dir, '<dir>')), leaked: leak ? JSON.stringify(r).includes(leak) : false };
+    const r = home ? releaseEvents(apps, days, new Date(now)) : releaseEvents(apps, days, new Date(now), dir);
+    return { events: r.events.map((e) => [e.id, e.from, e.to, e.src.kind]), unavailable: r.unavailable.map((u) => u.replaceAll(dir, '<dir>')), leaked: (leak ? JSON.stringify(r).includes(leak) : false) || JSON.stringify(r).includes(dir) && home };
   } finally {
+    if (home) was === undefined ? Deno.env.delete('HOME') : Deno.env.set('HOME', was);
     Deno.removeSync(dir, { recursive: true });
   }
 }
@@ -787,4 +796,54 @@ export function releaseEventsRuns(files, apps, days, now, leak) {
 /** `reduceRuns` of `lines` (objects, or a string kept as it is) joined one to a line. */
 export function reduced(lines, app = 'brawl-chess') {
   return reduceRuns(lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n'), app);
+}
+
+/** `cue vet -d <definition>` of the events (the CUE package ./devflow, `CUE` the binary): whether it passes, and the first lines of what it says. The JS shape check cannot drift from the schema while this holds. */
+export function vetEvents(definition, events) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/events.ndjson`, events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const root = new URL('../../', import.meta.url).pathname;
+    const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-d', definition, './devflow', `${dir}/events.ndjson`], cwd: root, stdout: 'piped', stderr: 'piped' }).outputSync();
+    return { ok: r.success && events.length > 0, count: events.length, said: new TextDecoder().decode(r.stderr).split('\n').slice(0, 3).join('\n') };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The breaker a failure writes under `dir`: `tripBreaker` for each of `steps` (`{failure, retryAfter, now}`, `open` an until already there), the value `down-until` holds after each, as an offset from that step's now (null: none written). */
+export async function breakerWrites(open, steps) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    if (open !== null) Deno.writeTextFileSync(`${dir}/down-until`, String(open));
+    const out = [];
+    for (const st of steps) {
+      await tripBreaker(dir, st.failure, st.retryAfter ?? null, st.now);
+      let v = null;
+      try { v = Number(Deno.readTextFileSync(`${dir}/down-until`)) - st.now; } catch { /* none written */ }
+      out.push(v);
+    }
+    return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** A Plane call that answers a 429 with a Retry-After of 20 ms and then 200, on a fake fetch: whether the call went through and the breaker file it left (ms after the call began, 0 to 120000 when sane). */
+export async function plane429() {
+  const dir = Deno.makeTempDirSync();
+  const keep = { calls: Deno.env.get('PLANE_CALLS_DIR'), fetch: globalThis.fetch };
+  Deno.env.set('PLANE_CALLS_DIR', dir);
+  let n = 0;
+  globalThis.fetch = () => Promise.resolve(++n === 1 ? new Response('{"error_code":5900}', { status: 429, headers: { 'retry-after': '0.02' } }) : new Response('{"results":[]}', { status: 200 }));
+  try {
+    const t0 = Date.now();
+    const got = await new Plane('https://plane.test', 'ws', 'tok').projects();
+    const until = Number(Deno.readTextFileSync(`${dir}/down-until`));
+    return { fetches: n, ok: Array.isArray(got), wrote: until - t0 >= 0 && until - t0 <= 120000 };
+  } finally {
+    globalThis.fetch = keep.fetch;
+    keep.calls === undefined ? Deno.env.delete('PLANE_CALLS_DIR') : Deno.env.set('PLANE_CALLS_DIR', keep.calls);
+    Deno.removeSync(dir, { recursive: true });
+  }
 }

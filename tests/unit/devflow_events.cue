@@ -542,7 +542,7 @@ cases: {
 	]}
 	"events: Plane's 429 stops the reads: the issues left are one summary line, not one each, and no more are asked": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_manyBoard & {limitAfter: 1}, 3, 1]},
-		{pick: ["0.activity", "0.unavailable"], expect: [4, ["5 issues not read: Plane's rate limit (429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute"]], why: "four workers had asked when the first 429 came; the other two issues were not asked"},
+		{pick: ["0.activity", "0.unavailable"], expect: [4, ["5 issues not read: Plane's rate limit or outage (a 429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute"]], why: "four workers had asked when the first 429 came; the other two issues were not asked"},
 	]}
 	"events: the activity reads start one pace apart whichever worker takes them, and an issue not touched in the window is not read": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 2, {paceMs: 1300}]},
@@ -644,13 +644,14 @@ cases: {
 		{call: "queue.eventShape", args: ["$r.events"], expect: []},
 		{call: "queue.unknownOf", args: ["$r.events"], expect: [["fetching", []], ["rehearsing", []], ["failed", []], ["fetching", ["unhandled"]]]},
 	]}
-	"events: a pause after a release, and a skip past the gap that finds nothing changed: paused at the first line, fetching at the second": {suite: "devflow", steps: [
+	"events: a pause after a release, and a skip past the gap that finds nothing changed: paused at the first line, over one tick after the last, fetching when the gap ends": {suite: "devflow", steps: [
 		{call: "queue.releaseReplayOf", args: [[_relR1, _relPaused, _relNothing], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
 		{keep: "r"},
 		{get: "events", holds: [
 			{to: "waiting-gap", at: "2026-12-04T10:00:00.000Z", src: {kind: "end", ref: "released"}},
 			{from: "waiting-gap", to: "paused", at: "2026-12-04T10:20:05.000Z", src: {kind: "skip", ref: "paused"}, facts: {paused: true}},
-			{from: "paused", to: "fetching", at: "2026-12-04T12:10:03.000Z", src: {kind: "skip"}, facts: {paused: false, due: true}},
+			{from: "paused", to: "waiting-gap", at: "2026-12-04T10:30:05.000Z", src: {kind: "deadline", ref: "paused tick 10"}, facts: {paused: false}},
+			{from: "waiting-gap", to: "fetching", at: "2026-12-04T12:00:00.000Z", src: {kind: "deadline", ref: "gapMin 120"}, facts: {due: true}},
 		]},
 		{call: "queue.eventShape", args: ["$r.events"], expect: []},
 	]}
@@ -774,5 +775,69 @@ cases: {
 		{call: "queue.eventShape", args: [[{machine: "issue", id: "PRONTO-1", at: "2026-12-04T10:00:00Z", from: null, to: "paused", title: "x", src: {kind: "move"}}]], matches: "title"},
 		{call: "queue.eventShape", args: [[{machine: "release", id: "brawl-chess", at: "2026-12-04T10:00:00Z", from: null, to: "deploying", facts: {why: "x", steps: {deploy: 1}}, src: {kind: "end"}}]], matches: "fact why"},
 		{call: "queue.eventShape", args: [[{machine: "release", id: "brawl-chess", at: "2026-12-04T10:00:00Z", from: null, to: "deploying", facts: {steps: {deploy: 1}}, src: {kind: "end"}}]], matches: "step deploy"},
+	]}
+}
+
+// A pause, then a gap, then a run: the pause ends one tick after its last line, and no run event says paused.
+_relPause1: #Line & {started: "2026-12-04T10:20:00Z", ended: "2026-12-04T10:20:05Z", outcome: "skipped", paused: true}
+_relPause2: #Line & {started: "2026-12-04T10:30:00Z", ended: "2026-12-04T10:30:05Z", outcome: "skipped", paused: true}
+_relAfterPause: #Line & {started: "2026-12-04T12:10:00Z", ended: "2026-12-04T12:30:00Z", outcome: "released", steps: [["prepare", 10], ["rehearse", 300], ["release", 100]], gapMin: 120, commit: "88888888", record: true}
+// A failed run, a run that starts the second it ended, and a skip written in that same second.
+_relSame1: #Line & {started: "2026-12-04T09:00:00Z", ended: "2026-12-04T10:00:00Z", outcome: "failed", cause: "rehearsalFailed", steps: [["prepare", 10], ["rehearse", 300]], gapMin: 120, commit: "aaaa0001"}
+_relSame2: #Line & {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:20:00Z", outcome: "released", steps: [["prepare", 10], ["release", 100]], gapMin: 120, commit: "bbbb0002", record: true}
+_relSkipTie: #Line & {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:00:00Z", outcome: "skipped"}
+
+cases: {
+	"events: a pause lifted in the gap ends one tick after its last line, and a run's start proves it over": {suite: "devflow", steps: [
+		{call: "queue.releaseReplayOf", args: [[_relR1, _relPause1, _relPause2, _relAfterPause], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
+		{keep: "r"},
+		{get: "events.2", holds: {from: "paused", to: "waiting-gap", at: "2026-12-04T10:40:05.000Z", src: {kind: "deadline", ref: "paused tick 10"}, facts: {paused: false}}},
+		{use: "r"},
+		{get: "events.3", holds: {from: "waiting-gap", to: "fetching", at: "2026-12-04T12:00:00.000Z", src: {kind: "deadline", ref: "gapMin 120"}}},
+		{use: "r"},
+		{get: "events.4", holds: {to: "rehearsing", at: "2026-12-04T12:10:10.000Z", facts: {running: true, paused: false}}},
+		{use: "r"},
+		{get: "events"},
+		{filter: "facts.paused"},
+		{get: "length", expect: 1, why: "only the paused state's own event says paused: no run event does"},
+		{use: "r"},
+		{call: "queue.eventShape", args: ["$r.events"], expect: []},
+	]}
+	"events: a run that starts the second the last ended does not take its end facts, head or outcome": {suite: "devflow", steps: [
+		{call: "queue.releaseReplayOf", args: [[_relSame1, _relSame2], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
+		{get: "events.0", holds: {at: "2026-12-04T10:00:00.000Z", src: {kind: "end", ref: "failed"}, head: "aaaa0001", facts: {outcome: "failed", cause: "rehearsalFailed", steps: {prepare: 10, rehearse: 300}}}},
+	]}
+	"events: a skip written the second a failed run ended does not hide the failure": {suite: "devflow", steps: [
+		{call: "queue.releaseReplayOf", args: [[_relSame1, _relSkipTie], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
+		{get: "events.0", holds: {to: "failed", at: "2026-12-04T10:00:00.000Z", src: {kind: "end", ref: "failed"}, facts: {unhandled: "failed"}}},
+	]}
+	"events: a cause outside #ReleaseCause is read as none and said, and the causes are release-cron/schema.cue's": {suite: "devflow", steps: [
+		{call: "queue.reduced", args: [[{started: "2026-12-04T12:00:00Z", ended: "2026-12-04T12:10:00Z", outcome: "failed", cause: "mood"}, {started: "2026-12-04T13:00:00Z", ended: "2026-12-04T13:10:00Z", outcome: "failed", cause: "signal"}]]},
+		{pick: ["runs.0.cause", "runs.1.cause", "notes", "invalid"], expect: ["", "signal", ["brawl-chess line 1: a cause this version does not know is read as none"], []]},
+		{call: "queue.releaseStepNames", holds: {causesSame: true}},
+	]}
+	"events: the state directory is printed as ~/.cache/pronto/release-cron, never expanded": {suite: "devflow", steps: [
+		{call: "queue.releaseEventsRuns", args: [{studio: null}, ["studio"], 1, "2026-12-04T11:00:00Z", null, true]},
+		{pick: ["unavailable", "leaked"], expect: [["studio: cannot read ~/.cache/pronto/release-cron/studio/runs.jsonl: no such file"], false]},
+	]}
+	"events: Plane's breaker: a 429 writes what Retry-After says up to 2 minutes, else a minute, and never shortens a longer one": {suite: "devflow", steps: [
+		{call: "queue.breakerWrites", args: [null, [{failure: 429, retryAfter: 5000, now: 1000000}, {failure: 429, retryAfter: 300000, now: 2000000}, {failure: 429, now: 3000000}]], expect: [5000, 120000, 60000]},
+	]}
+	"events: a 429 shorter than the breaker already open leaves it, and a 5xx writes 30 seconds": {suite: "devflow", steps: [
+		{call: "queue.breakerWrites", args: [1090000, [{failure: 429, retryAfter: 5000, now: 1000000}, {failure: 502, now: 1100000}]], expect: [90000, 30000]},
+	]}
+	"events: a Plane call that gets a 429 writes the shared breaker and goes on after Retry-After": {suite: "devflow", steps: [
+		{call: "queue.plane429", expect: {fetches: 2, ok: true, wrote: true}},
+	]}
+	"events: the events of every replay fixture pass cue vet against #IssueEvent and #ReleaseEvent, so the JS shape check cannot drift": {suite: "devflow", steps: [
+		{call: "queue.issueReplayOf", args: [_issueTour, _issueRoles]},
+		{get: "events"},
+		{call: "queue.vetEvents", args: ["#IssueEvent", "$"], holds: {ok: true, count: 7}},
+		{call: "queue.releaseReplayOf", args: [[_relP, _relR, _relF, _relR1, _relPause1, _relPause2, _relAfterPause, _relSame1, _relSame2], "brawl-chess"]},
+		{get: "events"},
+		{call: "queue.vetEvents", args: ["#ReleaseEvent", "$"], holds: {ok: true}},
+		{call: "queue.releaseReplayOf", args: [[_relR0, _relStopped, _relClassic, _relBare], "other"]},
+		{get: "events"},
+		{call: "queue.vetEvents", args: ["#ReleaseEvent", "$"], holds: {ok: true}},
 	]}
 }
