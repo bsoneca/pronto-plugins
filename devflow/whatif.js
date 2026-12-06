@@ -812,8 +812,9 @@ export function whatIfOf(reads, spec, probe = null) {
   const figures = FIGURES[param].map((name) => {
     const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name), shownFrom(observedFigs, pinnedObs, name));
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
-    // Rounds move the pull requests that were read, so with some left out no issue figure's change can be taken on the issues as a whole (it would say +0m at full n): the observed value stays, the what-if's is withheld.
-    if (param === "rounds" && unread.pullRequests && ISSUE_FIGURES.includes(name) && o.read) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: ROUNDS_WITHHELD };
+    // Rounds move the pull requests that were read, so with some left out (at today's cap nothing moves and the figures are kept) no issue figure's change can be taken on the issues as a whole (it would say +0m at full n): the observed value stays, the what-if's is withheld.
+    // At today's value nothing moves: the change is known to be 0, whatever was read.
+    if (param === "rounds" && spec.value !== today && unread.pullRequests && ISSUE_FIGURES.includes(name) && o.read) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: ROUNDS_WITHHELD };
     const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name), shownFrom(observedFigs, pinnedObs, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };

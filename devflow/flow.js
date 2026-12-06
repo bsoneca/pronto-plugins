@@ -939,7 +939,7 @@ export function leadCohortOf(rows) {
   return { keys: keysOf(() => true), ships: keysOf((r) => r.status === "released" || r.status === "notReleased"), entered: { ready: keysOf((r) => r.entered.ready), work: keysOf((r) => r.entered.work), pr: keysOf((r) => r.entered.pr) } };
 }
 
-/** The one lead-time calculation, for the snapshot (`leadStages`), the bottleneck ranking and every side of a what-if: the figures over `cohort` (leadCohortOf of the observed rows `obsRows`), taken on `rows` (leadRows of the observed
+/** The one lead-time calculation, for the snapshot (`leadStages`) and every side of a what-if (the bottleneck ranking is built from the same rows, not from this function): the figures over `cohort` (leadCohortOf of the observed rows `obsRows`), taken on `rows` (leadRows of the observed
  * events or of a what-if's moved ones; the same rows for the snapshot), `to` the window's end in ms. Each figure is `{p50, p85, count, open}`: `ready`, `work`, `pr` (the stages, a sample for every issue that entered the stage, zero included, none for one that did not),
  * `toMerge` (Ready to merge, every issue), and for the ships `gap` (merge to the run's start), `run` and `toRelease` (Ready to the run's end). A ship that has not reached the end by now (waiting, or a policy moved its release past `to`) is censored at what it
  * has waited since the figure's start, and counted in `open`, so the figure is a lower bound; one with no row at all (`absent`) is censored from its observed start. The run has no sample until a releasing run is known, and no bound either.
@@ -1114,7 +1114,8 @@ export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, op
     wait: sum((r) => r.kind === "wait"),
     work: sum((r) => r.kind === "work"),
     unknown: sum((r) => r.kind === "unknown"),
-    byMachine: Object.fromEntries(MACHINE_ORDER.map((m) => [m, sum((r) => r.machine === m)])),
+    // The release machine's share rests on the pull requests (which apps) and the releases (their states): unread, it is null, not 0.
+    byMachine: Object.fromEntries(MACHINE_ORDER.map((m) => [m, m === "release" && (opts.unread?.pr === true || opts.unread?.release === true) ? null : sum((r) => r.machine === m)])),
     rows: out,
   };
 }

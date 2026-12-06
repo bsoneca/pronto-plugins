@@ -1165,7 +1165,11 @@ export function bottleneckStages(rows) {
   return Object.fromEntries(['ready', 'work', 'pr', 'gap', 'run'].filter((k) => k in sums).map((k) => [k, sums[k]]));
 }
 
-/** The rows no state covers (state `none`): `{machine, stage, kind, ms}` of each. */
+/** Whether a value is a number. */
+export const isNumber = (x) => typeof x === 'number';
+/** The release share is null and the issue share a number. */
+export const isNullThenNumber = (pair) => pair[0] === null && typeof pair[1] === 'number';
+
 /** The ranked row of one machine's state: its issues, ms and p50 (null when it is not ranked). */
 export const bottleneckRow = (rows, machine, state) => {
   const r = rows.find((x) => x.machine === machine && x.state === state);
@@ -1175,6 +1179,7 @@ export const bottleneckRow = (rows, machine, state) => {
 /** The lead of a fixture's snapshot (whatIfReads, snapshotRuns). */
 export const leadOfFix = (fix) => snapshotRuns(whatIfReads(fix)).lead;
 
+/** The rows no state covers (state `none`): `{machine, stage, kind, ms}` of each. */
 export const bottleneckNone = (rows) => rows.filter((r) => r.state === 'none').map(({ machine, stage, kind, ms }) => ({ machine, stage, kind, ms }));
 
 /** `bottlenecks` over the same events given in the opposite order: the ranking does not depend on the order they were read in. */

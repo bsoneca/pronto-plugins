@@ -937,3 +937,43 @@ cases: {
 		{call: "devflow.bottlenecks", args: [[for e in _m.issue {e}, for e in _m.issue2 {e}], [for e in _m.pr {e}, for e in _m.pr2 {e}], _mLogAt["2026-11-30T08:00:00Z"], {for k, v in _m.links {"\(k)": v}, for k, v in _m.links2 {"\(k)": v}}, _mTo20]}, {get: "open", expect: 1},
 	]}
 }
+
+// --- PRONTO-3133, third pass: the rules of "entered" held case by case, and the release machine's share is n/a when it was not read. ---
+
+// A fix-first issue made in Implementing never entered Ready, so its Ready wait is no sample of the fix-first figure: of A (Ready 3600000 ms) and B (no Ready), the fix-first Ready has 1 sample.
+_ffRows: [
+	{key: "A", tReady: 0, tImpl: 3600000, tPr: 3600000, tMerge: 7200000, tStart: null, tEnd: null, stages: {ready: 3600000, work: 0, pr: 3600000, gap: 0, run: 0}},
+	{key: "B", tReady: 0, tImpl: 0, tPr: 0, tMerge: 7200000, tStart: null, tEnd: null, stages: {ready: 0, work: 0, pr: 7200000, gap: 0, run: 0}},
+]
+// PRONTO-35 was made straight in Merged: no Ready, no Implementing, no Review, no pull request. PRONTO-36: Ready 09:00, Implementing 10:00, back to Ready 11:00, Review 12:00, merged 13:00 (the Implementing entry is before its last Ready).
+_entMerged: issue: [#IE & {id: "PRONTO-35", at: "2026-11-30T10:00:00Z", from: null, to: "merged", facts: {lane: "engineer"}}]
+_entBack: issue: [
+	#IE & {id: "PRONTO-36", at: "2026-11-30T09:00:00Z", from: "backlog", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-36", at: "2026-11-30T10:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-36", at: "2026-11-30T11:00:00Z", from: "implementing", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-36", at: "2026-11-30T12:00:00Z", from: "ready", to: "review", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-36", at: "2026-11-30T13:00:00Z", from: "review", to: "merged", facts: {lane: "engineer"}},
+]
+
+cases: {
+	"lead: the fix-first Ready wait is a sample only for a fix-first issue that entered Ready": {suite: "devflow", steps: [
+		{call: "devflow.leadFigures", args: [{keys: ["A", "B"], ships: [], entered: {ready: ["A"], work: ["A"], pr: ["A", "B"]}}, _ffRows, _ffRows, 7200000, {fixKeys: ["A", "B"]}]}, {pick: ["figs.fixFirstReady.count", "figs.fixFirstReady.p50", "figs.ready.count"], expect: [1, 3600000, 1], why: "B was made in Implementing: no Ready, so no sample (and no zero)"},
+	]}
+	"lead: an issue made straight in Merged entered no stage: it is no sample of Ready, work or the PR stage, only of Ready to merge": {suite: "devflow", steps: [
+		{call: "devflow.leadRows", args: [_entMerged.issue, [], [], {}, _win]}, {pick: ["0.entered"], expect: [{ready: false, work: false, pr: false}]},
+		{call: "devflow.leadStages", args: [_entMerged.issue, [], [], {}, _win]}, {pick: ["count", "stages.ready.count", "stages.work.count", "stages.pr.count", "toMerge.count"], expect: [1, 0, 0, 0, 1]},
+	]}
+	"lead: work counts the Implementing entry at or after the last Ready: an issue sent back to Ready and not implemented again did no work, and its Ready is the wait since the last entry": {suite: "devflow", steps: [
+		{call: "devflow.leadRows", args: [_entBack.issue, [], [], {}, _win]}, {pick: ["0.entered", "0.stages.ready", "0.stages.work", "0.stages.pr"], expect: [{ready: true, work: false, pr: true}, 3600000, 0, 3600000], why: "Ready 11:00 to Review 12:00 is an hour of Ready; the Implementing of 10:00 is before it"},
+		{call: "devflow.leadStages", args: [_entBack.issue, [], [], {}, _win]}, {pick: ["stages.ready.count", "stages.work.count", "stages.pr.count"], expect: [1, 0, 1]},
+	]}
+	"lead: the release machine's share of the bottlenecks is n/a (null), not 0.0%, when the releases or the pull requests were not read; an old snapshot keeps its number": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {pick: ["bottlenecks.byMachine.release", "bottlenecks.byMachine.issue"]}, {call: "queue.isNullThenNumber", args: ["$"], expect: true},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.flowHtmlChecks", args: ["$", {}, ["release n/a. Whether a row"]], expect: {missing: [], script: false}},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.flowHtmlHas", args: ["$", {}, [], ["release 0.0%", "NaN", "undefined", "null"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.flowHtmlChecks", args: ["$", {}, ["release n/a. Whether a row"]], expect: {missing: [], script: false}},
+		{call: "queue.snapshotRuns", args: [_reads]}, {get: "bottlenecks.byMachine.release"}, {call: "queue.isNumber", args: ["$"], expect: true, why: "both read: a share"},
+		{call: "queue.flowHtmlHas", args: [_snapOld, {}, ["release 0.0%"], ["n/a. Whether"]], expect: {missing: [], present: []}, why: "a snapshot saved before this change has its 0 and prints it"},
+	]}
+}

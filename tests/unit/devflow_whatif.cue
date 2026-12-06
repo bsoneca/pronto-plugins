@@ -1377,3 +1377,33 @@ cases: {
 		], why: "before: readyToMerge 8.0h → 8.0h (+0m, n 9), the 2 that moved lost among the 7 that could not"},
 	]}
 }
+
+// --- PRONTO-3133, third pass: at today's value rounds moves nothing, so its figures are kept on a partial read. ---
+// 8 of the 9 pull requests read.
+_wNineEight: {now: _wNine.now, days: 7, runs: _nineRuns, issueEvents: _nineIssue, prEvents: [for e in _ninePr if e.id != "bsoneca/pronto#49" {e}], links: {for n in list.Range(41, 49, 1) {"bsoneca/pronto#\(n)": _wNine.links["bsoneca/pronto#\(n)"]}}, prRead: true, prPartial: true}
+
+cases: {
+	"whatif: rounds=none is today's policy: on a partial read (8 of 9 pull requests) every figure is kept with its change 0, and with none read the PR stage stays n/a": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNineEight, {param: "rounds", value: null}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["pullRequests"]]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "n", "say"]}, expect: [
+			["prToMerge", 21600000, 21600000, 0, [8, 8], "p50 6.0h → 6.0h (+0m, n 8)"],
+			["prStage", 21600000, 21600000, 0, [9, 9], "p50 6.0h → 6.0h (+0m, n 9)"],
+			["readyToMerge", 28800000, 28800000, 0, [9, 9], "p50 8.0h → 8.0h (+0m, n 9)"],
+			["readyToRelease", 36000000, 36000000, 0, [8, 8], "p50 10.0h → 10.0h (+0m, n 8)"],
+		], why: "before: the what-if values and deltas were withheld (null) at today's value"},
+		{call: "queue.whatIfFrom", args: [_wNineNone, {param: "rounds", value: null}]},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "say"]}, expect: [
+			["prToMerge", null, null, null, "n/a"],
+			["prStage", null, null, null, "n/a"],
+			["readyToMerge", 28800000, 28800000, 0, "p50 8.0h → 8.0h (+0m, n 9)"],
+			["readyToRelease", null, null, null, "n/a"],
+		]},
+		{call: "queue.whatIfFrom", args: [_wNineEight, {param: "rounds", value: 0}]},
+		{get: "figures.2.say", expect: _wRoundsWithheld, why: "a value other than today's is still withheld on a partial read"},
+	]}
+}

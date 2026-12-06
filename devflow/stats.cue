@@ -116,7 +116,8 @@ package devflow
 	wait:    #Share
 	work:    #Share
 	unknown: #Share
-	byMachine: {issue: #Share, pr: #Share, release: #Share}
+	// release is null when the pull requests or the releases were not read.
+	byMachine: {issue: #Share, pr: #Share, release: #Share | null}
 	rows: [...#Bottleneck]
 }
 
