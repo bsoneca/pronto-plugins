@@ -27,6 +27,8 @@ package devflow
 	// The share of the pull requests that had a red stay; `fix` is each red stay's length when it ended in anything but a close, `unfixed` the red stays that ended in one.
 	red: {share: #Share, prs: int & >=0, fix: #Pct, unfixed: int & >=0}
 	// The Codex round of each merged pull request (the largest it knew); `unknown` those with none known, never counted as 0.
+	// The pull requests read left some out (the list's limit, the budget, a read skipped): nothing resting on them is compared (flow.js compareWindows).
+	partial?: bool
 	rounds: {#Pct, max: int & >=0, dist: {"0": int & >=0, "1": int & >=0, "2": int & >=0, "3+": int & >=0}, unknown: int & >=0}
 }
 
@@ -56,7 +58,12 @@ package devflow
 	released:    int & >=0
 	notReleased: int & >=0
 	noRelease:   int & >=0
-	unlinked:    int & >=0
+	// No pull request names its key.
+	unlinked: int & >=0
+	// Pull requests name its key, but none was read (the budget, the list's limit).
+	unread: int & >=0
+	// Pull requests opened after the issue reached Merged that reuse its key: left out of its lead.
+	followUps: int & >=0
 	// Ready to merge for all of them, Ready to the release run's end for the released.
 	toMerge:   #Pct
 	toRelease: #Pct
@@ -113,5 +120,7 @@ package devflow
 	compare: #Compare
 	verdict: string
 	unavailable: [...string]
+	// What the read left out on purpose or for its budget: never an error, never in the verdict.
+	notes?: [...string]
 	dora?: #Dora
 }

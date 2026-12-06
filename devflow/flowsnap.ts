@@ -22,10 +22,14 @@ export type FlowReads = {
   prEvents: AnyEvent[];
   links: Record<string, PrLink>;
   prRead: boolean;
+  /** The pull requests read left some out (the list's limit, the budget, a skipped read): what rests on them is not compared. */
+  prPartial: boolean;
   releaseEvents: AnyEvent[];
   releaseRead: boolean;
   dora: Json | null;
   unavailable: string[];
+  /** What the read left out on purpose or for its budget: shown, never an error. */
+  notes: string[];
 };
 
 /** The snapshot of `reads`. `stats` and `summary` are those of the last `days` days, as `status` keeps them. */
@@ -35,7 +39,7 @@ export function snapshotOf(r: FlowReads): Json {
   const prev = { from: at(2), to: at(1) };
   const issueEvents = r.issue?.issueEvents ?? [];
   const machinesOf = (win: { from: string; to: string }, open?: Record<string, number>) => ({
-    ...(r.prRead ? { pr: machineStats(r.prEvents, "pr", win) } : {}),
+    ...(r.prRead ? { pr: { ...machineStats(r.prEvents, "pr", win), partial: r.prPartial } } : {}),
     ...(r.releaseRead ? { release: machineStats(r.releaseEvents, "release", win) } : {}),
     ...(r.issue ? { issue: machineStats(issueEvents, "issue", win, open ? { open } : {}) } : {}),
   });
@@ -57,6 +61,7 @@ export function snapshotOf(r: FlowReads): Json {
     lead,
     compare: compareWindows({ machines, lead }, previous),
     unavailable: r.unavailable,
+    notes: r.notes,
     ...(r.dora ? { dora: r.dora } : {}),
   };
   return { ...snap, verdict: flowVerdict(snap) };
@@ -74,14 +79,14 @@ export function flowTextLines(s: Json): string[] {
   const stateLines = (states: Json, bound: string[] = []) => Object.entries(states ?? {}).map(([k, v]: [string, Json]) => `    ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of time${v.unknownShare ? `, ${pc(v.unknownShare)} unknown${bound.includes(k) ? " (an upper bound)" : ""}` : ""}`);
   const l = s.lead;
   if (l) {
-    out.push(`lead from Ready (${l.count} issues: ${l.released} released, ${l.notReleased} not yet, ${l.noRelease} with no release app, ${l.unlinked} with no linked PR):`);
+    out.push(`lead from Ready (${l.count} issues: ${l.released} released, ${l.notReleased} not yet, ${l.noRelease} with no release app, ${l.unlinked} with no linked PR, ${l.unread} with PRs not read; ${l.followUps} follow-up PRs left out):`);
     out.push(`  Ready to merge p50 ${d(l.toMerge.p50)} p85 ${d(l.toMerge.p85)}; Ready to release p50 ${d(l.toRelease.p50)} p85 ${d(l.toRelease.p85)} (${l.toRelease.count})`);
     for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
   }
   const pr = s.machines?.pr;
   if (pr) {
-    out.push(`pull requests (${pr.count} finished: ${pr.merged} merged, ${pr.closed} closed, ${pr.perDay}/day):`);
+    out.push(`pull requests (${pr.count} finished: ${pr.merged} merged, ${pr.closed} closed, ${pr.perDay}/day${pr.partial ? "; partial: not all were read, so not compared" : ""}):`);
     out.push(`  to merge p50 ${d(pr.toMerge.p50)} p85 ${d(pr.toMerge.p85)}; went red ${pc(pr.red.share)} (${pr.red.prs}), fixed in p50 ${d(pr.red.fix.p50)} p85 ${d(pr.red.fix.p85)}, ${pr.red.unfixed} closed red`);
     out.push(`  Codex rounds p50 ${pr.rounds.p50} p85 ${pr.rounds.p85} max ${pr.rounds.max}: 0:${pr.rounds.dist["0"]} 1:${pr.rounds.dist["1"]} 2:${pr.rounds.dist["2"]} 3+:${pr.rounds.dist["3+"]}, ${pr.rounds.unknown} unknown`);
     out.push(...stateLines(pr.states));
@@ -100,6 +105,7 @@ export function flowTextLines(s: Json): string[] {
     for (const c of s.compare as Json[]) out.push(`  ${safe(c.name)}: ${safe(c.say)}`);
   }
   for (const u of s.unavailable ?? []) out.push(`unavailable: ${safe(u)}`);
+  for (const u of s.notes ?? []) out.push(`note: ${safe(u)}`);
   return out;
 }
 

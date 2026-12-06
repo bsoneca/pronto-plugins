@@ -618,16 +618,16 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
  * issues, for the dashboard: `{key, from, to, at}` by state name, `from` null for the first (the board does not say). `waiting` is, for each wait
  * state, the open issues (the `WAITING` least recently updated) with `{key, state, role, since}`, `since` when each entered
  * its state (its latest move into it, else its `updated_at`), the dashboard's oldest-waiting table. */
-export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, pacing: Pace = pace) {
+export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, pacing: Pace = pace, progress?: { reads: number }) {
   // What was read is kept even when a later read fails (a 429, the breaker): the next run goes on from there.
   try {
-    return await flowRead(board, ctx, all, now, days, cache, pacing);
+    return await flowRead(board, ctx, all, now, days, cache, pacing, progress);
   } finally {
     cache?.save(new Set(all.map((i) => i.id)));
   }
 }
 
-async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache: ReadCache | undefined, pacing: Pace) {
+async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache: ReadCache | undefined, pacing: Pace, progress?: { reads: number }) {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   // Two windows are read, the last `days` and the `days` before, so `flow` can set one against the other; the stats of the verb are those of the last.
   const since = now.getTime() - days * DAY;
@@ -635,7 +635,8 @@ async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: n
   const completed = (i: Issue, from: number) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= from;
   const done = all.filter((i) => completed(i, since2));
   // `flow` reads only `to` and `at`, so a read kept before `from` was kept stands; its reads are paced like the events'.
-  const read = { needFrom: false, gate: gateOf(pacing) };
+  const paced = gateOf(pacing);
+  const read = { needFrom: false, gate: async () => { if (progress) progress.reads++; await paced(); } };
   const both = await pool(done, 8, async (i) => ({ i, key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache, read) }));
   const issues = both.filter((x) => completed(x.i, since)).map(({ key, createdAt, moves }) => ({ key, createdAt, moves }));
   // The role changes of every issue read (replay.js issueReplay), the lane as read now: what the metrics of both windows are made of.

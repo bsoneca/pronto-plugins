@@ -381,7 +381,7 @@ cases: {
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}]]},
 		{get: "unavailable.0.0", matches: "filled the query's page"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {remaining: 50}]},
-		{get: "unavailable.0.0", matches: "budget is nearly used: 50 points left"},
+		{get: "unavailable.0.0", matches: "1 of 1 PRs not read \\(GraphQL budget: 50 points left\\)"},
 	]}
 	"events: the reduction marks a commit whose page of runs was full": {suite: "devflow", steps: [
 		{call: "events.reduceTimeline", args: ["bsoneca/pronto", 7, _flowStub, (#Open & {ciEnd: null, pages: true}).pr, (#Open & {ciEnd: null, pages: true}).nodes, "2026-12-05T00:00:00Z"]},
@@ -887,12 +887,29 @@ cases: {
 	]}
 
 	"links: the list's title, branch and paths are reduced at once to the issue key and the apps, and none of them reaches the result or the cache": {suite: "devflow", steps: [
-		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-12 a secret title", headRefName: "feat/secret-slug", files: [{path: "apps/brawl-chess/x.ts"}, {path: "apps/aprende/y.ts"}, {path: "apps/brawl-chess/z.ts"}, {path: "docs/private-notes.md"}]}, leak: ["secret title", "feat/secret-slug", "private-notes", "x.ts"]}], holds: {links: [{"bsoneca/pronto#7": {key: "PRONTO-12", apps: ["aprende", "brawl-chess"]}}], leaked: false}},
-		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "pronto-9/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {key: "PRONTO-9", apps: []}}]}, why: "the branch names the key when the title does not"},
-		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "chore/x"}}], holds: {links: [{"bsoneca/pronto#7": {key: null, apps: []}}]}, why: "no key and no files: a link with neither"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-12 a secret title", headRefName: "feat/secret-slug", files: [{path: "apps/brawl-chess/x.ts"}, {path: "apps/aprende/y.ts"}, {path: "apps/brawl-chess/z.ts"}, {path: "docs/private-notes.md"}]}, leak: ["secret title", "feat/secret-slug", "private-notes", "x.ts"]}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-12"], apps: ["aprende", "brawl-chess"]}}], leaked: false}},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "pronto-9/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-9"], apps: []}}]}, why: "the branch names the key when the title does not"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "chore/x"}}], holds: {links: [{"bsoneca/pronto#7": {keys: [], apps: []}}]}, why: "no key and no files: a link with neither"},
 	]}
 	"full: opts.full returns every event of the pull requests read, not only those of the window": {suite: "devflow", steps: [
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-10T00:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {states: [[]]}},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-10T00:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {full: true}], holds: {states: [["checking", "green", "automerge-stuck"]]}},
+	]}
+	"coverage: a read says what it left out: the limit, the budget, a skip on purpose, and a pull request nobody needs; the budget is one line for all of them": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8], limit: 2}], holds: {coverage: [{listed: true, limitHit: true, partial: true}]}, why: "the list filled its limit: older pull requests are not in it"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8, 9], remaining: 50}], holds: {reads: [0], coverage: [{read: 0, total: 3, partial: true}]}},
+		{get: "unavailable.0.length", expect: 1, why: "three pull requests, one line"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8, 9], remaining: 50}]},
+		{get: "unavailable.0.0", matches: "3 of 3 PRs not read \\(GraphQL budget: 50 points left\\)"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {options: {maxPoints: 0}}], holds: {reads: [0], coverage: [{partial: true}]}, why: "a run that may spend no points reads nothing new"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {options: {terminalOnly: true}}], holds: {reads: [0], coverage: [{partial: false, total: 1}]}, why: "an open pull request that is not cached is skipped on purpose: no gap"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {wantedNone: true}], holds: {reads: [0], coverage: [{partial: true}]}, why: "a pull request that belongs to no issue of the window is not read, and what rests on all of them is partial"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {wantedNone: true}]},
+		{get: "unavailable.0.0", matches: "none belongs to an issue of the window"},
+	]}
+	"links: a title or branch that names two issues links the pull request to both, once each": {suite: "devflow", steps: [
+		{call: "devflow.keysOf", args: ["PRONTO", "PRONTO-3 and pronto-4 (PRONTO-3)", "feat/pronto-5/x"], expect: ["PRONTO-3", "PRONTO-4", "PRONTO-5"]},
+		{call: "devflow.keysOf", args: ["PRONTO", "a chore", null], expect: []},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-3 and PRONTO-4: both", headRefName: "pronto-5/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-3", "PRONTO-4", "PRONTO-5"], apps: []}}]}},
 	]}
 }

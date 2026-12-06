@@ -21,6 +21,14 @@ export function keyOf(identifier, ...texts) {
   return null;
 }
 
+/** Every issue key a pull request names, in the order they appear in its title, then its branch, each once (`keyOf` is the first). */
+export function keysOf(identifier, ...texts) {
+  const re = new RegExp(`(?:^|[^A-Za-z0-9])(${identifier})-(\\d+)(?![A-Za-z0-9])`, "gi");
+  const out = [];
+  for (const t of texts) for (const m of String(t ?? "").matchAll(re)) if (!out.includes(`${identifier}-${Number(m[2])}`)) out.push(`${identifier}-${Number(m[2])}`);
+  return out;
+}
+
 const order = ["backlog", "refine", "ready", "implementing", "review", "merged", "live", "done"];
 const rank = (r) => order.indexOf(r);
 
@@ -560,7 +568,6 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
   }
   const total = rows.reduce((a, r) => a + r.lead, 0);
   const sum = (role) => rows.reduce((a, r) => a + (r.stays[role] ?? 0), 0);
-  const share = (x) => (total ? Math.round((x / total) * 1000) / 1000 : 0);
   const roles = [...measure.work, ...measure.wait];
   // The roles' shares add up to exactly 1 (FLOW-8): rounded together, by largest remainder.
   const shares = sharesOf(Object.fromEntries(roles.map((role) => [role, sum(role)])));
@@ -571,7 +578,8 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
     lead: leads(rows.filter((r) => r.finished)),
     leadToMerged: leads(rows.filter((r) => !r.finished)),
     perDay: Math.round((rows.length / days) * 1000) / 1000,
-    efficiency: total ? share(measure.work.reduce((a, r) => a + sum(r), 0)) : null,
+    // The sum of the work roles' shares, so the page's efficiency and its role table agree to the thousandth.
+    efficiency: total ? Math.round(measure.work.reduce((a, r) => a + shares[r], 0) * 1000) / 1000 : null,
     roles: Object.fromEntries(roles.map((role) => {
       const xs = rows.map((r) => r.stays[role] ?? 0).filter((x) => x > 0);
       return [role, { p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), share: shares[role] }];
@@ -588,7 +596,8 @@ export const ALWAYS_UNKNOWN = ["conflict"];
 /** The smallest sample at which nearest-rank p85 is not the maximum (ceil(.85 * 7) = 6 < 7): below it a comparison of windows says "too few to compare". */
 export const SAMPLE_FLOOR = 7;
 
-const round3 = (x) => Math.round(x * 1000) / 1000;
+// `+ 0` turns a -0 into 0.
+const round3 = (x) => Math.round(x * 1000) / 1000 + 0;
 const TERMINAL_PR = ["merged", "closed"];
 
 /** Shares of each key's ms in their total, rounded to 0.001 by largest remainder (ties to the key first given) so they add up to exactly 1 (FLOW-8); all 0 when there is no time. */
@@ -762,10 +771,20 @@ function reachedOf(es) {
   return i < es.length - 1 ? Date.parse(es[i + 1].at) : null;
 }
 
+/** The keys of the issues that reached Merged, Live or Done in `win`, for reading only the pull requests that matter to a window. */
+export function reachedKeys(issueEvents, win) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  return [...byId(issueEvents)].filter(([, es]) => {
+    const t = reachedOf(es);
+    return t !== null && t >= from && t < to;
+  }).map(([key]) => key);
+}
+
 /** The lead from Ready to release, issue by issue (exported for the bottleneck ranking and the tests): for each issue that reached Merged, Live or Done in `win`, the instants `tReady`, `tImpl`, `tPr`,
  * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage
- * and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unlinked` (no pull request of its key was read:
- * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{key, apps}`) says its key. */
+ * and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unread` (pull requests name its key but none was read) or `unlinked` (no pull request names its key:
+ * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{keys, apps}`) names its key, and one opened after the issue reached Merged is a follow-up (`followUps`), not part of the lead. */
 export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
   const from = Date.parse(win.from);
   const to = Date.parse(win.to);
@@ -776,30 +795,38 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
     .filter((e) => e.src?.kind === "end" && e.facts?.outcome === "released" && Number.isFinite(e.facts.runSec))
     .map((e) => ({ app: e.id, end: Date.parse(e.at), start: Date.parse(e.at) - e.facts.runSec * 1000 }))
     .sort((a, b) => a.end - b.end);
+  // A pull request names an issue by each key in its title or branch: it is linked to all of them.
   const linkedBy = new Map();
-  for (const [id, l] of Object.entries(links ?? {})) if (l?.key) linkedBy.set(l.key, [...(linkedBy.get(l.key) ?? []), id]);
+  for (const [id, l] of Object.entries(links ?? {})) for (const k of l?.keys ?? []) linkedBy.set(k, [...(linkedBy.get(k) ?? []), id]);
   const rows = [];
   for (const [key, es] of issues) {
     const reached = reachedOf(es);
     if (reached === null || reached < from || reached >= to) continue;
     const entries = (role) => es.filter((e) => e.to === role).map((e) => Date.parse(e.at));
-    const ids = (linkedBy.get(key) ?? []).filter((id) => prs.has(id));
+    const all = linkedBy.get(key) ?? [];
+    const read = all.filter((id) => prs.has(id));
+    // A pull request opened after the issue reached Merged is a follow-up that reuses its key: it is not part of this lead.
+    const ids = read.filter((id) => Date.parse(prs.get(id)[0].at) <= reached);
+    const followUps = read.length - ids.length;
     const created = ids.map((id) => Date.parse(prs.get(id)[0].at));
     const merged = ids.flatMap((id) => prs.get(id).filter((e) => e.to === "merged").map((e) => Date.parse(e.at)));
-    let tMerge = merged.length ? Math.max(...merged) : reached;
+    let tMerge = merged.length ? Math.min(Math.max(...merged), reached) : reached;
     let tPr = created.length ? Math.min(...created) : entries("review")[0] ?? tMerge;
-    let tImpl = entries("implementing")[0] ?? tPr;
-    const tReady = entries("ready").filter((t) => t <= tImpl).pop() ?? tImpl;
+    // The last Ready before the pull request, and the first Implementing at or after it.
+    const ready = entries("ready").filter((t) => t <= Math.max(tPr, tMerge)).pop() ?? null;
+    let tImpl = entries("implementing").find((t) => ready === null || t >= ready) ?? tPr;
+    const tReady = ready ?? tImpl;
     tImpl = Math.max(tImpl, tReady);
     tPr = Math.max(tPr, tImpl);
     tMerge = Math.max(tMerge, tPr);
     const apps = [...new Set(ids.flatMap((id) => links[id].apps ?? []))];
+    // A multi-app pull request takes the first released run of any of its apps.
     const run = apps.length ? ends.find((r) => apps.includes(r.app) && r.start >= tMerge && r.end <= to) : undefined;
-    const status = !ids.length ? "unlinked" : !apps.length ? "noRelease" : run ? "released" : "notReleased";
+    const status = ids.length ? (!apps.length ? "noRelease" : run ? "released" : "notReleased") : all.length && !read.length ? "unread" : "unlinked";
     const tStart = run ? run.start : null;
     const tEnd = run ? run.end : null;
     const prStates = ids.length ? prSplit(ids, prs, prStays, tPr, tMerge) : {};
-    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : 0, run: run ? tEnd - tStart : 0 }, prStates });
+    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, followUps, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : 0, run: run ? tEnd - tStart : 0 }, prStates });
   }
   return rows;
 }
@@ -852,6 +879,8 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
     notReleased: count("notReleased"),
     noRelease: count("noRelease"),
     unlinked: count("unlinked"),
+    unread: count("unread"),
+    followUps: rows.reduce((a, r) => a + r.followUps, 0),
     toMerge: pctOf(rows.map((r) => r.tMerge - r.tReady)),
     toRelease: pctOf(rows.filter((r) => r.tEnd !== null).map((r) => r.tEnd - r.tReady)),
     stages: Object.fromEntries(names.map((n) => [n, { ...pctOf(rows.map((r) => r.stages[n]).filter((x) => x > 0)), share: shares[n], unknownShare: n === "pr" && totals.pr ? round3(prUnk / totals.pr) : 0 }])),
@@ -860,23 +889,29 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
 }
 
 /** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead}` (machineStats and leadStages of each window). A metric whose
- * sample is under `floor` in either window gets no delta and says `too few to compare (5 vs 9, floor 7)` (FLOW-9); else `delta` is `cur - prev` and `say` reads `+0.4d` or `-6 pts`. */
+ * sample is under `floor` in either window gets no delta (and one resting on pull requests, when either window's read of them was partial, says `partial data: not compared`) and says `too few to compare (5 vs 9, floor 7)` (FLOW-9); else `delta` is `cur - prev` and `say` reads `+0.4d` or `-6 pts`. */
 export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
   const dur = (delta, a, b) => {
     const big = Math.max(Math.abs(a), Math.abs(b)) >= DAY_MS;
-    const x = big ? delta / DAY_MS : delta / 3600000;
-    return `${x > 0 ? "+" : ""}${x.toFixed(1)}${big ? "d" : "h"}`;
+    const x = (big ? delta / DAY_MS : delta / 3600000).toFixed(1);
+    return `${Number(x) > 0 ? "+" : ""}${Number(x) === 0 ? "0.0" : x}${big ? "d" : "h"}`;
   };
-  const pts = (delta) => `${delta > 0 ? "+" : ""}${Math.round(delta * 100)} pts`;
+  const pts = (delta) => {
+    const r = Math.round(delta * 100) + 0;
+    return `${r > 0 ? "+" : ""}${r} pts`;
+  };
   const metrics = [
     ["readyToMerge", (w) => [w.lead?.toMerge?.p50, w.lead?.toMerge?.count ?? 0], dur],
     ["prToMerge", (w) => [w.machines?.pr?.toMerge?.p50, w.machines?.pr?.toMerge?.count ?? 0], dur],
     ["redShare", (w) => [w.machines?.pr?.red?.share, w.machines?.pr?.count ?? 0], (d) => pts(d)],
     ["releaseSuccess", (w) => [w.machines?.release?.success, (w.machines?.release?.outcomes?.released ?? 0) + (w.machines?.release?.outcomes?.failed ?? 0)], (d) => pts(d)],
   ];
+  // The pull request read left some out (the list's limit, the budget, a read that failed): what rests on them is not compared.
+  const partial = cur?.machines?.pr?.partial === true || prev?.machines?.pr?.partial === true;
   return metrics.map(([name, get, say]) => {
     const [c, nc] = get(cur ?? {});
     const [p, np] = get(prev ?? {});
+    if (partial && name !== "releaseSuccess") return { name, cur: Number.isFinite(c) ? c : null, prev: Number.isFinite(p) ? p : null, n: [nc, np], delta: null, say: "partial data: not compared" };
     const ok = Number.isFinite(c) && Number.isFinite(p) && nc >= floor && np >= floor;
     return {
       name,

@@ -313,8 +313,9 @@ export function flowHtml(data, opts = {}) {
   stateNames.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   let cfd = "<p>No completed item in the window.</p>";
   if (times.length) {
-    const first = Date.parse(`${brtDay(Math.min(...times))}T00:00:00-03:00`);
     const last = Date.parse(`${brtDay(Math.max(...times))}T00:00:00-03:00`);
+    // At most the last 60 days are drawn, so a stray time never makes the loop long.
+    const first = Math.max(Date.parse(`${brtDay(Math.min(...times))}T00:00:00-03:00`), last - 60 * DAY);
     const dayList = [];
     for (let d = first; d <= last; d += DAY) dayList.push(d);
     const body = dayList.slice(-60).map((d) => {
@@ -350,7 +351,8 @@ export function flowHtml(data, opts = {}) {
   const verdict = flowVerdict({ window: win, ...data, lead: data.lead ?? null, compare: Array.isArray(data.compare) ? data.compare : [], unavailable: Array.isArray(data.unavailable) ? data.unavailable : [] });
   const unavailable = Array.isArray(data.unavailable) ? data.unavailable : [];
   const banner = unavailable.length ? `<div class="banner"><p>Partial: ${unavailable.length} ${unavailable.length === 1 ? "source" : "sources"} could not be read, so what follows leaves them out.</p><ul>${unavailable.map((u) => `<li>${esc(u)}</li>`).join("")}</ul></div>` : "";
-  const head = `<p class="verdict">${esc(verdict)}</p>${asOf ? `<p class="asof">${esc(asOf)}</p>` : ""}${banner}`;
+  const noteList = Array.isArray(data.notes) && data.notes.length ? `<div class="box"><p class="key">Notes on what was read (not errors):</p><ul>${data.notes.map((u) => `<li>${esc(u)}</li>`).join("")}</ul></div>` : "";
+  const head = `<p class="verdict">${esc(verdict)}</p>${asOf ? `<p class="asof">${esc(asOf)}</p>` : ""}${banner}${noteList}`;
 
   const stateTable = (states, bound = []) => {
     const rs = entries(states).map(([name, v]) => td(name, dur(v?.p50), dur(v?.p85), sh(v?.share), num(v?.unknownShare) ? `${sh(v.unknownShare)}${bound.includes(name) ? ", an upper bound" : ""}` : "0.0%")).join("");
@@ -387,7 +389,7 @@ export function flowHtml(data, opts = {}) {
 <table>${th("stage", "p50", "p85", "share of lead", "unknown")}<tbody>${rowsL}</tbody></table>
 <h3>The PR stage, by state</h3>
 ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<table>${th("state", "share of the PR stage", "unknown")}<tbody>${prRows}</tbody></table>` : "<p>No PR time.</p>"}
-<p class="key">${cnt(lead.count)} issues: ${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it).</p>
+<p class="key">${cnt(lead.count)} issues: ${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out.</p>
 ${doraBox}`;
   }
 
@@ -402,7 +404,7 @@ ${doraBox}`;
   if (pr) {
     const dist = entries(pr.rounds?.dist).map(([k, v]) => td(k, cnt(v))).join("");
     prSection = `<div class="kpis">${kpi("merged per day", `${cnt(pr.merged)} merged, ${num(pr.perDay) === null ? "n/a" : pr.perDay}/day`)}${kpi("to merge p50 / p85", `${dur(pr.toMerge?.p50)} / ${dur(pr.toMerge?.p85)}`)}${kpi("went red", `${sh(pr.red?.share)} (${cnt(pr.red?.prs)} of ${cnt(pr.count)})`)}${kpi("red fixed p50 / p85", `${dur(pr.red?.fix?.p50)} / ${dur(pr.red?.fix?.p85)}`)}${kpi("Codex rounds p50 / p85 / max", `${cnt(pr.rounds?.p50)} / ${cnt(pr.rounds?.p85)} / ${cnt(pr.rounds?.max)}`)}</div>
-<p class="key">${cnt(pr.closed)} closed unmerged; ${cnt(pr.red?.unfixed)} red stays ended by a close; ${cnt(pr.rounds?.unknown)} merged with no round known.</p>
+<p class="key">${pr.partial === true ? "Not every pull request was read, so these figures are not compared with the last window. " : ""}${cnt(pr.closed)} closed unmerged; ${cnt(pr.red?.unfixed)} red stays ended by a close; ${cnt(pr.rounds?.unknown)} merged with no round known.</p>
 <h3>Codex rounds of the merged</h3><table>${th("rounds", "pull requests")}<tbody>${dist}</tbody></table>
 <h3>Time in each state</h3>${stateTable(pr.states)}
 <p class="key">conflict is never recorded: checking and green time may include conflict.</p>`;

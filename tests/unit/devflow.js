@@ -12,6 +12,7 @@ import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
+import { snapshotOf } from '../../devflow/flowsnap.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -577,7 +578,7 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
-  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false };
+  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [] };
   try {
     for (const step of steps) {
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
@@ -589,11 +590,12 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
         return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
-      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, opts.full ? { full: true } : {});
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);
       out.states.push(r.events.map((e) => e.to));
-      out.unavailable.push(r.unavailable);
+      out.unavailable.push([...r.unavailable, ...r.notes]);
       out.links.push(r.links);
+      out.coverage.push(r.coverage);
       // `opts.leak`: strings (a title, a branch, a path) that must be nowhere in what was returned, nor in the cache kept on disk.
       const kept = [...Deno.readDirSync(dir)].flatMap((d) => (d.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}`)].flatMap((e) => (e.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}/${e.name}`)].map((g) => `${dir}/${d.name}/${e.name}/${g.name}`) : [`${dir}/${d.name}/${e.name}`])) : [`${dir}/${d.name}`]));
       const text = JSON.stringify(r.events) + JSON.stringify(r.unavailable) + JSON.stringify(r.links) + kept.map((f) => Deno.readTextFileSync(f)).join('');
@@ -924,7 +926,7 @@ export function flowFromSnapshot(snapshot, flags = []) {
   try {
     Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
     const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
-    const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', '.', ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html')];
+    const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', ...(flags.includes('--no-repo') ? [] : ['.']), ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html' && f !== '--no-repo')];
     const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
     let page = null;
@@ -932,6 +934,23 @@ export function flowFromSnapshot(snapshot, flags = []) {
       page = Deno.readTextFileSync(`${dir}/page.html`);
     } catch { /* none written */ }
     return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), page };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `snapshotOf` on fixed reads (`now` an ISO time). */
+export function snapshotRuns(reads) {
+  return snapshotOf({ ...reads, now: new Date(reads.now) });
+}
+
+/** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */
+export function vetSnapshot(snapshot) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/s.json`, JSON.stringify(snapshot));
+    const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', './devflow', `${dir}/s.json`, '-d', '#FlowSnapshot'], cwd: new URL('../../', import.meta.url).pathname, stdout: 'piped', stderr: 'piped' }).outputSync();
+    return { ok: r.success, err: new TextDecoder().decode(r.stderr).slice(0, 400) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

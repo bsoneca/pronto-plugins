@@ -30,7 +30,8 @@ import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
 import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
-import { type AnyEvent, eventLines, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
+import { type AnyEvent, eventLines, type PrCost, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
+import { reachedKeys } from "./flow.js";
 import { doraFrom, flowTextLines, pageFromSnapshot, pageOf, snapshotOf } from "./flowsnap.ts";
 import { cmp, issueReplay } from "./replay.js";
 
@@ -88,9 +89,11 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
     Deno.exit(1);
   }
 }
-if (verb === "flow" && flagsOf(rest).from !== undefined) {
+// `flow --from s.json --html p.html` with no repository: the first argument is then a flag, not the repository.
+const flowArgs = repoArg?.startsWith("--") ? [repoArg, ...rest] : rest;
+if (verb === "flow" && flagsOf(flowArgs).from !== undefined) {
   // A saved snapshot rendered as a page: nothing is read but the snapshot, so it needs no repository, no board, no gh and no token.
-  const f = flagsOf(rest);
+  const f = flagsOf(flowArgs);
   if (f.from === "true" || !f.html || f.html === "true") {
     console.error("flow: --from <snapshot.json> needs --html <file>, and each a value");
     Deno.exit(2);
@@ -178,7 +181,7 @@ if (verb === "events") {
       for (const r of f.repo ? [f.repo] : flow.prs.repos) {
         const got = await prEvents(r, days, flow, at);
         events.push(...got.events);
-        unavailable.push(...got.unavailable);
+        unavailable.push(...got.unavailable, ...got.notes);
       }
     } else if (machine === "release") {
       const got = releaseEvents(f.app ? [f.app] : null, days, at, f.runs);
@@ -452,47 +455,74 @@ async function flowVerb() {
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
   const now = new Date();
   const unavailable: string[] = [];
+  const notes: string[] = [];
+  const reads = { reads: 0 };
+  const cost: PrCost = { spent: 0, reads: 0 };
+  // What this run costs, said every 30 s and at the end: GraphQL points spent on pull requests and Plane's activity reads.
+  const say = () => console.error(`flow: progress: ${reads.reads} Plane activity reads, ${cost.reads} pull requests read (${cost.spent} GraphQL points spent)`);
+  const ticker = setInterval(say, 30000);
   let issue: Awaited<ReturnType<typeof flowStatus>> | null = null;
   let stateRoles: Record<string, string> = {};
-  try {
-    if (!b) throw new Error("no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
-    const cache = readCache();
-    const all = await board.issues(project, true);
-    const ctx = await contextOf(board, flow!, project);
-    stateRoles = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]).filter(([, r]) => r));
-    try {
-      issue = await flowStatus(board, ctx, all, now, days, cache);
-    } finally {
-      cache.save(new Set(all.map((i) => i.id)));
-    }
-  } catch (e) {
-    unavailable.push(`board: ${safe((e as Error).message)}`);
-  }
-  // The last window and the one before it: both read at once, from the same caches `events` and `why` keep.
   const prs: AnyEvent[] = [];
-  const links: Record<string, { key: string | null; apps: string[] }> = {};
+  const links: Record<string, { keys: string[]; apps: string[] }> = {};
   let prRead = flow!.prs.repos.length > 0;
-  for (const r of flow!.prs.repos) {
-    const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true });
-    prs.push(...got.events);
-    Object.assign(links, got.links);
-    unavailable.push(...got.unavailable);
-    if (!got.listed) prRead = false;
-  }
-  const rel = releaseEvents(null, 2 * days, now, f.runs, { full: true });
-  unavailable.push(...rel.unavailable);
-  const releaseRead = !(rel.events.length === 0 && rel.unavailable.some((u) => u.startsWith("release-cron: cannot read")));
+  let prPartial = false;
+  let rel: ReturnType<typeof releaseEvents> = { events: [], unavailable: [] };
+  let releaseRead = true;
   let dora = null;
-  if (f.dora) {
-    try {
-      const d = doraFrom(Deno.readTextFileSync(f.dora));
-      dora = d.dora;
-      if (!dora) unavailable.push(`--dora ${safe(f.dora)}: ${d.why}`);
-    } catch (e) {
-      unavailable.push(`--dora ${safe(f.dora)}: ${safe((e as Error).message)}`);
+  try {
+    if (!b) unavailable.push("board: no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
+    else {
+      try {
+        const cache = readCache();
+        const all = await board.issues(project, true);
+        const ctx = await contextOf(board, flow!, project);
+        stateRoles = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]).filter(([, r]) => r));
+        try {
+          issue = await flowStatus(board, ctx, all, now, days, cache, undefined, reads);
+        } finally {
+          cache.save(new Set(all.map((i) => i.id)));
+        }
+      } catch (e) {
+        // Plane's status code and nothing it said: its body can hold anything.
+        const code = /^plane \w+ \S+: ([1-5]\d\d)\b/.exec(String((e as Error).message))?.[1];
+        unavailable.push(`board: unavailable${code ? ` (HTTP ${code})` : ""}`);
+      }
     }
+    // The last window and the one before it: both read at once, from the same caches `events` and `why` keep. A pull request that is open and not cached is not read
+    // (nothing here measures an open one), the previous window reads only pull requests naming an issue that finished in it, and a run stops spending at 1000 GraphQL points.
+    const nowMs = now.getTime();
+    const wanted = (() => {
+      if (!issue) return undefined;
+      const prevKeys = new Set(reachedKeys(issue.issueEvents, { from: new Date(nowMs - 2 * days * 86400000).toISOString(), to: new Date(nowMs - days * 86400000).toISOString() }));
+      return (p: { updatedAt: string; link?: { keys: string[] } }) => Date.parse(p.updatedAt) >= nowMs - days * 86400000 || (p.link?.keys ?? []).some((k) => prevKeys.has(k));
+    })();
+    for (const r of flow!.prs.repos) {
+      const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true, terminalOnly: true, maxPoints: 1000, wanted, cost });
+      prs.push(...got.events);
+      Object.assign(links, got.links);
+      unavailable.push(...got.unavailable);
+      notes.push(...got.notes);
+      if (!got.listed) prRead = false;
+      if (got.coverage.partial) prPartial = true;
+    }
+    rel = releaseEvents(null, 2 * days, now, f.runs, { full: true });
+    unavailable.push(...rel.unavailable);
+    releaseRead = !(rel.events.length === 0 && rel.unavailable.some((u) => u.startsWith("release-cron: cannot read")));
+    if (f.dora) {
+      try {
+        const d = doraFrom(Deno.readTextFileSync(f.dora));
+        dora = d.dora;
+        if (!dora) unavailable.push(`--dora ${safe(f.dora)}: ${d.why}`);
+      } catch (e) {
+        unavailable.push(`--dora ${safe(f.dora)}: ${safe((e as Error).name)}`);
+      }
+    }
+    say();
+  } finally {
+    clearInterval(ticker);
   }
-  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, releaseEvents: rel.events, releaseRead, dora, unavailable });
+  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, prPartial, releaseEvents: rel.events, releaseRead, dora, unavailable, notes });
   if (issue) {
     try {
       const file = flowFile();
@@ -509,6 +539,7 @@ async function flowVerb() {
   if (f.json === "true") {
     console.log(JSON.stringify(snap, null, 2));
     for (const u of unavailable) console.error(`flow: ${safe(u)}`);
+    for (const u of notes) console.error(`flow: note: ${safe(u)}`);
   } else for (const l of flowTextLines(snap)) console.log(l);
   if (unavailable.length) Deno.exit(1);
 }

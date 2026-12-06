@@ -5,6 +5,7 @@
 package unit
 
 import (
+	"list"
 	"strconv"
 	df "github.com/bsoneca/pronto-plugins/devflow"
 )
@@ -142,10 +143,10 @@ _lead: release: [
 	#RE & {id: "brawl-chess", at: "2026-11-30T19:00:00Z", from: "waiting-gap", to: "fetching", src: {kind: "start"}},
 	#RE & {id: "brawl-chess", at: "2026-11-30T21:00:00Z", from: "fetching", to: "waiting-gap", facts: {outcome: "released", cause: "", steps: {prepare: 10, release: 100}, runSec: 7200}, src: {kind: "end", ref: "released"}},
 ]
-_lead: links: {"bsoneca/pronto#11": {key: "PRONTO-1", apps: ["brawl-chess"]}, "bsoneca/pronto#12": {key: null, apps: ["aprende"]}}
+_lead: links: {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, "bsoneca/pronto#12": {keys: [], apps: ["aprende"]}}
 
 _leadWant: df.#LeadStats & {
-	count: 1, released: 1, notReleased: 0, noRelease: 0, unlinked: 0
+	count: 1, released: 1, notReleased: 0, noRelease: 0, unlinked: 0, unread: 0, followUps: 0
 	// 10:00 to the merge at 18:00, and to the run's end at 21:00.
 	toMerge: {p50: 28800000, p85: 28800000, count: 1}
 	toRelease: {p50: 39600000, p85: 39600000, count: 1}
@@ -217,6 +218,30 @@ _refusals: {
 	laneAuthor: ((df.#IssueStats & {lanes: {engineer: {done: 1, perDay: 0.1, wip: null, who: "x"}}}).lanes == _|_) & true
 }
 
+// A follow-up pull request that reuses PRONTO-1's key two days after it merged.
+_followUp: [
+	#PE & {id: "bsoneca/pronto#14", at: "2026-12-02T09:00:00Z", from: null, to: "checking"},
+	#PE & {id: "bsoneca/pronto#14", at: "2026-12-02T10:00:00Z", from: "checking", to: "merged"},
+]
+// PRONTO-1 sent back to Ready once and started again.
+_bounce: [
+	#IE & {id: "PRONTO-1", at: "2026-11-29T08:00:00Z", from: null, to: "backlog", facts: {lane: "engineer"}, src: {kind: "create"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T10:00:00Z", from: "backlog", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T11:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T12:00:00Z", from: "implementing", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T13:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T14:00:00Z", from: "implementing", to: "review", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-1", at: "2026-11-30T18:00:00Z", from: "review", to: "merged", facts: {lane: "engineer"}},
+]
+// What `flow` read, as snapshotOf takes it.
+_reads: {
+	now: "2026-12-05T20:00:00Z", days: 7
+	issue: *{stats: _flowData.stats, transitions: _flowData.transitions, waiting: _flowData.waiting, lines: [_snapBody.summary], issueEvents: _ev.issue, open: {engineer: 2}} | null
+	stateRoles: {Implementing: "implementing"}
+	prEvents: _ev.pr, links: {(_A): {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, (_B): {keys: ["PRONTO-2", "PRONTO-3"], apps: []}}
+	prRead: *true | bool, prPartial: *false | bool, releaseEvents: _ev.release, releaseRead: true, dora: null, unavailable: [], notes: ["pronto: 3 of 9 PRs not read"]
+}
+
 cases: {
 	"stats: the nearest-rank percentile of 1..10 is 5 and 9, and of 1..7 the p85 is 6, below the maximum, which is why the floor is 7": {suite: "devflow", steps: [
 		{call: "devflow.percentile", args: [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.5], expect: 5},
@@ -278,14 +303,14 @@ cases: {
 		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _win]}, {pick: ["0.key", "0.status", "0.stages", "0.tStart", "0.tEnd"], expect: ["PRONTO-1", "released", {ready: 7200000, work: 7200000, pr: 14400000, gap: 3600000, run: 7200000}, 1796065200000, 1796072400000]},
 	]}
 	"lead: a pull request with no apps/ path is noRelease, an app with no released run by the window's end is notReleased and adds nothing to the gap or the run": {suite: "devflow", steps: [
-		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {key: "PRONTO-1", apps: []}}, _win]}, {pick: ["released", "noRelease", "stages.gap.count", "stages.run.count", "stages.gap.share", "stages.pr.p50"], expect: [0, 1, 0, 0, 0, 14400000]},
-		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {key: "PRONTO-1", apps: ["aprende"]}}, _win]}, {pick: ["released", "notReleased", "toRelease.count", "stages.gap.count"], expect: [0, 1, 0, 0]},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: []}}, _win]}, {pick: ["released", "noRelease", "stages.gap.count", "stages.run.count", "stages.gap.share", "stages.pr.p50"], expect: [0, 1, 0, 0, 0, 14400000]},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["aprende"]}}, _win]}, {pick: ["released", "notReleased", "toRelease.count", "stages.gap.count"], expect: [0, 1, 0, 0]},
 		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, [_lead.release[0], _lead.release[1], _lead.release[2]], _lead.links, _win]}, {pick: ["released", "notReleased"], expect: [0, 1], why: "the only run began before the merge"},
 		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, {from: "2026-11-29T00:00:00Z", to: "2026-11-30T20:00:00Z"}]}, {pick: ["released", "notReleased"], expect: [0, 1], why: "the run ended at 21:00, after this window's end: not released by then"},
 	]}
 	"lead: an issue none of whose pull requests was read is unlinked, and its review and merged entries stand for the pull request": {suite: "devflow", steps: [
 		{call: "devflow.leadStages", args: [_lead.issue, [], _lead.release, {}, _win]}, {pick: ["unlinked", "released", "stages.pr.p50", "stages.work.p50", "stages.ready.p50", "prStates"], expect: [1, 0, 14400000, 7200000, 7200000, {}]},
-		{call: "devflow.leadStages", args: [_lead.issue, [], _lead.release, {"bsoneca/pronto#11": {key: "PRONTO-1", apps: ["brawl-chess"]}}, _win]}, {pick: ["unlinked"], expect: [1], why: "a link whose pull request has no event in the read leaves the issue unlinked"},
+		{call: "devflow.leadStages", args: [_lead.issue, [], _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["unlinked", "unread"], expect: [0, 1], why: "a link whose pull request has no event in the read leaves the issue unread, not unlinked"},
 		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winPrev], expect: null, why: "no issue reached Merged in the last window"},
 	]}
 	"lead: the pr stage splits by the state of the newest open pull request, and a PR with unknown facts shows its unknownShare": {suite: "devflow", steps: [
@@ -294,7 +319,7 @@ cases: {
 			#PE & {id: "bsoneca/pronto#11", at: "2026-11-30T16:00:00Z", from: "checking", to: "closed"},
 			#PE & {id: "bsoneca/pronto#13", at: "2026-11-30T16:00:00Z", from: null, to: "green"},
 			#PE & {id: "bsoneca/pronto#13", at: "2026-11-30T18:00:00Z", from: "green", to: "merged"},
-		], [], {"bsoneca/pronto#11": {key: "PRONTO-1", apps: ["brawl-chess"]}, "bsoneca/pronto#13": {key: "PRONTO-1", apps: ["brawl-chess"]}}, _win]}, {pick: ["prStates", "stages.pr.unknownShare", "stages.pr.p50"], expect: [{checking: {share: 0.5, unknownShare: 1}, green: {share: 0.5, unknownShare: 0}}, 0.5, 14400000], why: "#11 is the open one until 16:00, then #13: two hours each; the first two hours began with held unknown"},
+		], [], {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, "bsoneca/pronto#13": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["prStates", "stages.pr.unknownShare", "stages.pr.p50"], expect: [{checking: {share: 0.5, unknownShare: 1}, green: {share: 0.5, unknownShare: 0}}, 0.5, 14400000], why: "#11 is the open one until 16:00, then #13: two hours each; the first two hours began with held unknown"},
 	]}
 	"compare: below the floor in either window there is no delta, never one (FLOW-9); at the floor there is": {suite: "devflow", steps: [
 		{call: "devflow.compareWindows", args: [
@@ -342,7 +367,7 @@ cases: {
 	"page: every untrusted string is escaped: an unavailable line, a DORA app, a state, a cause, a step, a lane, a metric and a stage name (FLOW-11)": {suite: "devflow", steps: [
 		{call: "queue.flowHtmlHas", args: [_evil, {}, ["&lt;b onmouseover=x&gt;", "&lt;i&gt;", "&lt;u&gt;", "&lt;s&gt;", "&lt;q&gt;", "&lt;l&gt;", "&lt;c&gt;", "&lt;d&gt;", "&lt;pp&gt;"], ["<b ", "<i>", "<u>", "<s>", "<q>", "<l>", "<c>", "<d>", "<pp>"]], expect: {missing: [], present: []}},
 		{call: "queue.flowHtmlChecks", args: [_evil, {}, []], expect: {missing: [], script: false}},
-		{call: "queue.flowHtmlHas", args: [_flowData & {at: "2026-12-05T20:00:00Z", lead: {count: 1, released: 0, notReleased: 0, noRelease: 0, unlinked: 0, toMerge: {p50: "boom", p85: null, count: "<z>"}, stages: {ready: {share: "<y>"}}, prStates: {}}}, {}, ["n/a"], ["boom", "<z>", "<y>"]], expect: {missing: [], present: []}, why: "a number that is none is n/a, never printed as it came"},
+		{call: "queue.flowHtmlHas", args: [_flowData & {at: "2026-12-05T20:00:00Z", lead: {count: 1, released: 0, notReleased: 0, noRelease: 0, unlinked: 0, unread: 0, followUps: 0, toMerge: {p50: "boom", p85: null, count: "<z>"}, stages: {ready: {share: "<y>"}}, prStates: {}}}, {}, ["n/a"], ["boom", "<z>", "<y>"]], expect: {missing: [], present: []}, why: "a number that is none is n/a, never printed as it came"},
 	]}
 	"schema: the snapshot, and each shape of it, refuse a title, a person, a note, a state or an app the machines do not have, and a share over 1": {suite: "devflow", steps: [
 		{value: _refusals, holds: {snapOk: true, snapTitle: true, prAuthor: true, doraNotes: true, doraBadApp: true, stateTitle: true, shareOver1: true, unknownState: true, laneAuthor: true}},
@@ -354,5 +379,40 @@ cases: {
 		{call: "queue.flowFromSnapshot", args: ["not json", []], holds: {code: 1}},
 		{call: "queue.flowFromSnapshot", args: ["not json", []]}, {get: "stderr", matches: "flow: --from <dir>/snap.json: it is not JSON"},
 		{call: "queue.flowFromSnapshot", args: [{window: 7, stats: {}}, []], holds: {code: 1}, why: "no `at`"},
+	]}
+	"lead: a pull request opened after its issue merged, reusing the key, is a follow-up and leaves the lead alone": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_lead.issue, list.Concat([_lead.pr, _followUp]), _lead.release, _lead.links & {"bsoneca/pronto#14": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "released", "toMerge.p50", "toRelease.p50", "stages.pr.p50"], expect: [1, 1, 28800000, 39600000, 14400000], why: "its merge on the 2nd would have stretched Ready to merge by two days"},
+	]}
+	"lead: a pull request names every key it carries, so it joins each issue; an issue's Ready wait is from its last Ready and its Implementing the first at or after it": {suite: "devflow", steps: [
+		{call: "devflow.leadRows", args: [_bounce, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1", "PRONTO-9"], apps: ["brawl-chess"]}}, _win]}, {pick: ["0.stages.ready", "0.stages.work", "0.stages.pr", "0.status"], expect: [3600000, 3600000, 14400000, "released"]},
+		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-9", "PRONTO-1"], apps: []}}, _win]}, {pick: ["0.status"], expect: ["noRelease"], why: "the second key is the one that matches"},
+	]}
+	"compare: when the pull requests read were partial, what rests on them is not compared, in either window, and a delta that rounds to nothing says 0": {suite: "devflow", steps: [
+		{call: "devflow.compareWindows", args: [
+			{lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {partial: true, toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.8, outcomes: {released: 8, failed: 2}}}},
+			{lead: {toMerge: {p50: 100, count: 9}}, machines: {pr: {toMerge: {p50: 100, count: 9}, red: {share: 0.1}, count: 9}, release: {success: 0.7, outcomes: {released: 7, failed: 3}}}},
+		]}, {pick: ["0.say", "0.delta", "1.say", "2.say", "3.say"], expect: ["partial data: not compared", null, "partial data: not compared", "partial data: not compared", "+10 pts"], why: "the release machine is read apart from the pull requests"},
+		{call: "devflow.compareWindows", args: [
+			{lead: {toMerge: {p50: 3599000, count: 9}}, machines: {pr: {red: {share: 0.1996}, count: 9}}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {partial: true, red: {share: 0.2}, count: 9}}},
+		]}, {pick: ["0.say"], expect: ["partial data: not compared"], why: "partial in the last window alone is enough"},
+		{call: "devflow.compareWindows", args: [
+			{lead: {toMerge: {p50: 3599000, count: 9}}, machines: {pr: {red: {share: 0.1996}, count: 9}}},
+			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {red: {share: 0.2}, count: 9}}},
+		]}, {pick: ["0.say", "2.say", "2.delta"], expect: ["0.0h", "0 pts", 0], why: "no -0.0h and no -0 pts"},
+	]}
+	"snapshot: snapshotOf on fixed reads holds #FlowSnapshot, carries the notes apart from unavailable, and marks the pull requests partial only when the read said so": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads]}, {pick: ["notes", "unavailable", "machines.pr.partial", "previous.machines.pr.partial"], expect: [["pronto: 3 of 9 PRs not read"], [], false, false]},
+		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.3.say"], expect: [true, true, "partial data: not compared", "too few to compare (3 vs 0, floor 7)"]},
+		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, issue: null}]}, {pick: ["machines.pr", "lead", "summary"], expect: [null, null, "flow 7d: the board could not be read"]},
+	]}
+	"page: the unread and follow-up counts, the notes, and a partial pull request panel are shown, and the notes never touch the verdict": {suite: "devflow", steps: [
+		{call: "queue.flowHtmlChecks", args: [_evil & {notes: ["pronto: 3 of 9 PRs not read"], machines: {pr: {partial: true}}, lead: {unread: 2, followUps: 1}}, {}, ["Notes on what was read", "pronto: 3 of 9 PRs not read", "2 whose linked pull requests were not read", "1 follow-up pull requests", "Not every pull request was read"]], expect: {missing: [], script: false}},
+		{call: "queue.flowHtmlHas", args: [_flowData & {at: "2026-12-05T20:00:00Z", notes: ["pronto: 3 of 9 PRs not read"]}, {}, ["pronto: 3 of 9 PRs not read"], ["(partial:"]], expect: {missing: [], present: []}},
+	]}
+	"verb: --from takes its flags with no repository first, as `flow --from s.json --html p.html`": {suite: "devflow", steps: [
+		{call: "queue.flowFromSnapshot", args: [_snap, ["--no-repo"]], holds: {code: 0}},
 	]}
 }

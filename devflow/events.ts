@@ -5,7 +5,7 @@
 // cached by pull request number and `updatedAt` (a merged pull request's events are final), so a pull request is read again
 // only when it changed. Reads only; nothing is written to GitHub.
 import { createHash } from "node:crypto";
-import { keyOf, prMachine } from "./flow.js";
+import { keysOf, prMachine } from "./flow.js";
 import { cmp, marksOf, prReplay, releaseReplay } from "./replay.js";
 import eventsData from "./events.json" with { type: "json" };
 import { brt, ghOr, safe } from "./now.ts";
@@ -380,65 +380,112 @@ export async function prHistory(repo: string, n: number, flow: DevFlow, now: Dat
   return r.events;
 }
 
-/** GraphQL points left, or Infinity when GitHub does not say. */
-async function pointsLeft(gh: Gh): Promise<number> {
-  const r = await gh(["api", "graphql", "-f", "query={rateLimit{remaining}}"]).catch(() => null);
+/** GraphQL points left and the hourly limit, or Infinity (and none) when GitHub does not say. */
+async function pointsLeft(gh: Gh): Promise<{ remaining: number; limit: number | null }> {
+  const r = await gh(["api", "graphql", "-f", "query={rateLimit{remaining limit}}"]).catch(() => null);
   try {
-    const n = JSON.parse(r?.out ?? "").data.rateLimit.remaining;
-    return Number.isFinite(n) ? n : Infinity;
+    const rl = JSON.parse(r?.out ?? "").data.rateLimit;
+    return { remaining: Number.isFinite(rl.remaining) ? rl.remaining : Infinity, limit: Number.isFinite(rl.limit) ? rl.limit : null };
   } catch {
-    return Infinity;
+    return { remaining: Infinity, limit: null };
   }
 }
 
-/** What `gh pr list` says of a pull request that the metrics join on, and nothing else: the issue key its title or branch names (null: none) and the apps (`apps/<x>/`) its files touch. The title, the branch and the paths are read here and dropped. */
-export type PrLink = { key: string | null; apps: string[] };
+/** What `gh pr list` says of a pull request that the metrics join on, and nothing else: the issue keys its title or branch names (every one) and the apps (`apps/<x>/`) its files touch. The title, the branch and the paths are read here and dropped. */
+export type PrLink = { keys: string[]; apps: string[] };
 
 /** The app under which a path lives (`apps/<x>/...`), or null. */
 const appOf = (path: string) => /^apps\/([a-z0-9][a-z0-9-]{0,62})\//.exec(path)?.[1] ?? null;
 
+/** How much of `repo`'s pull requests a read covered: `listed` (the list itself was read), `read` of `total` listed that were used (cached or read), `limitHit` (the list filled its limit, so older ones are not in it),
+ * and `partial` when any of them leaves a pull request out that a measure would need (not listed, not read, or limit hit); a pull request skipped on purpose (open, in `terminalOnly`) is no gap. */
+export type Coverage = { listed: boolean; read: number; total: number; limitHit: boolean; partial: boolean };
+
+/** What a `prEvents` run costs, as it goes: GraphQL points spent and pull requests read, for a progress line. */
+export type PrCost = { spent: number; reads: number };
+
 /** The events of every pull request of `repo` updated in the last `days` days, those that happened in them, oldest first (`opts.full`: every event of the pull requests read, whenever it
- * happened, so a pull request's whole life can be measured), and `links` of each pull request listed (`owner/repo#n`) to its issue key and apps (`listed`: false when the list itself could not be read). A pull request
- * gh cannot read, a repository it cannot list, a list that fills `limit` (older pull requests are left out) and a read that left something out are named in `unavailable`,
- * and the others are still read. */
-export async function prEvents(repo: string, days: number, flow: DevFlow, now: Date, gh: Gh = ghOr, limit = 500, opts: { full?: boolean } = {}): Promise<{ events: PrEvent[]; unavailable: string[]; links: Record<string, PrLink>; listed: boolean }> {
+ * happened, so a pull request's whole life can be measured), and `links` of each pull request listed (`owner/repo#n`) to its issue keys and apps. A pull request
+ * gh cannot read and a repository it cannot list are named in `unavailable`; what the read left out on purpose or for its budget (the list's `limit`, pull requests not read, a check page that filled) is named in
+ * `notes`, one line for all the pull requests the budget left, and counted in `coverage`. The others are still read. `opts`: `terminalOnly` (skip open pull requests that are not cached: a measure of
+ * finished ones needs none), `maxPoints` (stop new reads after that many GraphQL points are spent, or when under half the hourly limit is left), `wanted` (a pull request it refuses is not read unless cached) and
+ * `cost` (kept up to date for a progress line). */
+export async function prEvents(
+  repo: string,
+  days: number,
+  flow: DevFlow,
+  now: Date,
+  gh: Gh = ghOr,
+  limit = 500,
+  opts: { full?: boolean; terminalOnly?: boolean; maxPoints?: number; wanted?: (p: { number: number; updatedAt: string; link: PrLink }) => boolean; cost?: PrCost } = {},
+): Promise<{ events: PrEvent[]; unavailable: string[]; notes: string[]; links: Record<string, PrLink>; listed: boolean; coverage: Coverage }> {
   const unavailable: string[] = [];
+  const notes: string[] = [];
   const links: Record<string, PrLink> = {};
+  const gap = (listed: boolean): Coverage => ({ listed, read: 0, total: 0, limitHit: false, partial: true });
   const sinceMs = now.getTime() - days * 86400000;
   const list = await gh(["pr", "list", "--repo", repo, "--state", "all", "--search", `updated:>=${new Date(sinceMs).toISOString().slice(0, 10)}`, "--json", "number,updatedAt,state,title,headRefName,files", "--limit", String(limit)]);
-  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`], links, listed: false };
-  let prs: { number: number; updatedAt: string; title?: string; headRefName?: string; files?: { path?: unknown }[] }[];
+  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`], notes, links, listed: false, coverage: gap(false) };
+  let prs: { number: number; updatedAt: string; state?: string; title?: string; headRefName?: string; files?: { path?: unknown }[] }[];
   try {
     prs = JSON.parse(list.out);
   } catch {
-    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`], links, listed: false };
+    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`], notes, links, listed: false, coverage: gap(false) };
   }
-  // Reduced at once: only the key and the apps outlive this loop.
+  // Reduced at once: only the keys and the apps outlive this loop.
   for (const p of prs) {
     const apps = [...new Set((p.files ?? []).map((f) => appOf(String(f.path ?? ""))).filter((a): a is string => a !== null))].sort(cmp);
-    links[`${repo}#${p.number}`] = { key: keyOf(flow.board.project.identifier, p.title, p.headRefName), apps };
+    links[`${repo}#${p.number}`] = { keys: keysOf(flow.board.project.identifier, p.title, p.headRefName), apps };
     delete p.title;
     delete p.headRefName;
     delete p.files;
   }
-  if (prs.length >= limit) unavailable.push(`gh pr list ${safe(repo)}: ${prs.length} pull requests, the list's limit: older ones in the window are left out`);
+  const limitHit = prs.length >= limit;
+  if (limitHit) notes.push(`gh pr list ${safe(repo)}: ${prs.length} pull requests, the list's limit: older ones in the window are left out`);
   const file = cacheFile(repo);
   const cache = readCache(file, hashOf(repo, flow));
   const events: PrEvent[] = [];
   const pts: Points = { remaining: Infinity };
-  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now))) pts.remaining = await pointsLeft(gh);
+  let ceiling: number | null = null;
+  let start = Infinity;
+  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now))) {
+    const left = await pointsLeft(gh);
+    pts.remaining = left.remaining;
+    ceiling = left.limit;
+    start = left.remaining;
+  }
+  const spentNow = () => (Number.isFinite(start) && Number.isFinite(pts.remaining) ? start - pts.remaining : 0);
+  let used = 0;
+  let budgetSkipped = 0;
+  let refused = 0;
+  let reported = 0;
   let next = 0;
   const worker = async () => {
     while (next < prs.length) {
       const p = prs[next++];
       try {
-        if (!usable(cache.prs[String(p.number)], p.updatedAt, now) && pts.remaining < LOW) {
-          unavailable.push(`${safe(repo)}#${p.number}: not read (GitHub's GraphQL budget is nearly used: ${pts.remaining} points left)`);
-          continue;
+        if (!usable(cache.prs[String(p.number)], p.updatedAt, now)) {
+          // Skipped on purpose: no gap in what a measure of finished pull requests needs.
+          if (opts.terminalOnly && p.state === "OPEN") { used++; continue; }
+          if (opts.wanted && !opts.wanted({ number: p.number, updatedAt: p.updatedAt, link: links[`${repo}#${p.number}`] })) {
+            refused++;
+            continue;
+          }
+          const over = pts.remaining < LOW || (opts.maxPoints !== undefined && spentNow() >= opts.maxPoints) || (ceiling !== null && pts.remaining < ceiling / 2);
+          if (over) {
+            budgetSkipped++;
+            continue;
+          }
         }
         const r = await loadPr(cache, repo, p.number, p.updatedAt, flow, now, gh, undefined, pts);
+        used++;
+        if (opts.cost) {
+          opts.cost.reads++;
+          opts.cost.spent += spentNow() - reported;
+          reported = spentNow();
+        }
         events.push(...r.events);
-        unavailable.push(...r.notes);
+        notes.push(...r.notes);
       } catch (e) {
         unavailable.push(safe((e as Error).message));
       }
@@ -446,8 +493,12 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
   };
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
   writeCache(file, cache);
+  if (budgetSkipped) notes.push(`${safe(repo)}: ${budgetSkipped} of ${prs.length} PRs not read (GraphQL budget: ${pts.remaining} points left)`);
   const kept = opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs);
-  return { events: kept.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable, links, listed: true };
+  // A pull request a `wanted` refused is not read either, so what rests on all of them is partial.
+  if (refused) notes.push(`${safe(repo)}: ${refused} of ${prs.length} PRs not read: none belongs to an issue of the window`);
+  const coverage: Coverage = { listed: true, read: used, total: prs.length, limitHit, partial: limitHit || budgetSkipped > 0 || refused > 0 || unavailable.length > 0 };
+  return { events: kept.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable, notes, links, listed: true, coverage };
 }
 
 /** The lines of `board.ts events`: one for each event, oldest first, `<time BRT>  <id>  <from> → <to>[?]  <what moved it>`, a state whose
@@ -549,7 +600,7 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
         }
       }).sort(cmp);
     } catch (e) {
-      return { events, unavailable: [`release-cron: cannot read ${safe(shown)}: ${safe((e as Error).message)}`] };
+      return { events, unavailable: [`release-cron: cannot read ${safe(shown)}: ${safe((e as Error).name)}`] };
     }
   }
   for (const app of names) {
@@ -561,7 +612,7 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
     try {
       text = Deno.readTextFileSync(`${dir}/${app}/runs.jsonl`);
     } catch (e) {
-      unavailable.push(`${app}: cannot read ${safe(shown)}/${app}/runs.jsonl: ${e instanceof Deno.errors.NotFound ? "no such file" : safe((e as Error).message)}`);
+      unavailable.push(`${app}: cannot read ${safe(shown)}/${app}/runs.jsonl: ${e instanceof Deno.errors.NotFound ? "no such file" : safe((e as Error).name)}`);
       continue;
     }
     const red = reduceRuns(text, app);
