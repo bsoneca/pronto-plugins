@@ -99,7 +99,9 @@ END $attempt$;
 --   budget(who, course) -> jsonb   what is left, e.g. {"lives": 3, "hints": 2, ...}; a key absent or null is unlimited, `{}` all
 --   spend(who, course, kind, entry) one 'life' (a wrong move) or one 'hint' (a new hint at a move) is used; a raise refuses it. `entry`
 --                                  is the move's ledger entry, lesson/<course>/<chapter>/<step> (the hint's as settle names it), so a hook
---                                  that charges or records per move never has to guess which chapter's row the call holds
+--                                  that charges or records per move never has to guess which chapter's row the call holds; it names the move, not the spend:
+--                                  every wrong move at a step, a hint there and a replay's spends carry the same one, so key on (entry, kind)
+--                                  and a counter of your own, never on entry alone
 CREATE SCHEMA IF NOT EXISTS lessons_app;
 REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 DO $budget$
