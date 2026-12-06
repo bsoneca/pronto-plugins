@@ -543,12 +543,15 @@ export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCach
 export type Pace = { ms: number; sleep: (ms: number) => Promise<void>; now: () => number };
 export const pace: Pace = { ms: 1300, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)), now: () => Date.now() };
 
+/** An issue whose `updated_at` is this close to its `created_at` was never updated since it was made. */
+const UNTOUCHED_MS = 2000;
+
 /** Whether a board error is Plane's rate limit (a 429 that its retries did not get past) or the shared breaker it set, which fails every call at once. */
 const limited = (e: unknown) => /\b429\b|plane unavailable until/.test(String((e as Error)?.message ?? e));
 
 /** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
  * its `updated_at`; at most 4 at a time, `maxReads` reads in all, and one start every `pace.ms` ms) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
- * An issue not updated in the window is not read. What could not be read or mapped is named in `unavailable`, and the other issues are still read, but for a
+ * An issue not updated in the window is not read, nor one never updated since it was made. What could not be read or mapped is named in `unavailable`, and the other issues are still read, but for a
  * rate limit: the first 429 that gets through the board's retries stops the reads, and the issues left are one line (the cache keeps what was read, so a later run goes on). */
 export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
   if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"] };
@@ -559,17 +562,20 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
   let next = 0;
   let stopped = false;
   let left = 0;
+  let capped = 0;
   await pool(all.filter((i) => Date.parse(i.updated_at ?? "") >= sinceMs), 4, async (i) => {
     const key = ctx.key(i);
     try {
       let moves = keptMoves(i, cache);
+      // An issue never updated since it was made has no move (a move updates it): it needs no read.
+      if (!moves && Date.parse(i.updated_at ?? "") - Date.parse(i.created_at ?? "") <= UNTOUCHED_MS) moves = [];
       if (!moves) {
         if (stopped) {
           left++;
           return;
         }
         if (reads >= maxReads) {
-          unavailable.push(`${key}: not read (this run's ${maxReads} activity reads are used; the cache keeps what was read, so run again)`);
+          capped++;
           return;
         }
         reads++;
@@ -593,6 +599,7 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
       } else unavailable.push(`${key}: ${safe((e as Error).message)}`);
     }
   });
+  if (capped) unavailable.push(`${capped} ${capped === 1 ? "issue" : "issues"} not read: this run's ${maxReads} activity reads are used, and the cache keeps what was read, so run again`);
   if (left) unavailable.push(`${left} issues not read: Plane's rate limit (429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
   return { events: events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
 }

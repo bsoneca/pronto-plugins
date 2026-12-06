@@ -534,7 +534,7 @@ cases: {
 	]}
 	"events: issueEvents stops at its reads and names each issue it left, the next run reads them from where the cache left off": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 2, {maxReads: 1}]},
-		{pick: ["0.activity", "0.unavailable", "0.events", "1.activity", "1.unavailable", "1.events"], expect: [1, ["ACME-3: not read (this run's 1 activity reads are used; the cache keeps what was read, so run again)"], [_boardEvents[0], _boardEvents[1]], 1, [], _boardEvents]},
+		{pick: ["0.activity", "0.unavailable", "0.events", "1.activity", "1.unavailable", "1.events"], expect: [1, ["1 issue not read: this run's 1 activity reads are used, and the cache keeps what was read, so run again"], [_boardEvents[0], _boardEvents[1]], 1, [], _boardEvents]},
 	]}
 	"events: a read that throws names its issue and the others are still returned": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard & {failMovesFor: [3]}, 3, 1]},
@@ -549,6 +549,10 @@ cases: {
 		{pick: ["0.sleeps", "0.activity", "1.sleeps", "1.activity"], expect: [[1300], 2, [], 0], why: "ACME-1 was updated before the window: no read; the second read waits 1300 ms; the second run reads none, so it waits for none"},
 		{call: "queue.issueEventRuns", args: [_manyBoard, 3, 1, {paceMs: 1000}]},
 		{pick: ["0.sleeps", "0.activity"], expect: [[1000, 2000, 3000, 4000, 5000], 6]},
+	]}
+	"events: an issue never updated since it was made is not read: its only event is its creation, in the state it has": {suite: "devflow", steps: [
+		{call: "queue.issueEventRuns", args: [{now: _boardNow, issues: [{seq: 9, name: "n", state: "Backlog", created: "2026-11-09T00:00:00Z", updated: "2026-11-09T00:00:01Z"}]}, 3, 1]},
+		{pick: ["0.events", "0.activity"], expect: [[["ACME-9", null, "backlog", "create", "engineer"]], 0]},
 	]}
 	"events: a cached read from before `from` was kept is read again": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 1, {kept: {"moves:i-acme-2@2026-11-09T00:00:00Z": "[{\"to\":\"s-acme-Ready\",\"at\":\"2026-11-08T00:00:00Z\"}]", "moves:i-acme-3@2026-11-09T12:00:00Z": "[{\"to\":\"s-acme-Ready\",\"at\":\"2026-11-09T12:00:00Z\",\"from\":\"s-acme-Backlog\"}]"}}]},
