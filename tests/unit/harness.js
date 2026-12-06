@@ -389,4 +389,4 @@ export const names = async () => {
 };
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
-export { foreignReleaseLoad, admits, admitsCores } from "../../harness/files/tests/slot.ts";
+export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";

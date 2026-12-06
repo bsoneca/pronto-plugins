@@ -1200,7 +1200,7 @@ if (!shared && !isDeployed && !pageErrors.length && ran.length > 1) {
     const r = new Run(spec.scenarios[id]);
     if (await r.run()) { console.log(`✗ ${id} fails alone too: not a flake`); continue; }
     flaked.push(id);
-    console.log(`⚠ ${id} flaked under load: failed beside ${Math.min(spec.parallel, ran.length) - 1} others, passed run alone`);
+    console.log(`⚠ ${id} flaked under load: failed beside ${Math.min(lanes, ran.length) - 1} others, passed run alone`);
     // A filing that failed (flakes.ts: the board refused, or a marker could not be written) is thrown after the report below, not before it.
     await fileFlake(id).catch((e) => unmarked.push(e));
   }

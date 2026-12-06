@@ -520,6 +520,14 @@ cases: "the runner's lanes never weigh more than the claim": {
 		{call: "harness.lanes", args: [null, 1, 1, 3], expect: 3, why: "no claim (a hand run outside the pool): the app's parallel stands"},
 	]
 }
+cases: "a claim tells its command the weight it holds, a nested one says nothing": {
+	suite: "harness"
+	steps: [
+		{call: "harness.claimEnv", args: [6], expect: {STACK_CLAIM_WEIGHT: "6"}, why: "a stack's claim, and a --weight job's, hand the command their weight"},
+		{call: "harness.claimEnv", args: [0.5], expect: {STACK_CLAIM_WEIGHT: "0.5"}, why: "a launch's half weight"},
+		{call: "harness.claimEnv", args: [0], expect: {}, why: "a nested claim weighs none: it must not overwrite its holder's weight with 0"},
+	]
+}
 cases: "a scenario that throws rejects the run, as before": {
 	suite: "harness"
 	steps: [

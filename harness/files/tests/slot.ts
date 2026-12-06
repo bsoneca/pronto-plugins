@@ -1285,6 +1285,9 @@ export const ancestry = async (pid: number, strict = false) => {
   return out;
 };
 // The live holder among the processes above a claim (0: none): a claim with one is nested, and its cores are not waited for.
+// What a claim tells the command it runs (PRONTO-3015): the weight it holds, which the scenarios' runner caps its lanes by. A nested claim
+// weighs none (`weight` is 0 by then), so it says nothing and the command keeps the variable its holder's command was given.
+export const claimEnv = (weight: number): Record<string, string> => weight > 0 ? { STACK_CLAIM_WEIGHT: String(weight) } : {};
 export const nestedUnder = (holders: number[], above: number[]) => holders.find((h) => heldByAncestor(h, above)) ?? 0;
 
 export async function claim(pid?: number, what?: string, weight?: number, wait?: true, job?: boolean, mem?: number, cores?: number): Promise<Slot>;
@@ -1569,7 +1572,8 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
           releaseBrowsers(pid);
         };
-        return { n, dir, door, env: {}, release, queued, admitted: Date.now(), free: 0 };
+        // What it claimed, for the runner its command starts (PRONTO-3015); a nested claim weighs none and leaves its holder's.
+        return { n, dir, door, env: claimEnv(weight), release, queued, admitted: Date.now(), free: 0 };
       }
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
@@ -1584,7 +1588,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       say(`slot ${n}: ${url}, ports ${door}-${door + 99}, weight ${weight} of ${budget}${tail}, from ${copy}`);
       // mise reads the copy's .mise.toml, which it trusts as the checkout's.
       const trusted = [Deno.env.get("MISE_TRUSTED_CONFIG_PATHS"), copy].filter(Boolean).join(":");
-      const env = { ...Object.fromEntries(Object.entries(ports).map(([k, v]) => [k, String(v)])), ORIGIN: url, APP_URL: url, STACK_SLOT: String(n), STACK_CLAIM_WEIGHT: String(weight), PRONTO_GATE_DIR: app, MISE_TRUSTED_CONFIG_PATHS: trusted };
+      const env = { ...Object.fromEntries(Object.entries(ports).map(([k, v]) => [k, String(v)])), ORIGIN: url, APP_URL: url, STACK_SLOT: String(n), ...claimEnv(weight), PRONTO_GATE_DIR: app, MISE_TRUSTED_CONFIG_PATHS: trusted };
       const release = () => {
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);
@@ -2928,7 +2932,7 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     series.push({ t: 0, cpu: 0 });
     owned = true;
     const ran = await ownRun(cmd, {
-      what, env: { STACK_JOB: String(Deno.pid) }, control,
+      what, env: { ...slot?.env, STACK_JOB: String(Deno.pid) }, control,
       onSpawn: (pid) => {
         childPid = pid;
         // The process the claim runs, for a holder that outlives it (a stuck claim holds no memory after a minute).
