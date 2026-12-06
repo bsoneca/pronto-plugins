@@ -169,6 +169,8 @@ whatifParams: {
 	drift?: {median: int & >=0, max: int & >=0}
 	poll?: int & >0
 	// `observed` and `whatif` are a p50 in ms or a count; `n` the samples behind each; `delta` is null when either side has fewer than the sample floor, or no value.
+	// Issues the policy releases that were not observed released in the window: in no figure, counted here.
+	releasedOnlyByPolicy?: int & >0
 	figures: [...{name: #WhatIfFigure, observed: number | null, whatif: number | null, n: [int & >=0, int & >=0], delta: number | null, say: string}]
 	bounds: {[#WhatIfAssumption]: int & >=0}
 }

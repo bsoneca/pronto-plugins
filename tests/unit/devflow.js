@@ -14,7 +14,7 @@ import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay 
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
-import { queueWhatIf, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
+import { observedWorld, queueWhatIf, releaseCohort, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -1100,6 +1100,25 @@ export function whatIfsFrom(fix, specs) {
 /** Whether a what-if is the same whatever the order the lines and events are read in. */
 export function whatIfSameReversed(fix, spec) {
   return JSON.stringify(whatIfFrom(fix, spec)) === JSON.stringify(whatIfFrom({ ...fix, reverse: true }, spec));
+}
+
+/** The issue sets behind the figures of a what-if on each side (observed, today's, the what-if's): `whatIfOf`'s probe. */
+export function issueSets(fix, spec) {
+  const probe = {};
+  whatIfOf(whatIfReads(fix), spec, probe);
+  return probe.issues;
+}
+
+/** The restore (p50, ms) of a fixture's failures on the lines as written (`observedWorld`), and on the same world with every run after the first failure's retry moved 90 minutes later: what the oracle compares today's replay with. */
+export function restoreAgainstObserved(fix) {
+  const reads = whatIfReads(fix);
+  const win = { from: new Date(reads.now.getTime() - reads.days * 86400000).toISOString(), to: reads.now.toISOString() };
+  const evs = (app) => reads.releaseEvents.filter((e) => e.id === app);
+  const world = observedWorld(reads);
+  const observed = releaseCohort(reads, world, evs, win, 'moved').restore.p50;
+  const moved = structuredClone(world);
+  for (const a of Object.values(moved.apps)) for (const m of a.moves) if (m.s >= Date.parse('2026-12-01T10:00:00Z')) { m.e2 += 5400000; m.s2 += 5400000; }
+  return { observed, moved: releaseCohort(reads, moved, evs, win, 'moved').restore.p50 };
 }
 
 /** `whatIfOf` on a fixture (`whatIfReads`). */

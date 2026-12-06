@@ -421,7 +421,7 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
     const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
     const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n, w))}</li>`).join("");
     return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? ` · partial data${Array.isArray(w.missing) && w.missing.length ? ` (${w.missing.map((x) => esc(x)).join(", ")} not read)` : ""}` : ""}</p>
-<table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
+<table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${Number.isInteger(w.releasedOnlyByPolicy) && w.releasedOnlyByPolicy > 0 ? `<p class="key">${esc(`releasedOnlyByPolicy: ${w.releasedOnlyByPolicy} ${w.releasedOnlyByPolicy === 1 ? "issue the policy would also release" : "issues the policy would also release"} (not in the figures)`)}</p>` : ""}${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
   }).join("");
 
   const compare = (Array.isArray(data.compare) ? data.compare : []).filter((c) => c && typeof c === "object");

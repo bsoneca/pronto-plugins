@@ -796,7 +796,7 @@ cases: {
 	]}
 	"whatif: the assumption sentences agree in number, give the real poll and the drift of the runs": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, poll: 5, drift: {median: 3600000, max: 7200000}, figures: [], bounds: {tickLag: 1, heldAnchor: 2, startDrift: 1, issuesPushedOut: 1, reentryNoSlot: 2}}]},
-		{get: "2", matches: "assumed: 1 run keeps the lag it had after the gap ended \\(each start is right to one poll, 5 minutes\\); 2 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 1 run starts earlier or later than it did, by a median of 1\\.0h and at most 2\\.0h; 1 issue is no longer in the cohort by now and is left out; 2 later stays in Implementing of an issue that went back hold no slot in the simulation"},
+		{get: "2", matches: "assumed: 1 run keeps the lag it had after the gap ended \\(each start is right to one poll, 5 minutes\\); 2 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 1 run starts earlier or later than it did, by a median of 1\\.0h and at most 2\\.0h; 1 issue no longer merges by now and is censored at what it has waited; 2 later stays in Implementing of an issue that went back hold no slot in the simulation"},
 	]}
 }
 
@@ -923,22 +923,16 @@ cases: {
 		{use: "r"},
 		{get: "figures.5.delta", matches: "^(null|-\\d+)$"},
 	]}
-	"whatif: an issue the policy alone releases is counted released: with a gap of 240 minutes the run that was before the merge moves after it": {suite: "devflow", steps: [
+	"whatif: an issue the policy alone releases is in no figure and is counted apart: with a gap of 240 minutes the run that was before the merge moves after it": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wLateFix, {param: "gap", value: 240}]},
 		{keep: "r"},
-		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 1}},
+		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 0}},
 		{use: "r"},
-		{get: "figures.0", holds: {name: "readyToRelease", whatif: 14400000}, why: "03:00 to 07:00"},
+		{get: "figures.0", holds: {name: "readyToRelease", observed: 0, whatif: 0}, why: "the cohort is empty: nothing was observed released"},
 		{use: "r"},
-		{get: "bounds.issuesCensored", matches: "^undefined$"},
-	]}
-	"whatif: the lead's cohort: an issue released only by the policy is counted, one observed released whose row has no release is pushed, one with no row is absent and has no gap to censor": {suite: "devflow", steps: [
-		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: null, tReady: 0, tMerge: 2}], [{key: "A", tEnd: 10, tReady: 0, tMerge: 2, stages: {gap: 3}}], 20]},
-		{pick: ["released", "pushed", "absent", "gapStage.atLeast"], expect: [1, 0, 0, false]},
-		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [{key: "A", tEnd: null, tReady: 0, tMerge: 2, stages: {gap: 0}}], 20]},
-		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "gapStage.p50", "gapStage.count"], expect: [0, 1, 0, 20, 18, 1]},
-		{call: "whatif.leadCohort", args: [[{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [], 20]},
-		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "gapStage.count", "readyToRelease.atLeast"], expect: [0, 0, 1, 20, 0, true]},
+		{get: "releasedOnlyByPolicy", expect: 1},
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 240, exact: true, partial: false, releasedOnlyByPolicy: 1, figures: [], bounds: {}}]},
+		{get: "2", expect: "  releasedOnlyByPolicy: 1 issue the policy would also release (not in the figures)"},
 	]}
 	"whatif: the sentence for an issue censored at what it has waited says so, and a name the terminal prints is made of printable characters": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0\u001b"}], bounds: {issuesCensored: 2}}]},
@@ -946,8 +940,64 @@ cases: {
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0\u001b"}], bounds: {}}]},
 		{get: "1", expect: "  released, of the window's issues 1 → 0?"},
 	]}
-	"whatif: slots=0 holds back the cohort issues: they are counted once, as left out": {suite: "devflow", steps: [
-		{call: "queue.whatIfFrom", args: [_wQFix, {param: "slots", lane: "engineer", value: 0}]},
-		{get: "bounds.issuesPushedOut", expect: 2},
+	"whatif: slots=0 holds back the cohort's issue: it has no row, is counted once as no longer merging, and its release is censored at what it has waited": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wSlotFix, {param: "slots", lane: "engineer", value: 0}]},
+		{keep: "r"},
+		{get: "bounds.issuesPushedOut", expect: 1},
+		{use: "r"},
+		{get: "figures.2.say", matches: "^p50 3\\.3h → ≥ "},
+	]}
+	"whatif: the lead's cohort is the issues observed released in the window, the same in every variant: A released at 2h is the cohort, B released only by the policy at 4h is in no figure and is counted apart": {suite: "devflow", steps: [
+		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}, {key: "B", tEnd: null, tReady: 0, tMerge: 1}], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1, stages: {gap: 1}}, {key: "B", tEnd: null, tReady: 0, tMerge: 1, stages: {gap: 0}}], 20]},
+		{pick: ["keys", "released", "onlyByPolicy", "readyToRelease.count", "readyToRelease.atLeast"], expect: [["A"], 1, 0, 1, false]},
+		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}, {key: "B", tEnd: null, tReady: 0, tMerge: 1}], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1, stages: {gap: 1}}, {key: "B", tEnd: 4, tReady: 0, tMerge: 1, stages: {gap: 2}}], 20]},
+		{pick: ["keys", "released", "onlyByPolicy", "readyToRelease.count", "readyToRelease.p85", "gapStage.count"], expect: [["A"], 1, 1, 1, 2, 1], why: "A alone, as observed: B is not 'one hour worse', it is not in the figures"},
+	]}
+	"whatif: an issue of the cohort whose release the policy moves past now is censored at what it has waited, and one with no row is absent and censored from its observed Ready": {suite: "devflow", steps: [
+		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [{key: "A", tEnd: null, tReady: 0, tMerge: 2, stages: {gap: 0}}], 20]},
+		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "readyToRelease.atLeast", "gapStage.p50"], expect: [0, 1, 0, 20, true, 18]},
+		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}], [], 20]},
+		{pick: ["absent", "pushed", "readyToRelease.count", "readyToRelease.p50", "gapStage.count"], expect: [1, 0, 1, 20, 0]},
+	]}
+	"whatif: the sentence for issues that no longer merge says they are censored, and a figure named like an object's own property prints its name, not a function": {suite: "devflow", steps: [
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "constructor", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0"}], bounds: {issuesPushedOut: 2}}]},
+		{pick: ["1", "2"], expect: ["  constructor 1 → 0", "  assumed: 2 issues no longer merge by now and are censored at what they have waited"]},
+	]}
+	"whatif: the line and bidi separators, as well as control characters, print as a question mark": {suite: "devflow", steps: [
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "a\u202eb\u2066c\u2028d\u2029e"}], bounds: {}}]},
+		{get: "1", expect: "  released, of the window's issues a?b?c?d?e"},
+	]}
+	"whatif: the observed release figures are taken on the lines as written, not on today's replay of them, so a world that moved a failure's release shows against them": {suite: "devflow", steps: [
+		{call: "queue.restoreAgainstObserved", args: [_wFix], expect: {observed: 4500000, moved: 9900000}},
+	]}
+}
+
+// --- 4: the issues behind the figures are the same on every side, for every parameter. ---
+_wSlotFix: _wFix & {
+	queue: {facts: {"PRONTO-1": #QF & {key: "PRONTO-1", sequence: 1}}, events: _wFix.issueEvents, today: {slots: {engineer: 1, SRE: 1, architect: 1}, reserved: 0, order: "ready", jump: ["P0", "P1"]}, unread: 0}
+}
+cases: {
+	"whatif: for every parameter the issues behind the observed, today's and the what-if's lead figures are the same set, the issues observed released in the window": {suite: "devflow", steps: [
+		for spec in [{param: "gap", value: 300}, {param: "fixFirst", value: false}, {param: "rounds", value: 0}] for step in [{call: "queue.issueSets", args: [_wFix, spec]}, {get: "observed", expect: ["PRONTO-1"]}] {step},
+		{call: "queue.issueSets", args: [_wSlotFix, {param: "slots", lane: "engineer", value: 3}]},
+		{keep: "s"},
+		{get: "observed", expect: ["PRONTO-1"]},
+		{use: "s"},
+		{call: "queue.sameJson", args: ["$s.observed", "$s.whatif"], expect: true},
+		{call: "queue.sameJson", args: ["$s.observed", "$s.today"], expect: true},
+		{call: "queue.issueSets", args: [_wFixEarly, {param: "gap", value: 300}]},
+		{keep: "t"},
+		{call: "queue.sameJson", args: ["$t.observed", "$t.whatif"], expect: true, why: "even when the policy moves the release past now"},
+		{call: "queue.issueSets", args: [_wLateFix, {param: "gap", value: 240}]},
+		{keep: "u"},
+		{get: "whatif", expect: [], why: "an issue released only by the policy is in no set"},
+	]}
+}
+
+cases: {
+	"whatif: releasedOnlyByPolicy is in the shape (a count above zero), and the page prints it on its own line, escaped": {suite: "devflow", steps: [
+		{value: {ok: (df.#WhatIf & _wiWant & {releasedOnlyByPolicy: 2}).param == "gap", zero: ((df.#WhatIf & _wiWant & {releasedOnlyByPolicy: 0}).param == _|_) & true}, holds: {ok: true, zero: true}},
+		{call: "queue.flowHtmlChecks", args: [_snap & {whatif: [_wiWant & {releasedOnlyByPolicy: 2}]}, {}, ["releasedOnlyByPolicy: 2 issues the policy would also release (not in the figures)"]], expect: {missing: [], script: false}},
+		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: 1, today: 1, exact: true, releasedOnlyByPolicy: "<i>", figures: [], bounds: {}}]}, {}, ["what if &lt;p&gt;=1"]], expect: {missing: [], script: false}, why: "a count that is no integer prints nothing"},
 	]}
 }
