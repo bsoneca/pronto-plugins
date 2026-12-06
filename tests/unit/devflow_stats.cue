@@ -11,6 +11,8 @@ import (
 )
 
 _win: {from: "2026-11-29T00:00:00Z", to: "2026-12-06T00:00:00Z"}
+// The window of _lead's issue with the run that releases it still going: it ends at 20:00 on the 30th, an hour into the run (19:00 to 21:00).
+_winMid: {from: "2026-11-29T00:00:00Z", to: "2026-11-30T20:00:00Z"}
 _winPrev: {from: "2026-11-22T00:00:00Z", to: "2026-11-29T00:00:00Z"}
 
 #PE: df.#PrEvent & {head: *"abcdef01" | string, facts: *{} | {...}, src: {kind: *"push" | _}}
@@ -148,17 +150,17 @@ _lead: release: [
 _lead: links: {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}, "bsoneca/pronto#12": {keys: [], apps: ["aprende"]}}
 
 _leadWant: df.#LeadStats & {
-	count: 1, released: 1, notReleased: 0, noRelease: 0, unlinked: 0, unread: 0, followUps: 0
-	// 10:00 to the merge at 18:00, and to the run's end at 21:00.
-	toMerge: {p50: 28800000, p85: 28800000, count: 1}
-	toRelease: {p50: 39600000, p85: 39600000, count: 1}
+	count: 1, released: 1, notReleased: 0, noRelease: 0, noRun: 0, unlinked: 0, unread: 0, followUps: 0
+	// 10:00 to the merge at 18:00, and to the run's end at 21:00; none is a wait so far (open 0).
+	toMerge: {p50: 28800000, p85: 28800000, count: 1, open: 0}
+	toRelease: {p50: 39600000, p85: 39600000, count: 1, open: 0}
 	// Two hours, two, four, one and two: eleven in all.
 	stages: {
-		ready: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0}
-		work: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0}
-		pr: {p50: 14400000, p85: 14400000, count: 1, share: 0.363, unknownShare: 0}
-		gap: {p50: 3600000, p85: 3600000, count: 1, share: 0.091, unknownShare: 0}
-		run: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0}
+		ready: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0, open: 0}
+		work: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0, open: 0}
+		pr: {p50: 14400000, p85: 14400000, count: 1, share: 0.363, unknownShare: 0, open: 0}
+		gap: {p50: 3600000, p85: 3600000, count: 1, share: 0.091, unknownShare: 0, open: 0}
+		run: {p50: 7200000, p85: 7200000, count: 1, share: 0.182, unknownShare: 0, open: 0}
 	}
 	prStates: {checking: {share: 0.5, unknownShare: 0}, green: {share: 0.5, unknownShare: 0}}
 }
@@ -178,7 +180,7 @@ _compareWant: df.#Compare & [
 // hour of waiting-gap. 11 hours: 181.8 thousandths each of the five, 90.9 of the gap; the largest remainder (the gap's) gives the one left over thousandths first, and the five's tie goes
 // to the first four in rank order, so the run (the last of them) keeps .181 and all add up to 1000.
 _bnLeadWant: df.#Bottlenecks & {
-	count: 1, total:    39600000
+	count: 1, total:    39600000, open: 0
 	wait:  0.455, work: 0.545, unknown: 0
 	byMachine: {issue: 0.364, pr: 0.364, release: 0.272}
 	rows: [
@@ -212,7 +214,7 @@ _bn: release: [
 // 2 h each of ready, implementing and checking; 89 minutes of rehearsing; 1 h each of codex-fix, green and waiting-gap; 30 minutes of releasing; 1 of fetching: 11 hours. The thousandths
 // are 181.8 (x3), 134.8, 90.9 (x3), 45.5 and 1.5: the largest remainders are the three one-hour rows', then rehearsing's, then the first three of the two-hour rows.
 _bnWant: df.#Bottlenecks & {
-	count: 1, total:    39600000
+	count: 1, total:    39600000, open: 0
 	wait:  0.364, work: 0.636, unknown: 0
 	byMachine: {issue: 0.364, pr: 0.364, release: 0.272}
 	rows: [
@@ -399,11 +401,11 @@ cases: {
 		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _win]}, {get: "stages"}, {call: "queue.thousandths", args: ["$"], expect: 1000, why: "FLOW-8: the stages' shares add up to exactly 1"},
 		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _win]}, {pick: ["0.key", "0.status", "0.stages", "0.tStart", "0.tEnd"], expect: ["PRONTO-1", "released", {ready: 7200000, work: 7200000, pr: 14400000, gap: 3600000, run: 7200000}, 1796065200000, 1796072400000]},
 	]}
-	"lead: a pull request with no apps/ path is noRelease, an app with no released run by the window's end is notReleased and adds nothing to the gap or the run": {suite: "devflow", steps: [
+	"lead: a pull request with no apps/ path is noRelease, an app with no release event, or an issue already Live with no matching run, is noRun, and adds nothing to the gap or the run": {suite: "devflow", steps: [
 		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: []}}, _win]}, {pick: ["released", "noRelease", "stages.gap.count", "stages.run.count", "stages.gap.share", "stages.pr.p50"], expect: [0, 1, 0, 0, 0, 14400000]},
-		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["aprende"]}}, _win]}, {pick: ["released", "notReleased", "toRelease.count", "stages.gap.count"], expect: [0, 1, 0, 0]},
-		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, [_lead.release[0], _lead.release[1], _lead.release[2]], _lead.links, _win]}, {pick: ["released", "notReleased"], expect: [0, 1], why: "the only run began before the merge"},
-		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, {from: "2026-11-29T00:00:00Z", to: "2026-11-30T20:00:00Z"}]}, {pick: ["released", "notReleased"], expect: [0, 1], why: "the run ended at 21:00, after this window's end: not released by then"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["aprende"]}}, _win]}, {pick: ["released", "notReleased", "noRun", "toRelease.count", "stages.gap.count"], expect: [0, 0, 1, 0, 0], why: "aprende has no release event: nothing to wait for (noRun), not a stall"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, [_lead.release[0], _lead.release[1], _lead.release[2]], _lead.links, _win]}, {pick: ["released", "notReleased", "noRun", "stages.gap.count"], expect: [0, 0, 1, 0], why: "the only run began before the merge, and the board had PRONTO-1 Live (12-01 09:00) by the window's end: no run to wait for"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid]}, {pick: ["released", "notReleased", "noRun"], expect: [0, 1, 0], why: "the run ended at 21:00, after this window's end: not released by then, and not yet Live: it waits"},
 	]}
 	"lead: an issue none of whose pull requests was read is unlinked, and its review and merged entries stand for the pull request": {suite: "devflow", steps: [
 		{call: "devflow.leadStages", args: [_lead.issue, [], _lead.release, {}, _win]}, {pick: ["unlinked", "released", "stages.pr.p50", "stages.work.p50", "stages.ready.p50", "prStates"], expect: [1, 0, 14400000, 7200000, 7200000, {}]},
@@ -673,7 +675,7 @@ cases: {
 		{call: "devflow.leadStages", args: [_lead.issue, [
 			#PE & {id: "bsoneca/pronto#15", at: "2026-11-30T18:00:00Z", from: null, to: "checking"},
 			#PE & {id: "bsoneca/pronto#15", at: "2026-11-30T18:00:00Z", from: "checking", to: "merged"},
-		], _lead.release, {"bsoneca/pronto#15": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "released", "unlinked", "stages.pr.count"], expect: [0, 1, 0, 0], why: "at the instant, not after it"},
+		], _lead.release, {"bsoneca/pronto#15": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}, _win]}, {pick: ["followUps", "released", "unlinked", "stages.pr.count"], expect: [0, 1, 0, 1], why: "at the instant, not after it: the pull request is the issue's, and its PR stage is a zero sample (it was entered, for no time), not a stage never entered"},
 		{call: "devflow.leadStages", args: [_lead.issue, [
 			#PE & {id: "bsoneca/pronto#16", at: "2026-11-30T14:00:00Z", from: null, to: "checking"},
 			#PE & {id: "bsoneca/pronto#16", at: "2026-12-02T10:00:00Z", from: "checking", to: "merged"},
@@ -682,5 +684,156 @@ cases: {
 	]}
 	"page: a note is escaped like any other string": {suite: "devflow", steps: [
 		{call: "queue.flowHtmlHas", args: [_flowData & {at: "2026-12-05T20:00:00Z", notes: ["<script>alert(1)</script>"]}, {}, ["&lt;script&gt;alert(1)&lt;/script&gt;"], ["<script"]], expect: {missing: [], present: []}},
+	]}
+}
+
+// --- PRONTO-3133: one lead-time rule. An issue still waiting for a release counts at its wait so far, a zero is a sample, and an issue with no release run to wait for waits for nothing. ---
+
+// _lead's issue with the window ending at 20:00 on the 30th: merged at 18:00 and released by the run that began at 19:00 and ends at 21:00, so at 20:00 it waits. Ready 10:00, implementing 12:00, PR 14:00, merged 18:00.
+// Hand-worked, at the window's end: Ready to merge 8 h, Ready to release 10 h (to 20:00, a wait so far), stages 2, 2, 4, 2 and no run: ten hours in all, shares .2, .2, .4, .2 and 0.
+_waitWant: df.#LeadStats & {
+	count: 1, released: 0, notReleased: 1, noRelease: 0, noRun: 0, unlinked: 0, unread: 0, followUps: 0
+	toMerge: {p50: 28800000, p85: 28800000, count: 1, open: 0}
+	toRelease: {p50: 36000000, p85: 36000000, count: 1, open: 1}
+	stages: {
+		ready: {p50: 7200000, p85: 7200000, count: 1, share: 0.2, unknownShare: 0, open: 0}
+		work: {p50: 7200000, p85: 7200000, count: 1, share: 0.2, unknownShare: 0, open: 0}
+		pr: {p50: 14400000, p85: 14400000, count: 1, share: 0.4, unknownShare: 0, open: 0}
+		gap: {p50: 7200000, p85: 7200000, count: 1, share: 0.2, unknownShare: 0, open: 1}
+		run: {p50: 0, p85: 0, count: 0, share: 0, unknownShare: 0, open: 0}
+	}
+	prStates: {checking: {share: 0.5, unknownShare: 0}, green: {share: 0.5, unknownShare: 0}}
+}
+// Its gap is two hours: the hour of waiting-gap (18:00 to 19:00) and the hour of the run in progress (19:00 to 20:00, fetching), the way a missed train's is.
+_bnWaitWant: df.#Bottlenecks & {
+	count: 1, total:    36000000, open: 1
+	wait:  0.6, work: 0.4, unknown: 0
+	byMachine: {issue: 0.4, pr: 0.4, release: 0.2}
+	rows: [
+		#BR & {machine: "issue", stage: "ready", state: "ready", kind: "wait", ms: 7200000, share: 0.2},
+		#BR & {machine: "issue", stage: "work", state: "implementing", kind: "work", ms: 7200000, share: 0.2},
+		#BR & {machine: "pr", stage: "pr", state: "checking", kind: "work", ms: 7200000, share: 0.2},
+		#BR & {machine: "pr", stage: "pr", state: "green", kind: "wait", ms: 7200000, share: 0.2},
+		#BR & {machine: "release", stage: "gap", state: "fetching", kind: "wait", ms: 3600000, share: 0.1},
+		#BR & {machine: "release", stage: "gap", state: "waiting-gap", kind: "wait", ms: 3600000, share: 0.1},
+	]
+}
+// brawl-chess paused by the owner from 17:00, with the merge at 18:00: the pause counts as release wait (decided 2026-12-06).
+_pausedRelease: [
+	#RE & {id: "brawl-chess", at: "2026-11-30T08:00:00Z", from: null, to: "waiting-gap", src: {kind: "deadline", ref: "gapMin 120"}},
+	#RE & {id: "brawl-chess", at: "2026-11-30T17:00:00Z", from: "waiting-gap", to: "paused", src: {kind: "skip", ref: "paused"}},
+]
+// Three issues with no pull request: Ready waits of 0, 0 and 1 hour (the first two start work at the instant they are ready), each then an hour of work and an hour in Review.
+_zeroLead: issue: [
+	#IE & {id: "PRONTO-21", at: "2026-11-30T10:00:00Z", from: "backlog", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-21", at: "2026-11-30T10:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-21", at: "2026-11-30T11:00:00Z", from: "implementing", to: "review", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-21", at: "2026-11-30T12:00:00Z", from: "review", to: "merged", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-22", at: "2026-11-30T10:00:00Z", from: "backlog", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-22", at: "2026-11-30T10:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-22", at: "2026-11-30T11:00:00Z", from: "implementing", to: "review", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-22", at: "2026-11-30T12:00:00Z", from: "review", to: "merged", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-23", at: "2026-11-30T10:00:00Z", from: "backlog", to: "ready", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-23", at: "2026-11-30T11:00:00Z", from: "ready", to: "implementing", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-23", at: "2026-11-30T12:00:00Z", from: "implementing", to: "review", facts: {lane: "engineer"}},
+	#IE & {id: "PRONTO-23", at: "2026-11-30T13:00:00Z", from: "review", to: "merged", facts: {lane: "engineer"}},
+]
+// A snapshot saved before this change: zeros for what was not read or not yet released, no `open`, no `noRun`; an issue waiting for a release added nothing to the gap or the run.
+_leadOld: df.#LeadStats & {
+	count: 1, released: 0, notReleased: 1, noRelease: 0, unlinked: 0, unread: 0, followUps: 0
+	toMerge: {p50: 28800000, p85: 28800000, count: 1}
+	toRelease: {p50: 0, p85: 0, count: 0}
+	stages: {
+		ready: {p50: 7200000, p85: 7200000, count: 1, share: 0.25, unknownShare: 0}
+		work: {p50: 7200000, p85: 7200000, count: 1, share: 0.25, unknownShare: 0}
+		pr: {p50: 14400000, p85: 14400000, count: 1, share: 0.5, unknownShare: 0}
+		gap: {p50: 0, p85: 0, count: 0, share: 0, unknownShare: 0}
+		run: {p50: 0, p85: 0, count: 0, share: 0, unknownShare: 0}
+	}
+	prStates: {checking: {share: 0.5, unknownShare: 0}, green: {share: 0.5, unknownShare: 0}}
+}
+_bnOld: df.#Bottlenecks & {
+	count: 1, total:    28800000
+	wait:  0.5, work: 0.5, unknown: 0
+	byMachine: {issue: 0.5, pr: 0.5, release: 0}
+	rows: [
+		#BR & {machine: "issue", stage: "ready", state: "ready", kind: "wait", ms: 14400000, share: 0.5},
+		#BR & {machine: "issue", stage: "work", state: "implementing", kind: "work", ms: 14400000, share: 0.5},
+	]
+}
+_machinesRead: {pr: _prWant, release: _relWant, issue: _issueWant}
+_snapOld: _flowData & {at: "2026-12-05T20:00:00Z", lead: _leadOld, bottlenecks: _bnOld, machines: _machinesRead, compare: [], unavailable: []}
+_snapWait: _flowData & {at: "2026-12-05T20:00:00Z", lead: _waitWant, bottlenecks: _bnWaitWant, machines: _machinesRead, compare: [], unavailable: []}
+
+cases: {
+	"lead: an issue still waiting for a release counts at its wait so far, up to the window's end: Ready to release and the gap are samples marked open, the run has none until a run is known": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid], expect: _waitWant, why: "gap 18:00 to 20:00 is 2 h (7200000), Ready 10:00 to 20:00 is 10 h (36000000), one waiting; the run adds nothing"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid]}, {get: "stages"}, {call: "queue.thousandths", args: ["$"], expect: 1000, why: "FLOW-8: the shares still add up to exactly 1"},
+		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid]}, {pick: ["0.status", "0.stages", "0.tStart", "0.tEnd", "0.gapStates", "0.runStates"], expect: ["notReleased", {ready: 7200000, work: 7200000, pr: 14400000, gap: 7200000, run: 0}, null, null, {"waiting-gap": {ms: 3600000, unk: 0}, fetching: {ms: 3600000, unk: 0}}, {}], why: "the hour of the run in progress at the window's end is gap, the state the app is in"},
+		{call: "queue.leadStagesReversed", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid], expect: _waitWant, why: "the figures do not depend on the order the events were read in"},
+	]}
+	"lead: the paused app's time counts as release wait, as the gap in the state it is in": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _pausedRelease, _lead.links, _winMid]}, {pick: ["notReleased", "stages.gap.p50", "stages.gap.open", "toRelease.p50", "toRelease.open"], expect: [1, 7200000, 1, 36000000, 1]},
+		{call: "devflow.leadRows", args: [_lead.issue, _lead.pr, _pausedRelease, _lead.links, _winMid]}, {pick: ["0.gapStates"], expect: [{paused: {ms: 7200000, unk: 0}}]},
+		{call: "devflow.bottlenecks", args: [_lead.issue, _lead.pr, _pausedRelease, _lead.links, _winMid]}, {pick: ["open", "rows.4.machine", "rows.4.stage", "rows.4.state", "rows.4.kind", "rows.4.ms"], expect: [1, "release", "gap", "paused", "wait", 7200000]},
+	]}
+	"bottlenecks: a waiting issue is in the gap up to the window's end: the rows of each stage add up to the lead's stage (FLOW-13), the shares add up to 1, `open` counts the waiting, and the order read does not matter": {suite: "devflow", steps: [
+		{call: "devflow.bottlenecks", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid], expect: _bnWaitWant, why: "ready and green wait, implementing and checking work, the gap is two rows of an hour: waiting-gap and the run in progress"},
+		{call: "devflow.bottlenecks", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid]}, {get: "rows"}, {call: "queue.bottleneckStages", args: ["$"], expect: {ready: 7200000, work: 7200000, pr: 14400000, gap: 7200000}, why: "the stages of leadRows: no run row for a waiting issue"},
+		{call: "devflow.bottlenecks", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid]}, {get: "rows"}, {call: "queue.thousandths", args: ["$"], expect: 1000},
+		{call: "queue.bottlenecksReversed", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _winMid], expect: _bnWaitWant},
+	]}
+	"lead: an issue with no release run to wait for waits for nothing: an app with no release event, or an issue the board already had Live with no matching run, is noRun with no gap sample": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, {"bsoneca/pronto#11": {keys: ["PRONTO-1"], apps: ["aprende"]}}, _winMid]}, {pick: ["released", "notReleased", "noRun", "toRelease.count", "stages.gap.count", "stages.gap.open", "stages.gap.share"], expect: [0, 0, 1, 0, 0, 0, 0]},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, [_lead.release[0], _lead.release[1], _lead.release[2]], _lead.links, _win]}, {pick: ["noRun", "notReleased", "toRelease.count", "stages.gap.count"], expect: [1, 0, 0, 0], why: "Live since 12-01 09:00, and the only run began before the merge"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, [_lead.release[0], _lead.release[1], _lead.release[2]], _lead.links, _winMid]}, {pick: ["noRun", "notReleased", "toRelease.open", "stages.gap.count"], expect: [0, 1, 1, 1], why: "the same events, a window that ends before it was Live: it waits"},
+		{call: "devflow.leadStages", args: [_lead.issue, _lead.pr, _lead.release, _lead.links, _win]}, {pick: ["released", "noRun", "toRelease.open"], expect: [1, 0, 0], why: "a run that released it wins over everything"},
+	]}
+	"lead: a zero is a sample in every stage the issue passed: Ready waits of 0, 0 and 1 hour have a p50 of 0 over 3, in the stage and in the `issue ready` row": {suite: "devflow", steps: [
+		{call: "devflow.leadStages", args: [_zeroLead.issue, [], [], {}, _win]}, {pick: ["count", "unlinked", "stages.ready.p50", "stages.ready.p85", "stages.ready.count", "stages.work.count", "stages.pr.count", "stages.gap.count", "stages.run.count", "toMerge.count"], expect: [3, 3, 0, 3600000, 3, 3, 3, 0, 0, 3], why: "before: p50 1 h over the one that waited"},
+		{call: "devflow.bottlenecks", args: [_zeroLead.issue, [], [], {}, _win]}, {pick: ["rows.0.state", "rows.0.items", "rows.2.state", "rows.2.items", "rows.2.p50", "rows.2.p85", "rows.2.ms"], expect: ["implementing", 3, "ready", 3, 0, 3600000, 3600000]},
+		{call: "devflow.bottlenecks", args: [[for e in _zeroLead.issue if e.id != "PRONTO-23" {e}], [], [], {}, _win]}, {get: "rows"}, {map: {get: "state"}, expect: ["implementing", "none"], why: "two issues that never waited: the ready row totals 0 ms and is left out"},
+	]}
+	"lead: with the pull requests or the releases not read, the raw lead fields that rest on them are null, never 0, the snapshot holds its shape, and the page and the terminal cope": {suite: "devflow", steps: [
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {pick: ["lead.count", "lead.released", "lead.notReleased", "lead.noRelease", "lead.noRun", "lead.unlinked", "lead.unread", "lead.followUps", "lead.toRelease", "lead.toMerge.count"], expect: [3, null, null, null, null, null, null, null, null, 3]},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Pull requests were not read."], ["null", "NaN", "undefined"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads & _failedPr]}, {call: "queue.textMatching", args: ["$", "null|NaN|undefined"], expect: []},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {pick: ["lead.count", "lead.released", "lead.notReleased", "lead.noRelease", "lead.noRun", "lead.unlinked", "lead.unread", "lead.followUps", "lead.toRelease"], expect: [3, null, null, 2, null, 0, 0, 0, null], why: "the pull requests were read: what rests on them alone is a number"},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.flowHtmlHas", args: ["$", {}, ["Releases were not read."], ["null", "NaN", "undefined"]], expect: {missing: [], present: []}},
+		{call: "queue.snapshotRuns", args: [_reads & {releaseRead: false, releaseEvents: [], unavailable: ["release-cron: cannot read x"]}]}, {call: "queue.textMatching", args: ["$", "null|NaN|undefined"], expect: []},
+		{call: "queue.snapshotRuns", args: [_reads]}, {pick: ["lead.released", "lead.noRun", "lead.toRelease.open"], expect: [1, 0, 0], why: "both read: numbers, and `open` is written even at 0"},
+		{value: {old: _leadOld.count, oldZero: _leadOld.released, negative: ((df.#LeadStats & _leadOld & {released: -1}).count == _|_) & true, notANumber: ((df.#LeadStats & _leadOld & {noRun: "x"}).count == _|_) & true, openNegative: ((df.#LeadPct & {p50: 1, p85: 1, count: 1, open: -1}).count == _|_) & true}, holds: {old: 1, oldZero: 0, negative: true, notANumber: true, openNegative: true}, why: "a snapshot saved before this change, with zeros and no `open`, is still valid"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: null, notReleased: null, unread: null, toMerge: {p50: 86400000, count: 3}, toRelease: null, stages: {}}, machines: {issue: {}, pr: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→merge p50 1.0d (3) (partial: releases not read)"},
+		{call: "devflow.compareWindows", args: [{lead: {unread: null, toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}, pr: {}}}, {lead: {unread: null, toMerge: {p50: 3600000, count: 9}}, machines: {issue: {}, pr: {}}}]}, {pick: ["0.say"], expect: ["0.0h"]},
+	]}
+	"verdict: an issue waiting for a release leads with Ready to release as a lower bound, even with none released; a snapshot saved before `open` keeps the old line": {suite: "devflow", steps: [
+		{call: "devflow.flowVerdict", args: [_snapWait], expect: "flow 7d: Ready→release p50 ≥ 0.4d (0 of 1 released) · biggest wait: issue ready 20%"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 1, notReleased: 1, toMerge: {p50: 86400000, count: 3}, toRelease: {p50: 172800000, p85: 172800000, count: 2, open: 1}, stages: {}}, machines: {issue: {}, pr: {}, release: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 ≥ 2.0d (1 of 3 released)"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 2, notReleased: 0, toMerge: {p50: 86400000, count: 3}, toRelease: {p50: 172800000, p85: 172800000, count: 2, open: 0}, stages: {}}, machines: {issue: {}, pr: {}, release: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→release p50 2.0d (2 of 3 released)", why: "none waiting: no bound"},
+		{call: "devflow.flowVerdict", args: [{window: 7, lead: {count: 3, released: 0, notReleased: 2, toMerge: {p50: 86400000, count: 3}, toRelease: {p50: 0, p85: 0, count: 0}, stages: {}}, machines: {issue: {}, pr: {}, release: {}}, compare: [], unavailable: []}], expect: "flow 7d: Ready→merge p50 1.0d (3)", why: "a snapshot saved before `open`: its toRelease has no waiting issues, so the line is the old one"},
+	]}
+	"snapshot: a waiting issue is marked on the terminal and the page: Ready to release and the gap say ≥ with the waiting count and how it is counted; a snapshot saved before `open` prints as before": {suite: "devflow", steps: [
+		{call: "queue.textMatching", args: [_snapWait, "^lead from Ready|^  (ready:|gap:|Ready to merge)"], expect: [
+			"lead from Ready (1 issue: 0 released, 1 still waiting (counted to the window's end), 0 with no release run to wait for, 0 with no release app, 0 with no linked PR, 0 with PRs not read; 0 follow-up PRs left out):",
+			"  Ready to merge p50 8.0h p85 8.0h; Ready to release p50 ≥ 10.0h p85 ≥ 10.0h (1, 1 still waiting)",
+			"  ready: p50 2.0h p85 2.0h, 20.0% of lead",
+			"  gap: p50 ≥ 2.0h p85 ≥ 2.0h, 20.0% of lead (1 issue, 1 still waiting, counted to the window's end)",
+		]},
+		{call: "queue.flowHtmlChecks", args: [_snapWait, {}, [
+			"Ready to release p50 ≥ 10.0h p85 ≥ 10.0h (1, 1 still waiting)", "<td>gap (release gap, wait)</td><td>≥ 2.0h</td><td>≥ 2.0h</td>", "<td>ready (Ready wait, wait)</td><td>2.0h</td><td>2.0h</td>",
+			"0 released, 1 still waiting for a release (counted at its wait so far, marked ≥), 0 with no release run to wait for",
+			"An issue still waiting for a release counts at its wait so far, up to the end of the window: 1 waiting.",
+		]], expect: {missing: [], script: false}},
+		{call: "queue.flowHtmlHas", args: [_snapWait, {}, [], ["Time not yet released is not counted"]], expect: {missing: [], present: []}},
+		{call: "queue.textMatching", args: [_snapOld, "^lead from Ready|^  (gap:|Ready to merge)|≥"], expect: [
+			"lead from Ready (1 issue: 0 released, 1 not yet, 0 with no release app, 0 with no linked PR, 0 with PRs not read; 0 follow-up PRs left out):",
+			"  Ready to merge p50 8.0h p85 8.0h; Ready to release p50 n/a p85 n/a (0)",
+			"  gap: p50 n/a p85 n/a, 0.0% of lead",
+		], why: "a snapshot with no `open`: the old wording, no bound"},
+		{call: "queue.flowHtmlHas", args: [_snapOld, {}, ["0 released, 1 not yet released", "Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run."], ["≥", "still waiting"]], expect: {missing: [], present: []}},
+		{call: "queue.flowFromSnapshot", args: [_snapOld, []], holds: {code: 0, stdout: "flow: dashboard written to <dir>/page.html\n"}, why: "a saved snapshot with no `open` renders with --from"},
+		{call: "queue.flowFromSnapshot", args: [_snapWait, []], holds: {code: 0}},
 	]}
 }

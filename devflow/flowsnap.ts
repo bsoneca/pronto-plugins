@@ -57,7 +57,7 @@ export function snapshotOf(r: FlowReads, opts: { whatif?: Json[] } = {}): Json {
     ...(r.releaseRead ? { release: machineStats(r.releaseEvents, "release", win) } : {}),
     ...(r.issue ? { issue: machineStats(issueEvents, "issue", win, open ? { open } : {}) } : {}),
   });
-  const leadOf = (win: { from: string; to: string }) => (r.issue ? leadStages(issueEvents, r.prEvents, r.releaseEvents, r.links, win) : null);
+  const leadOf = (win: { from: string; to: string }) => (r.issue ? leadStages(issueEvents, r.prEvents, r.releaseEvents, r.links, win, { unread: { pr: !r.prRead, release: !r.releaseRead } }) : null);
   const machines = machinesOf(cur, r.issue?.open);
   const previous = { machines: machinesOf(prev, undefined, r.prPartial || r.prRefused), lead: leadOf(prev) };
   const lead = leadOf(cur);
@@ -90,6 +90,8 @@ const d = (ms: unknown) => {
 };
 /** A figure's time (`p50` or `p85`) as `d` says it: n/a when it is over no sample. */
 const dv = (v: Json, key = "p50") => d(timeOf(v, key));
+/** A figure's time as `dv` says it, with `≥ ` before it when issues still waiting for a release are counted at their wait so far (`open`): a lower bound. */
+const dw = (v: Json, key = "p50") => `${Number.isInteger(v?.open) && v.open > 0 ? "≥ " : ""}${dv(v, key)}`;
 const pc = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "n/a");
 
 /** The lines `flow` prints: the verdict first, today's lines (the summary and each role), then the blocks of the lead time, the pull requests, the releases, the lanes and the comparison, then what could not be read. */
@@ -102,13 +104,14 @@ export function flowTextLines(s: Json): string[] {
   if (l) {
     // A source that was not read is said so, never counted as nothing: no "0 released" without the releases, no "no linked PR" without the pull requests.
     const counts = [
-      ...(un.pr ? ["what was released is not known"] : un.release ? ["releases not read"] : [`${l.released} released, ${l.notReleased} not yet`]),
+      // A snapshot saved before the one lead-time rule has no noRun and no open: it keeps its wording (its waiting issues were left out, not counted).
+      ...(un.pr ? ["what was released is not known"] : un.release ? ["releases not read"] : "noRun" in l ? [`${l.released} released, ${l.notReleased} still waiting (counted to the window's end), ${l.noRun} with no release run to wait for`] : [`${l.released} released, ${l.notReleased} not yet`]),
       ...(un.pr ? [] : [`${l.noRelease} with no release app`]),
       un.pr ? "the pull requests were not read" : `${l.unlinked} with no linked PR, ${l.unread} with PRs not read`,
     ].join(", ");
     out.push(`lead from Ready (${plural(l.count, "issue")}: ${counts}${un.pr ? "" : `; ${l.followUps} follow-up PRs left out`}):`);
-    out.push(`  Ready to merge p50 ${dv(l.toMerge)} p85 ${dv(l.toMerge, "p85")}; Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} not read)` : `p50 ${dv(l.toRelease)} p85 ${dv(l.toRelease, "p85")} (${l.toRelease.count})`}`);
-    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${dv(v)} p85 ${dv(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
+    out.push(`  Ready to merge p50 ${dw(l.toMerge)} p85 ${dw(l.toMerge, "p85")}; Ready to release ${un.release || un.pr || !l.toRelease ? `n/a (${un.release ? "releases" : "pull requests"} not read)` : `p50 ${dw(l.toRelease)} p85 ${dw(l.toRelease, "p85")} (${l.toRelease.count}${l.toRelease.open > 0 ? `, ${l.toRelease.open} still waiting` : ""})`}`);
+    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${dw(v)} p85 ${dw(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}${v.open > 0 ? ` (${plural(v.count, "issue")}, ${v.open} still waiting, counted to the window's end)` : ""}`);
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
   }
   const b = s.bottlenecks;

@@ -338,6 +338,8 @@ export function flowHtml(data, opts = {}) {
   // Shares to a tenth of a percent: they are kept to 0.001 and add up to exactly 1, so these add up to 100.0%.
   // A figure `{p50, p85, count}` over no sample is n/a, never 0m.
   const durV = (v, key = "p50") => dur(timeOf(v, key));
+  // With issues still waiting for a release counted at their wait so far (`open`), a time is a lower bound: `≥` before it.
+  const durB = (v, key = "p50") => `${num(v?.open) > 0 ? "≥ " : ""}${durV(v, key)}`;
   const sh = (x) => (num(x) === null ? "n/a" : `${(x * 100).toFixed(1)}%`);
   const cnt = (x) => (num(x) === null ? "n/a" : String(Math.round(x)));
   const td = (...cells) => `<tr>${cells.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`;
@@ -442,7 +444,7 @@ export function flowHtml(data, opts = {}) {
   let leadSection = un.board ? "<p>The board was not read, so there is no lead time.</p>" : "<p>No issue reached Merged, Live or Done in the window.</p>";
   if (lead) {
     const stages = lead.stages ?? {};
-    const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, durV(stages[id]), durV(stages[id], "p85"), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
+    const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, durB(stages[id]), durB(stages[id], "p85"), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
     const prParts = entries(lead.prStates).map(([name, v]) => [name, v?.share, false]);
     const prRows = entries(lead.prStates).map(([name, v]) => td(name, sh(v?.share), sh(v?.unknownShare))).join("");
     const dora = data.dora && typeof data.dora === "object" ? data.dora : null;
@@ -450,11 +452,11 @@ export function flowHtml(data, opts = {}) {
     const doraAt = dora ? brt(dora.at) : "";
     const doraBox = dora ? `<div class="box"><h3>pronto DORA (tools/metrics/dashboard.ts), as of ${esc(doraAt.slice(11))}: first commit → merge, merge → served</h3><p class="key">Read beside ours, never mixed into them: the DORA lead time starts at the first commit, ours at Ready.</p>${doraRows ? `<table>${th("app", "first commit → merge", "merge → served", "deploys")}<tbody>${doraRows}</tbody></table>` : "<p>No figure for any app.</p>"}</div>` : "";
     leadSection = `${bar5(STAGES.map(([id, , wait]) => [id, stages[id]?.share, wait]), "share of the lead time in each stage")}
-<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${durV(lead.toMerge)} p85 ${durV(lead.toMerge, "p85")} (${cnt(lead.toMerge?.count)}); Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} were not read)` : `p50 ${durV(lead.toRelease)} p85 ${durV(lead.toRelease, "p85")} (${cnt(lead.toRelease?.count)})`}.</p>
+<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${durB(lead.toMerge)} p85 ${durB(lead.toMerge, "p85")} (${cnt(lead.toMerge?.count)}); Ready to release ${un.release || un.pr || !lead.toRelease ? `n/a (${un.release ? "releases" : "pull requests"} were not read)` : `p50 ${durB(lead.toRelease)} p85 ${durB(lead.toRelease, "p85")} (${cnt(lead.toRelease?.count)}${num(lead.toRelease?.open) > 0 ? `, ${cnt(lead.toRelease.open)} still waiting` : ""})`}.</p>
 <table>${th("stage", "p50", "p85", "share of lead", "unknown")}<tbody>${rowsL}</tbody></table>
 <h3>The PR stage, by state</h3>
 ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<table>${th("state", "share of the PR stage", "unknown")}<tbody>${prRows}</tbody></table>` : "<p>No PR time.</p>"}
-<p class="key">${plural(cnt(lead.count), "issue")}: ${un.release || un.pr ? `${un.release ? "the releases were not read" : "the pull requests were not read"}, so what was released is not known` : `${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released`}${un.pr ? `${un.release ? "; the pull requests were not read either, so none" : ", and none"} is counted as linked, unlinked or a follow-up (review and merged entries stand for them)` : `, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out`}.</p>
+<p class="key">${plural(cnt(lead.count), "issue")}: ${un.release || un.pr ? `${un.release ? "the releases were not read" : "the pull requests were not read"}, so what was released is not known` : "noRun" in lead ? `${cnt(lead.released)} released, ${cnt(lead.notReleased)} still waiting for a release (counted at its wait so far, marked ≥), ${cnt(lead.noRun)} with no release run to wait for` : `${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released`}${un.pr ? `${un.release ? "; the pull requests were not read either, so none" : ", and none"} is counted as linked, unlinked or a follow-up (review and merged entries stand for them)` : `, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out`}.</p>
 ${doraBox}`;
   }
 
@@ -472,7 +474,7 @@ ${doraBox}`;
 ${bar5(["issue", "pr", "release"].map((m) => [m, bn.byMachine?.[m], false]), "share of the lead time in each machine")}
 <p class="key">${plural(cnt(bn.count), "issue")} from Ready: waiting ${sh(bn.wait)}, working ${sh(bn.work)}, unknown ${sh(bn.unknown)}. By machine: issue ${sh(bn.byMachine?.issue)}, pull request ${sh(bn.byMachine?.pr)}, release ${sh(bn.byMachine?.release)}. Whether a row is wait or work is data in workflow_pr.cue and workflow.cue, never decided here.</p>
 ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind === "unknown") ? table("Unknown", "unknown") : ""}
-<p class="key">Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run. Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
+<p class="key">${num(bn.open) === null ? "Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run." : `An issue still waiting for a release counts at its wait so far, up to the end of the window: ${cnt(bn.open)} waiting.`} Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
   }
 
   // What if (whatif.js): one box for each what-if, each against today's policy alone. Every figure is a number through dur/cnt, every name through esc, and the sentences are fixed ones keyed by id.
