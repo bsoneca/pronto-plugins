@@ -292,7 +292,10 @@ const own = (k: string) => {
 };
 
 /** The newest commit of a branch of the repository whose name carries `k` (now.ts lastCommitIn). */
-const lastCommit = (k: string) => lastCommitIn(repo, id, k);
+// A declaration, not a const: `why <KEY>` (above) calls it before this line runs.
+function lastCommit(k: string): Promise<string | null> {
+  return lastCommitIn(repo, id, k);
+}
 
 /** A pull request's ci and auto-merge, or null when it is not open or gh cannot read it. */
 async function openPr(url: string): Promise<{ ci: "pass" | "fail" | "pending"; auto: boolean } | null> {
