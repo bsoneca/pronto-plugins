@@ -8,7 +8,7 @@
 // it was given (so a take-back is keeping the old one); `render` draws a board.
 //
 // The page holds no answer: the chapter it is given has `plies` (how many the script has) and `shown`, never the moves,
-// and the server judges every move (`server.move(step, token)`, a promise of the row as lessons.view makes it). The row's
+// and the server judges every move (`server.move(step, token, attempt)`, a promise of the row as lessons.view makes it). The row's
 // `played` is the plies on the board so far, the player's and the other side's replies, up to its `step`.
 //
 // State: { step, wrongs, step_wrongs, pool_said, hints, budget, done } (`hints` and `budget` the row's: the hints taken this attempt, and what the app's budget hook says is left, null for a course without one). `step` is the ply the next move is expected at (an index into
@@ -16,6 +16,12 @@
 // the complaint a wrong move gets survives a reload.
 
 const enc = new TextEncoder();
+
+/** A fresh attempt id: `crypto.randomUUID()`, which only a secure context has, else 16 random bytes as hex. */
+function attemptId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 /** FNV-1a, 32 bits, of the text's UTF-8 bytes: h = 2166136261; per byte h = ((h ^ b) * 16777619) mod 2^32. */
 export function fnv1a(text) {
@@ -86,13 +92,16 @@ export function pick(course, part, chapter, step, stepWrongs, poolSaid) {
 
 /**
  * A lesson on a chapter, resumed at `state`, a server row ({step, wrongs, step_wrongs, pool_said, over, played}, as
- * lesson_start and lesson_move return it). `server.move(step, token)` returns a promise of the row after the move (a budget course's server also has `server.hint(step)`, the row with a `token`).
+ * lesson_start and lesson_move return it). `server.move(step, token, attempt)` returns a promise of the row after the move (a budget course's server also has `server.hint(step)`, the row with a `token`).
  * Methods: `state()`, `board()`, `busy()`, `play(gesture)` (async), `hint()` (async, budget courses), `reconcile(row)`.
  */
 export function createLesson({ course, part, chapter, adapter, server, state }) {
   let board = adapter.start(chapter.setup);
   let s = { step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 0, budget: null, done: false };
   let inflight = false;
+  // The attempt id of the move being sent (PRONTO-2950): fresh for each move played, kept while its call failed, so that the same gesture
+  // played again at the same ply (the answer was lost) is the same attempt, and the server does not judge or spend it twice.
+  let pending = null;
 
   // Put the lesson at the server's row: the board from the plies it says were played, the counters its own.
   const adopt = (row) => {
@@ -122,13 +131,16 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       if (!adapter.legal(board, gesture)) return { kind: "illegal" };
       const token = adapter.token(gesture);
       const ply = s.step;
+      if (!(pending && pending.ply === ply && pending.token === token)) pending = { ply, token, id: attemptId() };
+      const attempt = pending.id;
       inflight = true;
       let row;
       try {
-        row = await server.move(ply, token);
+        row = await server.move(ply, token, attempt);
       } finally {
         inflight = false;
       }
+      pending = null;
       // A reconcile that landed while the move was out moved the lesson on: the server's row is the one to show.
       if (s.step !== ply) {
         adopt(row);
@@ -178,6 +190,8 @@ export function createLesson({ course, part, chapter, adapter, server, state }) 
       } finally {
         inflight = false;
       }
+      // A reconcile that landed while the hint was out moved the lesson on: its state stands, the reply (for the ply asked) is dropped.
+      if (s.step !== ply) return null;
       // A row for another step (a stale page): the server's row is the one to show.
       if (row.step !== ply) {
         adopt(row);
