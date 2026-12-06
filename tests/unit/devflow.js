@@ -3,7 +3,7 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
-import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { bottlenecks, prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
@@ -755,10 +755,18 @@ export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
   for (let r = 0; r < runs; r++) {
     delete f.served.stateMoves;
     const all = await f.board.issues('p-acme', true);
-    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 });
+    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 }, { full: opts.full });
     out.push({ events: res.events.map((e) => [e.id, e.from, e.to, e.src.kind, e.facts?.lane ?? null]), unavailable: res.unavailable, activity: f.served.stateMoves ?? 0, sleeps: sleeps.splice(0) });
   }
   return out;
+}
+
+/** `queueFactsOf` of the seed's board: what the slots what-if keeps of each issue, by key. */
+export async function queueFactsRuns(seed) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  return queueFactsOf(ctx, await f.board.issues('p-acme', true));
 }
 
 /** The release events of `runs` (reduced lines) at or after `opts.since` (default all), and the notes (text only), as `releaseReplay` gives them. */
@@ -766,6 +774,12 @@ export function releaseReplayOf(runs, app, opts = {}) {
   const r = releaseReplay(runs, app, { readAt: opts.readAt, pollMin: opts.pollMin });
   const since = opts.since ? Date.parse(opts.since) : -Infinity;
   return { events: r.events.filter((e) => Date.parse(e.at) >= since), notes: r.notes.map((n) => n.text) };
+}
+
+/** Whether release-cron/release-cron.ts still writes the words events.ts SKIP_PATTERNS sorts a skipped line's `why` by: each fragment, and whether the source holds it. */
+export function skipWordsInSource() {
+  const src = Deno.readTextFileSync(new URL('../../release-cron/release-cron.ts', import.meta.url));
+  return Object.fromEntries(['still going', ' is behind ', ' is serving as ', 'nothing under ', 'paused'].map((w) => [w, src.includes(w)]));
 }
 
 /** Whether two values are the same JSON. */

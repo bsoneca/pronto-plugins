@@ -4,6 +4,8 @@
 // value check what moves, to the minute. Every time below is 2026-12-04 UTC unless it says another day.
 package unit
 
+import df "github.com/bsoneca/pronto-plugins/devflow"
+
 // A run line of runs.jsonl reduced (events.ts reduceRuns), with why it skipped when it is a skip.
 #WL: {
 	started!: string
@@ -522,5 +524,88 @@ cases: {
 		{map: {pick: ["whatif", "delta"]}, expect: [[null, null], [null, null], [null, null], [null, null], [null, null], [null, null]]},
 		{use: "r"},
 		{get: "bounds", expect: {}},
+	]}
+}
+
+// --- R10 and R11: what `reduceRuns` keeps of why a line skipped, and what `--whatif` accepts. ---
+_wRaw: {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:00:03Z", outcome: "skipped"}
+cases: {
+	"whatif: a skipped line's reason is sorted into a fixed name by the words release-cron writes, and the free text is dropped": {suite: "devflow", steps: [
+		{call: "queue.reduced", args: [[
+			_wRaw & {why: "paused"},
+			_wRaw & {why: "run 4242 still going"},
+			_wRaw & {why: "nothing under apps/brawl-chess changed since abcdef01, released by a run and serving as 0123456789abcdef"},
+			_wRaw & {why: "main abcdef01 is serving as 0123456789abcdef0123456789abcdef01234567"},
+			_wRaw & {why: "abcdef01 is behind 12345678, which the last run tried"},
+			_wRaw & {why: "/Users/someone/code/x failed"},
+			_rawReleased,
+		]]},
+		{keep: "r"},
+		{get: "runs"},
+		{map: {get: "skip"}, expect: ["paused", "lock", "unchanged", "unchanged", "unchanged", "other", null]},
+		{use: "r"},
+		{get: "runs"},
+		{map: {get: "paused"}, expect: [true, false, false, false, false, false, false], why: "paused is skip == paused"},
+		{call: "queue.jsonHas", args: ["$r", "still going"], expect: false},
+		{call: "queue.jsonHas", args: ["$r", "/Users"], expect: false},
+	]}
+	"whatif: the words of release-cron's skip lines are still in release-cron.ts": {suite: "devflow", steps: [
+		{call: "queue.skipWordsInSource", expect: {"still going": true, " is behind ": true, " is serving as ": true, "nothing under ": true, "paused": true}},
+	]}
+	"whatif: the parameters, lanes and ranges --whatif accepts are the ones stats.cue says": {suite: "devflow", steps: [
+		{call: "whatif.whatIfParams", expect: df.whatifParams},
+	]}
+	"whatif: --whatif parses each parameter on its own, the lane of slots defaulting to engineer, and none as no cap": {suite: "devflow", steps: [
+		{call: "whatif.parseWhatIf", args: ["gap=60,slots=SRE:5,rounds=none,fixFirst=off"], expect: {specs: [{param: "gap", value: 60}, {param: "slots", lane: "SRE", value: 5}, {param: "rounds", value: null}, {param: "fixFirst", value: false}]}},
+		{call: "whatif.parseWhatIf", args: ["slots=3,rounds=2,fixFirst=on"], expect: {specs: [{param: "slots", lane: "engineer", value: 3}, {param: "rounds", value: 2}, {param: "fixFirst", value: true}]}},
+		{call: "whatif.parseWhatIf", args: ["gap=10"], expect: {specs: [{param: "gap", value: 10}]}},
+		{call: "whatif.parseWhatIf", args: ["gap=1440"], expect: {specs: [{param: "gap", value: 1440}]}},
+	]}
+	"whatif: --whatif refuses a value out of range, an unknown lane or parameter, a parameter twice and none, naming the flag and never more of the text than letters and digits": {suite: "devflow", steps: [
+		for t in [
+			["gap=5", "^--whatif gap=5: a whole number of minutes, 10 to 1440$"],
+			["gap=1441", "^--whatif gap=1441: "],
+			["gap=1.5", "^--whatif gap=1\\.5: "],
+			["gap=-1", "^--whatif gap=-1: "],
+			["slots=x:3", "^--whatif slots=x:3: the lane is engineer, SRE, architect$"],
+			["slots=engineer:51", "^--whatif slots=engineer:51: "],
+			["rounds=21", "^--whatif rounds=21: "],
+			["rounds=many", "^--whatif rounds=many: "],
+			["fixFirst=maybe", "^--whatif fixFirst=maybe: off, or on"],
+			["budget=3", "^--whatif budget: not a parameter"],
+			["gap=60,gap=90", "^--whatif gap is given twice"],
+			["gap", "^--whatif gap: not <parameter>=<value>"],
+			["", "^--whatif needs a value"],
+			["true", "^--whatif needs a value"],
+			["gap=<script>alert(1)</script>", "^--whatif gap=\\?script\\?alert\\?1\\?\\?\\?script\\?: "],
+		] for step in [{call: "whatif.parseWhatIf", args: [t[0]]}, {get: "error", matches: t[1]}] {step},
+	]}
+}
+
+// --- The reads the slots what-if needs. ---
+cases: {
+	"whatif: the queue facts keep an issue's number, lane, bug label, priority as P0..P3, feature label, filing time and whether it is a fix-first issue, and no title": {suite: "devflow", steps: [
+		{call: "queue.queueFactsRuns", args: [{issues: [
+			{seq: 1, name: "fix-first: brawl-chess release abc12345 failed at rehearse", state: "Ready", module: "aprende", priority: "high", bug: true, created: "2026-11-10T10:00:00Z"},
+			{seq: 2, name: "a secret title", state: "Ready", module: "aprende", priority: "none", feature: true, created: "2026-11-11T10:00:00Z"},
+		]}]},
+		{keep: "f"},
+		{get: "ACME-1", expect: {key: "ACME-1", sequence: 1, lane: "engineer", bug: true, priority: "P1", feature: false, filedAt: "2026-11-10T10:00:00Z", umbrella: 1, fixFirst: true}},
+		{use: "f"},
+		{get: "ACME-2", expect: {key: "ACME-2", sequence: 2, lane: "engineer", bug: false, priority: "none", feature: true, filedAt: "2026-11-11T10:00:00Z", umbrella: 2, fixFirst: false}},
+		{call: "queue.jsonHas", args: ["$f", "secret"], expect: false},
+		{call: "queue.jsonHas", args: ["$f", "brawl-chess"], expect: false},
+	]}
+	"whatif: issueEvents with full keeps every event of the issues it reads, not only those in the window": {suite: "devflow", steps: [
+		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 1, {full: true}]},
+		{get: "0.events", expect: [
+			["ACME-2", null, "backlog", "create", "engineer"],
+			["ACME-3", null, "backlog", "create", "engineer"],
+			["ACME-2", "backlog", "ready", "move", "engineer"],
+			["ACME-2", "ready", "implementing", "move", "engineer"],
+			["ACME-3", "backlog", "ready", "move", "engineer"],
+		]},
+		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 1]},
+		{get: "0.events", expect: _boardEvents, why: "without it, as before"},
 	]}
 }

@@ -145,6 +145,30 @@ export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date
   return pullOrder(queued.map((x) => ({ ...x, p0: x.jump && x.urgent })), q.order ?? "ready") as Queued[];
 }
 
+/** What the slots what-if (whatif.js queueWhatIf) knows of an issue, reduced at read time from the board list `flow` already holds: no title, no label id, no module. The attributes are as they are now, not as they were. */
+export type QueueFacts = { key: string; sequence: number; lane: string; bug: boolean; priority: "P0" | "P1" | "P2" | "P3" | "none"; feature: boolean; filedAt: string | null; umbrella?: number; fixFirst: boolean };
+
+/** `QueueFacts` of each of `all`, by key. The title is read only to see whether the issue is a failed release's fix-first issue (its name starts `fix-first: `, fixfirst.js) and is dropped at once. */
+export function queueFactsOf(ctx: Ctx, all: Issue[]): Record<string, QueueFacts> {
+  const q = ctx.flow.queue;
+  const pName = (word: string) => (Object.entries(ctx.priorities).find(([, w]) => w === word)?.[0] ?? "none") as QueueFacts["priority"];
+  return Object.fromEntries(all.map((i) => {
+    const place = filedPlace(i, all, q.order === "filed" && !!q.childrenAtUmbrella);
+    const key = ctx.key(i);
+    return [key, {
+      key,
+      sequence: i.sequence_id,
+      lane: ctx.laneOf(i),
+      bug: !!ctx.bugLabel && (i.labels ?? []).includes(ctx.bugLabel),
+      priority: pName(i.priority),
+      feature: featureOf(i.labels, ctx.featureLabel),
+      filedAt: place.filedAt ?? null,
+      ...(place.umbrella !== undefined ? { umbrella: place.umbrella } : {}),
+      fixFirst: String(i.name ?? "").startsWith("fix-first: "),
+    } as QueueFacts];
+  }));
+}
+
 /** Whether an Implementing issue waits for a release and so holds no slot (flow.js waitsRelease). */
 export const waits = (ctx: Ctx, i: Issue) => waitsRelease(ctx.roleAt(i.state), i.name, i.labels, ctx.waitLabel);
 
@@ -562,8 +586,9 @@ const limited = (e: unknown) => /\b429\b|plane unavailable until/.test(String((e
 /** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
  * its `updated_at`; at most 4 at a time, `maxReads` reads in all, and one start every `pace.ms` ms) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
  * An issue not updated in the window is not read, nor one never updated since it was made. What could not be read or mapped is named in `unavailable`, and the other issues are still read, but for a
- * rate limit: the first 429 that gets through the board's retries stops the reads, and the issues left are one line (the cache keeps what was read, so a later run goes on). */
-export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
+ * rate limit: the first 429 that gets through the board's retries stops the reads, and the issues left are one line (the cache keeps what was read, so a later run goes on).
+ * `opts.full` keeps every event of each issue read, not only those that fell in the window: the slots what-if needs where each issue stood before it. */
+export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace, opts: { full?: boolean } = {}): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
   if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"] };
   const sinceMs = now.getTime() - days * DAY;
   const unavailable: string[] = [];
@@ -609,7 +634,7 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
   });
   if (capped) unavailable.push(`${capped} ${capped === 1 ? "issue" : "issues"} not read: this run's ${maxReads} activity reads are used, and the cache keeps what was read, so run again`);
   if (left) unavailable.push(`${left} issues not read: Plane's rate limit or outage (a 429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
-  return { events: events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
+  return { events: (opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
 }
 
 /** How the flow ran in the last `days` (`flow` verb): the issues completed in the window (Merged, Live or Done, by
