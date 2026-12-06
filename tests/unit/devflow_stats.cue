@@ -103,6 +103,8 @@ _relWant: df.#ReleaseStats & {
 		fetching: {p50: 2400000, p85: 7200000, count: 4, share: 0.051, unknownShare: 0}
 		"waiting-gap": {p50: 76800000, p85: 82800000, count: 4, share: 0.922, unknownShare: 0}
 	}
+	// The one failure (12-02 10:40) came after a release and no release has followed it: no restore time, one open.
+	restore: {p50: 0, p85: 0, count: 0, open: 1}
 }
 
 // PRONTO-1 and PRONTO-2 (engineer) and PRONTO-3 (SRE) reached Merged in the window; PRONTO-4 before it; PRONTO-5 is in work.

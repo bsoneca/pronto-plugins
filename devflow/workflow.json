@@ -1488,7 +1488,8 @@
                 "codex-fix",
                 "red"
             ]
-        }
+        },
+        "roundCap": null
     },
     "queue": {
         "rules": [
@@ -1931,6 +1932,48 @@
                 "file": "pronto:docs/history/agent-rules.md",
                 "quote": "fresh `driver` lease in its state dir (touched within 30 min)"
             }
+        },
+        "drivers": [
+            {
+                "name": "lead",
+                "when": [
+                    {
+                        "eq": {
+                            "leaseFresh": true
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "cd",
+                "when": [
+                    {}
+                ]
+            }
+        ],
+        "flags": {
+            "bisects": [
+                {
+                    "eq": {
+                        "top": "failed",
+                        "noVerdict": false
+                    }
+                }
+            ],
+            "fixFirst": [
+                {
+                    "eq": {
+                        "top": "failed"
+                    }
+                }
+            ],
+            "record": [
+                {
+                    "eq": {
+                        "top": "released"
+                    }
+                }
+            ]
         },
         "rules": [
             {

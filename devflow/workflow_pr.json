@@ -812,5 +812,6 @@
             "codex-fix",
             "red"
         ]
-    }
+    },
+    "roundCap": null
 }
