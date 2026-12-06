@@ -120,5 +120,28 @@
             "block",
             "none"
         ]
+    },
+    "release": {
+        "stepPhase": {
+            "prepare": "",
+            "slot": "slot",
+            "rehearse": "rehearse",
+            "rehearse+preview": "rehearse",
+            "android": "android",
+            "preview": "preview",
+            "release": "release",
+            "confirm": "confirm",
+            "error": null
+        },
+        "assumed": {
+            "forceNow": false,
+            "mainMovedConcerning": false
+        },
+        "unknownDomains": {
+            "unhandled": [
+                false,
+                true
+            ]
+        }
     }
 }
