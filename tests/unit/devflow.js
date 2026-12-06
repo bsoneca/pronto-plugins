@@ -557,6 +557,7 @@ function shapeOther(e, bad) {
     else if (k === 'outcome') ['released', 'failed', 'stopped'].includes(v) || bad(`fact ${k}=${v}`);
     else if (k === 'cause') /^[A-Za-z]{0,32}$/.test(v) || bad(`fact ${k}=${v}`);
     else if (k === 'gapMin') (Number.isInteger(v) && v > 0) || bad(`fact ${k}=${v}`);
+    else if (k === 'runSec') (Number.isInteger(v) && v >= 0) || bad(`fact ${k}=${v}`);
     else if (k === 'steps') for (const [n, secs] of Object.entries(v)) (n in data.release.stepPhase && Number.isInteger(secs) && secs >= 0) || bad(`step ${n}=${secs}`);
     else bad(`fact ${k}`);
   }
@@ -575,22 +576,27 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
-  const out = { reads: [], states: [], unavailable: [] };
+  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false };
   try {
     for (const step of steps) {
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
-        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN' }))), err: '' };
+        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
         const q = args.find((a) => a.startsWith('query='));
         if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
         counts.reads++;
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
         return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
-      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit);
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, opts.full ? { full: true } : {});
       out.reads.push(counts.reads);
       out.states.push(r.events.map((e) => e.to));
       out.unavailable.push(r.unavailable);
+      out.links.push(r.links);
+      // `opts.leak`: strings (a title, a branch, a path) that must be nowhere in what was returned, nor in the cache kept on disk.
+      const kept = [...Deno.readDirSync(dir)].flatMap((d) => (d.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}`)].flatMap((e) => (e.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}/${e.name}`)].map((g) => `${dir}/${d.name}/${e.name}/${g.name}`) : [`${dir}/${d.name}/${e.name}`])) : [`${dir}/${d.name}`]));
+      const text = JSON.stringify(r.events) + JSON.stringify(r.unavailable) + JSON.stringify(r.links) + kept.map((f) => Deno.readTextFileSync(f)).join('');
+      if ((opts.leak ?? []).some((l) => text.includes(l))) out.leaked = true;
     }
   } finally {
     was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);

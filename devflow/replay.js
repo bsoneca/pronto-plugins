@@ -172,6 +172,9 @@ function guardDomains(machine) {
 
 const memo = new WeakMap();
 
+/** The facts no PR instant knows: `mergeable` is read when `gh` is asked, never replayed, so `conflict` is unknown at every event. The stats leave these out of an unknown share. */
+export const ALWAYS_UNKNOWN = ["conflict"];
+
 /** The state `machine` gives `facts` when the facts of `unknown` may be anything. Only the unknown facts that guard a state of the machine
  * can matter; each is searched in full (booleans and enums over every value, whole numbers at 0 and each `min` of a guard), at most a few
  * thousand combinations. All the same state: that is it. Else `state` is the one latest in the machine (the one that blocks least, which is
@@ -264,7 +267,7 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
   let prev = null;
   for (const t of [...instants.keys()].sort((a, b) => a - b)) {
     const r = viewAt(tl, t);
-    const unknown = new Set(["conflict"]);
+    const unknown = new Set(ALWAYS_UNKNOWN);
     for (const [fact, from] of [["held", since.held], ["opusCode", since.opus], ["opusSecurity", since.opus], ["ownerYes", since.ownerYes], ["round", since.codexState], ["p2Unfiled", since.p2]]) if (t < from) unknown.add(fact);
     if (r.gap) ["round", "p2Unfiled"].forEach((f) => unknown.add(f));
     if (r.head !== tl.head) unknown.add("ownerOnlyGithub");
@@ -476,7 +479,7 @@ export function releaseReplay(runs, app, opts = {}) {
       const facts = Object.fromEntries(Object.entries(r.first.facts).filter(([k]) => !(unhandled === null && k === "unhandled")));
       // The run an end, start or step is of is the line the tag names, never the one found by time: a run that starts the second the last ended is another.
       const l = tag.line;
-      if (isEnd) Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });
+      if (isEnd) Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), runSec: Math.round((l.e - l.s) / 1000), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });
       const guards = new Set(r.tried.map((x) => x.guard));
       out.push({
         machine: "release",

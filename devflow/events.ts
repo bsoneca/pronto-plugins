@@ -5,7 +5,7 @@
 // cached by pull request number and `updatedAt` (a merged pull request's events are final), so a pull request is read again
 // only when it changed. Reads only; nothing is written to GitHub.
 import { createHash } from "node:crypto";
-import { prMachine } from "./flow.js";
+import { keyOf, prMachine } from "./flow.js";
 import { cmp, marksOf, prReplay, releaseReplay } from "./replay.js";
 import eventsData from "./events.json" with { type: "json" };
 import { brt, ghOr, safe } from "./now.ts";
@@ -391,19 +391,35 @@ async function pointsLeft(gh: Gh): Promise<number> {
   }
 }
 
-/** The events of every pull request of `repo` updated in the last `days` days, those that happened in them, oldest first. A pull request
+/** What `gh pr list` says of a pull request that the metrics join on, and nothing else: the issue key its title or branch names (null: none) and the apps (`apps/<x>/`) its files touch. The title, the branch and the paths are read here and dropped. */
+export type PrLink = { key: string | null; apps: string[] };
+
+/** The app under which a path lives (`apps/<x>/...`), or null. */
+const appOf = (path: string) => /^apps\/([a-z0-9][a-z0-9-]{0,62})\//.exec(path)?.[1] ?? null;
+
+/** The events of every pull request of `repo` updated in the last `days` days, those that happened in them, oldest first (`opts.full`: every event of the pull requests read, whenever it
+ * happened, so a pull request's whole life can be measured), and `links` of each pull request listed (`owner/repo#n`) to its issue key and apps. A pull request
  * gh cannot read, a repository it cannot list, a list that fills `limit` (older pull requests are left out) and a read that left something out are named in `unavailable`,
  * and the others are still read. */
-export async function prEvents(repo: string, days: number, flow: DevFlow, now: Date, gh: Gh = ghOr, limit = 500): Promise<{ events: PrEvent[]; unavailable: string[] }> {
+export async function prEvents(repo: string, days: number, flow: DevFlow, now: Date, gh: Gh = ghOr, limit = 500, opts: { full?: boolean } = {}): Promise<{ events: PrEvent[]; unavailable: string[]; links: Record<string, PrLink> }> {
   const unavailable: string[] = [];
+  const links: Record<string, PrLink> = {};
   const sinceMs = now.getTime() - days * 86400000;
-  const list = await gh(["pr", "list", "--repo", repo, "--state", "all", "--search", `updated:>=${new Date(sinceMs).toISOString().slice(0, 10)}`, "--json", "number,updatedAt,state", "--limit", String(limit)]);
-  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`] };
-  let prs: { number: number; updatedAt: string }[];
+  const list = await gh(["pr", "list", "--repo", repo, "--state", "all", "--search", `updated:>=${new Date(sinceMs).toISOString().slice(0, 10)}`, "--json", "number,updatedAt,state,title,headRefName,files", "--limit", String(limit)]);
+  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`], links };
+  let prs: { number: number; updatedAt: string; title?: string; headRefName?: string; files?: { path?: unknown }[] }[];
   try {
     prs = JSON.parse(list.out);
   } catch {
-    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`] };
+    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`], links };
+  }
+  // Reduced at once: only the key and the apps outlive this loop.
+  for (const p of prs) {
+    const apps = [...new Set((p.files ?? []).map((f) => appOf(String(f.path ?? ""))).filter((a): a is string => a !== null))].sort(cmp);
+    links[`${repo}#${p.number}`] = { key: keyOf(flow.board.project.identifier, p.title, p.headRefName), apps };
+    delete p.title;
+    delete p.headRefName;
+    delete p.files;
   }
   if (prs.length >= limit) unavailable.push(`gh pr list ${safe(repo)}: ${prs.length} pull requests, the list's limit: older ones in the window are left out`);
   const file = cacheFile(repo);
@@ -430,8 +446,8 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
   };
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
   writeCache(file, cache);
-  const inWindow = events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
-  return { events: inWindow, unavailable };
+  const kept = opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs);
+  return { events: kept.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable, links };
 }
 
 /** The lines of `board.ts events`: one for each event, oldest first, `<time BRT>  <id>  <from> → <to>[?]  <what moved it>`, a state whose
@@ -514,9 +530,9 @@ export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; inv
 export const runsDir = () => `${Deno.env.get("HOME") ?? "."}/.cache/pronto/release-cron`;
 
 /** The release events of `apps` (null: every app with a runs.jsonl under `dir`) of the last `days` days, oldest first. Each app's whole file is read, a few ms, and replayed
- * (replay.js releaseReplay), so the state at the start of the window is right; the events that fell in the window are kept. Local reads only: no network, no cache. A file
+ * (replay.js releaseReplay), so the state at the start of the window is right; the events that fell in the window are kept (`opts.full`: all of them). Local reads only: no network, no cache. A file
  * that is missing, a line that could not be reduced and a run line left out are named in `unavailable`, and the other apps are still read. */
-export function releaseEvents(apps: string[] | null, days: number, now: Date, dir: string = runsDir()): { events: ReleaseEvent[]; unavailable: string[] } {
+export function releaseEvents(apps: string[] | null, days: number, now: Date, dir: string = runsDir(), opts: { full?: boolean } = {}): { events: ReleaseEvent[]; unavailable: string[] } {
   const unavailable: string[] = [];
   const events: ReleaseEvent[] = [];
   const sinceMs = now.getTime() - days * 86400000;
@@ -551,7 +567,7 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
     const red = reduceRuns(text, app);
     unavailable.push(...red.invalid.map((m) => `${m}: left out`), ...red.notes);
     const r = releaseReplay(red.runs, app, { readAt: now.toISOString() }) as { events: ReleaseEvent[]; notes: { at: string; text: string }[] };
-    events.push(...r.events.filter((e) => Date.parse(e.at) >= sinceMs));
+    events.push(...(opts.full ? r.events : r.events.filter((e) => Date.parse(e.at) >= sinceMs)));
     unavailable.push(...r.notes.filter((n) => Date.parse(n.at) >= sinceMs).map((n) => n.text));
   }
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
