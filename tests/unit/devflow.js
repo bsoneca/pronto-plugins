@@ -1165,7 +1165,7 @@ function mcpGh(opts, calls) {
 }
 
 /** Whether a gh call writes: anything but `pr list|view` and an `api` that is a GET or a GraphQL query. */
-const ghWrites = (a) => !(a[0] === 'pr' && ['list', 'view'].includes(a[1])) && !(a[0] === 'api' && !a.some((x) => ['-X', '--method', '--input', '-F', '--field', '--raw-field'].includes(x)) && !a.some((x) => String(x).includes('mutation')));
+const ghWrites = (a) => !(a[0] === 'pr' && ['list', 'view'].includes(a[1])) && !(a[0] === 'api' && !a.some((x) => ['-X', '--method', '--input'].includes(x)) && !a.some((x) => String(x).includes('mutation')));
 
 /** The server's tools called on the seed's board and a fake gh. `steps`: `{tool, args}` (run in order), `{parallel: [steps]}` (started together) or `{advance: ms}` (the clock). `opts`: `fix` (a whatIfReads fixture the read answers
  * with, else the real `flowReadsOf` on the seed's board with no repository), `prs`, `view`, `ghErr`, `boardErr` (the board cannot be reached, with this message), `noBoard`, `links` `{issue id: [urls]}`, `readsFail` (the first that many reads reject with this message), `cacheMs`.

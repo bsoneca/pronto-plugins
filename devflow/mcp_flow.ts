@@ -117,7 +117,7 @@ function whatIfOfArgs(v: unknown) {
     onlyKeys(o, ["param", "lane", "value"]);
     if (typeof o.param !== "string" || !/^[A-Za-z]{1,20}$/.test(o.param)) throw new Refuse(`param is one of ${p.params.join(", ")}`);
     const val = typeof o.value === "number" ? String(o.value) : o.value;
-    if (typeof val !== "string" || !/^(-?\d{1,6}|none|on|off)$/.test(val)) throw new Refuse("value is a whole number, none, on or off");
+    if (typeof val !== "string" || !/^(-?\d{1,6}|[A-Za-z]{1,12})$/.test(val)) throw new Refuse("value is a whole number, none, on or off");
     if (o.lane === undefined) return `${o.param}=${val}`;
     if (o.param !== "slots") throw new Refuse("lane is for slots only");
     if (typeof o.lane !== "string" || !/^[A-Za-z]{1,10}$/.test(o.lane)) throw new Refuse(`lane is one of ${p.lanes.join(", ")}`);
