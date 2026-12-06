@@ -401,7 +401,10 @@ export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promi
           const tail = new Uint8Array(maxBytes);
           let n = 0;
           while (n < maxBytes) { const r = await f.read(tail.subarray(n)); if (!r) break; n += r; }
-          await Deno.writeFile(path, tail.subarray(0, n));
+          // A fresh private file renamed over the entry, never a write through it: the entry may be a hard link to a file outside the run folder.
+          const fresh = `${path}.keep-${crypto.randomUUID().slice(0, 8)}`;
+          await Deno.writeFile(fresh, tail.subarray(0, n), { createNew: true, mode: 0o600 });
+          await Deno.rename(fresh, path);
         } finally { f.close(); }
       }
     }
@@ -439,11 +442,13 @@ async function reapRuns(): Promise<void> {
     for (const pid of new Set(old.map((n) => runPid(n)))) {
       if (pid && !await alive(pid)) dead.add(pid);
     }
+    const gone = new Set<string>();
     for (const name of staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep)) {
       await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
+      if (!await Deno.lstat(`${base}/${name}`).then(() => true, () => false)) gone.add(name);
     }
-    // Past STACK_RUNS_CAP_GB (2) in all, the oldest dead runs go too, whatever their age.
-    const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep).includes(n));
+    // Past STACK_RUNS_CAP_GB (2) in all, the oldest dead runs go too, whatever their age; a stale folder whose removal failed still counts.
+    const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !gone.has(n));
     const deadNow = new Set<number>(dead);
     for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
     // Only dead runs are measured (a `sizeOf` each) and counted: a live run's folder is neither removable nor read.
@@ -3173,7 +3178,7 @@ if (import.meta.main) {
     code = (await ownRun(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
     // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them later, by age and size.
-    if (tmp && code !== 0 && code !== 129 && code !== 130) { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); }
+    if (tmp && code !== 0 && code !== 129 && code !== 130) { try { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); } catch (e) { say(`${defaultWhat(args)} failed: its logs could not be trimmed (${(e as Error).message}); they stay in ${tmp}`); } }
     else if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {

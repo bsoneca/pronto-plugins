@@ -766,6 +766,20 @@ cases: "the gate's script removes its work folder only on a pass, so a failure l
 		{get: "refused", matches: "has no `rm -rf"},
 	]
 }
+cases: "a kept log that is a hard link to a file outside the run folder is trimmed in the run folder and the original keeps its full size": {
+	suite: "machine"
+	steps: [
+		{call: "machine.hardLinkKept"},
+		{keep: "r"},
+		{get: "kept", expect: 2097152},
+		{use: "r"},
+		{get: "original", expect: 3145728, why: "the trim wrote a fresh file, not through the shared inode"},
+		{use: "r"},
+		{get: "mode", expect: "600"},
+		{use: "r"},
+		{get: "files", expect: 1, why: "no temporary file is left beside it"},
+	]
+}
 cases: "past the size cap the oldest dead run folders go first and a live pid's never": {
 	suite: "machine"
 	steps: [

@@ -658,6 +658,17 @@ export async function workKept() {
   try { keepingWork("echo no cleanup here"); } catch (e) { refused = e.message.slice(0, 80); }
   return { script: keepingWork("a\n      try { rm -rf $work } catch { }\n      if (not $ok) { exit 1 }"), refused };
 }
+// A failed gate's kept file that is a hard link to a file outside the run folder: trimmed in the run folder, the original whole.
+export async function hardLinkKept() {
+  const { keepFailed } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/run' '${tmp}/outside' && head -c 3145728 /dev/zero | tr '\\0' 'a' > '${tmp}/outside/cache.bin' && ln '${tmp}/outside/cache.bin' '${tmp}/run/proc.log'`);
+    await keepFailed(`${tmp}/run`);
+    const left = await Deno.stat(`${tmp}/run/proc.log`), orig = await Deno.stat(`${tmp}/outside/cache.bin`);
+    return { kept: left.size, original: orig.size, mode: (left.mode & 0o777).toString(8), files: (await sh(`ls '${tmp}/run'`)).split("\n").length };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
 // The size cap on run folders: the oldest dead ones go first, a live pid's never, and none once the total fits.
 export async function runsOverCap() {
   const { overCap } = await import("../../harness/files/tests/slot.ts");
