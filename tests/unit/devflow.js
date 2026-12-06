@@ -398,13 +398,13 @@ export function workflowMdShape() {
   return { first: lines[0], second: lines[1], last: lines[lines.length - 1] };
 }
 
-/** The `pronto:AGENTS.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
+/** The `pronto:docs/history/agent-rules.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
  * block (which quotes them all), plus `extra`: how many there are, how many are missing, and the block's own checks. */
 export function quotesInOwnBlock(extra) {
   const block = workflowFull(workflowJson());
-  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:AGENTS.md');
+  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:docs/history/agent-rules.md');
   const missing = renderQuotesMissing(mine, () => block);
-  const withExtra = renderQuotesMissing([{ file: 'pronto:AGENTS.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
+  const withExtra = renderQuotesMissing([{ file: 'pronto:docs/history/agent-rules.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
   return { quotes: mine.length > 0, allMissing: missing.length === mine.length, extraFound: withExtra.length === 0, blockHolds: block.includes(mine[0].quote) };
 }
 

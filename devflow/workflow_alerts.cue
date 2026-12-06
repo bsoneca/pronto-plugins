@@ -115,7 +115,7 @@ workflow: alerts: {
 			},
 			{
 				says: "the watcher fixing what it finds"
-				src: {file: "pronto:AGENTS.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
 			},
 		]
 	}
@@ -165,7 +165,7 @@ workflow: alerts: {
 		forbid: [...#ARule] & [
 			{
 				says: "the watcher fixing what it finds"
-				src: {file: "pronto:AGENTS.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
 			},
 			{
 				says: "a noise mark without its reason"
