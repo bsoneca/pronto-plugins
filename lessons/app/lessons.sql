@@ -84,7 +84,13 @@ BEGIN
     ) THEN
       ALTER TABLE public.lesson_progress ADD COLUMN step_attempts text[] NOT NULL DEFAULT '{}';
     END IF;
-    ALTER TABLE public.lesson_progress DROP COLUMN IF EXISTS last_attempt;
+    -- Guarded, as the add is: a bare DROP ... IF EXISTS would take the table's ACCESS EXCLUSIVE lock on every replay.
+    IF EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'last_attempt' AND NOT a.attisdropped
+    ) THEN
+      ALTER TABLE public.lesson_progress DROP COLUMN last_attempt;
+    END IF;
   END IF;
 END $attempt$;
 
