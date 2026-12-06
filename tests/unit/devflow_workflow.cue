@@ -578,6 +578,22 @@ cases: {
 			"exit 2",
 		]},
 	]}
+	// `flow --from s.json --html p.html` has no <repo> (board.ts renders the saved snapshot); a path after --from, --dora or --runs is the caller's, as after --html.
+	"devflow wrapper: flow with a flag first reaches board.ts with no repository, and a relative path after --from, --dora or --runs is the caller's": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[
+			["flow", "--from", "s.json", "--html", "p.html"],
+			["flow", "REPO", "--from", "s.json", "--html", "p.html"],
+			["flow", "REPO", "--dora", "d.json", "--runs", "runs"],
+			["flow", "REPO", "--from", "/abs/s.json"],
+			["flow"],
+		]], expect: [
+			"here|none|devflow/board.ts flow --from REPO/s.json --html REPO/p.html",
+			"here|none|devflow/board.ts flow REPO --from REPO/s.json --html REPO/p.html",
+			"here|none|devflow/board.ts flow REPO --dora REPO/d.json --runs REPO/runs",
+			"here|none|devflow/board.ts flow REPO --from /abs/s.json",
+			"exit 2",
+		]},
+	]}
 	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
 		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
 	]}
