@@ -29,12 +29,15 @@ _envNamed: #DevFlow & {
 	board: {host: "plane.example.com", workspace: "acme", project: {name: "acme", identifier: "ACME"}}
 	token: {kind: "env", name: "ACME_PLANE_TOKEN"}
 }
+// Bound to a name first: a missing field read off a disjunction unified inline and compared to _|_
+// (`(#DevFlow & {...}).x == _|_`) does not terminate on cue v0.18.
+_needsProject: #DevFlow & {token: kind: "secret-manager"}
 envToken: {
 	default: _env.token & {kind: "env", name: "PLANE_TOKEN"}
 	named: _envNamed.token & {kind: "env", name: "ACME_PLANE_TOKEN"}
 	// An env token has no Secret Manager project, and a Secret Manager token needs one.
 	noProject: (_env.token.project == _|_) & true
-	needsProject: ((#DevFlow & {token: kind: "secret-manager"}).token.project == _|_) & true
+	needsProject: (_needsProject.token.project == _|_) & true
 	// Another kind of token is refused.
 	refused: ((#DevFlow & {token: kind: "vault"}).token == _|_) & true
 }
@@ -97,7 +100,9 @@ boardKinds: {
 	ghElsewhere: ((#DevFlow & {board: {kind: "github-projects", host: "ghe.example.com", workspace: "a", repository: "a/b", project: {name: "b", identifier: "AB"}}}).board == _|_) & true
 	ghBadRepo: ((#DevFlow & {board: {kind: "github-projects", workspace: "a", repository: "no-slash", project: {name: "b", identifier: "AB"}}}).board == _|_) & true
 	planeLower: ((#DevFlow & {board: {host: "p.example.com", workspace: "Acme", project: {name: "n", identifier: "AB"}}}).board == _|_) & true
-	refused: ((#DevFlow & {board: kind: "jira"}).board == _|_) & true
+	// Read off the definition: a conflicting kind in a unified #DevFlow raises an error the comparison
+	// does not catch on cue v0.18 (the board's `if kind == ...` conditions read it).
+	refused: ((#DevFlow.board.kind & "jira") == _|_) & true
 }
 
 // Priorities: the flow's, and a repository's words for any of them.
