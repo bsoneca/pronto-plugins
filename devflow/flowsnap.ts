@@ -102,12 +102,12 @@ export function flowTextLines(s: Json): string[] {
   if (l) {
     // A source that was not read is said so, never counted as nothing: no "0 released" without the releases, no "no linked PR" without the pull requests.
     const counts = [
-      un.release ? "releases not read" : `${l.released} released, ${l.notReleased} not yet`,
+      ...(un.pr ? ["what was released is not known"] : un.release ? ["releases not read"] : [`${l.released} released, ${l.notReleased} not yet`]),
       ...(un.pr ? [] : [`${l.noRelease} with no release app`]),
-      un.pr ? "pull requests not read" : `${l.unlinked} with no linked PR, ${l.unread} with PRs not read`,
+      un.pr ? "the pull requests were not read" : `${l.unlinked} with no linked PR, ${l.unread} with PRs not read`,
     ].join(", ");
     out.push(`lead from Ready (${plural(l.count, "issue")}: ${counts}${un.pr ? "" : `; ${l.followUps} follow-up PRs left out`}):`);
-    out.push(`  Ready to merge p50 ${dv(l.toMerge)} p85 ${dv(l.toMerge, "p85")}; Ready to release ${un.release ? "n/a (releases not read)" : `p50 ${dv(l.toRelease)} p85 ${dv(l.toRelease, "p85")} (${l.toRelease.count})`}`);
+    out.push(`  Ready to merge p50 ${dv(l.toMerge)} p85 ${dv(l.toMerge, "p85")}; Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} not read)` : `p50 ${dv(l.toRelease)} p85 ${dv(l.toRelease, "p85")} (${l.toRelease.count})`}`);
     for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${dv(v)} p85 ${dv(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
   }

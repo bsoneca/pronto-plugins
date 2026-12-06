@@ -32,8 +32,8 @@ export async function flowReadsOf(c: FlowReadCtx, o: FlowReadOpts): Promise<Flow
   let queue: FlowReads["queue"] = null;
   const prs: AnyEvent[] = [];
   const links: Record<string, { keys: string[]; apps: string[] }> = {};
-  // With no repository configured there is nothing to read and nothing partial.
-  let prRead = flow.prs.repos.length > 0;
+  // With no repository configured the pull request source is read and empty: nothing failed, nothing is partial. A repository whose list fails makes it unread (below).
+  let prRead = true;
   let prPartial = false;
   let prRefused = false;
   let rel: ReturnType<typeof releaseEvents> = { events: [], unavailable: [] };

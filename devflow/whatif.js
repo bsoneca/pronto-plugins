@@ -859,16 +859,15 @@ export function whatIfOf(reads, spec, probe = null) {
   const shownFrom = (figs, pinned, name) => (pinned && Object.hasOwn(pinned, name) ? pinned[name] : figs[name]);
   const exact = differs.length === 0;
   // A figure as shown: with no sample and a source it rests on not read (or read in part), it is not read, so n/a and never none in the window.
-  const shownAs = (name, v) => {
-    const o = shownOf(v);
-    return o.n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src)) ? { x: null, n: 0, atLeast: false, read: false } : o;
-  };
+  // It is the observed side that says so: a figure with samples shows the what-if's side as it is, so a real zero stays a zero.
+  const unreadFig = (name, obsV) => shownOf(obsV).n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src));
+  const shownAs = (name, v, obsV) => (unreadFig(name, obsV) ? { x: null, n: 0, atLeast: false, read: false } : shownOf(v));
   // Nothing was compared at all, shown or only checked (time figures, counts, the runs and outcomes the oracle holds): today's replay matching the observed then checked nothing.
   const empty = exact && [...FIGURES[param], ...ORACLE_ONLY[param]].every((name) => shownOf(shownFrom(observedFigs, pinnedObs, name)).n === 0);
   const figures = FIGURES[param].map((name) => {
-    const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name));
+    const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name), shownFrom(observedFigs, pinnedObs, name));
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
-    const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name));
+    const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name), shownFrom(observedFigs, pinnedObs, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };
   });

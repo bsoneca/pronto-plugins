@@ -1180,3 +1180,32 @@ cases: {
 		{call: "queue.snapshotPrToMerge", args: [_wEdge], expect: {p50: 3600000, count: 1}},
 	]}
 }
+
+// --- PRONTO-3132 (second review): a real what-if zero is a zero on a partial read; no repository is a read, empty source. ---
+cases: {
+	"whatif: a pull request read in part does not turn a what-if's real zero into n/a: the observed side decides, so released says 1 → 0": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wFixPart, {param: "gap", value: 1440}]},
+		{keep: "r"},
+		{pick: ["partial", "missing"], expect: [true, ["pullRequests"]]},
+		{use: "r"},
+		{get: "figures.2", holds: {name: "released", observed: 1, whatif: 0, say: "1 → 0"}},
+	]}
+	"whatif: no repository configured is a read, empty pull request source": {suite: "devflow", steps: [
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3}]},
+		{pick: ["prRead"], expect: [true]},
+	]}
+}
+// One issue merged at 01:00 and released by the tick at 01:34 (_wPush's runs): a gap of 1440 puts that run past now.
+_wFixPart: {now: _wFix.now, days: 1, runs: _wPush.runs, prRead: true, prPartial: true
+	issueEvents: [
+		#QE & {id: "PRONTO-1", at: "2026-12-05T00:00:00Z", from: "backlog", to: "ready"},
+		#QE & {id: "PRONTO-1", at: "2026-12-05T00:10:00Z", from: "ready", to: "implementing"},
+		#QE & {id: "PRONTO-1", at: "2026-12-05T00:20:00Z", from: "implementing", to: "review"},
+		#QE & {id: "PRONTO-1", at: "2026-12-05T01:00:00Z", from: "review", to: "merged"},
+	]
+	prEvents: [
+		#PE & {id: "bsoneca/pronto#1", at: "2026-12-05T00:20:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#1", at: "2026-12-05T01:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
+	]
+	links: {"bsoneca/pronto#1": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}
+}

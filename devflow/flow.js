@@ -1090,13 +1090,15 @@ export const timeOf = (v, key = "p50") => (v && typeof v === "object" && v.count
  * `flow 7d: Ready→release p50 3.1d (9 of 12 released) · biggest wait: pr green 18% · vs last 7d: Ready→merge +0.4d` (`largest stage: pr 41%` when the snapshot has no `bottlenecks`). */
 export function flowVerdict(s) {
   const n = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
-  const unread = n(s.lead?.unread) ?? 0;
+  const not = unreadOf(s);
+  // With the pull requests or the releases not read, an issue is tied to no release (it is tied through its pull request): "N of M released" is unknown, and so is the Ready to release it would lead with.
+  const unread = not.pr ? 0 : n(s.lead?.unread) ?? 0;
   const d = (ms) => (n(ms) === null ? "n/a" : `${(ms / DAY_MS).toFixed(1)}d`);
   const lead = s.lead;
   const parts = [];
   if (!lead || !n(lead.count)) parts.push(boardUnread(s) ? "the board was not read: no lead time" : "nothing reached Merged, Live or Done");
   else {
-    parts.push(n(lead.released) ? `Ready→release p50 ${d(lead.toRelease?.p50)} (${lead.released} of ${lead.count} released)` : `Ready→merge p50 ${d(lead.toMerge?.p50)} (${lead.count})`);
+    parts.push(n(lead.released) && !not.pr && !not.release ? `Ready→release p50 ${d(lead.toRelease?.p50)} (${lead.released} of ${lead.count} released)` : `Ready→merge p50 ${d(lead.toMerge?.p50)} (${lead.count})`);
     if (Array.isArray(s.bottlenecks?.rows)) {
       // Ranked by ms, so the first wait is the biggest.
       const wait = s.bottlenecks.rows.find((r) => r?.kind === "wait" && n(r.share) !== null);
@@ -1111,7 +1113,6 @@ export function flowVerdict(s) {
     if (vs) parts.push(`vs last ${s.window}d: Ready→merge ${vs.say}`);
   }
   const un = Array.isArray(s.unavailable) ? s.unavailable.length : 0;
-  const not = unreadOf(s);
   // Partial: sources that could not be read, and pull requests that were left out (a budget, a limit) so that issues' lead rests on guesses: `lead.unread` counts those issues, `machines.pr.partial` is the read's own word.
   const why = [
     ...(unread ? [`${unread} ${unread === 1 ? "issue" : "issues"} with pull requests not read`] : []),

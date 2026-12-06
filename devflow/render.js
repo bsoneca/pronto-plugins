@@ -450,11 +450,11 @@ export function flowHtml(data, opts = {}) {
     const doraAt = dora ? brt(dora.at) : "";
     const doraBox = dora ? `<div class="box"><h3>pronto DORA (tools/metrics/dashboard.ts), as of ${esc(doraAt.slice(11))}: first commit → merge, merge → served</h3><p class="key">Read beside ours, never mixed into them: the DORA lead time starts at the first commit, ours at Ready.</p>${doraRows ? `<table>${th("app", "first commit → merge", "merge → served", "deploys")}<tbody>${doraRows}</tbody></table>` : "<p>No figure for any app.</p>"}</div>` : "";
     leadSection = `${bar5(STAGES.map(([id, , wait]) => [id, stages[id]?.share, wait]), "share of the lead time in each stage")}
-<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${durV(lead.toMerge)} p85 ${durV(lead.toMerge, "p85")} (${cnt(lead.toMerge?.count)}); Ready to release ${un.release ? "n/a (releases were not read)" : `p50 ${durV(lead.toRelease)} p85 ${durV(lead.toRelease, "p85")} (${cnt(lead.toRelease?.count)})`}.</p>
+<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${durV(lead.toMerge)} p85 ${durV(lead.toMerge, "p85")} (${cnt(lead.toMerge?.count)}); Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} were not read)` : `p50 ${durV(lead.toRelease)} p85 ${durV(lead.toRelease, "p85")} (${cnt(lead.toRelease?.count)})`}.</p>
 <table>${th("stage", "p50", "p85", "share of lead", "unknown")}<tbody>${rowsL}</tbody></table>
 <h3>The PR stage, by state</h3>
 ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<table>${th("state", "share of the PR stage", "unknown")}<tbody>${prRows}</tbody></table>` : "<p>No PR time.</p>"}
-<p class="key">${plural(cnt(lead.count), "issue")}: ${un.release ? "the releases were not read, so what was released is not known" : `${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released`}${un.pr ? "; the pull requests were not read, so none is counted as linked, unlinked or a follow-up (review and merged entries stand for them)" : `, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out`}.</p>
+<p class="key">${plural(cnt(lead.count), "issue")}: ${un.release || un.pr ? `${un.release ? "the releases were not read" : "the pull requests were not read"}, so what was released is not known` : `${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released`}${un.pr ? "; the pull requests were not read, so none is counted as linked, unlinked or a follow-up (review and merged entries stand for them)" : `, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out`}.</p>
 ${doraBox}`;
   }
 
@@ -481,8 +481,8 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
     const said = (id) => (Object.hasOwn(FIGURE_LABELS, id) ? FIGURE_LABELS[id] : String(id));
     const differs = (Array.isArray(w.differs) ? w.differs : []).map(said).join(", ");
     const badge = w.empty === true ? "replays today: not checked (no samples)" : w.exact === true ? "replays today: yes: today's policy replayed gives the observed figures" : `replays today: no, values withheld (${differs || "the figures that differ are not named"})`;
-    const shown = (name, x) => (num(x) === null ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
-    const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
+    const shown = (name, x, n) => (num(x) === null || (!COUNT_FIGURES.includes(name) && n === 0) ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
+    const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed, f.n?.[0]), w.exact === true ? shown(f.name, f.whatif, f.n?.[1]) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
     const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n, w))}</li>`).join("");
     return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? ` · partial data${Array.isArray(w.missing) && w.missing.length ? ` (${w.missing.map((x) => esc(x)).join(", ")} not read)` : ""}` : ""}</p>
 <table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${Number.isInteger(w.releasedOnlyByPolicy) && w.releasedOnlyByPolicy > 0 ? `<p class="key">${esc(`releasedOnlyByPolicy: ${w.releasedOnlyByPolicy} ${w.releasedOnlyByPolicy === 1 ? "issue the policy would also release" : "issues the policy would also release"} (not in the figures)`)}</p>` : ""}${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
@@ -491,7 +491,7 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
   const compare = (Array.isArray(data.compare) ? data.compare : []).filter((c) => c && typeof c === "object");
   const NAMES = { readyToMerge: "Ready to merge, p50", prToMerge: "PR creation to merge, p50", redShare: "pull requests that went red", releaseSuccess: "release success" };
   const isShare = (n) => n === "redShare" || n === "releaseSuccess";
-  const compareRows = compare.map((c) => td(NAMES[c.name] ?? String(c.name), isShare(c.name) ? sh(c.cur) : c.n?.[0] === 0 ? "n/a" : dur(c.cur), isShare(c.name) ? sh(c.prev) : c.n?.[1] === 0 ? "n/a" : dur(c.prev), `${cnt(c.n?.[0])} vs ${cnt(c.n?.[1])}`, String(c.say ?? ""))).join("");
+  const compareRows = compare.map((c) => td(NAMES[c.name] ?? String(c.name), c.n?.[0] === 0 ? "n/a" : isShare(c.name) ? sh(c.cur) : dur(c.cur), c.n?.[1] === 0 ? "n/a" : isShare(c.name) ? sh(c.prev) : dur(c.prev), `${cnt(c.n?.[0])} vs ${cnt(c.n?.[1])}`, String(c.say ?? ""))).join("");
   const compareSection = compareRows ? `<table>${th("metric", "this window", "last window", "n", "change")}<tbody>${compareRows}</tbody></table>` : "<p>No comparison.</p>";
 
   const pr = data.machines?.pr;
@@ -554,7 +554,7 @@ ${relSection}
 <h2>Lanes</h2>
 ${laneSection}
 ${un.board ? `<h2>Time in each role</h2>
-<p>The board was not read, so there are no role times, completed items, waiting issues or lanes.${stamp} Times in BRT.</p>
+<p>The board was not read, so there are no role times, completed items, waiting issues or lanes${stamp}. Times in BRT.</p>
 ` : `<h2>Time in each role</h2>
 <p class="sub">${esc(stats.count)} items reached Merged, Live or Done${stamp}. Times in BRT.</p>
 <div class="kpis">${kpis}</div>
