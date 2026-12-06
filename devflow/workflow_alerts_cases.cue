@@ -192,7 +192,7 @@ alertRefusals: {
 	ruleMissingCase: (json.Marshal(#NoiseRule & {kind: "rule", reason: "a reason"}) == _|_) & true
 	fixMergedBeforeItsCase: ((#FingerprintIn & {filed: true, testCase: false, fixMergedAt: "2026-12-04T10:00:00Z"}).fixMergedAt == _|_) & true
 	fixMergedAfterItsCase: (#FingerprintIn & {filed: true, testCase: true, fixMergedAt: "2026-12-04T10:00:00Z"}).fixMergedAt == "2026-12-04T10:00:00Z"
-	unreadableNeverNone: ((#Incident & {in: {read: 403, count: 0}, state: "none"}).state == _|_) & true
+	unreadableNeverNone: (((#Incident & {in: {read: 403, count: 0}}).state & "none") == _|_) & true
 	badTime: ((#FingerprintIn & {releaseAt: "yesterday"}).releaseAt == _|_) & true
 	autoCloseRefused: ((#Incident & {in: {count: 1, class: "bug", issue: "open", closed: true}, autoClose: true}).autoClose == _|_) & true
 	criticalNeedsDisplay: ((#IncidentIn & {count: 1, severity: "CRITICAL", display: ""}).display == _|_) & true
