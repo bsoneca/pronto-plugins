@@ -1206,7 +1206,10 @@ import (
 	// The App's namespace also names things INSIDE a spec (a NetworkPolicy's namespaceSelector, a service's `<name>.<ns>.svc` address), and a
 	// rehomed render would leave those pointing at production's namespace: an rc's pods allowed to reach, or configured to call, production's
 	// database and services. So the two forms upstream writes are rewritten to the release's namespace, by exact pattern on the object's JSON:
-	// the `.<ns>.svc` host suffix and a `kubernetes.io/metadata.name` label value; any other form is refused in `violations` (`#Stray`). A render
+	// the `.<ns>.svc` host suffix and a `kubernetes.io/metadata.name` label value. What is still left in an object is refused in `violations` (`#Stray`):
+	// a `namespace` field (an ExternalSecret's secretStoreRef, a parentRef, backendRef or RoleBinding subject) or a `namespaces` list holding the
+	// namespace, a `kubernetes.io/metadata.name` matchExpressions with it among its values (either key order), and a short address `<x>.<ns>` followed
+	// by `:`, `/` or the end of the string (`svc.ns:8080`, Dapr's `/v1.0/invoke/crud.ns/method/x`). Any other form is not recognised. A render
 	// that is not rehomed is not touched.
 	let _up = [for o in _up0 {
 		if rehome {(#Reref & {in: o, from: app.namespace, to: release.namespace}).out}
@@ -1456,7 +1459,7 @@ import (
 			"Namespace/\(o.metadata.name) is not the release's namespace \(release.namespace)"
 		}],
 		// A rehomed render that still names the App's namespace (production's, for an rc or a tenant) in a spec: refused, never pointed at production.
-		[if rehome for o in _all if o.kind != "Namespace" for why in (#Stray & {in: o, ns: app.namespace}).out {"\(o.kind)/\(o.metadata.name) names the App's namespace \(app.namespace) in its spec (\(why)), which the release (\(release.namespace)) must not reach"}],
+		[if rehome for o in _all if o.kind != "Namespace" for why in (#Stray & {in: o, ns: app.namespace}).out {"\(o.kind)/\(o.metadata.name) names the App's namespace \(app.namespace) in its spec (\(why)), not \(release.namespace)"}],
 		[for o in _all if list.Contains(#ClusterScoped, o.kind) {"\(o.kind)/\(o.metadata.name) is cluster scoped"}],
 		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") {
 			"\(o.apiVersion) \(o.kind)/\(o.metadata.name) is not served by the node's operators (\(release.operators.dapr) dapr, \(release.operators.cnpg) cnpg, \(release.operators.externalSecrets) external-secrets, \(release.operators.envoyGateway) envoy-gateway)"
@@ -1683,7 +1686,8 @@ import (
 }
 
 // #Reref: an object with the references to namespace `from` that upstream writes in a spec moved to `to`: the `.<from>.svc` suffix of a
-// service address and the value of a `kubernetes.io/metadata.name` label. Exact patterns only, on the object's compact JSON.
+// service address and the value of a `kubernetes.io/metadata.name` label. Exact patterns only, on the object's compact JSON. The JSON round trip
+// makes a rehomed object concrete: its defaults are fixed, and its hidden and optional fields are dropped.
 #Reref: {
 	in:   _
 	from: string
@@ -1694,19 +1698,26 @@ import (
 }
 
 // #Stray: why an object still names namespace `ns` in its spec, one entry for each form: an address `.<ns>.svc`, a `kubernetes.io/metadata.name`
-// label value, a `namespace` field or a `namespaces` list holding it, a `matchExpressions` selector on the label with it among its values.
+// label value, a `namespace` field or a `namespaces` list holding it, a `matchExpressions` item `In` on the label with it among its values (any order of its fields; a `NotIn`, or another label of the same value, is no reference),
+// a short address `<x>.<ns>` ending at `:`, `/` or the string's end.
 // (An object's own `metadata.namespace` was moved before this, so a `namespace` field is a reference to another object's.)
 #Stray: {
 	in: _
 	ns: string
 	let j = json.Marshal(in)
 	let q = regexp.QuoteMeta(ns)
+	let key = "\"key\":\"kubernetes\\.io/metadata\\.name\""
+	let op = "\"operator\":\"In\""
+	let vals = "\"values\":\\[[^\\]]*\"\(q)\""
+	// one matchExpressions item with that key, operator In and the namespace among its values, in any order of the three
+	let expr = "\\{[^{}]*" + strings.Join([for p in [[key, op, vals], [key, vals, op], [op, key, vals], [op, vals, key], [vals, key, op], [vals, op, key]] {strings.Join(p, "[^{}]*")}], "[^{}]*|\\{[^{}]*") + "[^{}]*\\}"
 	out: [
 		if strings.Contains(j, ".\(ns).svc") {"a .\(ns).svc address"},
 		if strings.Contains(j, "\"kubernetes.io/metadata.name\":\"\(ns)\"") {"a kubernetes.io/metadata.name label value"},
 		if strings.Contains(j, "\"namespace\":\"\(ns)\"") {"a namespace field"},
 		if regexp.Match("\"namespaces\":\\[[^\\]]*\"\(q)\"", j) {"a namespaces list"},
-		if regexp.Match("\"kubernetes\\.io/metadata\\.name\"[^}]*\"\(q)\"", j) {"a selector on kubernetes.io/metadata.name"},
+		if regexp.Match(expr, j) {"a matchExpressions In on kubernetes.io/metadata.name"},
+		if regexp.Match("[a-z0-9-]\\.\(q)([:/\"]|$)", j) {"a short address ending in .\(ns)"},
 	]
 }
 

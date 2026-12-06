@@ -51,7 +51,7 @@ _refsNetpol: {
 		]
 	}
 }
-_refsDeploy: {
+_refsConfigMap: {
 	apiVersion: "v1"
 	kind:       "ConfigMap"
 	metadata: {name: "app-refs-cm", namespace: "app"}
@@ -127,22 +127,21 @@ cases: {
 	}
 	// References inside a spec (PRONTO-740): the App's namespace is production's, and an rc's or a tenant's must never point at it.
 	"a 1.29 preview: a namespaceSelector on the App's namespace and a `.app.svc` address come out pointing at app-rc": {
-		_p: _rehomePreview & {extra: [_refsNetpol, _refsDeploy]}
+		_p: _rehomePreview & {extra: [_refsNetpol, _refsConfigMap]}
+		_netpol: [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[0].to[0].namespaceSelector.matchLabels}][0]
+		_other:  [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[1].to[0].namespaceSelector.matchLabels}][0]
+		_data:   [for o in _p.objects if o.metadata.name == "app-refs-cm" {o.data}][0]
+		// `==`, not unification: a field more fails
 		_got: {
 			violations: _p.violations
-			netpol:     [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[0].to[0].namespaceSelector.matchLabels}][0]
-			data:       [for o in _p.objects if o.metadata.name == "app-refs-cm" {o.data}][0]
-			other:      [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[1].to[0].namespaceSelector.matchLabels}][0]
+			netpol:     _netpol == {"kubernetes.io/metadata.name": "app-rc"}
+			other:      _other == {"kubernetes.io/metadata.name": "dapr-system"}
+			data:       _data == {DB: "postgres://app-db-rw.app-rc.svc.cluster.local:5432/app", CRUD: "http://app-crud.app-rc.svc:8080", OTHER: "http://jaeger.observability.svc.cluster.local:4318", NAME: "app"}
 		}
-		_want: {
-			violations: []
-			netpol: {"kubernetes.io/metadata.name": "app-rc"}
-			data: {DB: "postgres://app-db-rw.app-rc.svc.cluster.local:5432/app", CRUD: "http://app-crud.app-rc.svc:8080", OTHER: "http://jaeger.observability.svc.cluster.local:4318", NAME: "app"}
-			other: {"kubernetes.io/metadata.name": "dapr-system"}
-		}
+		_want: {violations: [], netpol: true, other: true, data: true}
 	}
 	"a 1.29 tenant: the same references come out pointing at the tenant's namespace": {
-		_p: _rehomeTenant & {extra: [_refsDeploy]}
+		_p: _rehomeTenant & {extra: [_refsConfigMap]}
 		_got:  [for o in _p.objects if o.metadata.name == "app-refs-cm" {o.data.CRUD}][0]
 		_want: "http://app-crud.\(_tenantNs).svc:8080"
 	}
@@ -153,12 +152,39 @@ cases: {
 			{apiVersion: "external-secrets.io/v1beta1", kind: "ExternalSecret", metadata: {name: "es", namespace: "app"}, spec: secretStoreRef: {name: "s", namespace: "app"}},
 		]}).violations
 		_want: [
-			"NetworkPolicy/expr names the App's namespace app in its spec (a selector on kubernetes.io/metadata.name), which the release (app-rc) must not reach",
-			"ExternalSecret/es names the App's namespace app in its spec (a namespace field), which the release (app-rc) must not reach",
+			"NetworkPolicy/expr names the App's namespace app in its spec (a matchExpressions In on kubernetes.io/metadata.name), not app-rc",
+			"ExternalSecret/es names the App's namespace app in its spec (a namespace field), not app-rc",
 		]
 	}
+	"a 1.29 preview: every other form that still names the App's namespace is refused": {
+		_np: {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "n", namespace: "app"}}
+		_cm: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "app"}}
+		_got: [for e in [
+			_np & {spec: ingress: [{from: [{namespaceSelector: matchExpressions: [{values: ["app"], operator: "In", key: "kubernetes.io/metadata.name"}]}]}]},
+			_np & {spec: ingress: [{from: [{namespaceSelector: matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["x", "app"]}]}]}]},
+			_cm & {data: u: "http://app-crud.app:8080"},
+			_cm & {data: u: "http://app-crud.app/x"},
+			_cm & {data: u: "/v1.0/invoke/crud.app/method/x"},
+			_cm & {data: u: "crud.app"},
+			{apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: {name: "r", namespace: "app"}, spec: {parentRefs: [{name: "g", namespace: "app"}], rules: [{backendRefs: [{name: "s", namespace: "app"}]}]}},
+			{apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: {name: "rb", namespace: "app"}, roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "r"}, subjects: [{kind: "ServiceAccount", name: "sa", namespace: "app"}]},
+			_cm & {data: u: "x", namespaces: ["a", "app"]},
+		] {len((_rehomePreview & {extra: [e]}).violations) > 0}]
+		_want: [true, true, true, true, true, true, true, true, true]
+	}
+	"a 1.29 preview: a NotIn expression and an unrelated label of the same value are not references": {
+		_got: (_rehomePreview & {extra: [{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "n", namespace: "app"}, spec: ingress: [{from: [
+			{namespaceSelector: matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "NotIn", values: ["app"]}]},
+			{namespaceSelector: matchLabels: {team: "app"}},
+		]}]}]}).violations
+		_want: []
+	}
+	"a 1.29 preview: names that only look like the App's namespace are not refused": {
+		_got: (_rehomePreview & {extra: [{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "app"}, data: {a: "http://x.app-rc.svc:80", b: "svc.myapp:80", c: "app.example.com", d: "http://a.app-rc:80/", e: "https://x.example.com/app/y"}}]}).violations
+		_want: []
+	}
 	"a render that is not rehomed is not rewritten, nor refused, for its references": {
-		_p: (_rehome & {from: "app", rel: {}}) & {extra: [_refsNetpol, _refsDeploy]}
+		_p: (_rehome & {from: "app", rel: {}}) & {extra: [_refsNetpol, _refsConfigMap]}
 		_got: {
 			violations: _p.violations
 			same:       [for o in _p.objects if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}] == [for o in _p.upstream if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}]
