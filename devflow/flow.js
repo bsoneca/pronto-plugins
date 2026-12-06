@@ -949,6 +949,9 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win, opt
   };
 }
 
+/** `1 issue`, `2 issues`. */
+export const plural = (n, word) => `${n} ${word}${String(n) === "1" ? "" : "s"}`;
+
 const MACHINE_ORDER = ["issue", "pr", "release"];
 const STAGE_ORDER = ["ready", "work", "pr", "gap", "run"];
 
@@ -1070,7 +1073,7 @@ export function flowVerdict(s) {
     if (Array.isArray(s.bottlenecks?.rows)) {
       // Ranked by ms, so the first wait is the biggest.
       const wait = s.bottlenecks.rows.find((r) => r?.kind === "wait" && n(r.share) !== null);
-      if (wait && wait.share > 0) parts.push(`biggest wait: ${wait.machine} ${wait.state} ${Math.round(wait.share * 100)}%`);
+      if (wait && Math.round(wait.share * 100) > 0) parts.push(`biggest wait: ${wait.machine} ${wait.state} ${Math.round(wait.share * 100)}%`);
     } else {
       // A snapshot saved before the bottleneck ranking keeps the old part.
       const stages = Object.entries(lead.stages ?? {}).filter(([, v]) => n(v?.share) !== null);

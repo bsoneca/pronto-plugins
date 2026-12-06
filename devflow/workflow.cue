@@ -223,7 +223,15 @@ workflow: {
 
 	// The lead from Ready to release by stage (flow.js leadRows, bottlenecks): the issue waits in Ready, an agent works, its pull requests'
 	// states (workflow.pr.measure decides each: `byState`), it waits for the loop (the gap, whatever the loop is doing) and the run that releases it works.
-	lead: stages: {ready: "wait", work: "work", pr: "byState", gap: "wait", run: "work"}
+	// `ready` and `work` are derived from `measure` (the roles `ready` and `implementing`), so the two cannot disagree.
+	#K: "wait" | "work"
+	lead: stages: close({ready: #K, work: #K, pr: "byState" | #K, gap: #K, run: #K}) & {
+		ready: [if list.Contains(measure.work, "ready") {"work"}, if list.Contains(measure.wait, "ready") {"wait"}][0]
+		work: [if list.Contains(measure.work, "implementing") {"work"}, if list.Contains(measure.wait, "implementing") {"wait"}][0]
+		pr:  "byState"
+		gap: "wait"
+		run: "work"
+	}
 
 	// What an engineer's session is doing, as states: `next` are the states it may go to. A lane
 	// has one slot a person, and a session in no state of these is lost.

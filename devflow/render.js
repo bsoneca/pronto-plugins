@@ -2,7 +2,7 @@
 // bsoneca/pronto's AGENTS.md (`workflowMd`), the check that every quoted source is still in its file
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
-import { flowVerdict } from "./flow.js";
+import { flowVerdict, plural } from "./flow.js";
 import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
@@ -390,7 +390,7 @@ export function flowHtml(data, opts = {}) {
 <table>${th("stage", "p50", "p85", "share of lead", "unknown")}<tbody>${rowsL}</tbody></table>
 <h3>The PR stage, by state</h3>
 ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<table>${th("state", "share of the PR stage", "unknown")}<tbody>${prRows}</tbody></table>` : "<p>No PR time.</p>"}
-<p class="key">${cnt(lead.count)} issues: ${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out.</p>
+<p class="key">${plural(cnt(lead.count), "issue")}: ${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out.</p>
 ${doraBox}`;
   }
 
@@ -406,7 +406,7 @@ ${doraBox}`;
     };
     bottleneckSection = `${bar5([["wait", bn.wait, true], ["work", bn.work, false], ["unknown", bn.unknown, false]], "share of the lead time waiting, working and unknown")}
 ${bar5(["issue", "pr", "release"].map((m) => [m, bn.byMachine?.[m], false]), "share of the lead time in each machine")}
-<p class="key">${cnt(bn.count)} issues from Ready: waiting ${sh(bn.wait)}, working ${sh(bn.work)}, unknown ${sh(bn.unknown)}. By machine: issue ${sh(bn.byMachine?.issue)}, pull request ${sh(bn.byMachine?.pr)}, release ${sh(bn.byMachine?.release)}. Whether a row is wait or work is data in workflow_pr.cue and workflow.cue, never decided here.</p>
+<p class="key">${plural(cnt(bn.count), "issue")} from Ready: waiting ${sh(bn.wait)}, working ${sh(bn.work)}, unknown ${sh(bn.unknown)}. By machine: issue ${sh(bn.byMachine?.issue)}, pull request ${sh(bn.byMachine?.pr)}, release ${sh(bn.byMachine?.release)}. Whether a row is wait or work is data in workflow_pr.cue and workflow.cue, never decided here.</p>
 ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind === "unknown") ? table("Unknown", "unknown") : ""}
 <p class="key">Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run. Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
   }
