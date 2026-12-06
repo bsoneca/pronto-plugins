@@ -782,8 +782,7 @@ export function reachedKeys(issueEvents, win) {
 }
 
 /** The lead from Ready to release, issue by issue (exported for the bottleneck ranking and the tests): for each issue that reached Merged, Live or Done in `win`, the instants `tReady`, `tImpl`, `tPr`,
- * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage
- * and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unread` (pull requests name its key but none was read) or `unlinked` (no pull request names its key:
+ * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage (`prStates`), the release states' ms of the gap and of the run (`gapStates`, `runStates`: those of the releasing run's app) and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unread` (pull requests name its key but none was read) or `unlinked` (no pull request names its key:
  * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{keys, apps}`) names its key, and one opened after the issue reached Merged is a follow-up (`followUps`), not part of the lead. */
 export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
   const from = Date.parse(win.from);
@@ -791,6 +790,7 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
   const issues = byId(issueEvents);
   const prs = byId(prEvents);
   const prStays = staysOf(prEvents);
+  const relStays = staysOf(releaseEvents);
   const ends = (releaseEvents ?? [])
     .filter((e) => e.src?.kind === "end" && e.facts?.outcome === "released" && Number.isFinite(e.facts.runSec))
     .map((e) => ({ app: e.id, end: Date.parse(e.at), start: Date.parse(e.at) - e.facts.runSec * 1000 }))
@@ -826,33 +826,52 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
     const tStart = run ? run.start : null;
     const tEnd = run ? run.end : null;
     const prStates = ids.length ? prSplit(ids, prs, prStays, tPr, tMerge) : {};
-    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, followUps, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : 0, run: run ? tEnd - tStart : 0 }, prStates });
+    // The release states of the releasing run's app while the issue waited for it (the gap) and while it ran: an unreleased issue has neither.
+    const gapStates = run ? releaseSplit(run.app, relStays, tMerge, tStart) : {};
+    const runStates = run ? releaseSplit(run.app, relStays, tStart, tEnd) : {};
+    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, followUps, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : 0, run: run ? tEnd - tStart : 0 }, prStates, gapStates, runStates });
   }
   return rows;
 }
 
-/** The time of `[a, b)` in the PR machine's states: at each instant the state of the newest open pull request among `ids`; `{state: {ms, unk}}`. Time with no open pull request is in none. */
-function prSplit(ids, prs, prStays, a, b) {
-  const at = (s) => Date.parse(s.at);
-  const cuts = new Set([a, b]);
-  for (const id of ids) for (const s of prStays[id]) for (const t of [at(s), s.end === null ? NaN : Date.parse(s.end)]) if (t > a && t < b) cuts.add(t);
-  const pts = [...cuts].sort((x, y) => x - y);
+/** The time of `[a, b)` split by the state `stayAt(x)` names at each instant: `cuts` are the instants a state may change (the stays' starts and ends), `stayAt(x)` the stay holding `x` or null
+ * (time in none is in no state); `{state: {ms, unk}}`, `unk` the ms of the stays entered with an unknown fact. Shared by the PR split and the release split. */
+function splitOf(cuts, a, b, stayAt) {
+  const set = new Set([a, b]);
+  for (const t of cuts) if (t > a && t < b) set.add(t);
+  const pts = [...set].sort((x, y) => x - y);
   const out = {};
   for (let n = 0; n + 1 < pts.length; n++) {
-    const x = pts[n];
+    const s = stayAt(pts[n]);
+    if (!s) continue;
+    const cell = (out[s.state] ??= { ms: 0, unk: 0 });
+    cell.ms += pts[n + 1] - pts[n];
+    if (s.unknown.length) cell.unk += pts[n + 1] - pts[n];
+  }
+  return out;
+}
+
+const stayCuts = (stays) => stays.flatMap((s) => [Date.parse(s.at), s.end === null ? NaN : Date.parse(s.end)]);
+const stayHolding = (stays, x) => stays.find((st) => Date.parse(st.at) <= x && (st.end === null || x < Date.parse(st.end))) ?? null;
+
+/** The time of `[a, b)` in the PR machine's states: at each instant the state of the newest open pull request among `ids`; `{state: {ms, unk}}`. Time with no open pull request is in none. */
+function prSplit(ids, prs, prStays, a, b) {
+  return splitOf(ids.flatMap((id) => stayCuts(prStays[id])), a, b, (x) => {
     let best = null;
     for (const id of ids) {
       const created = Date.parse(prs.get(id)[0].at);
-      const s = prStays[id].find((st) => at(st) <= x && (st.end === null || x < Date.parse(st.end)));
+      const s = stayHolding(prStays[id], x);
       if (!s || TERMINAL_PR.includes(s.state) || (best && created < best.created)) continue;
       best = { created, s };
     }
-    if (!best) continue;
-    const cell = (out[best.s.state] ??= { ms: 0, unk: 0 });
-    cell.ms += pts[n + 1] - x;
-    if (best.s.unknown.length) cell.unk += pts[n + 1] - x;
-  }
-  return out;
+    return best?.s ?? null;
+  });
+}
+
+/** The time of `[a, b)` in the release states of `app`'s stays (`staysOf` over the release events): `{state: {ms, unk}}`; time no stay covers is in none. */
+function releaseSplit(app, releaseStays, a, b) {
+  const stays = releaseStays[app] ?? [];
+  return splitOf(stayCuts(stays), a, b, (x) => stayHolding(stays, x));
 }
 
 /** The lead from Ready to release, split into its five stages, for the issues that reached Merged, Live or Done in `win` (leadRows); null when none did. The stages, `ready`
@@ -885,6 +904,77 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
     toRelease: pctOf(rows.filter((r) => r.tEnd !== null).map((r) => r.tEnd - r.tReady)),
     stages: Object.fromEntries(names.map((n) => [n, { ...pctOf(rows.map((r) => r.stages[n]).filter((x) => x > 0)), share: shares[n], unknownShare: n === "pr" && totals.pr ? round3(prUnk / totals.pr) : 0 }])),
     prStates: Object.fromEntries(Object.keys(prShares).map((k) => [k, { share: prShares[k], unknownShare: prSum[k].ms ? round3(prSum[k].unk / prSum[k].ms) : 0 }])),
+  };
+}
+
+/** `1 issue`, `2 issues`. */
+export const plural = (n, word) => `${n} ${word}${String(n) === "1" ? "" : "s"}`;
+
+const MACHINE_ORDER = ["issue", "pr", "release"];
+const STAGE_ORDER = ["ready", "work", "pr", "gap", "run"];
+
+/** The lead time of the cohort of leadStages split into ranked rows across the three machines, waiting apart from work (null when no issue reached Merged, Live or Done in `win`). A row is
+ * `{machine, stage, state, kind, ms, share, items, p50, p85, unknownShare}`: the issue's Ready wait and work, each PR state of the `pr` stage, each release state of the gap and of the run. Whether a row is
+ * work or wait is data, never here: `opts.machine.lead.stages` (the stage's kind, `byState` for `pr`) and `opts.pr.measure` (each PR state); a state of neither, and the time of a stage no state covers
+ * (an unlinked issue's `pr` stage, a gap no stay of the app covers), is `unknown` in the state `none`. Each stage's rows add up to its ms, and `share` is one sharesOf over every row, so they add up to 1;
+ * `wait`, `work` and `unknown` and `byMachine` are the sums of the rows' shares, so each adds up to 1 too. Time not yet released adds nothing to the gap and the run. Ranked by ms, then machine, stage and state. */
+export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
+  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win);
+  if (!rows.length) return null;
+  const kinds = (opts.machine ?? workflowJson()).lead.stages;
+  const measure = (opts.pr ?? prMachine()).measure;
+  const prKind = (state) => (measure.work.includes(state) ? "work" : measure.wait.includes(state) ? "wait" : "unknown");
+  const stageKind = (stage) => (kinds[stage] === "work" || kinds[stage] === "wait" ? kinds[stage] : "unknown");
+  const cells = new Map();
+  const add = (machine, stage, state, kind, ms, unk) => {
+    if (!(ms > 0)) return;
+    const key = `${machine}|${stage}|${state}`;
+    const c = cells.get(key) ?? { machine, stage, state, kind, ms: 0, unk: 0, xs: [] };
+    c.ms += ms;
+    c.unk += unk;
+    c.xs.push(ms);
+    cells.set(key, c);
+  };
+  // A stage split into states and the residual no state covers.
+  const split = (machine, stage, states, total, kindOf) => {
+    let covered = 0;
+    for (const [state, c] of Object.entries(states)) {
+      add(machine, stage, state, kindOf(state), c.ms, c.unk);
+      covered += c.ms;
+    }
+    add(machine, stage, "none", "unknown", total - covered, 0);
+  };
+  for (const r of rows) {
+    add("issue", "ready", "ready", stageKind("ready"), r.stages.ready, 0);
+    add("issue", "work", "implementing", stageKind("work"), r.stages.work, 0);
+    split("pr", "pr", r.prStates, r.stages.pr, kinds.pr === "byState" ? prKind : () => stageKind("pr"));
+    split("release", "gap", r.gapStates, r.stages.gap, () => stageKind("gap"));
+    split("release", "run", r.runStates, r.stages.run, () => stageKind("run"));
+  }
+  const ranked = [...cells.values()].sort((a, b) => b.ms - a.ms || MACHINE_ORDER.indexOf(a.machine) - MACHINE_ORDER.indexOf(b.machine) || STAGE_ORDER.indexOf(a.stage) - STAGE_ORDER.indexOf(b.stage) || (a.state < b.state ? -1 : a.state > b.state ? 1 : 0));
+  const shares = sharesOf(Object.fromEntries(ranked.map((c, i) => [i, c.ms])));
+  const out = ranked.map((c, i) => ({
+    machine: c.machine,
+    stage: c.stage,
+    state: c.state,
+    kind: c.kind,
+    ms: c.ms,
+    share: shares[i],
+    items: c.xs.length,
+    p50: percentile(c.xs, 0.5),
+    p85: percentile(c.xs, 0.85),
+    unknownShare: round3(c.unk / c.ms),
+  }));
+  // Sums of thousandths, so each group adds up to exactly 1.
+  const sum = (pick) => out.filter(pick).reduce((a, r) => a + Math.round(r.share * 1000), 0) / 1000;
+  return {
+    count: rows.length,
+    total: out.reduce((a, r) => a + r.ms, 0),
+    wait: sum((r) => r.kind === "wait"),
+    work: sum((r) => r.kind === "work"),
+    unknown: sum((r) => r.kind === "unknown"),
+    byMachine: Object.fromEntries(MACHINE_ORDER.map((m) => [m, sum((r) => r.machine === m)])),
+    rows: out,
   };
 }
 
@@ -929,7 +1019,7 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
 }
 
 /** The one verdict line, from the snapshot alone (`flow` prints it and the page shows it, so they cannot differ; no time of day: the page adds `as of HH:MM BRT` from `at`):
- * `flow 7d: Ready→release p50 3.1d (9 of 12 released) · largest stage: pr 41% · vs last 7d: Ready→merge +0.4d`. */
+ * `flow 7d: Ready→release p50 3.1d (9 of 12 released) · biggest wait: pr green 18% · vs last 7d: Ready→merge +0.4d` (`largest stage: pr 41%` when the snapshot has no `bottlenecks`). */
 export function flowVerdict(s) {
   const n = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
   const d = (ms) => (n(ms) === null ? "n/a" : `${(ms / DAY_MS).toFixed(1)}d`);
@@ -938,9 +1028,16 @@ export function flowVerdict(s) {
   if (!lead || !n(lead.count)) parts.push("nothing reached Merged, Live or Done");
   else {
     parts.push(n(lead.released) ? `Ready→release p50 ${d(lead.toRelease?.p50)} (${lead.released} of ${lead.count} released)` : `Ready→merge p50 ${d(lead.toMerge?.p50)} (${lead.count})`);
-    const stages = Object.entries(lead.stages ?? {}).filter(([, v]) => n(v?.share) !== null);
-    const top = stages.reduce((a, b) => (b[1].share > a[1].share ? b : a), ["", { share: 0 }]);
-    if (top[1].share > 0) parts.push(`largest stage: ${top[0]} ${Math.round(top[1].share * 100)}%`);
+    if (Array.isArray(s.bottlenecks?.rows)) {
+      // Ranked by ms, so the first wait is the biggest.
+      const wait = s.bottlenecks.rows.find((r) => r?.kind === "wait" && n(r.share) !== null);
+      if (wait && Math.round(wait.share * 100) > 0) parts.push(`biggest wait: ${wait.machine} ${wait.state} ${Math.round(wait.share * 100)}%`);
+    } else {
+      // A snapshot saved before the bottleneck ranking keeps the old part.
+      const stages = Object.entries(lead.stages ?? {}).filter(([, v]) => n(v?.share) !== null);
+      const top = stages.reduce((a, b) => (b[1].share > a[1].share ? b : a), ["", { share: 0 }]);
+      if (top[1].share > 0) parts.push(`largest stage: ${top[0]} ${Math.round(top[1].share * 100)}%`);
+    }
     const vs = (s.compare ?? []).find((c) => c?.name === "readyToMerge");
     if (vs) parts.push(`vs last ${s.window}d: Ready→merge ${vs.say}`);
   }

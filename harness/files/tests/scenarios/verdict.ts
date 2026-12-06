@@ -54,6 +54,13 @@ export const settleRun = (o: { ran: string[]; failed: string[]; pageErrorIds: st
   return { failedAll, green };
 };
 
+// How many scenarios a claim may run at once (PRONTO-3015): `claimed` is the weight the run's slot claimed from tests/slot.ts
+// (STACK_CLAIM_WEIGHT, set by claim), `stack` what its stack takes of it and `perLane` the cores one running scenario keeps busy
+// with its pages (measured; tests/scenarios.ts says where). The claimed weight less the stack's, in whole lanes, at least one,
+// and never more than `asked`. With no claim (a hand run outside the pool) `asked` stands.
+export const lanesWithin = (claimed: number | undefined, stack: number, perLane: number, asked: number): number =>
+  claimed === undefined || !(claimed > 0) ? asked : Math.max(1, Math.min(asked, Math.floor((claimed - stack) / perLane)));
+
 // Which scenarios may run together (PRONTO-1290): at most `width` at once, the queue's order kept, and never two that share a
 // name in `shares`, a resource they contend for on the one stack (two seekers at one clock pair with each other's seeks, whoever
 // they meant to meet). A scenario whose names are taken waits, and the next in the queue that is free runs in its place, so the

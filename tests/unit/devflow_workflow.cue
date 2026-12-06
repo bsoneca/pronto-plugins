@@ -609,6 +609,11 @@ cases: {
 	"devflow workflow: the PR machine the JS reads is the one workflow_pr.cue exports": {suite: "devflow", steps: [
 		{call: "devflow.prMachine", expect: df.workflow.pr},
 	]}
+	"devflow workflow: the kinds the bottleneck ranking reads (each PR state, each lead stage) are the ones the CUE says": {suite: "devflow", steps: [
+		{call: "devflow.prMachine", holds: {measure: df.workflow.pr.measure}},
+		{call: "devflow.workflowJson", holds: {lead: {stages: df.workflow.lead.stages}}},
+		{call: "devflow.prMachine", holds: {measure: {work: ["draft", "conflict", "checking", "codex-fix", "red"], wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]}}, why: "checking is work: a machine acts on the head; one line moves it"},
+	]}
 	for n, c in df.prCases {
 		"devflow workflow: PR machine, \(n)": {suite: "devflow", steps: [
 			{call: "devflow.prState", args: [df.workflow.pr, c.facts], holds: {state: c.want.state, steps: c.want.steps, before: [for b in c.want.before {name: b}], actor: c.want.actor, guard: c.want.guard, if c.want.blockedBy != _|_ {blockedBy: c.want.blockedBy}}},

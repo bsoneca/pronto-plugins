@@ -2,7 +2,7 @@
 // Ready, each for this window and the last, their comparison and the verdict. Built from events only (flow.js, pure) and read by two surfaces, the terminal (`flowTextLines`) and the page
 // (render.js flowHtml), so they cannot differ; a snapshot saved with `--json` renders later with no read at all (`pageFromSnapshot`). Titles, branches, paths and comments never get here:
 // the events and links hold keys, states and times, and everything printed goes through `safe`.
-import { compareWindows, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
+import { bottlenecks, compareWindows, plural, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { safe } from "./now.ts";
 import type { AnyEvent, PrLink } from "./events.ts";
@@ -55,6 +55,7 @@ export function snapshotOf(r: FlowReads): Json {
   const machines = machinesOf(cur, r.issue?.open);
   const previous = { machines: machinesOf(prev, undefined, r.prPartial || r.prRefused), lead: leadOf(prev) };
   const lead = leadOf(cur);
+  const ranked = r.issue ? bottlenecks(issueEvents, r.prEvents, r.releaseEvents, r.links, cur) : null;
   const stats = r.issue?.stats ?? flowStats([], r.now, r.days, {});
   const snap: Json = {
     at: r.now.toISOString(),
@@ -67,6 +68,7 @@ export function snapshotOf(r: FlowReads): Json {
     machines,
     previous,
     lead,
+    bottlenecks: ranked,
     compare: compareWindows({ machines, lead, prPartial: r.prPartial }, { ...previous, prPartial: r.prPartial }),
     unavailable: r.unavailable,
     notes: r.notes,
@@ -87,10 +89,17 @@ export function flowTextLines(s: Json): string[] {
   const stateLines = (states: Json, bound: string[] = []) => Object.entries(states ?? {}).map(([k, v]: [string, Json]) => `    ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of time${v.unknownShare ? `, ${pc(v.unknownShare)} unknown${bound.includes(k) ? " (an upper bound)" : ""}` : ""}`);
   const l = s.lead;
   if (l) {
-    out.push(`lead from Ready (${l.count} issues: ${l.released} released, ${l.notReleased} not yet, ${l.noRelease} with no release app, ${l.unlinked} with no linked PR, ${l.unread} with PRs not read; ${l.followUps} follow-up PRs left out):`);
+    out.push(`lead from Ready (${plural(l.count, "issue")}: ${l.released} released, ${l.notReleased} not yet, ${l.noRelease} with no release app, ${l.unlinked} with no linked PR, ${l.unread} with PRs not read; ${l.followUps} follow-up PRs left out):`);
     out.push(`  Ready to merge p50 ${d(l.toMerge.p50)} p85 ${d(l.toMerge.p85)}; Ready to release p50 ${d(l.toRelease.p50)} p85 ${d(l.toRelease.p85)} (${l.toRelease.count})`);
     for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
+  }
+  const b = s.bottlenecks;
+  if (b?.rows?.length) {
+    out.push(`bottlenecks (share of the lead from Ready, ${plural(b.count, "issue")}; wait ${pc(b.wait)}, work ${pc(b.work)}, unknown ${pc(b.unknown)}):`);
+    const rowLine = (kind: string, n: number, v: Json) => `  ${kind.padEnd(7)}${n}. ${`${safe(v.machine)} ${safe(v.state)}`.padEnd(24)} ${pc(v.share).padStart(6)}  p50 ${d(v.p50)} p85 ${d(v.p85)}  (${plural(safe(String(v.items)), "issue")}${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""})`;
+    for (const kind of ["wait", "work"]) (b.rows as Json[]).filter((v) => v.kind === kind).slice(0, 5).forEach((v, n) => out.push(rowLine(kind, n + 1, v)));
+    (b.rows as Json[]).filter((v) => v.kind === "unknown").slice(0, 5).forEach((v, n) => out.push(rowLine("unknown", n + 1, v)));
   }
   const pr = s.machines?.pr;
   if (pr) {
