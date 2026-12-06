@@ -14,8 +14,8 @@
 //   board.ts prs <repo>                                 the open pull requests nobody is driving (`forgotten PRs:`, devflow/prs.ts), each repository of the flow's prs.repos; exit 1 when there are any, for the hourly scheduled check. Needs no board token. `status` prints the same line.
 //   board.ts prstate <owner/repo>#<n>                   where one pull request stands in the PR machine (workflow_pr.cue): `<repo>#<n> <state> (head <sha8>[, round N]): <says>`, `  next: a | b | c` and `  before merge: ...`; reads the flow of the current directory for the check names (prs.checks); exit 0, or 1 when gh fails. Needs no board token.
 //   board.ts now <repo> [--json]                        what blocks merges and whose move it is (devflow/now.ts): the open pull requests of the flow's prs.repos read as `prstate` reads them; the first line is the verdict, `N merging by themselves, M need someone; idle: <session → next Ready key, ...> | none idle`, then one row for each pull request that needs someone: `repo#n  state  time in state (BRT)  actor  next: first step` (`since push` when no time is known). A source that is missing (gh, the board) is named on stderr, the rest is shown and the verdict says it is partial; exit 1 then. Needs no board token for the pull requests, only for the idle sessions.
-//   board.ts why <owner/repo#n | KEY> [--json]          why a pull request is held or an issue stuck: for a pull request its facts, state, the guard that matched (index and text), steps, what holds each item before merge, its actor, a `history (BRT):` block (each state it was in, since when and for how long, and what moved it; `state?` when its facts could not all be read; `--json` adds `history`) and the `next:` list `prstate` prints; for an issue (needs the board) its state and age, which stuckOf cause applies, its moves with BRT times and durations, then `why` for each linked open pull request.
-//   board.ts events <repo> [--days N] [--machine pr] [--repo <owner/name>] [--json]   the PR event log (devflow/events.ts, replay.js, events.cue): each pull request of the flow's prs.repos (or the one named) updated in the last N days (7), read from GitHub's timeline once and replayed through the PR machine, one row for each move between states that fell in the window, oldest first: `<time BRT>  <repo>#<n>  <from> → <to>[?]  <what moved it>`; a state marked `?` has facts the timeline cannot say (`(conflict unknown)`), never guessed. The reads are cached by pull request and updatedAt under the devflow cache (a merged pull request's events are final). A repository or pull request gh cannot read is named on stderr and exit is 1. --json prints the events (events.cue #PrEvent). Only `--machine pr` exists yet (issues and releases are change 2b). Needs no board token.
+//   board.ts why <owner/repo#n | KEY> [--json]          why a pull request is held or an issue stuck: for a pull request its facts, state, the guard that matched (index and text), steps, what holds each item before merge, its actor, a `history (BRT):` block (each state it was in, since when and for how long, and what moved it; `state?` when its facts could not all be read; `--json` adds `history`) and the `next:` list `prstate` prints; for an issue (needs the board) its state and age, which stuckOf cause applies, its `history (BRT):` (each role it was in, since when, for how long and whether it was created or moved, the last `(now)`; `--json` keeps `moves` and adds `history`), then `why` for each linked open pull request.
+//   board.ts events <repo> [--days N] [--machine pr|issue|release] [--repo <owner/name>] [--app <app>] [--runs <dir>] [--json]   the event log (devflow/events.ts, replay.js, events.cue), one row for each move between states that fell in the last N days (7), oldest first: `<time BRT>  <id>  <from> → <to>[?]  <what moved it>`; a state marked `?` has facts the source cannot say (`(conflict unknown)`), never guessed. --machine pr (the default): each pull request of the flow's prs.repos (or --repo's) updated in the window, read from GitHub's timeline once and replayed through the PR machine; cached by pull request and updatedAt under the devflow cache (a merged pull request's events are final); needs no board token. --machine issue: each issue updated in the window, its roles replayed from Plane's state moves (one activity read an issue, at most 250 a run, shared with `flow`'s cache); needs the board's token. --machine release: each app's release loop replayed from release-cron's runs.jsonl under ~/.cache/pronto/release-cron (--app keeps one app, --runs <dir> reads another state directory); local reads only, no token, and a run's `why` is never read. --repo applies to pr only, --app and --runs to release only (exit 2 otherwise). A source gh, the board or the file cannot read is named on stderr and exit is 1. --json prints the events (events.cue #PrEvent, #IssueEvent, #ReleaseEvent).
 //   board.ts flags <repo> [--new] [--notes]             the flags merged to main and not on for everyone in production (`pending flags:`, devflow/flags.ts): the apps of the flow's flagsRepo at origin/main, minus the flags the owner holds (flagsHeld), and `; drift:` for a flag live true that the spec says off; exit 1 when there are any, for the hourly scheduled check. --new lists only those not reported before; --notes adds each one's note. `status` prints the same line.
 //   board.ts alerts <repo> [--new] [--dry-run]          the Cloud Monitoring incidents of the flow's alerts.projects (devflow/alerts.ts), one bug filed on the board for each alert policy that is down (outage), flapping or left open (stale), once: the first line is `alerts: N filed, M known, K unavailable`, then one JSON line for each issue filed (and each already known, unless --new): {"key","class","policy","app","cue"}; exit 1 when it filed anything or could not read a project (`alerts: unavailable (...)`, never none). --dry-run files nothing and prints what it would.
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
@@ -24,15 +24,15 @@ import { type Board, esc } from "./board/board.ts";
 import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, heldByPolicy, rollupCi, stuckOf, waitPlan } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { move as hookMove } from "./hook.ts";
-import { contextOf, file as fileIssue, flowStatus, idleNow, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
+import { contextOf, file as fileIssue, flowStatus, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
-import { brt, exitCode, ghOr, historyLines, moveLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
-import { eventLines, prEvents, prHistory, type PrEvent } from "./events.ts";
-import { cmp } from "./replay.js";
+import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
+import { type AnyEvent, eventLines, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
+import { cmp, issueReplay } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
 const GONE: Record<string, string> = {
@@ -134,16 +134,50 @@ if (verb === "events") {
       console.error("events: --days is a whole number of days, 1 to 365");
       Deno.exit(2);
     }
-    if ((f.machine ?? "pr") !== "pr") {
-      console.error(`events: --machine ${safe(f.machine)}: only pr yet (issue and release events are change 2b)`);
+    const machine = f.machine ?? "pr";
+    if (!["pr", "issue", "release"].includes(machine)) {
+      console.error(`events: --machine ${safe(machine)}: pr, issue or release`);
+      Deno.exit(2);
+    }
+    for (const [flag, only] of [["repo", "pr"], ["app", "release"], ["runs", "release"]]) {
+      if (f[flag] === undefined) continue;
+      if (machine !== only) {
+        console.error(`events: --${flag} applies to --machine ${only} only`);
+        Deno.exit(2);
+      }
+      if (f[flag] === "true") {
+        console.error(`events: --${flag} needs a value`);
+        Deno.exit(2);
+      }
+    }
+    if (f.app !== undefined && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(f.app)) {
+      console.error(`events: --app ${safe(f.app)} is no app name`);
       Deno.exit(2);
     }
     if (f.repo !== undefined && !flow.prs.repos.includes(f.repo)) throw new Error(`--repo ${safe(f.repo)} is none of the flow's prs.repos (${flow.prs.repos.join(", ")})`);
     const at = new Date();
-    const events: PrEvent[] = [];
+    const events: AnyEvent[] = [];
     const unavailable: string[] = [];
-    for (const r of f.repo ? [f.repo] : flow.prs.repos) {
-      const got = await prEvents(r, days, flow, at);
+    if (machine === "pr") {
+      for (const r of f.repo ? [f.repo] : flow.prs.repos) {
+        const got = await prEvents(r, days, flow, at);
+        events.push(...got.events);
+        unavailable.push(...got.unavailable);
+      }
+    } else if (machine === "release") {
+      const got = releaseEvents(f.app ? [f.app] : null, days, at, f.runs);
+      events.push(...got.events);
+      unavailable.push(...got.unavailable);
+    } else {
+      const bd = await boardOf(flow);
+      if (!bd) {
+        console.error("events: no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
+        Deno.exit(1);
+      }
+      const all = await bd.board.issues(bd.project, true);
+      const cache = readCache();
+      const got = await issueEvents(bd.board, await contextOf(bd.board, flow, bd.project), all, at, days, cache);
+      cache.save(new Set(all.map((i) => i.id)));
       events.push(...got.events);
       unavailable.push(...got.unavailable);
     }
@@ -259,14 +293,14 @@ async function openPr(url: string): Promise<{ ci: "pass" | "fail" | "pending"; a
 }
 
 /** Whether a kept answer is well formed for its kind (`<kind>:<issue id>@<time>`): a time (ready, merged), the session
- * that holds an issue and when it claimed it, or `-` (holder), or a list of `{to, at}` moves (moves). */
+ * that holds an issue and when it claimed it, or `-` (holder), or a list of `{to, at, from}` moves (moves; `from` a state id, null or, in an entry kept before it was, absent). */
 function cached(key: string, v: string): boolean {
   const kind = key.slice(0, key.indexOf(":"));
   if (kind === "holder") return v === "-" || /^[\w.-]{1,64} \S+$/.test(v) && Number.isFinite(Date.parse(v.split(" ")[1]));
   if (kind === "moves") {
     try {
       const m = JSON.parse(v);
-      return Array.isArray(m) && m.every((x) => x && typeof x.to === "string" && Number.isFinite(Date.parse(x.at)));
+      return Array.isArray(m) && m.every((x) => x && typeof x.to === "string" && Number.isFinite(Date.parse(x.at)) && (x.from === undefined || x.from === null || typeof x.from === "string"));
     } catch {
       return false;
     }
@@ -483,8 +517,8 @@ async function wait(k: string, url: string) {
 }
 
 /** Why an issue is where it is: its state and age (as status says them), which stuckOf cause applies (flow.js: no PR, no recent
- * commit, or a red or unarmed PR, read as status reads a pull request: `prStateOf`), its moves with BRT times and durations, then
- * `why` for each linked pull request that is open. A linked pull request gh cannot read leaves the cause unknown, never "no PR".
+ * commit, or a red or unarmed PR, read as status reads a pull request: `prStateOf`), its `history (BRT):` (replay.js issueReplay: each
+ * role, since when, for how long), then `why` for each linked pull request that is open. A linked pull request gh cannot read leaves the cause unknown, never "no PR".
  * Board errors throw, to the caller. */
 async function whyIssue(board: Board, project: string, k: string) {
   const json = rest.includes("--json");
@@ -493,7 +527,10 @@ async function whyIssue(board: Board, project: string, k: string) {
   const issue = await board.issue(k);
   const state = ctx.stateName(issue.state);
   const role = ctx.roleAt(issue.state);
-  const moves = board.stateMoves ? (await board.stateMoves(project, issue.id)).map((m) => ({ to: ctx.stateName(m.to), at: m.at })) : null;
+  const read = board.stateMoves ? await board.stateMoves(project, issue.id) : null;
+  const moves = read ? read.map((m) => ({ to: ctx.stateName(m.to), at: m.at })) : null;
+  // The history is the same single read, replayed to the flow's roles (replay.js issueReplay).
+  const replay = read ? issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, ...(ctx.lanes ? { lane: ctx.laneOf(issue) } : {}), moves: read.map((m) => ({ to: m.to, from: m.from ?? null, at: m.at })) }, (sid: string) => ctx.roleAt(sid)) : null;
   const into = (moves ?? []).filter((m) => m.to === state && Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
   const since = issue.updated_at ?? "";
   const refs = prRefs((await board.links(project, issue.id)).map((l) => l.url));
@@ -521,12 +558,14 @@ async function whyIssue(board: Board, project: string, k: string) {
     cause = stuck ? stuck.why : "not stuck";
   }
   if (json) {
-    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts, p.history ? p.history.events : null, p.history?.error) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
+    console.log(JSON.stringify({ key: k, state, age: ageOf(since, now), since: since || null, entered: into?.at ?? null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, moves, history: replay ? replay.events : null, prs: prs.map((p) => p.facts ? whyPrData(p.ref.repo, p.ref.n, p.facts, p.history ? p.history.events : null, p.history?.error) : { pr: `${p.ref.repo}#${p.ref.n}`, unavailable: p.error }) }, null, 2));
   } else {
     console.log(`${k} ${safe(state)}, ${ageOf(since, now)}${into ? ` (entered ${brt(into.at)})` : ""}`);
     console.log(`  stuck: ${cause}`);
-    console.log(moves ? "  moves:" : "  moves: unavailable (this board gives no state moves)");
-    for (const l of moveLines(moves ?? [], now)) console.log(l);
+    if (replay) {
+      for (const l of historyLines(replay.events, now)) console.log(l);
+      for (const n of replay.notes) console.log(`  history: ${safe(n)}`);
+    } else console.log("  history (BRT): unavailable (this board gives no state moves)");
     if (!prs.length) console.log("  open pull requests: none linked");
     for (const p of prs) for (const l of p.facts ? whyPrLines(p.ref.repo, p.ref.n, p.facts, p.history?.lines) : [`${p.ref.repo}#${p.ref.n} unavailable (${p.error})`]) console.log(`  ${l}`);
   }
