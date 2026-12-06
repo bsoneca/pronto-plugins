@@ -3,6 +3,7 @@
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
 import { flowVerdict } from "./flow.js";
+import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
 export const MD_END = "<!-- devflow:workflow end -->";
@@ -410,6 +411,19 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
 <p class="key">Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run. Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
   }
 
+  // What if (whatif.js): one box for each what-if, each against today's policy alone. Every figure is a number through dur/cnt, every name through esc, and the sentences are fixed ones keyed by id.
+  const wi = (Array.isArray(data.whatif) ? data.whatif : []).filter((w) => w && typeof w === "object" && Array.isArray(w.figures));
+  const whatIfSection = wi.map((w) => {
+    const said = (id) => (Object.hasOwn(FIGURE_LABELS, id) ? FIGURE_LABELS[id] : String(id));
+    const differs = (Array.isArray(w.differs) ? w.differs : []).map(said).join(", ");
+    const badge = w.exact === true ? "exact: today's policy reproduces the observed figures" : `not exact: withheld (${differs || "the figures that differ are not named"})`;
+    const shown = (name, x) => (num(x) === null ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
+    const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
+    const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n))}</li>`).join("");
+    return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? " · partial data" : ""}</p>
+<table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
+  }).join("");
+
   const compare = (Array.isArray(data.compare) ? data.compare : []).filter((c) => c && typeof c === "object");
   const NAMES = { readyToMerge: "Ready to merge, p50", prToMerge: "PR creation to merge, p50", redShare: "pull requests that went red", releaseSuccess: "release success" };
   const isShare = (n) => n === "redShare" || n === "releaseSuccess";
@@ -468,6 +482,7 @@ ${leadSection}
 ${bottleneckSection}
 <h2>This window against the last</h2>
 ${compareSection}
+${whatIfSection ? `<h2>What if</h2>\n<p class="key">Each change of policy on its own, against today's: the events it moves replayed through the same machines and the figures computed again. A model, exact only at today's policy.</p>\n${whatIfSection}` : ""}
 <h2>Pull requests</h2>
 ${prSection}
 <h2>Releases</h2>

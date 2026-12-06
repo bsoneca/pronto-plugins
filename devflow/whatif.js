@@ -466,12 +466,15 @@ function shownOf(v) {
   return { x: v.p50 ?? null, n: v.count ?? 0 };
 }
 
+/** The figures that are counts, not times (a time is a p50 in ms). */
+export const COUNT_FIGURES = ["released", "releaseRuns", "restoreOpen", "waitingAt"];
+
 const dur = (ms) => (ms >= DAY_MS ? `${(ms / DAY_MS).toFixed(1)}d` : ms >= 3600000 ? `${(ms / 3600000).toFixed(1)}h` : `${Math.round(ms / MIN)}m`);
 const sign = (ms) => `${ms < 0 ? "-" : "+"}${dur(Math.abs(ms))}`;
 
 /** The line of a figure's change: `p50 3.1d → 2.6d (-0.5d, n 9)` for a time, `9 → 10` for a count, and `too few to compare (n 5, floor 7)` below the sample floor. */
 function sayOf(name, obs, wh, floor) {
-  const isCount = ["released", "releaseRuns", "restoreOpen", "waitingAt"].includes(name);
+  const isCount = COUNT_FIGURES.includes(name);
   if (obs.x === null || wh.x === null) return "n/a";
   if (isCount) return `${obs.x} → ${wh.x}`;
   const n = Math.min(obs.n, wh.n);
@@ -518,7 +521,6 @@ export function whatIfOf(reads, spec) {
   const { param } = spec;
   const win = { from: iso(reads.now.getTime() - reads.days * DAY_MS), to: iso(reads.now.getTime()) };
   const issueEvents = reads.issue?.issueEvents ?? [];
-  if (!reads.issue) throw new Error("the board could not be read: a what-if needs the issue events");
   const cohort = { keys: reachedKeys(issueEvents, win), ids: reachedPrIds(reads.prEvents, win) };
   const observed = { issueEvents, prEvents: reads.prEvents, releaseEvents: reads.releaseEvents };
   const bounds = {};
@@ -539,6 +541,7 @@ export function whatIfOf(reads, spec) {
     if (!reads.releaseRuns || !Object.keys(reads.releaseRuns).length || !reads.releaseRead) throw new Error("no release lines were read (release-cron's runs.jsonl)");
   };
   const needQueue = () => {
+    if (!reads.issue) throw new Error("the board could not be read: a slots what-if needs its issues");
     if (!reads.queue) throw new Error("the issue queue was not read: the board could not be read for every issue");
   };
   const gapsOf = () => new Set(Object.values(reads.releaseRuns ?? {}).flat().filter((r) => isSpaced(r)).map((r) => r.gapMin ?? workflowJson().release.gapMin));
@@ -636,7 +639,7 @@ export function whatIfOf(reads, spec) {
     const o = shownOf(observedFigs[name]);
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: `not exact: values withheld` };
     const v = shownOf(valueFigs[name]);
-    const tooFew = !["released", "releaseRuns", "restoreOpen", "waitingAt"].includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
+    const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };
   });
   return {
@@ -651,4 +654,82 @@ export function whatIfOf(reads, spec) {
     figures,
     bounds: exact ? bounds : {},
   };
+}
+
+// --- What is said of a what-if (the terminal and the page read the same sentences, keyed by the ids of stats.cue) ---
+
+/** The name of each figure, as the terminal and the page print it. */
+export const FIGURE_LABELS = {
+  readyToRelease: "Ready to release",
+  readyToMerge: "Ready to merge",
+  gapStage: "gap stage",
+  readyStage: "Ready stage",
+  prStage: "PR stage",
+  prToMerge: "PR to merge",
+  released: "released",
+  releaseRuns: "runs",
+  releaseRun: "run",
+  waitingGap: "waiting-gap",
+  restore: "restore",
+  restoreOpen: "open failures",
+  fixFirstReady: "fix-first Ready",
+  waitingAt: "held back in Ready",
+};
+
+/** What each assumption means, by its id (stats.cue #WhatIfAssumption), for `n` of them: fixed sentences, never free text. */
+export const ASSUMPTION_SAYS = {
+  tickLag: (n) => `${n} runs keep the lag they had after the gap ended (each start is right to one poll, 10 minutes)`,
+  heldAnchor: (n) => `${n} runs that waited for something new, or for a late machine, keep their time unless the new gap ends later`,
+  earlyKept: (n) => `${n} retries after a failure keep their time`,
+  earlyUnknown: (n) => `${n} retries the new gap would have started earlier keep their time (what an earlier run would have found is unknown)`,
+  delayedNoLag: (n) => `${n} retries wait for the end of the gap with no lag known (up to one poll)`,
+  lockBound: (n) => `${n} runs start when the run before them ends (the lock: one run at a time)`,
+  durationsKept: (n) => `${n} runs take as long and end as they did, whenever they start`,
+  pinnedStart: (n) => `${n} issues start as they did: the rule alone would not have started them then`,
+  latencyKept: (n) => `${n} issues start as long after the rule lets them as they did`,
+  attributesNow: (n) => `${n} issues are simulated with the labels and priority they have now`,
+  unread: (n) => `${n} issues were not read, so the lane is incomplete`,
+  unknownRound: (n) => `${n} pull requests have a Codex round the log cannot say and are left whole`,
+  recheckCut: (n) => `${n} rechecks are taken out with the extra round that caused them`,
+  pushedOut: (n) => `${n} moved past now and are left out`,
+  couplingIgnored: (n) => `${n} retries are moved alone: the fix they waited for is not modelled`,
+};
+
+/** `gap=60`, `slots=engineer:5`, `rounds=2` (`none`), `fixFirst=off`: a what-if as it was asked. */
+export function whatIfName(w) {
+  const v = w.param === "fixFirst" ? (w.value ? "on" : "off") : w.value === null ? "none" : String(w.value);
+  return `${w.param}=${w.lane ? `${w.lane}:` : ""}${v}`;
+}
+
+/** `today` as it is said: minutes for a gap, slots, none for no cap, on for the fix going first. */
+function todayName(w) {
+  return w.param === "fixFirst" ? (w.today ? "on" : "off") : w.today === null ? "no cap" : String(w.today);
+}
+
+/** The lines the terminal prints for a what-if (`#WhatIf`): `what if gap=60 (today 120; exact):`, one line of the figures, and the assumptions. */
+export function whatIfLines(w) {
+  const head = `what if ${whatIfName(w)} (today ${todayName(w)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "exact" : `not exact: ${(w.differs ?? []).join(", ")}`})${w.partial ? " partial data" : ""}:`;
+  if (!w.exact) return [head, "  values withheld: today's policy replayed does not give the observed figures"];
+  const out = [head, `  ${w.figures.map((f) => `${FIGURE_LABELS[f.name]} ${f.say}`).join("; ")}`];
+  const said = Object.entries(w.bounds ?? {}).filter(([id, n]) => n > 0 && ASSUMPTION_SAYS[id]).map(([id, n]) => ASSUMPTION_SAYS[id](n));
+  if (said.length) out.push(`  assumed: ${said.join("; ")}`);
+  return out;
+}
+
+/** The what-ifs of `specs` on `reads`, each against today's policy alone: `{whatif, unavailable}`, the #WhatIf of each that could be made and, for each that could not (a source it needs was not read), a line naming it. The exit is 1 when any is not exact
+ * or could not be made: that is `unavailable` for the first kind too. */
+export function whatIfsOf(reads, specs) {
+  const whatif = [];
+  const unavailable = [];
+  for (const spec of specs) {
+    const name = whatIfName(spec);
+    try {
+      const w = whatIfOf(reads, spec);
+      whatif.push(w);
+      if (!w.exact) unavailable.push(`what if ${name}: not exact, today's policy replayed differs from the observed in ${(w.differs ?? []).join(", ")}: values withheld`);
+    } catch (e) {
+      unavailable.push(`what if ${name}: ${String(/** @type {Error} */ (e)?.message ?? e).replace(/[^\x20-\x7e]/g, "?").slice(0, 160)}`);
+    }
+  }
+  return { whatif, unavailable };
 }

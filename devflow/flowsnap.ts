@@ -4,8 +4,10 @@
 // the events and links hold keys, states and times, and everything printed goes through `safe`.
 import { bottlenecks, compareWindows, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
 import { flowHtml } from "./render.js";
+import { whatIfLines } from "./whatif.js";
 import { safe } from "./now.ts";
-import type { AnyEvent, PrLink } from "./events.ts";
+import type { AnyEvent, PrLink, ReleaseRun } from "./events.ts";
+import type { QueueFacts } from "./queue.ts";
 
 const DAY = 86400000;
 
@@ -28,6 +30,10 @@ export type FlowReads = {
   prRefused: boolean;
   releaseEvents: AnyEvent[];
   releaseRead: boolean;
+  /** Each app's reduced runs.jsonl lines (no `why`): what a gap or fixFirst what-if moves. Absent in reads made without them. */
+  releaseRuns?: Record<string, ReleaseRun[]>;
+  /** What a slots or fixFirst what-if needs of the board: `facts` of each issue, `events` of every issue read (not cut at the window), the policy today, and how many issues the read left out. Null unless asked for and read. */
+  queue?: { facts: Record<string, QueueFacts>; events: AnyEvent[]; today: { slots: Record<string, number>; reserved: number; order: string; jump: string[] }; unread: number } | null;
   dora: Json | null;
   unavailable: string[];
   /** What the read left out on purpose or for its budget: shown, never an error. */
@@ -40,8 +46,8 @@ export function wantedOf(issueEvents: AnyEvent[], now: Date, days: number): (p: 
   return (p) => Date.parse(p.updatedAt) >= now.getTime() - days * DAY || (p.link?.keys ?? []).some((k) => keys.has(k));
 }
 
-/** The snapshot of `reads`. `stats` and `summary` are those of the last `days` days, as `status` keeps them. */
-export function snapshotOf(r: FlowReads): Json {
+/** The snapshot of `reads`. `stats` and `summary` are those of the last `days` days, as `status` keeps them. `opts.whatif` are the what-ifs asked for (whatif.js whatIfsOf), kept in the snapshot as they are. */
+export function snapshotOf(r: FlowReads, opts: { whatif?: Json[] } = {}): Json {
   const at = (back: number) => new Date(r.now.getTime() - back * r.days * DAY).toISOString();
   const cur = { from: at(1), to: at(0) };
   const prev = { from: at(2), to: at(1) };
@@ -73,6 +79,7 @@ export function snapshotOf(r: FlowReads): Json {
     unavailable: r.unavailable,
     notes: r.notes,
     ...(r.dora ? { dora: r.dora } : {}),
+    ...(opts.whatif ? { whatif: opts.whatif } : {}),
   };
   return { ...snap, verdict: flowVerdict(snap) };
 }
@@ -121,6 +128,7 @@ export function flowTextLines(s: Json): string[] {
     out.push(`vs last ${s.window}d:`);
     for (const c of s.compare as Json[]) out.push(`  ${safe(c.name)}: ${safe(c.say)}`);
   }
+  for (const w of s.whatif ?? []) out.push(...whatIfLines(w).map(safe));
   for (const u of s.unavailable ?? []) out.push(`unavailable: ${safe(u)}`);
   for (const u of s.notes ?? []) out.push(`note: ${safe(u)}`);
   return out;

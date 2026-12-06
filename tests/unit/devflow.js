@@ -13,7 +13,7 @@ import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay 
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
-import { whatIfOf } from '../../devflow/whatif.js';
+import { whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -937,6 +937,12 @@ export const bottlenecksReversed = (issue, pr, release, links, win) => bottlenec
 export const textLines = (snapshot) => flowTextLines(snapshot);
 
 /** The lines of `needles` that `flow` does not print as a whole line for a snapshot. */
+/** `n` of `lines` from the first that is `first` (fewer when there are no more; none when it is not there). */
+export const linesFrom = (lines, first, n) => {
+  const i = lines.indexOf(first);
+  return i < 0 ? [] : lines.slice(i, i + n);
+};
+
 export const textLinesMissing = (snapshot, needles) => needles.filter((n) => !flowTextLines(snapshot).includes(n));
 
 /** Whether every number in `x` is finite (a stat is never NaN or Infinity). */
@@ -977,8 +983,9 @@ export function flowFromSnapshot(snapshot, flags = []) {
   }
 }
 
-/** The FlowReads a what-if reads, from a fixture: `runs` `{app: reduced lines}` (replayed to the release events as `events.ts` does; `dropKind` leaves out the events of a source kind, so the observed events are not what today's policy replays to), the issue and PR events, `links`, and `queue` `{facts, events, today, unread}` or none. */
+/** The FlowReads a what-if reads, from a fixture: `runs` `{app: reduced lines}` (replayed to the release events as `events.ts` does; `reverse` hands every list in the reverse order; `dropKind` leaves out the events of a source kind, so the observed events are not what today's policy replays to), the issue and PR events, `links`, and `queue` `{facts, events, today, unread}` or none. */
 export function whatIfReads(fix) {
+  if (fix.reverse) fix = { ...fix, reverse: false, runs: Object.fromEntries(Object.entries(fix.runs ?? {}).map(([k, v]) => [k, [...v].reverse()])), issueEvents: fix.issueEvents && [...fix.issueEvents].reverse(), prEvents: fix.prEvents && [...fix.prEvents].reverse(), queue: fix.queue && { ...fix.queue, events: [...fix.queue.events].reverse() } };
   const now = new Date(fix.now);
   const readAt = now.toISOString();
   const runs = fix.runs ?? {};
@@ -987,9 +994,32 @@ export function whatIfReads(fix) {
   return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: true, prPartial: false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
 }
 
+/** `whatIfsOf` on a fixture (`whatIfReads`): what the verb makes of each spec, and what it names unavailable. */
+export function whatIfsFrom(fix, specs) {
+  return whatIfsOf(whatIfReads(fix), specs);
+}
+
+/** Whether a what-if is the same whatever the order the lines and events are read in. */
+export function whatIfSameReversed(fix, spec) {
+  return JSON.stringify(whatIfFrom(fix, spec)) === JSON.stringify(whatIfFrom({ ...fix, reverse: true }, spec));
+}
+
 /** `whatIfOf` on a fixture (`whatIfReads`). */
 export function whatIfFrom(fix, spec) {
   return whatIfOf(whatIfReads(fix), spec);
+}
+
+/** `board.ts <args>` run as a process with no gh, gcloud or cue on its PATH, no board token and a temporary cache: its exit code and what it printed. For the verbs that refuse before they read anything. */
+export function boardCli(args) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, ...args], env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 }
 
 /** `snapshotOf` on fixed reads (`now` an ISO time). */

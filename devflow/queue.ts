@@ -583,13 +583,13 @@ const UNTOUCHED_MS = 2000;
 /** Whether a board error is Plane's rate limit or outage: a 429 its retries did not get past, or the shared breaker a 429 or a 5xx set, which fails every call at once. */
 const limited = (e: unknown) => /\b429\b|plane unavailable until/.test(String((e as Error)?.message ?? e));
 
-/** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
+/** The issue events of the last `days` days (events.cue #IssueEvent; `unread` counts the issues the cap or a rate limit left out): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
  * its `updated_at`; at most 4 at a time, `maxReads` reads in all, and one start every `pace.ms` ms) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
  * An issue not updated in the window is not read, nor one never updated since it was made. What could not be read or mapped is named in `unavailable`, and the other issues are still read, but for a
  * rate limit: the first 429 that gets through the board's retries stops the reads, and the issues left are one line (the cache keeps what was read, so a later run goes on).
  * `opts.full` keeps every event of each issue read, not only those that fell in the window: the slots what-if needs where each issue stood before it. */
-export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace, opts: { full?: boolean } = {}): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
-  if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"] };
+export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace, opts: { full?: boolean } = {}): Promise<{ events: IssueEvent[]; unavailable: string[]; unread: number }> {
+  if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"], unread: 0 };
   const sinceMs = now.getTime() - days * DAY;
   const unavailable: string[] = [];
   const events: IssueEvent[] = [];
@@ -598,6 +598,7 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
   let stopped = false;
   let left = 0;
   let capped = 0;
+  let failed = 0;
   await pool(all.filter((i) => Date.parse(i.updated_at ?? "") >= sinceMs), 4, async (i) => {
     const key = ctx.key(i);
     try {
@@ -629,12 +630,15 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
       if (limited(e)) {
         stopped = true;
         left++;
-      } else unavailable.push(`${key}: ${safe((e as Error).message)}`);
+      } else {
+        failed++;
+        unavailable.push(`${key}: ${safe((e as Error).message)}`);
+      }
     }
   });
   if (capped) unavailable.push(`${capped} ${capped === 1 ? "issue" : "issues"} not read: this run's ${maxReads} activity reads are used, and the cache keeps what was read, so run again`);
   if (left) unavailable.push(`${left} issues not read: Plane's rate limit or outage (a 429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
-  return { events: (opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
+  return { unread: capped + left + failed, events: (opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
 }
 
 /** How the flow ran in the last `days` (`flow` verb): the issues completed in the window (Merged, Live or Done, by
