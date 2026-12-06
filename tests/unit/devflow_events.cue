@@ -1076,6 +1076,21 @@ cases: {
 	"points: the half-of-the-hourly-limit floor still stops a run": {suite: "devflow", steps: [
 		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{hourly: 6000, now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {hourly: 6000, now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, cost: 1, elsewhere: 1000, remaining: 5000, options: {maxPoints: 100000}}], holds: {reads: [1, 1], cost: {spent: 1}}, why: "the half-of-the-hourly-limit floor still stops a run, on the lowest remaining seen"},
 	]}
+	"points: error answers count their cost: the run stops at maxPoints and reports what was charged": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [9]}, {now: "2026-12-04T10:48:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [10]}, {now: "2026-12-04T10:49:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [11]}, {now: "2026-12-04T10:50:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [12]}, {now: "2026-12-04T10:51:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [13]}, {now: "2026-12-04T10:52:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [14]}, {now: "2026-12-04T10:53:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [15]}, {now: "2026-12-04T10:54:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [16]}, {now: "2026-12-04T10:55:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [17]}, {now: "2026-12-04T10:56:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [18]}], {sharedCost: true, cost: 10, errorBody: true, okEvery: 4, options: {maxPoints: 100}}], holds: {reads: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10], cost: {spent: 100, reads: 10, cached: 0}}, why: "three reads in four fail with errors (gh exits 1 and prints the body): their 10 points each are charged, and the run stops after the tenth read"},
+	]}
+	"points: error answers say how many points are left: the LOW floor stops the run": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7, 8, 9, 10, 11, 12, 13, 14]}], {sharedCost: true, errorBody: true, errorRemaining: 100}], holds: {reads: [4], cost: {reads: 4}}, why: "every read fails saying 100 points are left (LOW is 200): the four in flight finish, the other four are not read"},
+	]}
+	"points: a negative cost adds 0": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7, 8]}], {sharedCost: true, cost: -5, rateCost: -1}], holds: {reads: [2], cost: {spent: 0, reads: 2, cached: 0}}, why: "a cost below zero is no cost"},
+	]}
+	"points: the lowest points left in the main read is kept: a low figure followed by a high one still refuses the next read": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7, 8, 9, 10, 11, 12]}], {sharedCost: true, cost: 1, windows: [4000, 4000, 100, 4000, 4000, 4000, 4000]}], holds: {reads: [4], cost: {spent: 4, reads: 4, cached: 0}}, why: "the rate limit and the first read say 4000, the second read 100 (under LOW), the next ones 4000: the last figure is not the floor"},
+	]}
+	"points: maxPoints with no shared cost counts this call's own spending": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7, 8, 9, 10, 11, 12, 13, 14]}], {cost: 100, options: {maxPoints: 150}}], holds: {reads: [4], coverage: [{partial: true}]}, why: "the four in flight spend 400 and the other four are not read"},
+	]}
 }
 
 _okOpen: #Open & {ciEnd: "2026-12-04T10:20:00Z"}

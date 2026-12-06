@@ -201,10 +201,10 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
   };
 }
 
-/** What one pull request's follow-up reads have spent: the calls made and the GraphQL points GitHub last said were left. */
 /** `remaining`: the lowest points left any answer said (the floors read it). `spent`: the sum of the `cost` of every answer received, which is what a run spent: the fall in `remaining` is also what other sessions spend and what a window of the rate limit
  * lags by. A call that fails with no answer has a cost nobody knows: nothing is added for it. */
 type Points = { remaining: number; spent: number };
+/** What one pull request's follow-up reads have spent: the calls made and the GraphQL points GitHub last said were left. */
 type Budget = { calls: number; pts: Points };
 
 /** The wait before the one more try of a read GitHub answered with a 5xx; a test sets it to 0. */
@@ -254,7 +254,10 @@ async function fillCommit(gh: Gh, c: Node, b: Budget) {
 }
 
 /** The points an answer says it cost, 0 when it carries none. */
-const costOf = (d: Node) => (Number.isFinite(d?.data?.rateLimit?.cost) ? d.data.rateLimit.cost : 0);
+const costOf = (d: Node) => {
+  const c = d?.data?.rateLimit?.cost;
+  return Number.isFinite(c) && c > 0 ? c : 0;
+};
 
 /** The timeline of pull request `n` of `repo` (owner/name) and the rate limit left after reading it. A gh failure throws, naming the call. */
 async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh, pts: Points = { remaining: Infinity, spent: 0 }) {
@@ -266,18 +269,19 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
     const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${o}`, "-f", `n=${name}`, "-F", `num=${n}`, "-F", `first=${page === 0}`, ...(after ? ["-f", `after=${after}`] : [])];
     // GitHub answers a large GraphQL read with a 5xx now and then; one more try before the pull request is unavailable.
     const r = await ghRetry(gh, args);
-    if (!r.ok) throw new Error(`gh api graphql ${repo}#${n}: ${first(r.err || r.out)}`);
-    let d: Node;
+    // The real gh exits 1 on an answer with `errors` and still prints its whole body: what it cost and what is left count before the answer is judged.
+    let d: Node = null;
     try {
       d = JSON.parse(r.out);
-    } catch {
-      throw new Error(`gh api graphql ${repo}#${n}: its answer is not JSON`);
+    } catch { /* not JSON: judged below */ }
+    if (d) {
+      pts.spent += costOf(d);
+      pts.remaining = Math.min(pts.remaining, d.data?.rateLimit?.remaining ?? Infinity);
     }
-    // Counted before the answer is judged: a pull request whose read fails after it still cost its points.
-    pts.spent += costOf(d);
+    if (!r.ok) throw new Error(`gh api graphql ${repo}#${n}: ${first(r.err || r.out)}`);
+    if (!d) throw new Error(`gh api graphql ${repo}#${n}: its answer is not JSON`);
     if (d.errors?.length || !d.data?.repository?.pullRequest) throw new Error(`gh api graphql ${repo}#${n}: ${safe(d.errors?.[0]?.message ?? "no such pull request")}`);
     pr ??= d.data.repository.pullRequest;
-    pts.remaining = Math.min(pts.remaining, d.data.rateLimit?.remaining ?? Infinity);
     nodes.push(...(d.data.repository.pullRequest.timelineItems.nodes ?? []).filter(Boolean));
     const info = d.data.repository.pullRequest.timelineItems.pageInfo;
     more = info?.hasNextPage === true;

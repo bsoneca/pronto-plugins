@@ -698,13 +698,15 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
         if (!q.includes('pullRequest(') && step.follow && args.some((a) => a.startsWith('after='))) {
           const field = q.includes('on CheckSuite') ? 'checkRuns' : 'checkSuites';
           const after = args.find((a) => a.startsWith('after=')).slice(6);
-          return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: opts.followCost, remaining: left(3999) }, node: { [field]: step.follow.find((p) => p.field === field && p.after === after)?.conn } } }) };
+          return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: q.includes('cost') ? opts.followCost : undefined, remaining: left(3999) }, node: { [field]: step.follow.find((p) => p.field === field && p.after === after)?.conn } } }) };
         }
-        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { cost: opts.rateCost, remaining: left(step.remaining ?? opts.remaining ?? 4000), limit: step.hourly } } }), err: '' };
+        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { cost: q.includes('cost') ? opts.rateCost : undefined, remaining: left(step.remaining ?? opts.remaining ?? 4000), limit: step.hourly } } }), err: '' };
         counts.reads++;
         if (step.readFails) return { ok: false, out: '', err: 'boom: no read\n' };
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
-        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: opts.noCost ? undefined : (opts.cost ?? 1), remaining: left((step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads) }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+        // `opts.errorBody`: the real gh exits 1 on a GraphQL answer with `errors` and still prints its whole body, `rateLimit` included; every read does it, but each `opts.okEvery`-th. `opts.errorRemaining`: the points that body says are left.
+        if (opts.errorBody && !(opts.okEvery && counts.reads % opts.okEvery === 0)) return { ok: false, err: 'gh: boom\n', out: JSON.stringify({ data: { rateLimit: { cost: q.includes('cost') ? (opts.cost ?? 1) : undefined, remaining: opts.errorRemaining ?? left(4000) }, repository: null }, errors: [{ message: 'boom' }] }) };
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: opts.noCost || !q.includes('cost') ? undefined : (opts.cost ?? 1), remaining: left((step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads) }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
       const r = await prEvents(step.repo ?? 'bsoneca/pronto', 3, step.flow ?? flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);
