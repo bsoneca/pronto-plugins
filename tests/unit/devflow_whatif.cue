@@ -736,3 +736,23 @@ cases: {
 		{map: {get: "param"}, expect: ["fixFirst", "gap", "rounds"]},
 	]}
 }
+
+cases: {
+	"whatif: today's policy is the identity on 400 made-up lanes and 400 made-up sets of release lines, seeded: out-of-order starts, pinned issues, pauses, overlaps, skips, ticks, early retries": {suite: "devflow", steps: [
+		{call: "queue.identityFuzz", args: [400], expect: {trials: 400, failures: []}},
+	]}
+}
+
+cases: {
+	"whatif: flowReadsOf reads the queue only when asked: with it, the facts of every issue and the whole events of those updated in the two windows; without it, none; no board, none and it is named": {suite: "devflow", steps: [
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, queue: true}]},
+		{keep: "r"},
+		{get: "queue", holds: {keys: ["ACME-1", "ACME-2", "ACME-3"], events: 5, today: {slots: {engineer: 6, SRE: 1, architect: 1}, order: "ready", jump: ["P0", "P1"]}, unread: 0}},
+		{use: "r"},
+		{get: "unavailable", expect: []},
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3}]},
+		{get: "queue", expect: null},
+		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, noBoard: true}]},
+		{pick: ["issue", "queue", "unavailable"], expect: [null, null, ["board: no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)"]]},
+	]}
+}

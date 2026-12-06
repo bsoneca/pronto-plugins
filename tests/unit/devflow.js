@@ -3,6 +3,7 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
+import { flowReadsOf } from '../../devflow/flowread.ts';
 import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
@@ -13,7 +14,7 @@ import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay 
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
-import { whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
+import { queueWhatIf, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -761,6 +762,21 @@ export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
   return out;
 }
 
+/** `flowReadsOf` on the seed's board, with no pull request repository and an empty release-cron state directory (nothing but Plane is read): what it holds of the board, the queue when asked for, and what it names unavailable, with the activity reads it made. */
+export async function flowReadsRun(seed, opts = {}) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const dir = Deno.makeTempDirSync();
+  try {
+    const flow = { ...flowOf(seed), prs: { repos: [] } };
+    const kept = new Map();
+    const r = await flowReadsOf({ flow, board: opts.noBoard ? null : f.board, project: 'p-acme', readCache: () => ({ get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} }) }, { days: opts.days ?? 3, now: new Date(seed.now), runs: dir, queue: opts.queue === true });
+    return { issue: r.issue ? { events: r.issue.issueEvents.length, open: r.issue.open } : null, queue: r.queue ? { keys: Object.keys(r.queue.facts), events: r.queue.events.length, today: r.queue.today, unread: r.queue.unread } : null, unavailable: r.unavailable, notes: r.notes, releaseRuns: r.releaseRuns, prRead: r.prRead };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
 /** `queueFactsOf` of the seed's board: what the slots what-if keeps of each issue, by key. */
 export async function queueFactsRuns(seed) {
   seed = { now: DEFAULT_NOW, ...seed };
@@ -780,6 +796,85 @@ export function releaseReplayOf(runs, app, opts = {}) {
 export function skipWordsInSource() {
   const src = Deno.readTextFileSync(new URL('../../release-cron/release-cron.ts', import.meta.url));
   return Object.fromEntries(['still going', ' is behind ', ' is serving as ', 'nothing under ', 'paused'].map((w) => [w, src.includes(w)]));
+}
+
+/** The identity oracle on made-up data: `trials` random lanes of issues (starts out of order and while full, P0s, bugs, features, no facts, an issue that goes back to Implementing, one in work before `from`) and `trials` random release
+ * lines (ticks, early retries, held starts, pauses, skips, overlaps), each asked for today's policy: the number of trials whose answer is not its input, with the policy and a seed's first failure. The generator is seeded: the same every run. */
+export function identityFuzz(trials) {
+  let seed = 987;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296;
+  const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+  const MIN = 60000;
+  const t0 = Date.parse('2026-12-01T00:00:00Z');
+  const failures = [];
+  for (let trial = 0; trial < trials; trial++) {
+    const ev = [];
+    const facts = {};
+    for (let i = 0; i < ri(3, 14); i++) {
+      const key = `ACME-${i}`;
+      facts[key] = { key, sequence: i, lane: 'engineer', bug: rnd() < 0.2, priority: ['P0', 'P1', 'P2', 'none'][ri(0, 3)], feature: rnd() < 0.2, filedAt: new Date(t0 + ri(0, 1000) * MIN).toISOString(), fixFirst: rnd() < 0.1 };
+      if (rnd() < 0.05) delete facts[key];
+      let t = t0 + ri(0, 3000) * MIN;
+      const e = (from, to, at) => ev.push({ machine: 'issue', id: key, at: new Date(at).toISOString(), from, to, facts: { lane: 'engineer' }, src: { kind: 'move' } });
+      const via = rnd();
+      if (via < 0.1) {
+        e('backlog', 'implementing', t);
+        t += ri(10, 600) * MIN;
+        e('implementing', 'review', t);
+      } else if (via < 0.2) e('backlog', 'ready', t);
+      else {
+        e('backlog', 'ready', t);
+        t += ri(1, 900) * MIN;
+        e('ready', 'implementing', t);
+        t += ri(10, 900) * MIN;
+        e('implementing', 'review', t);
+        if (rnd() < 0.3) {
+          t += ri(10, 100) * MIN;
+          e('review', 'implementing', t);
+          t += ri(10, 100) * MIN;
+          e('implementing', 'review', t);
+        }
+        t += ri(10, 100) * MIN;
+        e('review', 'merged', t);
+      }
+    }
+    const slots = ri(1, 4);
+    const today = { slots: { engineer: slots }, reserved: ri(0, 1), order: rnd() < 0.5 ? 'ready' : 'filed', jump: ['P0', 'P1'] };
+    for (const policy of [{}, { slots }, { fixFirst: true }]) {
+      const r = queueWhatIf(ev, facts, 'engineer', policy, today, { from: new Date(t0 + 500 * MIN).toISOString(), readAt: new Date(t0 + 20000 * MIN).toISOString() });
+      if (JSON.stringify(r.issueEvents) !== JSON.stringify(ev)) {
+        failures.push({ queue: trial, policy });
+        break;
+      }
+    }
+    const lines = [];
+    let t = t0;
+    for (let i = 0, n = ri(3, 25); i < n; i++) {
+      t += ri(0, 400) * MIN;
+      const kind = rnd();
+      const skip = (paused) => ({ started: new Date(t).toISOString(), ended: new Date(t + (paused ? 5000 : 3000)).toISOString(), outcome: 'skipped', cause: '', steps: [], gapMin: null, commit: null, record: false, paused, skip: paused ? 'paused' : 'unchanged' });
+      if (kind < 0.15) {
+        lines.push(skip(true));
+        continue;
+      }
+      if (kind < 0.3) {
+        lines.push(skip(false));
+        continue;
+      }
+      const d = ri(10, 200) * MIN;
+      const outcome = ['released', 'failed', 'stopped'][ri(0, 2)];
+      lines.push({ started: new Date(t).toISOString(), ended: new Date(t + d).toISOString(), outcome, cause: outcome === 'failed' ? 'rehearsalFailed' : '', steps: [['prepare', 10], ['release', 100]], gapMin: outcome === 'stopped' ? null : 120, commit: null, record: outcome === 'released', paused: false, skip: null });
+      t += rnd() < 0.2 ? ri(0, 5) * MIN : d;
+    }
+    for (const policy of [{}, { gapMin: 120 }, { early: true }]) {
+      const r = releaseWhatIf(lines, 'brawl-chess', policy, { readAt: new Date(t0 + 40000 * MIN).toISOString() });
+      if (JSON.stringify(r.runs) !== JSON.stringify(lines)) {
+        failures.push({ release: trial, policy });
+        break;
+      }
+    }
+  }
+  return { trials, failures };
 }
 
 /** Whether two values are the same JSON. */

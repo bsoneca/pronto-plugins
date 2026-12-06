@@ -255,9 +255,12 @@ function runEngine(jobs, n, cfg, mode) {
   for (const j of jobs) {
     j.status = "new";
     j.s2 = null;
-    if (j.a !== null && (mode === "calibrate" || !j.pinned) && j.f) push(j.a, 1, j);
+    // An arrival is an instant the rule is asked at in both passes, whether the issue is queued in this one or not (a pinned one is in the calibration's queue and never named there, so out of the simulation's).
+    if (j.a !== null && j.f) push(j.a, 1, j);
     if (j.s !== null && (mode === "calibrate" || j.pinned)) push(j.s, 2, j);
   }
+  // The rule is asked from `from` on, from `from` itself first: what it would have let start by then is claimed then, not at the next event.
+  if (Number.isFinite(cfg.from)) push(cfg.from, 1, null);
   const held = new Set();
   let waiting = null;
   const queued = () => jobs.filter((j) => j.status === "queued");
@@ -284,7 +287,7 @@ function runEngine(jobs, n, cfg, mode) {
       while (evs.length && evs[0].t === t && evs[0].k < 2) {
         const { k, job } = evs.shift();
         if (k === 0) held.delete(job);
-        else if (job.status === "new") job.status = "queued";
+        else if (job?.status === "new" && (mode === "calibrate" || !job.pinned)) job.status = "queued";
       }
       if (t >= cfg.from) claim(t);
       while (evs.length && evs[0].t === t && evs[0].k === 2) {
