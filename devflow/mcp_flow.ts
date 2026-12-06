@@ -5,11 +5,14 @@
 //   mcp_flow.ts <repo>
 //
 // What the server promises, each held by a case (tests/unit/devflow_mcp.cue):
-//   - it writes nothing: no board write, no gh call but a read, no file of its own (its cache is in memory; the pull request event cache `flow` keeps is the one file the reads may fill);
+//   - it writes nothing: no board write (the tools are handed the board's read methods alone), no gh call but a read, no file of its own (its cache is in memory). The reads it makes through `flow`'s code do fill
+//     what they fill for the CLI: the pull request event cache `flow` keeps, and, for every Plane read, the `call-N` token files and the `down-until` breaker under ~/.cache/pronto/devflow/plane-calls (plane.ts);
 //   - every input is checked before anything is read: `repo` is one of the flow's prs.repos, `days` a whole number of 1 to 90, a pull request `owner/repo#n` of those repos, an issue key `^[A-Z]+-\d+$`
 //     of the flow's project, a what-if goes through `parseWhatIf` and its refusal is the answer;
 //   - what a result or an error says passes `safe()` and `redact()`: no token, no home directory, no path, and an error is its class name (and Plane's status code, never its body);
-//   - the reads are those of `flow`, with its caps, kept for `CACHE_MS` for each (repo, days) and shared while in flight, so concurrent calls make one read.
+//   - the reads are those of `flow`, with its caps, kept for `CACHE_MS` for each (repo, days) and shared while in flight, so concurrent calls make one read; the board's activity reads are kept for the server's life in
+//     one in-memory cache, by issue and `updated_at` (a changed issue is read again, an unchanged one never), so a read that Plane's 429 stopped goes on from what it had;
+//   - what a stranger can write (a check's or a label's name on a pull request from a fork) reaches a client as `other` unless it is a check of the flow's prs.checks or a label the flow knows.
 import { type Board } from "./board/board.ts";
 import { cmd } from "../intents/shell.ts";
 import { issueReplay } from "./replay.js";
@@ -19,7 +22,7 @@ import { type FlowReads, snapshotOf } from "./flowsnap.ts";
 import { ghOr, lastCommitIn, nowData, nowPrs, prRefs, prStateOf, safe, verdictLine, whyPrData } from "./now.ts";
 import { prHistory } from "./events.ts";
 import { prFacts } from "./prs.ts";
-import { contextOf, idleNow, type ReadCache, waits } from "./queue.ts";
+import { contextOf, gateOf, idleNow, pace, type Pace, type ReadCache, waits } from "./queue.ts";
 import { adapterOf, type DevFlow, devflowOf, tokenOf } from "./spec.ts";
 import { parseWhatIf, whatIfParams, whatIfsOf } from "./whatif.js";
 
@@ -36,9 +39,15 @@ const HOUR = 3600000;
 const FEW_LEFT = 500;
 /** The longest window a client may ask for. */
 export const MAX_DAYS = 90;
+/** `why` shows this many of a history's newest events, and says how many older ones it cut. */
+export const MAX_HISTORY = 50;
+/** `now` keeps what it read (claims, Ready times) this long: a claim comment does not change an issue's `updated_at`, so an answer must not outlive it for long. */
+export const NOW_CACHE_MS = 60000;
+/** The labels of a pull request the flow knows (flow.js `noAutomerge`): any other is a stranger's word. */
+const KNOWN_LABELS = ["no-automerge"];
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PR_REF = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d{1,7})$/;
-const KEY = /^[A-Z]+-\d+$/;
+const KEY = /^[A-Z]+-\d{1,7}$/;
 
 type Gh = typeof ghOr;
 type Json = unknown;
@@ -49,7 +58,11 @@ export type ReadsOf = (c: FlowReadCtx, o: FlowReadOpts) => Promise<FlowReads>;
 export type Deps = {
   flow: DevFlow;
   repo: string;
-  board: () => Promise<{ board: Board; project: string } | null>;
+  board: () => Promise<{ board: ReadBoard; project: string } | null>;
+  /** Called when the board answers 401 or 403: the kept board is dropped, so the next call signs in again (a rotated token works). */
+  forget?: () => void;
+  /** How the activity reads of `now` and of the flow's reads are spaced (default queue.ts `pace`). */
+  pace?: Pace;
   gh?: Gh;
   readsOf?: ReadsOf;
   now?: () => Date;
@@ -61,6 +74,36 @@ export type Deps = {
   /** The git runner of an issue's last commit (default: git itself). */
   git?: typeof cmd;
 };
+
+/** What a tool may call of the board: its reads. A write is not on it, so no tool can make one. */
+export type ReadBoard = Pick<Board, "states" | "labels" | "modulesByIssue" | "issues" | "issue" | "comments" | "links" | "stateMoves">;
+
+/** Whether a board error is Plane's 401 or 403 (a token it no longer takes). */
+const AUTH = /^plane \w+ \S+: (401|403)\b/;
+
+/** `b`'s read methods alone, each told apart when Plane refuses the token (`onAuth`); `gate`, when given, spaces the reads that cost a call an issue (comments and activity). */
+export function readOnly(b: ReadBoard, onAuth?: () => void, gate?: () => Promise<void>): ReadBoard {
+  // deno-lint-ignore no-explicit-any
+  const watch = <A extends any[], R>(f: (...a: A) => Promise<R>, paced = false) => async (...a: A): Promise<R> => {
+    try {
+      if (paced) await gate?.();
+      return await f(...a);
+    } catch (e) {
+      if (AUTH.test(String((e as Error)?.message ?? ""))) onAuth?.();
+      throw e;
+    }
+  };
+  return {
+    states: watch((p: string) => b.states(p)),
+    labels: watch((p: string) => b.labels(p)),
+    modulesByIssue: watch((p: string) => b.modulesByIssue(p)),
+    issues: watch((p: string, light?: boolean) => b.issues(p, light)),
+    issue: watch((k: string) => b.issue(k)),
+    links: watch((p: string, i: string) => b.links(p, i)),
+    comments: watch((p: string, i: string) => b.comments(p, i), true),
+    ...(b.stateMoves ? { stateMoves: watch((p: string, i: string) => b.stateMoves!(p, i), true) } : {}),
+  };
+}
 
 /** A refusal whose message is the server's own words: it is shown as it is. Every other error is shown by its class name. */
 export class Refuse extends Error {}
@@ -150,8 +193,16 @@ class Reads {
   spent: { at: number; pts: number }[] = [];
   reserved = 0;
   flights = new Map<string, Promise<unknown>>();
-  constructor(private d: Deps) {}
   private clock = () => (this.d.now ?? (() => new Date()))().getTime();
+  /** What the board's reads answered, for the server's life: one cache for every key, so a window read again (or another window, or a what-if) reads an activity only for an issue that changed since. */
+  cache = memoryCache(null, this.clock);
+  /** What `now` read (claims, Ready times), kept `NOW_CACHE_MS`. */
+  nowCache = memoryCache(NOW_CACHE_MS, this.clock);
+  /** One gate for the server's `now` reads: the next activity or comments read starts `pace.ms` after the one before. */
+  nowGate: () => Promise<void>;
+  constructor(private d: Deps) {
+    this.nowGate = gateOf(d.pace ?? pace);
+  }
 
   /** One call at a time for a key: the callers that come while it runs get its answer. */
   once<T>(key: string, f: () => Promise<T>): Promise<T> {
@@ -176,7 +227,10 @@ class Reads {
     const mine = keyOf(queue);
     const slot: Slot = { at: null, p: undefined as unknown as Promise<FlowReads> };
     slot.p = this.make(repo, days, queue).then((r) => {
-      slot.at = this.clock();
+      // A read that Plane stopped (a 429, an outage) is not kept: the next call goes on from what the cache holds.
+      if (partial(r)) {
+        if (this.slots.get(mine) === slot) this.slots.delete(mine);
+      } else slot.at = this.clock();
       return r;
     }, (e) => {
       if (this.slots.get(mine) === slot) this.slots.delete(mine);
@@ -211,7 +265,7 @@ class Reads {
   }
 
   private async read(flow: DevFlow, days: number, queue: boolean, spent: (n: number) => void): Promise<FlowReads> {
-    let b: { board: Board; project: string } | null = null;
+    let b: { board: ReadBoard; project: string } | null = null;
     let note: string | null = null;
     try {
       b = await this.d.board();
@@ -223,17 +277,46 @@ class Reads {
       const n = /\((\d+) GraphQL points spent\)/.exec(line)?.[1];
       if (n !== undefined) spent(Number(n));
     };
-    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: b?.board ?? null, project: b?.project ?? "", readCache: memoryCache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue, progress });
+    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: (b?.board as Board | undefined) ?? null, project: b?.project ?? "", readCache: () => this.cache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue, progress, pace: this.d.pace });
     // The board's own refusal, named by its status, replaces the "no token" line the read wrote for a board it was given none of.
     return note ? { ...r, unavailable: [note, ...r.unavailable.filter((u) => !u.startsWith("board: no token"))] } : r;
   }
 }
 
-/** A read cache that keeps its answers in memory and writes nothing: the server touches no file of its own. */
-const memoryCache = (): ReadCache => {
-  const kept = new Map<string, string>();
-  return { get: (k) => kept.get(k), set: (k, v) => void kept.set(k, v), save: () => {} };
-};
+/** Whether a read leaves out what Plane would not give (a failed board, issues not read): it answers, but is not kept for the next call. A board with no token is no failure: that stays as it is. */
+const partial = (r: FlowReads) => r.unavailable.some((u) => u.startsWith("board: unavailable")) || (r.queue?.unread ?? 0) > 0;
+
+/** A read cache that keeps its answers in memory and writes nothing: the server touches no file of its own. Keys are queue.ts's, `<kind>:<issue id>@<time>`: the time is the issue's `updated_at` (or completion), so an issue
+ * that changed has a key of its own and is read again, and an answer for an older key of the same issue goes (the cache does not grow with every change). `save` drops the issues no longer listed. With `ttlMs`, an answer older than that is not served. */
+export function memoryCache(ttlMs: number | null, clock: () => number): ReadCache {
+  const kept = new Map<string, { v: string; at: number }>();
+  const stem = (k: string) => k.slice(0, k.lastIndexOf("@"));
+  const newest = new Map<string, string>();
+  return {
+    get(k) {
+      const e = kept.get(k);
+      if (!e) return undefined;
+      if (ttlMs !== null && clock() - e.at >= ttlMs) {
+        kept.delete(k);
+        return undefined;
+      }
+      return e.v;
+    },
+    set(k, v) {
+      const old = newest.get(stem(k));
+      if (old !== undefined && old !== k) kept.delete(old);
+      newest.set(stem(k), k);
+      kept.set(k, { v, at: clock() });
+    },
+    save(live) {
+      for (const k of [...kept.keys()]) {
+        if (live.has(k.slice(k.indexOf(":") + 1, k.lastIndexOf("@")))) continue;
+        kept.delete(k);
+        newest.delete(stem(k));
+      }
+    },
+  };
+}
 
 // --- The tools ---
 
@@ -250,7 +333,7 @@ export function toolList(flow: DevFlow) {
     {
       name: "why",
       description: "Why a pull request is held or an issue stuck: a pull request (owner/repo#n, of the flow's repositories) with its facts, state, guard, what holds each step, actor and history; an issue (KEY-n) with its state, which stuck cause applies and its history. Read only.",
-      inputSchema: obj({ target: { type: "string", pattern: "^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]{1,7}|[A-Z]+-[0-9]+)$", description: "owner/repo#n, or an issue key such as PRONTO-12." } }, ["target"]),
+      inputSchema: obj({ target: { type: "string", pattern: "^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]{1,7}|[A-Z]+-[0-9]{1,7})$", description: "owner/repo#n, or an issue key such as PRONTO-12." } }, ["target"]),
       annotations: READ_ONLY,
     },
     {
@@ -305,7 +388,7 @@ async function nowTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
     try {
       const b = await d.board();
       if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
-      else idle = (await idleNow(b.board, d.flow, b.project, at, memoryCache())).map((s) => ({ session: s.session, key: s.key, next: s.next }));
+      else idle = (await idleNow(readOnly(b.board, undefined, reads.nowGate) as Board, d.flow, b.project, at, reads.nowCache)).map((s) => ({ session: s.session, key: s.key, next: s.next }));
     } catch (e) {
       unavailable.push(`board: unavailable (${errText(e)}): idle sessions unknown`);
     }
@@ -333,24 +416,45 @@ async function whyTool(d: Deps, a: Record<string, unknown>) {
   return await issueWhy(d, t, at, gh);
 }
 
+/** The name a replayed event keeps of a check or label (replay.js `refOf`). */
+const refName = (s: string) => s.replace(/[^A-Za-z0-9 ()_.:#-]/g, "_").slice(0, 64);
+
+/** An event's `src` as a client sees it. The ref of a `check` or a `label` event is a name a pull request from a fork chooses, so it stays only when it is a check of the flow's prs.checks or a label the flow knows, else `other`;
+ * a push's ref is 8 hexadecimal digits and a deadline's `greenMin N`, and anything else is `other` too. */
+export function srcOf(flow: DevFlow, src: { kind: string; ref?: string }): { kind: string; ref?: string } {
+  if (src.ref === undefined) return src;
+  const c = flow.prs.checks;
+  const known = src.kind === "check" ? [c.ci, c.gate, ...c.codex].map(refName) : src.kind === "label" ? KNOWN_LABELS : null;
+  const ok = known ? known.includes(src.ref) : src.kind === "push" ? /^[0-9a-f]{8}$/.test(src.ref) : src.kind === "deadline" && /^greenMin \d{1,5}$/.test(src.ref);
+  return { ...src, ref: ok ? src.ref : "other" };
+}
+
+/** A history for a client: each event's `src` through `srcOf`, the newest `MAX_HISTORY` events, and how many older ones were cut (`historyCut`, only when some were). */
+export function historyFor(flow: DevFlow, events: { src: { kind: string; ref?: string } }[] | null) {
+  if (!events) return { history: null };
+  const cut = Math.max(0, events.length - MAX_HISTORY);
+  return { history: events.slice(cut).map((e) => ({ ...e, src: srcOf(flow, e.src) })), ...(cut ? { historyCut: cut } : {}) };
+}
+
 /** A pull request's `why` as `board.ts why --json` gives it: its facts, state, guard, steps, actor and history. */
 async function prWhy(d: Deps, repo: string, n: number, at: Date, gh: Gh) {
   const facts = await prFacts(repo, n, d.flow, at, gh);
-  let history = null;
+  let events = null;
   let error: string | null = null;
   try {
-    history = await prHistory(repo, n, d.flow, at, gh, { updatedAt: facts.updatedAt, head: facts.headFull });
+    events = await prHistory(repo, n, d.flow, at, gh, { updatedAt: facts.updatedAt, head: facts.headFull });
   } catch (e) {
     error = `history: unavailable (${errText(e)})`;
   }
-  return whyPrData(repo, n, facts, history, error);
+  const { history, ...cut } = historyFor(d.flow, events);
+  return { ...whyPrData(repo, n, facts, history, error), ...cut };
 }
 
 /** An issue's `why` as `board.ts why --json` gives it, composed of the same reads: its state and age, the cause `stuckOf` names, its history (`issueReplay`) and `why` of each linked open pull request of the flow's repositories. */
 async function issueWhy(d: Deps, k: string, at: Date, gh: Gh) {
   const b = await d.board();
   if (!b) throw new Refuse("board: unavailable (no board token: PLANE_TOKEN, or Secret Manager's)");
-  const ctx = await contextOf(b.board, d.flow, b.project);
+  const ctx = await contextOf(b.board as Board, d.flow, b.project);
   const issue = await b.board.issue(k);
   const state = ctx.stateName(issue.state);
   const role = ctx.roleAt(issue.state);
@@ -379,14 +483,14 @@ async function issueWhy(d: Deps, k: string, at: Date, gh: Gh) {
     stuck = stuckOf({ key: k, state, since, pr, commit: pr ? null : await lastCommitIn(d.repo, d.flow.board.project.identifier, k, d.git ?? cmd) }, at, d.flow.stuckHours);
     cause = stuck ? stuck.why : "not stuck";
   }
-  return { key: k, state, age: ageOf(since, at), since: since || null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, history: replay ? replay.events : null, prs };
+  return { key: k, state, age: ageOf(since, at), since: since || null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, ...historyFor(d.flow, replay ? replay.events : null), prs };
 }
 
 async function statsTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
   onlyKeys(a, ["repo", "days"]);
   const r = await reads.get(repoOf(d, a.repo), daysOf(a.days), false);
   const s = snapshotOf(r);
-  return { verdict: s.verdict, bottlenecks: s.bottlenecks, machines: s.machines, lead: s.lead, compare: s.compare, unavailable: lines(d, s.unavailable) };
+  return { verdict: s.verdict, bottlenecks: s.bottlenecks, machines: s.machines, lead: s.lead, compare: s.compare, unavailable: lines(d, s.unavailable), notes: lines(d, r.notes) };
 }
 
 async function whatifTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
@@ -396,7 +500,7 @@ async function whatifTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
   const specs = whatIfOfArgs(a.changes);
   const r = await reads.get(repo, days, specs.some((s) => s.param === "slots" || s.param === "fixFirst"));
   const made = whatIfsOf(r, specs);
-  return { whatif: made.whatif, unavailable: lines(d, [...r.unavailable, ...made.unavailable]) };
+  return { whatif: made.whatif, unavailable: lines(d, [...r.unavailable, ...made.unavailable]), notes: lines(d, r.notes) };
 }
 
 /** One tool call: its data as text, or why it was refused or failed (a refusal in the server's words, anything else as its class). */
@@ -421,7 +525,12 @@ const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const err = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
 
 /** The server for `d`: `handle` answers one message (null for a notification). */
-export function server(d: Deps) {
+export function server(d0: Deps) {
+  // Every tool is handed the board's reads alone, each telling a refused token to `forget`.
+  const d: Deps = { ...d0, board: async () => {
+    const b = await d0.board();
+    return b && { project: b.project, board: readOnly(b.board, d0.forget) };
+  } };
   const reads = new Reads(d);
   const tools = toolList(d.flow);
   return {
@@ -497,10 +606,10 @@ export function writeAll(sink: { writeSync(b: Uint8Array): number }, bytes: Uint
   for (let o = 0; o < bytes.length;) o += sink.writeSync(bytes.subarray(o));
 }
 
-/** The board of `sign`, made once and kept; an answer of null (no token yet) is kept for `ttlMs` only, so a token put in place later is found without a restart. A failure is not kept. */
-export function memoBoard<T>(sign: () => Promise<T | null>, clock: () => number, ttlMs = 60000): () => Promise<T | null> {
+/** The board of `sign`, made once and kept (`drop` forgets it, for a token Plane no longer takes); an answer of null (no token yet) is kept for `ttlMs` only, so a token put in place later is found without a restart. A failure is not kept. */
+export function memoBoard<T>(sign: () => Promise<T | null>, clock: () => number, ttlMs = 60000): (() => Promise<T | null>) & { drop(): void } {
   let kept: { p: Promise<T | null>; at: number | null } | undefined;
-  return () => {
+  const get = () => {
     if (kept && kept.at !== null && clock() - kept.at >= ttlMs) kept = undefined;
     if (kept) return kept.p;
     const mine: { p: Promise<T | null>; at: number | null } = { p: undefined as unknown as Promise<T | null>, at: null };
@@ -514,6 +623,11 @@ export function memoBoard<T>(sign: () => Promise<T | null>, clock: () => number,
     kept = mine;
     return mine.p;
   };
+  /** Forgets the board kept: the next call signs in again (the token may have been rotated). */
+  get.drop = () => {
+    kept = undefined;
+  };
+  return get;
 }
 
 /** The deps of a repository on this machine: the board signed in as the CLI is, once, and the tokens it knows kept out of every result. */
@@ -521,16 +635,16 @@ export async function depsOf(repo: string): Promise<Deps | null> {
   const flow = await devflowOf(repo);
   if (!flow) return null;
   const secrets: string[] = [];
-  const board = memoBoard<{ board: Board; project: string }>(async () => {
+  const board = memoBoard<{ board: ReadBoard; project: string }>(async () => {
     const token = await tokenOf(flow);
     if (!token) return null;
     secrets.push(token);
     const b = adapterOf(flow, token);
     const p = (await b.projects()).find((x) => x.identifier === flow.board.project.identifier);
     if (!p) throw new Error("no project");
-    return { board: b, project: p.id };
+    return { board: readOnly(b), project: p.id };
   }, () => Date.now());
-  return { flow, repo, board, secrets: () => [...secrets, ...["PLANE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].map((k) => Deno.env.get(k) ?? "").filter(Boolean)] };
+  return { flow, repo, board, forget: board.drop, secrets: () => [...secrets, ...["PLANE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].map((k) => Deno.env.get(k) ?? "").filter(Boolean)] };
 }
 
 if (import.meta.main) {
