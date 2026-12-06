@@ -393,6 +393,23 @@ ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<tabl
 ${doraBox}`;
   }
 
+  // The bottleneck ranking (flow.js bottlenecks): every figure is a number printed through sh/dur/cnt, every name through esc.
+  const bn = data.bottlenecks && typeof data.bottlenecks === "object" ? data.bottlenecks : null;
+  const bnRows = Array.isArray(bn?.rows) ? bn.rows.filter((r) => r && typeof r === "object") : [];
+  let bottleneckSection = "<p>No bottleneck ranking in this snapshot.</p>";
+  if (bn && bnRows.length) {
+    const rowsOf = (kind) => bnRows.filter((r) => r.kind === kind).map((r, n) => td(String(n + 1), r.machine, r.stage, r.state, sh(r.share), dur(r.p50), dur(r.p85), cnt(r.items), sh(r.unknownShare))).join("");
+    const table = (title, kind) => {
+      const rs = rowsOf(kind);
+      return rs ? `<h3>${esc(title)}</h3><table>${th("rank", "machine", "stage", "state", "share of lead", "p50", "p85", "issues", "unknown")}<tbody>${rs}</tbody></table>` : `<h3>${esc(title)}</h3><p>None.</p>`;
+    };
+    bottleneckSection = `${bar5([["wait", bn.wait, true], ["work", bn.work, false], ["unknown", bn.unknown, false]], "share of the lead time waiting, working and unknown")}
+${bar5(["issue", "pr", "release"].map((m) => [m, bn.byMachine?.[m], false]), "share of the lead time in each machine")}
+<p class="key">${cnt(bn.count)} issues from Ready: waiting ${sh(bn.wait)}, working ${sh(bn.work)}, unknown ${sh(bn.unknown)}. By machine: issue ${sh(bn.byMachine?.issue)}, pull request ${sh(bn.byMachine?.pr)}, release ${sh(bn.byMachine?.release)}. Whether a row is wait or work is data in workflow_pr.cue and workflow.cue, never decided here.</p>
+${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind === "unknown") ? table("Unknown", "unknown") : ""}
+<p class="key">Time not yet released is not counted: an unreleased issue adds nothing to the release gap and run. Unknown is time no state covers (a pull request not read, no open pull request, a gap no release stay covers).</p>`;
+  }
+
   const compare = (Array.isArray(data.compare) ? data.compare : []).filter((c) => c && typeof c === "object");
   const NAMES = { readyToMerge: "Ready to merge, p50", prToMerge: "PR creation to merge, p50", redShare: "pull requests that went red", releaseSuccess: "release success" };
   const isShare = (n) => n === "redShare" || n === "releaseSuccess";
@@ -447,6 +464,8 @@ text.seg{fill:var(--fg);font:12px system-ui,sans-serif}
 ${head}
 <h2>Lead time from Ready</h2>
 ${leadSection}
+<h2>Bottlenecks</h2>
+${bottleneckSection}
 <h2>This window against the last</h2>
 ${compareSection}
 <h2>Pull requests</h2>

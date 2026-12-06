@@ -6,13 +6,13 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
+import { bottlenecks, prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
-import { snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
+import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -903,6 +903,21 @@ export async function flowLimited(seed) {
 
 /** The thousandths in `x`'s shares added up (an object of shares, or of objects with a `share`): exactly 1000 when they add up to 100%. */
 export const thousandths = (x) => Object.values(x).reduce((a, v) => a + Math.round((typeof v === 'number' ? v : v.share) * 1000), 0);
+
+/** The ms of a bottleneck ranking's rows added up by stage: each is its lead stage's ms (the rows of a stage add up to it). */
+export function bottleneckStages(rows) {
+  const sums = rows.reduce((a, r) => ({ ...a, [r.stage]: (a[r.stage] ?? 0) + r.ms }), {});
+  return Object.fromEntries(['ready', 'work', 'pr', 'gap', 'run'].filter((k) => k in sums).map((k) => [k, sums[k]]));
+}
+
+/** `bottlenecks` over the same events given in the opposite order: the ranking does not depend on the order they were read in. */
+export const bottlenecksReversed = (issue, pr, release, links, win) => bottlenecks([...issue].reverse(), [...pr].reverse(), [...release].reverse(), links, win);
+
+/** The lines `flow` prints for a snapshot (flowsnap.ts flowTextLines). */
+export const textLines = (snapshot) => flowTextLines(snapshot);
+
+/** The lines of `needles` that `flow` does not print as a whole line for a snapshot. */
+export const textLinesMissing = (snapshot, needles) => needles.filter((n) => !flowTextLines(snapshot).includes(n));
 
 /** Whether every number in `x` is finite (a stat is never NaN or Infinity). */
 export const finiteAll = (x) => (typeof x === 'number' ? Number.isFinite(x) : x && typeof x === 'object' ? Object.values(x).every(finiteAll) : true);
