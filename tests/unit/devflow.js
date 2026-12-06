@@ -6,13 +6,13 @@ import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../d
 import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
+import { bottlenecks, prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
-import { snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
+import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -398,13 +398,13 @@ export function workflowMdShape() {
   return { first: lines[0], second: lines[1], last: lines[lines.length - 1] };
 }
 
-/** The `pronto:AGENTS.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
+/** The `pronto:docs/history/agent-rules.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
  * block (which quotes them all), plus `extra`: how many there are, how many are missing, and the block's own checks. */
 export function quotesInOwnBlock(extra) {
   const block = workflowFull(workflowJson());
-  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:AGENTS.md');
+  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:docs/history/agent-rules.md');
   const missing = renderQuotesMissing(mine, () => block);
-  const withExtra = renderQuotesMissing([{ file: 'pronto:AGENTS.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
+  const withExtra = renderQuotesMissing([{ file: 'pronto:docs/history/agent-rules.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
   return { quotes: mine.length > 0, allMissing: missing.length === mine.length, extraFound: withExtra.length === 0, blockHolds: block.includes(mine[0].quote) };
 }
 
@@ -962,6 +962,24 @@ export async function flowLimited(seed) {
 /** The thousandths in `x`'s shares added up (an object of shares, or of objects with a `share`): exactly 1000 when they add up to 100%. */
 export const thousandths = (x) => Object.values(x).reduce((a, v) => a + Math.round((typeof v === 'number' ? v : v.share) * 1000), 0);
 
+/** The ms of a bottleneck ranking's rows added up by stage: each is its lead stage's ms (the rows of a stage add up to it). */
+export function bottleneckStages(rows) {
+  const sums = rows.reduce((a, r) => ({ ...a, [r.stage]: (a[r.stage] ?? 0) + r.ms }), {});
+  return Object.fromEntries(['ready', 'work', 'pr', 'gap', 'run'].filter((k) => k in sums).map((k) => [k, sums[k]]));
+}
+
+/** The rows no state covers (state `none`): `{machine, stage, kind, ms}` of each. */
+export const bottleneckNone = (rows) => rows.filter((r) => r.state === 'none').map(({ machine, stage, kind, ms }) => ({ machine, stage, kind, ms }));
+
+/** `bottlenecks` over the same events given in the opposite order: the ranking does not depend on the order they were read in. */
+export const bottlenecksReversed = (issue, pr, release, links, win) => bottlenecks([...issue].reverse(), [...pr].reverse(), [...release].reverse(), links, win);
+
+/** The lines `flow` prints for a snapshot (flowsnap.ts flowTextLines). */
+export const textLines = (snapshot) => flowTextLines(snapshot);
+
+/** The lines of `needles` that `flow` does not print as a whole line for a snapshot. */
+export const textLinesMissing = (snapshot, needles) => needles.filter((n) => !flowTextLines(snapshot).includes(n));
+
 /** Whether every number in `x` is finite (a stat is never NaN or Infinity). */
 export const finiteAll = (x) => (typeof x === 'number' ? Number.isFinite(x) : x && typeof x === 'object' ? Object.values(x).every(finiteAll) : true);
 
@@ -986,7 +1004,7 @@ export function flowFromSnapshot(snapshot, flags = []) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
-    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '', CUE: '', CUE_BUDGET_REAL: '' };
     const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', ...(flags.includes('--no-repo') ? [] : ['.']), ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html' && f !== '--no-repo')];
     const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');

@@ -1180,7 +1180,7 @@ import (
 	// is renamed; an object in any other namespace is left where it is, and refused below. An App that names its namespace as the release's
 	// (upstream before 1.29: `namespace: Node.namespace`) is not rewritten: its objects already are there.
 	let rehome = [if app.name != _|_ if app.namespace != _|_ if app.namespace == app.name if app.namespace != release.namespace {true}, false][0]
-	let _up = [for o in upstream {
+	let _up0 = [for o in upstream {
 		[
 			if rehome if o.kind == "Namespace" if o.metadata.name == app.namespace {
 				{
@@ -1202,6 +1202,18 @@ import (
 			},
 			o,
 		][0]
+	}]
+	// The App's namespace also names things INSIDE a spec (a NetworkPolicy's namespaceSelector, a service's `<name>.<ns>.svc` address), and a
+	// rehomed render would leave those pointing at production's namespace: an rc's pods allowed to reach, or configured to call, production's
+	// database and services. So the two forms upstream writes are rewritten to the release's namespace, by exact pattern on the object's JSON:
+	// the `.<ns>.svc` host suffix and a `kubernetes.io/metadata.name` label value. What is still left in an object is refused in `violations` (`#Stray`):
+	// a `namespace` field (an ExternalSecret's secretStoreRef, a parentRef, backendRef or RoleBinding subject) or a `namespaces` list holding the
+	// namespace, a `kubernetes.io/metadata.name` matchExpressions with it among its values (either key order), and a short address `<x>.<ns>` followed
+	// by `:`, `/` or the end of the string (`svc.ns:8080`, Dapr's `/v1.0/invoke/crud.ns/method/x`). Any other form is not recognised. A render
+	// that is not rehomed is not touched.
+	let _up = [for o in _up0 {
+		if rehome {(#Reref & {in: o, from: app.namespace, to: release.namespace}).out}
+		if !rehome {o}
 	}]
 	// A tenant's release writes no backups (the operator's): its refusal is in `violations`.
 	let withBackups = release.backups != _|_ && production && !publisher
@@ -1434,6 +1446,9 @@ import (
 		[for o in _all if o.kind == "Cluster" if o.spec.imageName != _|_ {o.spec.imageName}],
 	])
 
+	// What of upstream's objects still names the App's namespace after the rewrite (`#Stray`). Over upstream's objects, as `rehome` left them, not the engine's
+	// own (which name the release's); and apart from `violations`, as cue 0.16 does not evaluate `#Stray` of the engine's finished objects there.
+	_strays: [if rehome for o in _up if o.kind != "Namespace" let st = (#Stray & {in: o, ns: app.namespace}) for why in st.out {"\(o.kind)/\(o.metadata.name) names the App's namespace \(app.namespace) in its spec (\(why)), not \(release.namespace)"}]
 	// Why a render is refused: every entry says which object and what.
 	violations: list.Concat([
 		[if app.name != _|_ if app.name != release.name {"the app is named \(app.name), the release \(release.name)"}],
@@ -1446,6 +1461,8 @@ import (
 		[for o in _all if o.kind == "Namespace" if o.metadata.name != release.namespace {
 			"Namespace/\(o.metadata.name) is not the release's namespace \(release.namespace)"
 		}],
+		// A rehomed render that still names the App's namespace (production's, for an rc or a tenant) in a spec: refused, never pointed at production.
+		_strays,
 		[for o in _all if list.Contains(#ClusterScoped, o.kind) {"\(o.kind)/\(o.metadata.name) is cluster scoped"}],
 		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") {
 			"\(o.apiVersion) \(o.kind)/\(o.metadata.name) is not served by the node's operators (\(release.operators.dapr) dapr, \(release.operators.cnpg) cnpg, \(release.operators.externalSecrets) external-secrets, \(release.operators.envoyGateway) envoy-gateway)"
@@ -1669,6 +1686,48 @@ import (
 	objects: [for o in _all {o, if len(_gate) >= 0 {}}]
 	// The Jobs, in the order they run.
 	jobs: [for j in release.jobOrder for o in _all if o.kind == "Job" if o.metadata.name == "\(release.name)-\(j)" {o.metadata.name}]
+}
+
+// #Reref: an object with the references to namespace `from` that upstream writes in a spec moved to `to`: the `.<from>.svc` suffix of a
+// service address and the value of a `kubernetes.io/metadata.name` label. Exact patterns only, on the object's compact JSON. The JSON round trip
+// makes a rehomed object concrete: its defaults are fixed, and its hidden and optional fields are dropped.
+#Reref: {
+	in:   _
+	from: string
+	to:   string
+	let j = json.Marshal(in)
+	let k = "\"kubernetes.io/metadata.name\":\""
+	out: json.Unmarshal(strings.Replace(strings.Replace(j, ".\(from).svc", ".\(to).svc", -1), "\(k)\(from)\"", "\(k)\(to)\"", -1))
+}
+
+// #Stray: why an object still names namespace `ns` in its spec, one entry for each form: an address `.<ns>.svc`, a `kubernetes.io/metadata.name`
+// label value, a `namespace` field or a `namespaces` list holding it, a `matchExpressions` item `In` on the label with it among its values (any order of its
+// fields; a `NotIn`, or another label of the same value, is no reference), and a short in-cluster address `<host>.<ns>` where `<host>` is one lowercase DNS
+// label that starts a string, a URL's host (after `/` or `@`) and `<ns>` ends at `:`, `/` or the string's end (`crud.ns:8080`, `http://crud.ns/x`, Dapr's `/v1.0/invoke/crud.ns/method/x`).
+// So a fully qualified host (`x.svc.cluster.local`, `ghcr.io/...`: images are not read) is no short address; but a public URL of two labels whose last is the namespace
+// (`https://cdn.app/x` for a namespace `app`) cannot be told from an in-cluster one, and is refused: a tenant named like a TLD keeps its external URLs fully qualified or unnamed.
+// Not recognised, and so not refused: uppercase, a space or a newline in the address.
+// (An object's own `metadata.namespace` was moved before this, so a `namespace` field is a reference to another object's.)
+#Stray: {
+	in: _
+	ns: string
+	_j:   json.Marshal(in)
+	_q:   regexp.QuoteMeta(ns)
+	_key: "\"key\":\"kubernetes\\.io/metadata\\.name\""
+	_op:  "\"operator\":\"In\""
+	_vals: "\"values\":\\[[^\\]]*\"\(_q)\""
+	// one matchExpressions item with that key, operator In and the namespace among its values, in any order of the three
+	_expr: "\\{[^{}]*" + strings.Join([for p in [[_key, _op, _vals], [_key, _vals, _op], [_op, _key, _vals], [_op, _vals, _key], [_vals, _key, _op], [_vals, _op, _key]] {strings.Join(p, "[^{}]*")}], "[^{}]*|\\{[^{}]*") + "[^{}]*\\}"
+	// the images name registries (`ghcr.io/..`), which no namespace is
+	_noImages: regexp.ReplaceAll("\"(image|imageName)\":\"[^\"]*\"", _j, "\"$1\":\"\"")
+	out: [
+		if strings.Contains(_j, ".\(ns).svc") {"a .\(ns).svc address"},
+		if strings.Contains(_j, "\"kubernetes.io/metadata.name\":\"\(ns)\"") {"a kubernetes.io/metadata.name label value"},
+		if strings.Contains(_j, "\"namespace\":\"\(ns)\"") {"a namespace field"},
+		if regexp.Match("\"namespaces\":\\[[^\\]]*\"\(_q)\"", _j) {"a namespaces list"},
+		if regexp.Match(_expr, _j) {"a matchExpressions In on kubernetes.io/metadata.name"},
+		if regexp.Match("([\"/@])[a-z0-9-]+\\.\(_q)([:/\"])", _noImages) {"a short address ending in .\(ns)"},
+	]
 }
 
 // A Deployment with its pod template's `dapr.io/config` annotation set to `config`, whatever it was.

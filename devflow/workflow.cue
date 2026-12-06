@@ -14,7 +14,7 @@ import "list"
 // is the owner's decision with its date, and this file is then its only record. A quote that is
 // too short to find, or an unknown file, is refused.
 #Source: {
-	file!:  "AGENTS.md" | "devflow/dev-flow.md" | "devflow/schema.cue" | "devflow/flow.js" | "skills/pronto-sprint-plan/SKILL.md" | "pronto:devflow/devflow.cue" | "pronto:AGENTS.md" | "pronto:.github/workflows/ci.yml"
+	file!:  "AGENTS.md" | "devflow/dev-flow.md" | "devflow/schema.cue" | "devflow/flow.js" | "skills/pronto-sprint-plan/SKILL.md" | "pronto:devflow/devflow.cue" | "pronto:AGENTS.md" | "pronto:docs/history/agent-rules.md" | "pronto:.github/workflows/ci.yml"
 	quote!: string & =~"^.{10,240}$"
 } | {
 	owner!: =~"^\\d{4}-\\d{2}-\\d{2}$"
@@ -234,6 +234,18 @@ workflow: {
 		_disjoint: list.UniqueItems(_measured) & true
 		_covers: _unmeasured & ["done"]
 		_known: [for r in _measured {issue.#Role & r}]
+	}
+
+	// The lead from Ready to release by stage (flow.js leadRows, bottlenecks): the issue waits in Ready, an agent works, its pull requests'
+	// states (workflow.pr.measure decides each: `byState`), it waits for the loop (the gap, whatever the loop is doing) and the run that releases it works.
+	// `ready` and `work` are derived from `measure` (the roles `ready` and `implementing`), so the two cannot disagree.
+	#K: "wait" | "work"
+	lead: stages: close({ready: #K, work: #K, pr: "byState" | #K, gap: #K, run: #K}) & {
+		ready: [if list.Contains(measure.work, "ready") {"work"}, if list.Contains(measure.wait, "ready") {"wait"}][0]
+		work: [if list.Contains(measure.work, "implementing") {"work"}, if list.Contains(measure.wait, "implementing") {"wait"}][0]
+		pr:  "byState"
+		gap: "wait"
+		run: "work"
 	}
 
 	// What an engineer's session is doing, as states: `next` are the states it may go to. A lane

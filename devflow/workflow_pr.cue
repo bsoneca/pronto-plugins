@@ -3,10 +3,12 @@
 // below whose guard holds, and each state lists the steps it may take next. The runtime is a generic
 // interpreter (flow.js prState) of devflow/workflow_pr.json, this file exported; it holds no rule. Every
 // state and step says where it comes from (#Source of workflow.cue): the line of bsoneca/pronto's
-// AGENTS.md it encodes (`pronto:AGENTS.md`, a repository this one does not hold, so its quotes are not
+// AGENTS.md it encodes, now quoted from its archive (`pronto:docs/history/agent-rules.md`, a repository this one does not hold, so its quotes are not
 // checked here: slice 7 does) or the owner's decision with its date. A mismatch between this file and
 // the answer of #Derive for a case of workflow_pr_cases.cue fails `cue vet -c=false ./devflow`.
 package devflow
+
+import "list"
 
 // The facts a state is decided on, all read for the head the pull request has now.
 #Facts: {
@@ -76,6 +78,24 @@ package devflow
 	steps!: [...#Step]
 }
 
+// Where a pull request's time goes: every state of the machine (`_S`) but merged and closed is in exactly one of `work` and `wait`.
+#Measure: {
+	_S: _
+	wait: [...string]
+	work: [...string]
+	_measured: list.Concat([work, wait])
+	_disjoint: list.UniqueItems(_measured) & true
+	_covers: [for s in _S if !list.Contains(_measured, s) {s}] & ["merged", "closed"]
+	_known: [for n in _measured {or(_S) & n}]
+}
+
+measureRefusals: {
+	ok: (#Measure & {_S: ["a", "merged", "closed"], work: ["a"], wait: []})._covers == ["merged", "closed"]
+	leftOut: ((#Measure & {_S: ["a", "b", "merged", "closed"], work: ["a"], wait: []})._covers == _|_) & true
+	both: ((#Measure & {_S: ["a", "merged", "closed"], work: ["a"], wait: ["a"]})._disjoint == _|_) & true
+	unknown: ((#Measure & {_S: ["a", "merged", "closed"], work: ["a", "z"], wait: []})._known == _|_) & true
+}
+
 #Machine: {
 	// In the order they are tried: the first whose `when` holds is the pull request's state.
 	states!: [...#PrState]
@@ -84,6 +104,9 @@ package devflow
 	before!: [...{name!: string, says!: string, short?: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
+	// Where a pull request's time goes, for the bottleneck ranking (flow.js bottlenecks): `work` is someone or a machine acting on the head,
+	// `wait` the head sitting in a hold or a queue. Every state but merged and closed is exactly one of them.
+	measure!: {work: [...string], wait: [...string]}
 	// The last state holds on any facts, so every facts have a state (#Derive never finds none).
 	_catchAll: true & (len(states[len(states)-1].when) == 1 && len(states[len(states)-1].when[0]) == 0)
 }
@@ -130,25 +153,25 @@ package devflow
 
 // The lines of bsoneca/pronto's AGENTS.md the machine encodes, and the owner's decisions of 2026-12-04.
 _pr: {
-	draft: {file: "pronto:AGENTS.md", quote: "A draft or a `no-automerge` label"}
+	draft: {file: "pronto:docs/history/agent-rules.md", quote: "A draft or a `no-automerge` label"}
 	ciHold: {file: "pronto:.github/workflows/ci.yml", quote: "ci, which main requires, fails while the pull request carries the label"}
-	stack: {file: "pronto:AGENTS.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
-	merge: {file: "pronto:AGENTS.md", quote: "merges main in, generates and pushes"}
-	wait: {file: "pronto:AGENTS.md", quote: "both to pass the head, saying on the pull request what it waits for"}
-	codex: {file: "pronto:AGENTS.md", quote: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"}
-	p2: {file: "pronto:AGENTS.md", quote: "review comment with its key"}
-	round2: {file: "pronto:AGENTS.md", quote: "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"}
-	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
-	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
-	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
-	admin: {file: "pronto:AGENTS.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
-	adminYes: {file: "pronto:AGENTS.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
-	p2never: {file: "pronto:AGENTS.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
-	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
-	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
-	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
-	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
-	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	stack: {file: "pronto:docs/history/agent-rules.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
+	merge: {file: "pronto:docs/history/agent-rules.md", quote: "merges main in, generates and pushes"}
+	wait: {file: "pronto:docs/history/agent-rules.md", quote: "both to pass the head, saying on the pull request what it waits for"}
+	codex: {file: "pronto:docs/history/agent-rules.md", quote: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"}
+	p2: {file: "pronto:docs/history/agent-rules.md", quote: "review comment with its key"}
+	round2: {file: "pronto:docs/history/agent-rules.md", quote: "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"}
+	fix: {file: "pronto:docs/history/agent-rules.md", quote: "and fixes what fails: a conflict"}
+	false: {file: "pronto:docs/history/agent-rules.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
+	held: {file: "pronto:docs/history/agent-rules.md", quote: "is held by automerge, except one that only moves"}
+	admin: {file: "pronto:docs/history/agent-rules.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
+	adminYes: {file: "pronto:docs/history/agent-rules.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
+	p2never: {file: "pronto:docs/history/agent-rules.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
+	yes: {file: "pronto:docs/history/agent-rules.md", quote: "any other held file still needs a yes for that head"}
+	stuck: {file: "pronto:docs/history/agent-rules.md", quote: "If automerge fails on a head that passed, the agent fixes"}
+	close: {file: "pronto:docs/history/agent-rules.md", quote: "automerge, or closes the pull request with the reason"}
+	never: {file: "pronto:docs/history/agent-rules.md", quote: "An agent never merges by hand with `--admin`, not even while"}
+	revert: {file: "pronto:docs/history/agent-rules.md", quote: "requests are never reverted on their own."}
 	leadMerge: {owner: "2026-12-05", says: "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"}
 	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
@@ -304,6 +327,13 @@ workflow: pr: #Machine & {
 			]
 		},
 	]
+
+	// `checking` is ci and the gate running on the head: a machine acts, so it is work (a runner queue would move it to `wait`).
+	measure: #Measure & {
+		_S: [for s in states {s.name}]
+		wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]
+		work: ["draft", "conflict", "checking", "codex-fix", "red"]
+	}
 
 	before: [
 		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", short: "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},

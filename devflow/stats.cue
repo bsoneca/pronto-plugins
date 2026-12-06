@@ -72,6 +72,37 @@ package devflow
 	prStates: {[#PrStateName]: {share: #Share, unknownShare: #Share}}
 }
 
+// One row of the bottleneck ranking: the lead time of the cohort in one state of one machine within one stage, work or wait (workflow.lead and workflow.pr.measure decide which;
+// `unknown` is a stage's time no state covers, in the state `none`).
+#BottleneckKind: "wait" | "work" | "unknown"
+#Bottleneck: {
+	machine: #MachineName
+	stage:   "ready" | "work" | "pr" | "gap" | "run"
+	state:   #IssueRole | #PrStateName | #ReleaseStateName | "none"
+	kind:    #BottleneckKind
+	// Summed over the cohort.
+	ms: int & >=0
+	// Of all the lead time: the rows add up to 1 (FLOW-8).
+	share:        #Share
+	items:        int & >=0
+	p50:          int & >=0
+	p85:          int & >=0
+	unknownShare: #Share
+}
+
+// The lead time of the cohort split into ranked rows (flow.js bottlenecks), biggest first. `wait`, `work` and `unknown` add up to 1, and so do the machines.
+#Bottlenecks: {
+	// Issues: lead.count.
+	count: int & >=0
+	// ms: the lead stages' total.
+	total:   int & >=0
+	wait:    #Share
+	work:    #Share
+	unknown: #Share
+	byMachine: {issue: #Share, pr: #Share, release: #Share}
+	rows: [...#Bottleneck]
+}
+
 // This window against the last, per headline metric: no delta below the sample floor (FLOW-9).
 #Compare: [...{
 	name: "readyToMerge" | "prToMerge" | "redShare" | "releaseSuccess"
@@ -116,9 +147,11 @@ package devflow
 	// A machine that could not be read is absent and named in `unavailable`.
 	machines: #Machines
 	previous: {machines: #Machines, lead: #LeadStats | null}
-	lead:    #LeadStats | null
-	compare: #Compare
-	verdict: string
+	lead: #LeadStats | null
+	// The current window only, and absent in a snapshot saved before it was built.
+	bottlenecks?: #Bottlenecks | null
+	compare:      #Compare
+	verdict:      string
 	unavailable: [...string]
 	// What the read left out on purpose or for its budget: never an error, never in the verdict.
 	notes?: [...string]

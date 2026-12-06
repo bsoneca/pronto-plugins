@@ -90,6 +90,8 @@ The owner asks "status of the merge queue" many times a day, and "why is X stuck
 
 Bottlenecks are ranked by their share of lead time across all three machines, with queue wait kept apart from work.
 
+**Done when:** FLOW-13 holds.
+
 ### Change 4b: what-ifs
 
 - `flow --whatif gap=<min>` replays `runs.jsonl` through `releaseState`. That function reads the exported JSON of `#Release` (as `prState` reads `workflow_pr.json`), never a copy of its rules, and passes every case in `workflow_release_cases.cue`.
@@ -117,6 +119,7 @@ Bottlenecks are ranked by their share of lead time across all three machines, wi
 - **FLOW-10:** when a source is missing (no token, no `gh`, board unreachable), the screen names it, still shows the rest, and exits 1. It never gives a verdict from partial data without saying so.
 - **FLOW-11:** all untrusted text goes through the existing escaping, on the terminal and on the page.
 - **FLOW-12:** fed one `--json` snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
+- **FLOW-13:** in `flow --json`, each stage's bottleneck rows add up to that stage's time in the lead, and the rows' shares add up to exactly 100%, as do wait, work and unknown. The terminal and the page list the same ranking, and the verdict's "biggest wait" is its first wait row. Whether a state is work or wait is read from `workflow.cue` and `workflow_pr.cue`, never decided in JS.
 
 ## Left out on purpose
 

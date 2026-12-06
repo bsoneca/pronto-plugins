@@ -13,7 +13,7 @@ export async function cueAccepts(name) {
   try {
     const rules = (await Deno.readTextFile(`${root}rules.cue`)).replace(/^package billing$/m, 'package billing\n\nimport "strings"\n');
     await Deno.writeTextFile(`${dir}/rules.cue`, `${rules}\n_billingRules: rules\n#Name: ${line[1]}\nname: #Name\nname: ${JSON.stringify(name)}\n`);
-    const out = await new Deno.Command('cue', { args: ['vet', `${dir}/rules.cue`], stdout: 'null', stderr: 'null' }).output();
+    const out = await new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', `${dir}/rules.cue`], stdout: 'null', stderr: 'null' }).output();
     return out.success;
   } finally {
     await Deno.remove(dir, { recursive: true });

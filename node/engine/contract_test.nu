@@ -328,6 +328,8 @@ def undeclared [own: list, rehomed: record = {}]: list -> list {
 		| each {|o|
 			if ($rehomed | is-empty) { $o } else if $o.kind == "Namespace" and $o.metadata.name == $rehomed.to { $o | update metadata.name $rehomed.from } else if ($o.metadata | get -o namespace) == $rehomed.to { $o | update metadata.namespace $rehomed.from } else { $o }
 		}
+		# the rewrite of the `.<app>.svc` addresses and `kubernetes.io/metadata.name` selectors (node.cue's #Reref) is undone the same way
+		| each {|o| if ($rehomed | is-empty) { $o } else { $o | to json --raw | str replace --all $".($rehomed.to).svc" $".($rehomed.from).svc" | str replace --all $"\"kubernetes.io/metadata.name\":\"($rehomed.to)\"" $"\"kubernetes.io/metadata.name\":\"($rehomed.from)\"" | from json } }
 		| where {|o| $o.kind not-in $own_kinds and not ($o.kind == "NetworkPolicy" and ($o.metadata.name | str ends-with "-tenant-egress")) and not ($o.kind == "Configuration" and ($o.metadata.name | str ends-with "-caddy-invoke-only")) }
 		| each {|o|
 			match $o.kind {
