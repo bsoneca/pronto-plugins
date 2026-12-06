@@ -5,7 +5,7 @@
 // flow.js's (`prFactsOf`, `prState`): nothing of those rules is here. What the timeline cannot say for an instant
 // is left out of `facts` and, when it decides the state, listed in `unknown`; it is never guessed.
 import { createHash } from "node:crypto";
-import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, prFactsOf, prMachine, prState, releaseState, workflowJson } from "./flow.js";
+import { ALWAYS_UNKNOWN, CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, prFactsOf, prMachine, prState, releaseState, workflowJson } from "./flow.js";
 import { ASK_KINDS, OWNER_ASK_RE, OWNER_YES_RE, ownLines } from "./notify.js";
 import eventsData from "./events.json" with { type: "json" };
 
@@ -172,8 +172,8 @@ function guardDomains(machine) {
 
 const memo = new WeakMap();
 
-/** The facts no PR instant knows: `mergeable` is read when `gh` is asked, never replayed, so `conflict` is unknown at every event. The stats leave these out of an unknown share. */
-export const ALWAYS_UNKNOWN = ["conflict"];
+// The facts no PR instant knows are flow.js's ALWAYS_UNKNOWN (the stats leave them out of an unknown share): `mergeable` is read when `gh` is asked, never replayed.
+export { ALWAYS_UNKNOWN };
 
 /** The state `machine` gives `facts` when the facts of `unknown` may be anything. Only the unknown facts that guard a state of the machine
  * can matter; each is searched in full (booleans and enums over every value, whole numbers at 0 and each `min` of a guard), at most a few

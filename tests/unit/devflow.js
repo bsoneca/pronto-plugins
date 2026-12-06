@@ -16,6 +16,7 @@ import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay 
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
+import { doraFrom } from '../../devflow/flowsnap.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -893,4 +894,45 @@ export async function flowLimited(seed) {
     error = e.message;
   }
   return { threw429: /429/.test(error ?? ''), saves, held };
+}
+
+/** The thousandths in `x`'s shares added up (an object of shares, or of objects with a `share`): exactly 1000 when they add up to 100%. */
+export const thousandths = (x) => Object.values(x).reduce((a, v) => a + Math.round((typeof v === 'number' ? v : v.share) * 1000), 0);
+
+/** Whether every number in `x` is finite (a stat is never NaN or Infinity). */
+export const finiteAll = (x) => (typeof x === 'number' ? Number.isFinite(x) : x && typeof x === 'object' ? Object.values(x).every(finiteAll) : true);
+
+/** The strings of `needles` that `flowHtml(data, opts)` does not hold, and those of `banned` it does. */
+export function flowHtmlHas(data, opts, needles, banned) {
+  const html = flowHtml(data, opts);
+  return { missing: needles.filter((n) => !html.includes(n)), present: banned.filter((b) => html.includes(b)) };
+}
+
+/** What `--dora` keeps of a dashboard file's text, and why not when it keeps nothing. */
+export const doraText = (text) => doraFrom(typeof text === 'string' ? text : JSON.stringify(text));
+
+/** The verdict a page shows, unescaped. */
+export function verdictOfPage(html) {
+  const m = /<p class="verdict">([^<]*)<\/p>/.exec(html ?? '');
+  return m ? m[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&') : null;
+}
+
+/** `board.ts flow . --html <file> --from <snapshot>` run as a process on a snapshot (an object or a text) with no gh, gcloud or cue on its PATH, no board token and a temporary cache: its exit code, what it printed (the
+ * temporary directory as `<dir>`) and the page it wrote (null: none). `flags` are added to its own, and `--no-html` leaves `--html` out. */
+export function flowFromSnapshot(snapshot, flags = []) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', '.', ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html')];
+    const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
+    let page = null;
+    try {
+      page = Deno.readTextFileSync(`${dir}/page.html`);
+    } catch { /* none written */ }
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), page };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 }

@@ -629,11 +629,20 @@ export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date
 
 async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache: ReadCache | undefined, pacing: Pace) {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
+  // Two windows are read, the last `days` and the `days` before, so `flow` can set one against the other; the stats of the verb are those of the last.
   const since = now.getTime() - days * DAY;
-  const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);
+  const since2 = now.getTime() - 2 * days * DAY;
+  const completed = (i: Issue, from: number) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= from;
+  const done = all.filter((i) => completed(i, since2));
   // `flow` reads only `to` and `at`, so a read kept before `from` was kept stands; its reads are paced like the events'.
   const read = { needFrom: false, gate: gateOf(pacing) };
-  const issues = await pool(done, 8, async (i) => ({ key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache, read) }));
+  const both = await pool(done, 8, async (i) => ({ i, key: ctx.key(i), createdAt: i.created_at ?? "", moves: await movesOf(board, ctx, i, cache, read) }));
+  const issues = both.filter((x) => completed(x.i, since)).map(({ key, createdAt, moves }) => ({ key, createdAt, moves }));
+  // The role changes of every issue read (replay.js issueReplay), the lane as read now: what the metrics of both windows are made of.
+  const moved = both.flatMap((x) => issueReplay({ key: x.key, createdAt: x.createdAt, state: x.i.state, ...(ctx.lanes ? { lane: ctx.laneOf(x.i) } : {}), moves: x.moves }, (id: string) => ctx.roleAt(id)).events as IssueEvent[]);
+  // The issues in work now, by lane (the roles that hold a slot, as `why` reads them): no read of its own.
+  const open: Record<string, number> = {};
+  for (const i of all) if (["implementing", "review"].includes(ctx.roleAt(i.state) ?? "") && !waits(ctx, i)) open[ctx.lanes ? ctx.laneOf(i) : "none"] = (open[ctx.lanes ? ctx.laneOf(i) : "none"] ?? 0) + 1;
   // The open issues in each wait state: the `WAITING` oldest by `updated_at` of each state (an issue entered its state no
   // later than it was updated) have their moves read, and the ten oldest by when they entered it are the dashboard's.
   const candidates = measureOf().wait.flatMap((role: string) =>
@@ -646,5 +655,5 @@ async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: n
   const roleOfState = Object.fromEntries(ctx.states.map((s) => [s.id, ctx.roleAt(s.id)]));
   const stats = flowStats(issues, now, days, roleOfState);
   const transitions = issues.flatMap((i) => [...i.moves].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map((m, n, ms) => ({ key: i.key, from: n ? ctx.stateName(ms[n - 1].to) : null, to: ctx.stateName(m.to), at: m.at })));
-  return { window: days, stats, transitions, waiting, lines: flowLines(stats, days) };
+  return { window: days, stats, transitions, waiting, lines: flowLines(stats, days), issueEvents: moved, open };
 }

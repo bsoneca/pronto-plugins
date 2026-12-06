@@ -398,20 +398,20 @@ export type PrLink = { key: string | null; apps: string[] };
 const appOf = (path: string) => /^apps\/([a-z0-9][a-z0-9-]{0,62})\//.exec(path)?.[1] ?? null;
 
 /** The events of every pull request of `repo` updated in the last `days` days, those that happened in them, oldest first (`opts.full`: every event of the pull requests read, whenever it
- * happened, so a pull request's whole life can be measured), and `links` of each pull request listed (`owner/repo#n`) to its issue key and apps. A pull request
+ * happened, so a pull request's whole life can be measured), and `links` of each pull request listed (`owner/repo#n`) to its issue key and apps (`listed`: false when the list itself could not be read). A pull request
  * gh cannot read, a repository it cannot list, a list that fills `limit` (older pull requests are left out) and a read that left something out are named in `unavailable`,
  * and the others are still read. */
-export async function prEvents(repo: string, days: number, flow: DevFlow, now: Date, gh: Gh = ghOr, limit = 500, opts: { full?: boolean } = {}): Promise<{ events: PrEvent[]; unavailable: string[]; links: Record<string, PrLink> }> {
+export async function prEvents(repo: string, days: number, flow: DevFlow, now: Date, gh: Gh = ghOr, limit = 500, opts: { full?: boolean } = {}): Promise<{ events: PrEvent[]; unavailable: string[]; links: Record<string, PrLink>; listed: boolean }> {
   const unavailable: string[] = [];
   const links: Record<string, PrLink> = {};
   const sinceMs = now.getTime() - days * 86400000;
   const list = await gh(["pr", "list", "--repo", repo, "--state", "all", "--search", `updated:>=${new Date(sinceMs).toISOString().slice(0, 10)}`, "--json", "number,updatedAt,state,title,headRefName,files", "--limit", String(limit)]);
-  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`], links };
+  if (!list.ok) return { events: [], unavailable: [`gh pr list ${safe(repo)}: ${first(list.err)}`], links, listed: false };
   let prs: { number: number; updatedAt: string; title?: string; headRefName?: string; files?: { path?: unknown }[] }[];
   try {
     prs = JSON.parse(list.out);
   } catch {
-    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`], links };
+    return { events: [], unavailable: [`gh pr list ${safe(repo)}: its answer is not JSON`], links, listed: false };
   }
   // Reduced at once: only the key and the apps outlive this loop.
   for (const p of prs) {
@@ -447,7 +447,7 @@ export async function prEvents(repo: string, days: number, flow: DevFlow, now: D
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
   writeCache(file, cache);
   const kept = opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs);
-  return { events: kept.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable, links };
+  return { events: kept.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable, links, listed: true };
 }
 
 /** The lines of `board.ts events`: one for each event, oldest first, `<time BRT>  <id>  <from> → <to>[?]  <what moved it>`, a state whose

@@ -529,7 +529,7 @@ export function stagesOf(moves, roleOfState, createdAt, doneAt) {
 }
 
 /** The nearest-rank percentile `p` (0..1) of numbers; 0 for none. */
-const percentile = (xs, p) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(p * xs.length) - 1] : 0);
+export const percentile = (xs, p) => (xs.length ? [...xs].sort((a, b) => a - b)[Math.ceil(p * xs.length) - 1] : 0);
 
 /** How the flow ran over the last `days`: the issues that reached Merged, Live or Done in the window. `issues`:
  * `[{key, createdAt, moves}]`. An issue is counted when it first reached Merged, Live or Done (after its last
@@ -558,11 +558,13 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
     const end = finished ? lastIn(ms, ["done"]) : reached;
     rows.push({ finished, lead: Math.max(0, end - created), stays: stagesOf(i.moves, roleOfState, i.createdAt, new Date(end).toISOString()) });
   }
-  const roles = [...measure.work, ...measure.wait];
   const total = rows.reduce((a, r) => a + r.lead, 0);
   const sum = (role) => rows.reduce((a, r) => a + (r.stays[role] ?? 0), 0);
   const share = (x) => (total ? Math.round((x / total) * 1000) / 1000 : 0);
-  const waits = measure.wait.map((role) => ({ role, share: share(sum(role)) })).filter((w) => w.share > 0).sort((a, b) => b.share - a.share);
+  const roles = [...measure.work, ...measure.wait];
+  // The roles' shares add up to exactly 1 (FLOW-8): rounded together, by largest remainder.
+  const shares = sharesOf(Object.fromEntries(roles.map((role) => [role, sum(role)])));
+  const waits = measure.wait.map((role) => ({ role, share: shares[role] })).filter((w) => w.share > 0).sort((a, b) => b.share - a.share);
   const leads = (xs) => (xs.length ? { p50: percentile(xs.map((r) => r.lead), 0.5), p85: percentile(xs.map((r) => r.lead), 0.85), count: xs.length } : null);
   return {
     count: rows.length,
@@ -572,10 +574,356 @@ export function flowStats(issues, now, days, roleOfState, measure = measureOf())
     efficiency: total ? share(measure.work.reduce((a, r) => a + sum(r), 0)) : null,
     roles: Object.fromEntries(roles.map((role) => {
       const xs = rows.map((r) => r.stays[role] ?? 0).filter((x) => x > 0);
-      return [role, { p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), share: share(sum(role)) }];
+      return [role, { p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), share: shares[role] }];
     })),
     biggestWait: waits[0] ?? null,
   };
+}
+
+// ---- Metrics for every machine (change 3): pure functions of events (events.cue shapes), never reading anything. ----
+
+/** The facts no PR instant knows, as the replay says them (replay.js re-exports it): `mergeable` is read when `gh` is asked, so `conflict` is unknown at every event. Stats leave these out of an unknown share. */
+export const ALWAYS_UNKNOWN = ["conflict"];
+
+/** The smallest sample at which nearest-rank p85 is not the maximum (ceil(.85 * 7) = 6 < 7): below it a comparison of windows says "too few to compare". */
+export const SAMPLE_FLOOR = 7;
+
+const round3 = (x) => Math.round(x * 1000) / 1000;
+const TERMINAL_PR = ["merged", "closed"];
+
+/** Shares of each key's ms in their total, rounded to 0.001 by largest remainder (ties to the key first given) so they add up to exactly 1 (FLOW-8); all 0 when there is no time. */
+export function sharesOf(ms) {
+  const keys = Object.keys(ms ?? {});
+  const v = keys.map((k) => Math.max(0, Math.round(Number(ms[k]) || 0)));
+  const total = v.reduce((a, b) => a + b, 0);
+  if (!total) return Object.fromEntries(keys.map((k) => [k, 0]));
+  const q = v.map((x) => Math.floor((x * 1000) / total));
+  const r = v.map((x, i) => x * 1000 - q[i] * total);
+  let left = 1000 - q.reduce((a, b) => a + b, 0);
+  for (const i of keys.map((_, n) => n).sort((a, b) => r[b] - r[a] || a - b)) {
+    if (left <= 0) break;
+    q[i]++;
+    left--;
+  }
+  return Object.fromEntries(keys.map((k, i) => [k, q[i] / 1000]));
+}
+
+/** The events by id, each id's in time order (ties as given), as a Map. */
+function byId(events) {
+  const m = new Map();
+  (events ?? []).forEach((e, i) => m.set(e.id, [...(m.get(e.id) ?? []), { e, i }]));
+  return new Map([...m].map(([id, xs]) => [id, xs.sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at) || a.i - b.i).map((x) => x.e)]));
+}
+
+/** Each id's stays, from consecutive events: `{id: [{state, at, end, unknown}]}`. `end` is the next event's `at`, else null (the stay goes on). A stay's `unknown` is
+ * its entering event's `unknown` less ALWAYS_UNKNOWN. */
+export function staysOf(events) {
+  return Object.fromEntries([...byId(events)].map(([id, es]) => [id, es.map((e, n) => ({ state: e.to, at: e.at, end: es[n + 1]?.at ?? null, unknown: (e.unknown ?? []).filter((u) => !ALWAYS_UNKNOWN.includes(u)) }))]));
+}
+
+const pctOf = (xs) => ({ p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), count: xs.length });
+
+/** Per-state figures from samples `{state, ms, unk}` (unk: ms of the sample whose entering event was unknown): for each state with time, p50 and p85 over the samples with time in it,
+ * its share of all the time (sharesOf), and `unknownShare`, the part of the state's time that is unknown. */
+function stateStats(samples) {
+  const by = new Map();
+  for (const s of samples) {
+    if (!(s.ms > 0)) continue;
+    const a = by.get(s.state) ?? { xs: [], unk: 0, total: 0 };
+    a.xs.push(s.ms);
+    a.unk += s.unk;
+    a.total += s.ms;
+    by.set(s.state, a);
+  }
+  const names = [...by.keys()].sort();
+  const shares = sharesOf(Object.fromEntries(names.map((n) => [n, by.get(n).total])));
+  return Object.fromEntries(names.map((n) => [n, { ...pctOf(by.get(n).xs), share: shares[n], unknownShare: round3(by.get(n).unk / by.get(n).total) }]));
+}
+
+/** One machine's figures over `win` = `{from, to}` (ISO), `[from, to)`; `opts.open` (issue only) is `{lane: n}` in work now. See devflow/stats.cue for the shapes. A pull request is counted when its last event
+ * (merged or closed) falls in the window, and its whole life with it; an issue when it last entered Merged, Live or Done in it (flowStats' rule); a release's outcomes and steps by the `end` events in it and its
+ * states by the stays that ended in it, each stay one sample. A stay that began with an unknown fact counts as known time in its state and also in its `unknownShare` (conflict, always unknown, is left out). */
+export function machineStats(events, machine, win, opts = {}) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  const days = (to - from) / DAY_MS;
+  const inWin = (t) => t >= from && t < to;
+  if (machine === "pr") return prStats(events, inWin, days);
+  if (machine === "release") return releaseStats(events, inWin);
+  if (machine === "issue") return issueStats(events, inWin, days, opts);
+  throw new Error(`no stats for machine ${machine}`);
+}
+
+function prStats(events, inWin, days) {
+  const all = byId(events);
+  const stays = staysOf(events);
+  const cohort = [...all].filter(([, es]) => TERMINAL_PR.includes(es[es.length - 1].to) && inWin(Date.parse(es[es.length - 1].at)));
+  const samples = [];
+  const fix = [];
+  const roundOf = [];
+  const toMerge = [];
+  let redPrs = 0;
+  let unfixed = 0;
+  let merged = 0;
+  let unknownRounds = 0;
+  for (const [id, es] of cohort) {
+    const st = stays[id];
+    const per = new Map();
+    let red = false;
+    st.forEach((s, n) => {
+      if (s.end === null || TERMINAL_PR.includes(s.state)) return;
+      const ms = Date.parse(s.end) - Date.parse(s.at);
+      const a = per.get(s.state) ?? { ms: 0, unk: 0 };
+      a.ms += ms;
+      if (s.unknown.length) a.unk += ms;
+      per.set(s.state, a);
+      if (s.state === "red") {
+        red = true;
+        if (st[n + 1]?.state === "closed") unfixed++;
+        else fix.push(ms);
+      }
+    });
+    for (const [state, a] of per) samples.push({ state, ...a });
+    if (red) redPrs++;
+    if (es[es.length - 1].to === "merged") {
+      merged++;
+      toMerge.push(Date.parse(es[es.length - 1].at) - Date.parse(es[0].at));
+      const known = es.map((e) => e.facts?.round).filter(Number.isInteger);
+      if (known.length) roundOf.push(Math.max(...known));
+      else unknownRounds++;
+    }
+  }
+  const dist = { "0": 0, "1": 0, "2": 0, "3+": 0 };
+  for (const r of roundOf) dist[r >= 3 ? "3+" : String(r)]++;
+  return {
+    count: cohort.length,
+    merged,
+    closed: cohort.length - merged,
+    perDay: days > 0 ? round3(merged / days) : 0,
+    toMerge: pctOf(toMerge),
+    states: stateStats(samples),
+    red: { share: cohort.length ? round3(redPrs / cohort.length) : 0, prs: redPrs, fix: pctOf(fix), unfixed },
+    rounds: { ...pctOf(roundOf), max: roundOf.length ? Math.max(...roundOf) : 0, dist, unknown: unknownRounds },
+  };
+}
+
+function releaseStats(events, inWin) {
+  const ends = events.filter((e) => e.src?.kind === "end" && inWin(Date.parse(e.at)));
+  const outcomes = { released: 0, failed: 0, stopped: 0 };
+  const causes = {};
+  const steps = new Map();
+  const runs = [];
+  for (const e of ends) {
+    const f = e.facts ?? {};
+    if (f.outcome in outcomes) outcomes[f.outcome]++;
+    if (f.outcome === "failed" || f.outcome === "stopped") causes[f.cause || "none"] = (causes[f.cause || "none"] ?? 0) + 1;
+    if (Number.isFinite(f.runSec)) runs.push(f.runSec * 1000);
+    for (const [name, secs] of Object.entries(f.steps ?? {})) if (Number.isFinite(secs)) steps.set(name, [...(steps.get(name) ?? []), secs * 1000]);
+  }
+  const samples = [];
+  for (const sts of Object.values(staysOf(events))) {
+    for (const s of sts) {
+      if (s.end === null || !inWin(Date.parse(s.end))) continue;
+      const ms = Date.parse(s.end) - Date.parse(s.at);
+      samples.push({ state: s.state, ms, unk: s.unknown.length ? ms : 0 });
+    }
+  }
+  const tried = outcomes.released + outcomes.failed;
+  return {
+    runs: ends.length,
+    outcomes,
+    causes: Object.fromEntries(Object.entries(causes).sort(([a], [b]) => (a < b ? -1 : 1))),
+    success: tried ? round3(outcomes.released / tried) : null,
+    run: pctOf(runs),
+    steps: Object.fromEntries([...steps].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, xs]) => [name, pctOf(xs)])),
+    states: stateStats(samples),
+  };
+}
+
+function issueStats(events, inWin, days, opts) {
+  const lanes = {};
+  for (const es of byId(events).values()) {
+    const at = reachedOf(es);
+    if (at === null || !inWin(at)) continue;
+    const lane = [...es].reverse().find((e) => e.facts?.lane)?.facts.lane ?? "none";
+    lanes[lane] = (lanes[lane] ?? 0) + 1;
+  }
+  for (const lane of Object.keys(opts.open ?? {})) lanes[lane] ??= 0;
+  return {
+    lanes: Object.fromEntries(Object.keys(lanes).sort().map((lane) => [lane, { done: lanes[lane], perDay: days > 0 ? round3(lanes[lane] / days) : 0, wip: opts.open ? opts.open[lane] ?? 0 : null }])),
+  };
+}
+
+/** When an issue (its events, in time order) last entered Merged, Live or Done and stayed in them (ms), or null when it is not in one now. */
+function reachedOf(es) {
+  const doneish = ["merged", "live", "done"];
+  let i = es.length - 1;
+  while (i >= 0 && doneish.includes(es[i].to)) i--;
+  return i < es.length - 1 ? Date.parse(es[i + 1].at) : null;
+}
+
+/** The lead from Ready to release, issue by issue (exported for the bottleneck ranking and the tests): for each issue that reached Merged, Live or Done in `win`, the instants `tReady`, `tImpl`, `tPr`,
+ * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage
+ * and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unlinked` (no pull request of its key was read:
+ * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{key, apps}`) says its key. */
+export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  const issues = byId(issueEvents);
+  const prs = byId(prEvents);
+  const prStays = staysOf(prEvents);
+  const ends = (releaseEvents ?? [])
+    .filter((e) => e.src?.kind === "end" && e.facts?.outcome === "released" && Number.isFinite(e.facts.runSec))
+    .map((e) => ({ app: e.id, end: Date.parse(e.at), start: Date.parse(e.at) - e.facts.runSec * 1000 }))
+    .sort((a, b) => a.end - b.end);
+  const linkedBy = new Map();
+  for (const [id, l] of Object.entries(links ?? {})) if (l?.key) linkedBy.set(l.key, [...(linkedBy.get(l.key) ?? []), id]);
+  const rows = [];
+  for (const [key, es] of issues) {
+    const reached = reachedOf(es);
+    if (reached === null || reached < from || reached >= to) continue;
+    const entries = (role) => es.filter((e) => e.to === role).map((e) => Date.parse(e.at));
+    const ids = (linkedBy.get(key) ?? []).filter((id) => prs.has(id));
+    const created = ids.map((id) => Date.parse(prs.get(id)[0].at));
+    const merged = ids.flatMap((id) => prs.get(id).filter((e) => e.to === "merged").map((e) => Date.parse(e.at)));
+    let tMerge = merged.length ? Math.max(...merged) : reached;
+    let tPr = created.length ? Math.min(...created) : entries("review")[0] ?? tMerge;
+    let tImpl = entries("implementing")[0] ?? tPr;
+    const tReady = entries("ready").filter((t) => t <= tImpl).pop() ?? tImpl;
+    tImpl = Math.max(tImpl, tReady);
+    tPr = Math.max(tPr, tImpl);
+    tMerge = Math.max(tMerge, tPr);
+    const apps = [...new Set(ids.flatMap((id) => links[id].apps ?? []))];
+    const run = apps.length ? ends.find((r) => apps.includes(r.app) && r.start >= tMerge && r.end <= to) : undefined;
+    const status = !ids.length ? "unlinked" : !apps.length ? "noRelease" : run ? "released" : "notReleased";
+    const tStart = run ? run.start : null;
+    const tEnd = run ? run.end : null;
+    const prStates = ids.length ? prSplit(ids, prs, prStays, tPr, tMerge) : {};
+    rows.push({ key, tReady, tImpl, tPr, tMerge, tStart, tEnd, status, stages: { ready: tImpl - tReady, work: tPr - tImpl, pr: tMerge - tPr, gap: run ? tStart - tMerge : 0, run: run ? tEnd - tStart : 0 }, prStates });
+  }
+  return rows;
+}
+
+/** The time of `[a, b)` in the PR machine's states: at each instant the state of the newest open pull request among `ids`; `{state: {ms, unk}}`. Time with no open pull request is in none. */
+function prSplit(ids, prs, prStays, a, b) {
+  const at = (s) => Date.parse(s.at);
+  const cuts = new Set([a, b]);
+  for (const id of ids) for (const s of prStays[id]) for (const t of [at(s), s.end === null ? NaN : Date.parse(s.end)]) if (t > a && t < b) cuts.add(t);
+  const pts = [...cuts].sort((x, y) => x - y);
+  const out = {};
+  for (let n = 0; n + 1 < pts.length; n++) {
+    const x = pts[n];
+    let best = null;
+    for (const id of ids) {
+      const created = Date.parse(prs.get(id)[0].at);
+      const s = prStays[id].find((st) => at(st) <= x && (st.end === null || x < Date.parse(st.end)));
+      if (!s || TERMINAL_PR.includes(s.state) || (best && created < best.created)) continue;
+      best = { created, s };
+    }
+    if (!best) continue;
+    const cell = (out[best.s.state] ??= { ms: 0, unk: 0 });
+    cell.ms += pts[n + 1] - x;
+    if (best.s.unknown.length) cell.unk += pts[n + 1] - x;
+  }
+  return out;
+}
+
+/** The lead from Ready to release, split into its five stages, for the issues that reached Merged, Live or Done in `win` (leadRows); null when none did. The stages, `ready`
+ * (Ready wait), `work`, `pr` (PR states), `gap` (the release gap) and `run` (the release run), are contiguous, so they add up to the lead, and an issue not released adds 0 to the last two.
+ * `toMerge` is Ready to merge for all of them, `toRelease` Ready to the run's end for the released. `prStates` splits the `pr` stage. */
+export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
+  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win);
+  if (!rows.length) return null;
+  const count = (status) => rows.filter((r) => r.status === status).length;
+  const names = ["ready", "work", "pr", "gap", "run"];
+  const totals = Object.fromEntries(names.map((n) => [n, rows.reduce((a, r) => a + r.stages[n], 0)]));
+  const shares = sharesOf(totals);
+  const prSum = {};
+  for (const r of rows) for (const [state, c] of Object.entries(r.prStates)) {
+    const a = (prSum[state] ??= { ms: 0, unk: 0 });
+    a.ms += c.ms;
+    a.unk += c.unk;
+  }
+  const prShares = sharesOf(Object.fromEntries(Object.keys(prSum).sort().map((k) => [k, prSum[k].ms])));
+  const prUnk = Object.values(prSum).reduce((a, c) => a + c.unk, 0);
+  return {
+    count: rows.length,
+    released: count("released"),
+    notReleased: count("notReleased"),
+    noRelease: count("noRelease"),
+    unlinked: count("unlinked"),
+    toMerge: pctOf(rows.map((r) => r.tMerge - r.tReady)),
+    toRelease: pctOf(rows.filter((r) => r.tEnd !== null).map((r) => r.tEnd - r.tReady)),
+    stages: Object.fromEntries(names.map((n) => [n, { ...pctOf(rows.map((r) => r.stages[n]).filter((x) => x > 0)), share: shares[n], unknownShare: n === "pr" && totals.pr ? round3(prUnk / totals.pr) : 0 }])),
+    prStates: Object.fromEntries(Object.keys(prShares).map((k) => [k, { share: prShares[k], unknownShare: prSum[k].ms ? round3(prSum[k].unk / prSum[k].ms) : 0 }])),
+  };
+}
+
+/** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead}` (machineStats and leadStages of each window). A metric whose
+ * sample is under `floor` in either window gets no delta and says `too few to compare (5 vs 9, floor 7)` (FLOW-9); else `delta` is `cur - prev` and `say` reads `+0.4d` or `-6 pts`. */
+export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
+  const dur = (delta, a, b) => {
+    const big = Math.max(Math.abs(a), Math.abs(b)) >= DAY_MS;
+    const x = big ? delta / DAY_MS : delta / 3600000;
+    return `${x > 0 ? "+" : ""}${x.toFixed(1)}${big ? "d" : "h"}`;
+  };
+  const pts = (delta) => `${delta > 0 ? "+" : ""}${Math.round(delta * 100)} pts`;
+  const metrics = [
+    ["readyToMerge", (w) => [w.lead?.toMerge?.p50, w.lead?.toMerge?.count ?? 0], dur],
+    ["prToMerge", (w) => [w.machines?.pr?.toMerge?.p50, w.machines?.pr?.toMerge?.count ?? 0], dur],
+    ["redShare", (w) => [w.machines?.pr?.red?.share, w.machines?.pr?.count ?? 0], (d) => pts(d)],
+    ["releaseSuccess", (w) => [w.machines?.release?.success, (w.machines?.release?.outcomes?.released ?? 0) + (w.machines?.release?.outcomes?.failed ?? 0)], (d) => pts(d)],
+  ];
+  return metrics.map(([name, get, say]) => {
+    const [c, nc] = get(cur ?? {});
+    const [p, np] = get(prev ?? {});
+    const ok = Number.isFinite(c) && Number.isFinite(p) && nc >= floor && np >= floor;
+    return {
+      name,
+      cur: Number.isFinite(c) ? c : null,
+      prev: Number.isFinite(p) ? p : null,
+      n: [nc, np],
+      delta: ok ? round3(c - p) : null,
+      say: ok ? say(c - p, c, p) : `too few to compare (${nc} vs ${np}, floor ${floor})`,
+    };
+  });
+}
+
+/** The one verdict line, from the snapshot alone (`flow` prints it and the page shows it, so they cannot differ; no time of day: the page adds `as of HH:MM BRT` from `at`):
+ * `flow 7d: Ready→release p50 3.1d (9 of 12 released) · largest stage: pr 41% · vs last 7d: Ready→merge +0.4d`. */
+export function flowVerdict(s) {
+  const n = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  const d = (ms) => (n(ms) === null ? "n/a" : `${(ms / DAY_MS).toFixed(1)}d`);
+  const lead = s.lead;
+  const parts = [];
+  if (!lead || !n(lead.count)) parts.push("nothing reached Merged, Live or Done");
+  else {
+    parts.push(n(lead.released) ? `Ready→release p50 ${d(lead.toRelease?.p50)} (${lead.released} of ${lead.count} released)` : `Ready→merge p50 ${d(lead.toMerge?.p50)} (${lead.count})`);
+    const stages = Object.entries(lead.stages ?? {}).filter(([, v]) => n(v?.share) !== null);
+    const top = stages.reduce((a, b) => (b[1].share > a[1].share ? b : a), ["", { share: 0 }]);
+    if (top[1].share > 0) parts.push(`largest stage: ${top[0]} ${Math.round(top[1].share * 100)}%`);
+    const vs = (s.compare ?? []).find((c) => c?.name === "readyToMerge");
+    if (vs) parts.push(`vs last ${s.window}d: Ready→merge ${vs.say}`);
+  }
+  const un = Array.isArray(s.unavailable) ? s.unavailable.length : 0;
+  const partial = un ? ` (partial: ${un} ${un === 1 ? "source" : "sources"} unavailable)` : "";
+  return `flow ${s.window}d: ${parts.join(" · ")}${partial}`;
+}
+
+/** What `flow --dora` keeps of a saved `tools/metrics/dashboard.ts --json-out` file: its `now`, and for each app (a plain name) only its lead time, lead time to production (hours) and deploys a week, and
+ * only those that are finite numbers. Its `notes` hold free text and are never read. null when there is no `now` that is a time. */
+export function doraOf(dashboard) {
+  const at = Date.parse(dashboard?.now ?? "");
+  if (!Number.isFinite(at)) return null;
+  const apps = {};
+  for (const r of Array.isArray(dashboard.rows) ? dashboard.rows : []) {
+    if (typeof r?.app !== "string" || !/^[a-z0-9-]+$/.test(r.app)) continue;
+    const v = r.values ?? {};
+    const out = {};
+    for (const [from, to] of [["leadTime", "leadTimeH"], ["leadTimeToProduction", "leadTimeToProductionH"], ["deployFrequency", "deployPerWeek"]]) if (typeof v[from] === "number" && Number.isFinite(v[from])) out[to] = v[from];
+    if (Object.keys(out).length) apps[r.app] = out;
+  }
+  return { at: new Date(at).toISOString(), apps };
 }
 
 /** The lines `flow` prints: the summary (`flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% ·

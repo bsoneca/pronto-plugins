@@ -5,7 +5,7 @@
 //   board.ts status <repo> [--json]                     the slots busy, what is stuck, each lane's Ready queue with ages, what starves, merges by day (from each issue's completed_at; today's from its history), the open issues by state
 //   board.ts start <repo> <KEY> [--session <id>]        Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always); the claim comment names the session (else env PRONTO_SESSION), so status shows who holds the key
 //   board.ts pull <repo> [--lane engineer|SRE|architect|feature] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
-//   board.ts flow <repo> [--days N] [--json] [--html <file>]            how the flow ran over the last N days (7): lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in it; the summary line is kept for status; --html writes the flow dashboard (devflow/render.js flowHtml: KPIs, p50 per role, the completed items by day and state, the oldest open issues in each wait state, in BRT) as one self-contained page
+//   board.ts flow <repo> [--days N] [--json] [--html <file>] [--from <snapshot.json>] [--dora <file>] [--runs <dir>]   how the flow ran over the last N days (7), against the N before: the verdict first (devflow/flow.js flowVerdict), then lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in the window (the summary line is kept for status), then the lead time from Ready split into Ready wait, work, PR states, release gap and release run, the pull requests (time in each state, Codex rounds, red and its fix), the releases (outcomes by cause, time per step and state, from release-cron's runs.jsonl, --runs <dir> reads another state directory), the lanes' throughput and WIP, and this window against the last (`too few to compare` below 7 on either side), all computed from the event log (devflow/stats.cue); a source that cannot be read (the board, gh, runs.jsonl) is named, the rest is shown and the exit is 1. --json prints the snapshot (stats.cue #FlowSnapshot: titles and comments are never in it); --html writes the page from it (devflow/render.js flowHtml, in BRT, as one self-contained page); --html <file> --from <snapshot.json> renders a saved snapshot with no read at all (--from needs --html, else exit 2); --dora <file> sets a saved `tools/metrics/dashboard.ts --json-out` beside the lead time (three figures an app, nothing else of it)
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
@@ -21,8 +21,7 @@
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { type Board, esc } from "./board/board.ts";
-import { ageOf, doneAt, flagOf, flipOf, keyOf, measureOf, nameOf, roleOf, heldByPolicy, rollupCi, stuckOf, waitPlan } from "./flow.js";
-import { flowHtml } from "./render.js";
+import { ageOf, doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, heldByPolicy, rollupCi, stuckOf, waitPlan } from "./flow.js";
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, flowStatus, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
@@ -32,6 +31,7 @@ import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
 import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
 import { type AnyEvent, eventLines, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
+import { doraFrom, flowTextLines, pageFromSnapshot, pageOf, snapshotOf } from "./flowsnap.ts";
 import { cmp, issueReplay } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
@@ -85,6 +85,22 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
     Deno.exit(h.error ? 1 : 0);
   } catch (e) {
     console.error(`${safe(repoArg)} unavailable (${safe((e as Error).message)})`);
+    Deno.exit(1);
+  }
+}
+if (verb === "flow" && flagsOf(rest).from !== undefined) {
+  // A saved snapshot rendered as a page: nothing is read but the snapshot, so it needs no repository, no board, no gh and no token.
+  const f = flagsOf(rest);
+  if (f.from === "true" || !f.html || f.html === "true") {
+    console.error("flow: --from <snapshot.json> needs --html <file>, and each a value");
+    Deno.exit(2);
+  }
+  try {
+    Deno.writeTextFileSync(f.html, pageFromSnapshot(Deno.readTextFileSync(f.from)));
+    console.log(`flow: dashboard written to ${f.html}`);
+    Deno.exit(0);
+  } catch (e) {
+    console.error(`flow: --from ${safe(f.from)}: ${safe((e as Error).message)}`);
     Deno.exit(1);
   }
 }
@@ -245,11 +261,12 @@ if (verb === "why") {
   Deno.exit(0);
 }
 const b = await boardOf(flow);
-if (!b) {
+// `flow` goes on without the board: it names it unavailable, shows the pull requests and the releases, and exits 1 (FLOW-10).
+if (!b && verb !== "flow") {
   console.error("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
   Deno.exit(2);
 }
-const { board, project, inbox } = b;
+const { board, project, inbox } = (b ?? {}) as NonNullable<typeof b>;
 // start and move act on the board's own issues: an inbox item's key is approve's alone. The key is
 // read as a branch or a title names it (flow.js keyOf: any case, leading zeros), and used as read.
 const own = (k: string) => {
@@ -421,36 +438,79 @@ async function pull(f: Record<string, string>) {
   if (r.outcome === "waits") Deno.exit(1);
 }
 
-/** How the flow ran over the last `--days` (7): its lines, or with `--json` `{window, stats, transitions}`. The summary
- * line is written to the cache, where status finds it. */
+/** How the flow ran over the last `--days` (7) against the `--days` before: the snapshot (flowsnap.ts, stats.cue #FlowSnapshot) printed as lines, or with `--json` as JSON, and with `--html` as a page. The
+ * summary line is written to the cache, where status finds it. A source that cannot be read (the board, gh, runs.jsonl, the DORA file) is named, the others are shown, and the exit is 1. */
 async function flowVerb() {
   const f = flagsOf(rest);
-  if (f.html === "true") {
-    console.error("flow: --html needs a file");
-    Deno.exit(2);
+  for (const k of ["html", "dora", "runs"]) {
+    if (f[k] === "true") {
+      console.error(`flow: --${k} needs a value`);
+      Deno.exit(2);
+    }
   }
   const days = Number(f.days ?? 7);
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
   const now = new Date();
-  const cache = readCache();
-  const all = await board.issues(project, true);
-  const ctx = await contextOf(board, flow!, project);
-  const r = await flowStatus(board, ctx, all, now, days, cache);
-  cache.save(new Set(all.map((i) => i.id)));
+  const unavailable: string[] = [];
+  let issue: Awaited<ReturnType<typeof flowStatus>> | null = null;
+  let stateRoles: Record<string, string> = {};
   try {
-    const file = flowFile();
-    Deno.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
-    const tmp = `${file}.${Deno.pid}.tmp`;
-    Deno.writeTextFileSync(tmp, JSON.stringify({ line: r.lines[0], at: now.toISOString() }));
-    Deno.renameSync(tmp, file);
-  } catch { /* a summary that cannot be kept is not shown by status */ }
+    if (!b) throw new Error("no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
+    const cache = readCache();
+    const all = await board.issues(project, true);
+    const ctx = await contextOf(board, flow!, project);
+    stateRoles = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]).filter(([, r]) => r));
+    try {
+      issue = await flowStatus(board, ctx, all, now, days, cache);
+    } finally {
+      cache.save(new Set(all.map((i) => i.id)));
+    }
+  } catch (e) {
+    unavailable.push(`board: ${safe((e as Error).message)}`);
+  }
+  // The last window and the one before it: both read at once, from the same caches `events` and `why` keep.
+  const prs: AnyEvent[] = [];
+  const links: Record<string, { key: string | null; apps: string[] }> = {};
+  let prRead = flow!.prs.repos.length > 0;
+  for (const r of flow!.prs.repos) {
+    const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true });
+    prs.push(...got.events);
+    Object.assign(links, got.links);
+    unavailable.push(...got.unavailable);
+    if (!got.listed) prRead = false;
+  }
+  const rel = releaseEvents(null, 2 * days, now, f.runs, { full: true });
+  unavailable.push(...rel.unavailable);
+  const releaseRead = !(rel.events.length === 0 && rel.unavailable.some((u) => u.startsWith("release-cron: cannot read")));
+  let dora = null;
+  if (f.dora) {
+    try {
+      const d = doraFrom(Deno.readTextFileSync(f.dora));
+      dora = d.dora;
+      if (!dora) unavailable.push(`--dora ${safe(f.dora)}: ${d.why}`);
+    } catch (e) {
+      unavailable.push(`--dora ${safe(f.dora)}: ${safe((e as Error).message)}`);
+    }
+  }
+  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, releaseEvents: rel.events, releaseRead, dora, unavailable });
+  if (issue) {
+    try {
+      const file = flowFile();
+      Deno.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+      const tmp = `${file}.${Deno.pid}.tmp`;
+      Deno.writeTextFileSync(tmp, JSON.stringify({ line: snap.summary, at: now.toISOString() }));
+      Deno.renameSync(tmp, file);
+    } catch { /* a summary that cannot be kept is not shown by status */ }
+  }
   if (f.html) {
-    const roleOf = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]));
-    Deno.writeTextFileSync(f.html, flowHtml({ window: r.window, stats: r.stats, transitions: r.transitions, waiting: r.waiting }, { now: now.toISOString(), roleOf, work: new Set(measureOf().work) }));
+    Deno.writeTextFileSync(f.html, pageOf(snap));
     console.log(`flow: dashboard written to ${f.html}`);
   }
-  if (f.json === "true") console.log(JSON.stringify({ window: r.window, stats: r.stats, transitions: r.transitions, waiting: r.waiting }, null, 2));
-  else for (const l of r.lines) console.log(l);
+  if (f.json === "true") {
+    console.log(JSON.stringify(snap, null, 2));
+    for (const u of unavailable) console.error(`flow: ${safe(u)}`);
+  } else for (const l of flowTextLines(snap)) console.log(l);
+  if (unavailable.length) Deno.exit(1);
 }
 
 async function move(k: string, want: string, why: string) {
