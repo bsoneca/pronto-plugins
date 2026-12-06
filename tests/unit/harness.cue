@@ -340,6 +340,23 @@ cases: "a scenarios runner importing tests/slot.ts, which names .bayt and cue.mo
 	]
 }
 
+// The tests guard of tests/lint.ts (instruction diet PP5): tests are data, so a tracked *.test.ts or *.test.js fails.
+cases: "a tracked src/foo.test.ts fails the tests guard and is named": {
+	suite: "harness"
+	steps: [
+		{call: "harness.testsGuard", args: [["src/foo.test.ts", "src/foo.ts"]], expect: {code: 1, out: "", err: "lint tests: 1 problem(s)|  src/foo.test.ts: a hand-written test"}, why: "the offending path is listed"},
+		{call: "harness.testsGuard", args: [["a/b.test.js"]], expect: {code: 1, out: "", err: "lint tests: 1 problem(s)|  a/b.test.js: a hand-written test"}, why: ".test.js too"},
+	]
+}
+
+cases: "a tree with a *.test.js only under node_modules or vendor, or with no test file, passes the tests guard": {
+	suite: "harness"
+	steps: [
+		{call: "harness.testsGuard", args: [["node_modules/x/a.test.js", "vendor/y/b.test.ts", "src/foo.ts"]], expect: {code: 0, out: "lint tests: ok", err: ""}, why: "vendored code is not the app's"},
+		{call: "harness.testsGuard", args: [["src/foo.ts", "tests/unit/x.cue"]], expect: {code: 0, out: "lint tests: ok", err: ""}, why: "none"},
+	]
+}
+
 // A step's gate (harness/files/tests/scenarios/gate.ts): its place and kept value are asked before its flags, so a
 // step for another place sends the door nothing (a production flip's run: no OFREP request for a local step).
 cases: "a local step on production is skipped and asks no flag": {

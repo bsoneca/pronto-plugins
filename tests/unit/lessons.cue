@@ -1072,6 +1072,30 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "yy"]], holds: {state: {wrongs: 3, budget: {lives: 0, hints: 2}}}, why: "no id: no protection, as ever"},
 		{call: "lessonsdb.spends", args: ["$pg"], expect: ["life FREE", "life FREE", "life FREE"]},
 	]])}
+	"two tabs guessing at one ply: a retry of the first tab's lost answer after the second tab's guess is told back, not counted again, and spends no life": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "idA"]], holds: {state: {verdict: "wrong", wrongs: 1, budget: {lives: 2, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "yy", "idB"]], holds: {state: {verdict: "wrong", wrongs: 2, budget: {lives: 1, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "idA"]], holds: {state: {verdict: "wrong", wrongs: 2, step_wrongs: 2, budget: {lives: 1, hints: 2}}}, why: "tab A's retry: two guesses counted twice, not three times"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "yy", "idB"]], holds: {state: {verdict: "wrong", wrongs: 2, budget: {lives: 1, hints: 2}}}},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["life FREE", "life FREE"]},
+	]])}
+	"the ids of a ply are forgotten when the ply advances: an id judged at the earlier ply is judged anew at the next": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "idA"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "idR"]], holds: {state: {verdict: "right", step: 2}}},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 0},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "zz", "idA"]], holds: {state: {verdict: "wrong", wrongs: 2, step_wrongs: 1}}, why: "the same id at the next ply is a new guess"},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 1},
+	]])}
+	"a ply keeps the 32 most recent attempt ids: an older retry is judged anew, a recent one is not": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
+		for i, _ in list.Repeat([0], 34) {
+			{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w\(i)"]]}
+		},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 32},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w33"]], holds: {state: {verdict: "wrong", wrongs: 34}}, why: "recent: told back"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w2"]], holds: {state: {verdict: "wrong", wrongs: 34}}, why: "the oldest kept (w2): told back"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w0"]], holds: {state: {verdict: "wrong", wrongs: 35}}, why: "older than the 32 kept: judged anew"},
+	]])}
 	"an attempt id does not hold back a right move, and a stale retry of it changes nothing; a replay of the chapter forgets it": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "g1"]], holds: {state: {verdict: "right", step: 2}}},
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "g1"]], holds: {state: {verdict: "stale", step: 2}}},

@@ -1,5 +1,5 @@
-// Four release guards, the same file in every app (copied unchanged from apps/brawl-chess, as
-// tests/unit.ts is): `deno run --allow-read --allow-run [--allow-env] tests/lint.ts generated|image|schema|run`, run in
+// Five release guards, the same file in every app (copied unchanged from apps/brawl-chess, as
+// tests/unit.ts is): `deno run --allow-read --allow-run [--allow-env] tests/lint.ts generated|image|schema|run|tests`, run in
 // the app's folder by the checks program.cue declares. They are test checks, not lint ones:
 // lint is skipped when the tree is the one it last passed (bayt's fingerprint of the tree's
 // files), and generate returns a hand-edited tree to exactly that, while `image` also reads
@@ -34,6 +34,10 @@
 // rehearsal's driver (release.cue `rehearsal`), the scripts of the checks it replaces and the
 // job's own. Reads are followed statically: relative imports, and any string literal that names
 // a file or folder of the app (resolved from the reading file, or from the app's folder).
+//
+// tests: tests are data (AGENTS.md): a unit test is a case in tests/unit/*.cue, an acceptance a scenario in
+// tests/scenarios/*.cue. A git-tracked *.test.ts or *.test.js in the app is a hand-written test, and fails,
+// except under a node_modules or vendor folder (code that is not the app's).
 //
 // run: one argument of a Dockerfile instruction must stay under what Linux passes to a process (one
 // argv string is at most 131,071 B, MAX_ARG_STRLEN counting the NUL), and a shell-form RUN is one string: pronto emits a
@@ -624,17 +628,27 @@ export async function runArgProblems(ceiling = ARG_CEILING, root = app): Promise
   return bad;
 }
 
+// The tracked files that are hand-written tests: *.test.ts and *.test.js, outside node_modules/ and vendor/.
+export const handTests = (files: string[]): string[] =>
+  files.filter((f) => /\.test\.(ts|js)$/.test(f) && !f.split("/").some((d) => d === "node_modules" || d === "vendor")).sort();
+
+export async function testsProblems(): Promise<string[]> {
+  const tracked = (await run("git", ["ls-files", "-z", "--", "."]) ?? "").split("\0").filter(Boolean);
+  return handTests(tracked).map((f) => `${f}: a hand-written test`);
+}
+
 if (import.meta.main) {
   const which = Deno.args[0];
   const fix: Record<string, string> = {
     generated: "A generated file differs from what is staged: change its source (program.cue, cue.mod, ...), run ./saytw generate, and `git add` the result. A hand edit to a generated file is overwritten by generate. A shared copy (tests/slot.ts, ...) that differs: copy apps/brawl-chess's over it, in every app.",
     schema: "Put DROP FUNCTION IF EXISTS <name>(<argument types>) before the CREATE of a function that returns rows (its GRANTs after the CREATE stand), and name a new pgroll migration to sort after the last one released (AGENTS.md, #619, #624).",
     run: "One argument of a Dockerfile instruction is over the app's ceiling (Linux takes at most 131,071 B in one argv string, MAX_ARG_STRLEN counting the NUL, and a shell-form RUN is one): split the instruction (for a served image: fewer served files, or pack them), or, with the reason in a comment beside it, raise the number its guard-run check passes (`tests/lint.ts run <bytes>`, default 65536, under 131072).",
+    tests: "Tests are data: write the case in tests/unit/*.cue (held to tests/unit/schema.cue, its calls in tests/unit/registry.js) or the scenario in tests/scenarios/*.cue, and delete the *.test.ts / *.test.js file.",
     image: "Add the file to the check's srcs in program.cue (build: checks: \"<name>\": srcs: [...]), then run ./saytw generate: the image the rc runs holds only what its Dockerfile copies.",
   };
   const ceiling = which === "run" ? parseCeiling(Deno.args[1]) : 0;
-  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? await missingFromImages() : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : null;
-  if (bad === null) { console.error("usage: tests/lint.ts generated|image|schema|run [ceiling: whole bytes, 1 to 131071, default 65536]"); Deno.exit(2); }
+  const bad = ceiling === null ? null : which === "generated" ? [...await generated(), ...await sharedDiffers()] : which === "image" ? await missingFromImages() : which === "schema" ? await schemaProblems() : which === "run" ? await runArgProblems(ceiling) : which === "tests" ? await testsProblems() : null;
+  if (bad === null) { console.error("usage: tests/lint.ts generated|image|schema|run|tests [ceiling: whole bytes, 1 to 131071, default 65536]"); Deno.exit(2); }
   if (bad.length) {
     console.error(`lint ${which}: ${bad.length} problem(s)`);
     for (const b of bad) console.error(`  ${b}`);
