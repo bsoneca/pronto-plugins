@@ -320,3 +320,53 @@ export async function budgetHint() {
   const none = await plain.hint();
   return { start, token, again, afterHint, afterMove, none, asked };
 }
+
+/**
+ * The attempt id the page sends with each move (PRONTO-2950): the same one while a call failed and the same gesture is played again at the same
+ * ply, a fresh one for the next move. The ids the server saw, as {failedRetry, freshAfterSuccess, uuids}.
+ */
+export async function attemptRun() {
+  const seen = [];
+  let fail = true;
+  const server = {
+    row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, played: [] }),
+    move(step, _token, attempt) {
+      seen.push(attempt);
+      if (fail) { fail = false; return Promise.reject(new Error("offline")); }
+      return Promise.resolve({ step, wrongs: 1, step_wrongs: 1, pool_said: 1, played: SCRIPT.slice(0, step), over: false, verdict: "wrong" });
+    },
+  };
+  const c = course(8);
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  await l.play("zz").catch(() => {});
+  await l.play("zz");
+  await l.play("zz");
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  return { failedRetry: seen[0] === seen[1], freshAfterSuccess: seen[2] !== seen[1], uuids: seen.every((a) => uuid.test(a)), n: seen.length };
+}
+
+/**
+ * A hint whose reply comes after a reconcile moved the lesson on (PRONTO-2949): the reply, for the ply asked, is dropped, the reconciled state stands and
+ * hint() answers null. A hint with no reconcile between answers the token. {late, state, plain}.
+ */
+export async function staleHint() {
+  const gate = Promise.withResolvers();
+  let hold = true;
+  const server = {
+    row: () => ({ step: 0, wrongs: 0, step_wrongs: 0, pool_said: 0, hints: 0, budget: { lives: 3, hints: 3 }, over: false, played: [] }),
+    async hint(step) {
+      if (hold) await gate.promise;
+      return { ...server.row(), step, hints: 1, budget: { lives: 3, hints: 2 }, token: SCRIPT[step] };
+    },
+  };
+  const c = { ...course(8), budget: true };
+  const l = createLesson({ course: c, part: c.parts[0], chapter: c.parts[0].chapters[0], adapter, server, state: server.row() });
+  const asked = l.hint();
+  l.reconcile({ step: 2, wrongs: 1, step_wrongs: 0, pool_said: 0, hints: 0, budget: { lives: 2, hints: 3 }, over: false, played: SCRIPT.slice(0, 2) });
+  gate.resolve();
+  const late = await asked;
+  const state = l.state();
+  hold = false;
+  const plain = await l.hint();
+  return { late, state, plain };
+}

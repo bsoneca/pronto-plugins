@@ -341,6 +341,7 @@ jobs:
           PRONTO_RUNTIME_VERSION: 1.21.0
           MECHA_VERSION: 0.37.0
           MECHA_VERSION_1_28: 0.44.0
+          MECHA_VERSION_1_31: 0.46.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -360,6 +361,12 @@ jobs:
           PRONTO_RUNTIME_1_28=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.28.2 | tail -n 1)
           test -f "$PRONTO_RUNTIME_1_28/k8s/release.nu"
           export PRONTO_RUNTIME_1_28
+          # 1.29 moved it again (upstream's release is told the deployment's name, and the App's namespace is always that name): the engine follows that shape too, so the contract test runs a third time,
+          # on module v1.31.2 under runtime 1.31.1 (k8s/ is v1.29.0's from 1.29.0 to 1.31.2; module v1.29.0 names tool 1.28.2 and is never pinned).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.31.1
+          PRONTO_RUNTIME_1_31=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.31.1 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_31/k8s/release.nu"
+          export PRONTO_RUNTIME_1_31
           # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
           # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
@@ -371,15 +378,21 @@ jobs:
           export PATH="$nu116:$PATH"
           nu --version
           cue version
+          # schema_test.nu resolves the release rules with the config.cue of sayt 0.49.7 (the engine's rule must run before upstream 1.28's deployment-k8s).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/sayt@0.49.7
+          export SAYT_049_DIR=$(sayt --script tools.nu mise where github:bonisoft3/sayt@0.49.7 | tail -n 1)
           sayt --script tools.nu cue vet -c ./node/engine/tests
           for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
-          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0) and the deployment (module v1.28.3, runtime 1.28.2)
+          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0), the deployment (module v1.28.3, runtime 1.28.2) and the named release (module v1.31.2, runtime 1.31.1)
           # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
-          # (0.37.0 at 1.21, 0.44.0 at 1.28).
+          # (0.37.0 at 1.21, 0.44.0 at 1.28, 0.46.0 at 1.31).
           CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           CONTRACT_PIN=1.28.3 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_28" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_31"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_31" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.31.2 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_31" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine

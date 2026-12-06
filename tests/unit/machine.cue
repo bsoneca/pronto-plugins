@@ -742,6 +742,42 @@ cases: "a claim reaps only the run folders runDir made: directories of this acco
 		{get: "link", expect: "kept", why: "nor is a link"},
 	]
 }
+cases: "a failed gate keeps its logs trimmed and drops the served tree": {
+	suite: "machine"
+	steps: [
+		{call: "machine.failedGateKept"},
+		{keep: "r"},
+		{get: "served", expect: "gone"},
+		{use: "r"},
+		{get: "small", expect: "small"},
+		{use: "r"},
+		{get: "bigBytes", expect: 2097152, why: "a 5 MB log keeps its last 2 MB"},
+		{use: "r"},
+		{get: "bigEnd", expect: "END"},
+	]
+}
+cases: "the gate's script removes its work folder only on a pass, so a failure leaves the stack's logs": {
+	suite: "machine"
+	steps: [
+		{call: "machine.workKept"},
+		{keep: "r"},
+		{get: "script", matches: "if \\$ok \\{ try \\{ rm -rf \\$work \\} catch \\{ \\} \\}"},
+		{use: "r"},
+		{get: "refused", matches: "has no `rm -rf"},
+	]
+}
+cases: "past the size cap the oldest dead run folders go first and a live pid's never": {
+	suite: "machine"
+	steps: [
+		{call: "machine.runsOverCap"},
+		{keep: "r"},
+		{get: "over", expect: ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb"], why: "400 bytes against a cap of 250: the oldest dead leaves 300, the next 200"},
+		{use: "r"},
+		{get: "fits", expect: []},
+		{use: "r"},
+		{get: "all", expect: ["slot.999991.aaaaaaaaaa", "gate.999992.bbbbbbbbbb", "gate.999993.cccccccccc"]},
+	]
+}
 cases: "a run folder's pid is read from its one place in a name in runDir's format": {
 	suite: "machine"
 	steps: [

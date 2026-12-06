@@ -1,1 +1,1 @@
-{"server": true, "tokenRoles": ["anon", "authenticated"], "declaredRoles": [], "doors": []}
+{"server": true, "tokenRoles": ["anon", "authenticated"], "declaredRoles": [], "doors": [], "deploymentNames": {"k8s": "aprende", "gcp": "aprende"}}

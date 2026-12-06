@@ -89,7 +89,6 @@ Node: node.#Release & {
 
 _appFields: {
 	name:      "brawl-chess"
-	namespace: Node.namespace
 	render: enabled: true
 	gateway: host: Node.host
 }

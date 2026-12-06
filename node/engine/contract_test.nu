@@ -19,7 +19,7 @@ use std/assert
 use runtime.nu [validated_pins]
 
 # The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
-# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment), each with its own PRONTO_RUNTIME.
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release), each with its own PRONTO_RUNTIME.
 def pronto-pin []: nothing -> string {
 	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
 	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
@@ -30,6 +30,12 @@ def pronto-pin []: nothing -> string {
 def has-deployments []: nothing -> bool {
 	let v = (pronto-pin | split row "." | each { into int })
 	($v.0 * 1000 + $v.1) >= 1028
+}
+
+# Whether the pin has upstream's named release (1.29 on): its release is told the deployment's name (`--name`), the data carries `App.name`, and `App.namespace` is always the name.
+def has-named-release []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1029
 }
 
 # The runtime an app that pins the module `pronto-pin` runs: the tool version that module's distribution
@@ -315,8 +321,13 @@ def restore-initdb-wait [o: record]: nothing -> record {
 }
 
 # The engine's objects, with its declared patches undone and its additions dropped, are upstream's.
-def undeclared [own: list]: list -> list {
+# `rehomed`, where the release is a preview and the App's namespace is its name (upstream before 1.29 names the Node's in the fixtures' App, and the fixtures no longer do): the engine moved upstream's
+# objects from the App's namespace (`from`) to the release's (`to`), keeping every name (node.cue's #Manifests `rehome`), which is undone here as a declared patch, the Namespace's name included.
+def undeclared [own: list, rehomed: record = {}]: list -> list {
 	$in
+		| each {|o|
+			if ($rehomed | is-empty) { $o } else if $o.kind == "Namespace" and $o.metadata.name == $rehomed.to { $o | update metadata.name $rehomed.from } else if ($o.metadata | get -o namespace) == $rehomed.to { $o | update metadata.namespace $rehomed.from } else { $o }
+		}
 		| where {|o| $o.kind not-in $own_kinds and not ($o.kind == "NetworkPolicy" and ($o.metadata.name | str ends-with "-tenant-egress")) and not ($o.kind == "Configuration" and ($o.metadata.name | str ends-with "-caddy-invoke-only")) }
 		| each {|o|
 			match $o.kind {
@@ -353,7 +364,7 @@ def without-tunings [app: string, t: record]: list -> list {
 					$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| (if $c.name in $t.resources { $c | reject -o resources } else { $c }) | strip-env ($t.env? | default {} | get -o $c.name | default []) } }
 				}
 				"Cluster" => {
-					let c = ($o | reject -o spec.instances spec.storage.size spec.postgresql.synchronous spec.primaryUpdateStrategy spec.primaryUpdateMethod spec.replicationSlots spec.enablePDB spec.smartShutdownTimeout spec.stopDelay spec.resources)
+					let c = ($o | reject -o spec.instances spec.storage.size spec.postgresql.synchronous spec.primaryUpdateStrategy spec.primaryUpdateMethod spec.replicationSlots spec.enablePDB spec.smartShutdownTimeout spec.stopDelay spec.switchoverDelay spec.resources)
 					let c = ($c | update spec.postgresql.parameters {|x| $x.spec.postgresql.parameters | reject -o ...$params })
 					$c | update spec.managed.roles {|x| $x.spec.managed.roles | where {|r| $r.name not-in $t.logins } }
 				}
@@ -393,7 +404,9 @@ def test_objects_change_only_as_declared [fx: record] {
 		assert equal $r.exit_code 0 $"($variant)\n($r.stderr)"
 		let both = ($r.stdout | from json)
 		let tuned = ($fx.tuned? | default false)
-		let engine = ($both.engine | undeclared ($fx.tuned?.own? | default []))
+		# the rc preview's objects are in `<app>-rc`, upstream's in the App's namespace (the App no longer names the Node's)
+		let rehomed = if ($variant | str contains "preview") { {from: $fx.name, to: $"($fx.name)-rc"} } else { {} }
+		let engine = ($both.engine | undeclared ($fx.tuned?.own? | default []) $rehomed)
 		let upstream = $both.upstream
 		let mine = (if $tuned != false { $engine | without-tunings $fx.name $tuned } else { $engine })
 		let theirs = (if $tuned != false { $upstream | without-tunings $fx.name $tuned } else { $upstream })
@@ -445,7 +458,9 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 	print $"test ($fx.name): the engine's release data and kubectl order are those of upstream's `main -e gke`..."
 	# Upstream's main, over the fakes.
 	let up = (sandbox $fx --deployment gcp)
-	let r = (in-world $up ((runtime-dir) | path join k8s release.nu) --app $up.app -e gke)
+	# 1.29 on, upstream's release is told the deployment's name, which the app's deploymentNames (.pronto/cluster.json) holds for the deployment it runs as
+	let named = if (has-named-release) { [--name $fx.name] } else { [] }
+	let r = (in-world $up ((runtime-dir) | path join k8s release.nu) --app $up.app -e gke ...$named)
 	assert equal $r.exit_code 0 $"($r.stdout | lines | last 20 | str join (char nl))\n($r.stderr)"
 	# The data it handed CUE last: the roles and the pushed images, two JSON files of one call.
 	let calls = (ls ($up.dir | path join rec) | where type == dir | get name | sort-by {|n| $n | path basename | into int })
@@ -457,7 +472,7 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 	let pushed = ($fx.build | append ($fx.tuned?.images? | default []) | each {|s|
 		[$s {tag: (if $s == "database" { "17" } else { "latest" }), digest: $"sha256:(($"($registry)/($fx.name)-($s)") | hash sha256)"}]
 	} | into record)
-	let script = $"use ($engine_dir | path join render.nu); use ($engine_dir | path join runtime.nu); use ($release_nu) [release-app]; let app_info = \(runtime resolve-app '($en.app)'\); let node = \(render node-config $app_info.cue_path ''\); let meta = \(render app-meta $app_info.cue_path ''\); let compose = \(render compose-config $app_info.dir\); let facts = \(render facts $app_info.dir\); let pushed = ($pushed | to nuon); use ($release_nu) [preflight]; let fwd = {api: 1, buildkit: 2, registry: 3}; preflight $app_info $node $fwd --check | ignore; render release-data $app_info.dir $compose $facts $pushed 'https://contract.example.test' | save -f ($en.dir | path join data.json); release-app $app_info $node $meta $compose $facts [] $pushed"
+	let script = $"use ($engine_dir | path join render.nu); use ($engine_dir | path join runtime.nu); use ($release_nu) [release-app]; let app_info = \(runtime resolve-app '($en.app)'\); let node = \(render node-config $app_info.cue_path ''\); let meta = \(render app-meta $app_info.cue_path ''\); let compose = \(render compose-config $app_info.dir\); let facts = \(render facts $app_info.dir\); let pushed = ($pushed | to nuon); use ($release_nu) [preflight]; let fwd = {api: 1, buildkit: 2, registry: 3}; preflight $app_info $node $fwd --check | ignore; render release-data $app_info.dir $compose $facts $pushed 'https://contract.example.test' --name $node.name | save -f ($en.dir | path join data.json); release-app $app_info $node $meta $compose $facts [] $pushed"
 	let e = (in-world $en -c $script)
 	assert equal $e.exit_code 0 $"($e.stdout | lines | last 20 | str join (char nl))\n($e.stderr)"
 	# 2. data

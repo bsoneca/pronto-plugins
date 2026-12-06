@@ -1,7 +1,7 @@
 # node
 
 The release of a pronto app onto the Contabo node's k3s: upstream pronto's manifests (the version the app
-pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1, v1.21.1 and v1.22.0 to v1.28.3, and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
+pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1, v1.21.1, v1.22.0 to v1.28.3 and v1.31.2 (module v1.29.0 names tool 1.28.2, whose release is the old one: never pin it), and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
 images built on the node's own buildkitd and pushed to the node's own registry, which the node pulls from.
 No kind, no second cluster, no Cloud Build, no Artifact Registry, no gcloud.
 
@@ -42,7 +42,7 @@ which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,r
 each app and, with `--release-rule` only (PRONTO-1891: the rule takes over `./saytw release@k8s`, so an app that releases to the node
 another way, as Bonk Chess does through release-cron until P5-H, must not get it from a regeneration), merges a `release@k8s` rule into its
 `.say.json`. Without the flag `.say.json` is not touched, so an app that holds the rule keeps it (verify@k8s is the runtime's own: it checks the app's public address) (priority -1, stop: the same mechanism as the
-gcp engine, so it runs before the runtime's own `k8s` rule and stops it). `build.nu` is `gcp/engine/build.nu`
+gcp engine, so it runs before the runtime's own `k8s` rule and stops it; its key is `deploy-node` because sayt sorts equal priorities by key, and upstream 1.28's `deployment-k8s` (also -1, stop) must come after it). `build.nu` is `gcp/engine/build.nu`
 (a symlink here; the node engine reads only its `stamp`), two copies to compare. To change the engine: change `node/engine/`
 here, merge it, then in the app's repository move the pin to that merge and run `bin/pronto-node --engine`
 on every app that holds it, in one pull request.
@@ -58,7 +58,7 @@ Node: node.#Release & {
 	hosts: production: "aprende.bsoneca.com"
 	hooks: afterJobs: [["deno", "run", "node-release/restate.ts"]]
 }
-App: k8s.#ReleaseSpec & {name: "aprende", namespace: Node.namespace, render: enabled: false, gateway: {host: Node.host, tls: enabled: false}}
+App: k8s.#ReleaseSpec & {name: "aprende", render: enabled: false, gateway: {host: Node.host, tls: enabled: false}}
 nodeManifests: (node.#Manifests & {
 	app: App, release: Node
 	upstream: (k8s.#BuildManifests & {release: App, env: Node.environment}).objects
@@ -86,7 +86,7 @@ that sets none gets upstream's render as it is, which the contract test holds):
 - `database: {instances, storage, parameters, synchronous, smartShutdown, enablePDB, haSlots, logins, backup}`:
   the CloudNativePG Cluster's instances, volume (with a WAL cap per slot of a quarter of it), Postgres parameters,
   synchronous replication, PodDisruptionBudget and slots; with standbys a switchover, not a restart, moves the
-  primary. The stop settings (`smartShutdown`, with `stopDelay` 120) are written only where named or with standbys, so
+  primary, which waits at most `switchoverDelay` 120 s (written with standbys; CloudNativePG's default is 3600 s) for the old one to stop. The stop settings (`smartShutdown`, with `stopDelay` 120) are written only where named or with standbys, so
   a bare `database: {}` leaves CloudNativePG's defaults and restarts nothing; `haSlots: false` is written with standbys.
   A login named for one of upstream's roles (postgres, streaming_replica, electric, authenticator) is refused. A `logins` entry is a managed role with a generated password in a Secret of its own
   (`<app>-<login>-db`, which also carries the `url` a service reads). `backup` is `backups` (one emitter, `#Backups`).
@@ -366,7 +366,9 @@ helpers run for real (register-clients, which runs deno and writes to an issuer,
 data, its objects and its kubectl order equal upstream `main -e gke`'s, except the engine's declared patches
 and extra steps; a new pin is validated by adding it to `validated_pins` and fixing the engine before an app moves its own. `CONTRACT_PIN` picks the module under test (default: the newest pin),
 and ci runs it once for each shape of upstream's release: runtime 1.21.1's (the providers' names `auth-provider-environment` takes) and 1.28's (the deployment of `config.json`, named by `PRONTO_DEPLOYMENT`, or the only one on k8s;
-the release data then carries `auth.deployment`). Both shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`). On 1.28 the deployment's broker (`identity.broker`) is where the clients are registered, so it is held to a tenant's issuer list as an `IDENTITY_BROKER_ISSUER`; a dev-tier deployment is never inferred; and the broker of the deployment's section is the one registered even where `Node.auth.oidc` names an issuer (the service reads its broker from the configuration its image holds, which the engine cannot read, so the two must agree: generate writes both).
+the release data then carries `auth.deployment`), and a third from 1.29 (module v1.31.2 on runtime 1.31.1: k8s/ is v1.29.0's from 1.29.0 to 1.31.2; its release is told the deployment's name, `--name`, which the contract test passes and the engine takes from `Node.name`, and the data carries `App.name`). Both older shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`).
+
+**The namespace patch (1.29 on).** `#ReleaseSpec.namespace` is always `name`, so the App can no longer say the release's namespace: a preview's (`<app>-rc`) or a Studio tenant's. The engine renders upstream's objects in the App's namespace and moves them to `Node.namespace` (node.cue's `#Manifests`, `rehome`): every object in the App's namespace and the Namespace named after it, never an object's name (the rc keeps the Secrets and a tenant its databases). It applies only where `App.namespace == App.name`; an App that still says `namespace: Node.namespace` (upstream before 1.29, a preview or tenant release.cue written for it) is not touched, and an object in any other namespace stays there and is refused (`is in namespace ..., not ...`). `refuse` (release.nu) accepts both. The engine never calls upstream's `named-as`: the node rule sets no `PRONTO_DEPLOYMENT`, and `.pronto/cluster.json`'s `deploymentNames` (the fixtures carry them, for the contract test's run of upstream) are only read by upstream's. The contract test undoes the move as a declared patch in the preview variant. On 1.28 the deployment's broker (`identity.broker`) is where the clients are registered, so it is held to a tenant's issuer list as an `IDENTITY_BROKER_ISSUER`; a dev-tier deployment is never inferred; and the broker of the deployment's section is the one registered even where `Node.auth.oidc` names an issuer (the service reads its broker from the configuration its image holds, which the engine cannot read, so the two must agree: generate writes both).
 
 ### The cluster's admission policies for tenant namespaces (PRONTO-1941)
 
@@ -398,7 +400,17 @@ of the kinds in `#ClusterPartKinds` only, each labelled `label` (the fixed value
    release before any write, and so does a failed read.
 2. **Apply**, server-side under `manager` and never forcing conflicts: policies; the wait for each policy's type check at its current generation (a
    warning fails, before any binding makes the policy enforce); the bindings; then the Namespace, ClusterRoles and ServiceAccounts, the token Secrets (created when absent, never written again; an adopted one is only labelled), and
-   the ClusterRoleBindings. PRONTO-735's probes and PRONTO-737's hashed names and staged swap go between the bindings and the rights.
+   the ClusterRoleBindings. The probes (below) run between the bindings and the rights; PRONTO-737's staged swap (below) goes there too, after them.
+   **Probes** (PRONTO-735, `#ClusterPart.probes`): a type-checked policy can still be unenforced by an API server whose watch has not yet seen its binding, so before any right is granted
+   each probe (`name`, `as`, `object`, `expect: denied | admitted`, a `message` a denial must carry) is asked as `kubectl create --dry-run=server --as=<as>`, again every second while the
+   verdict is the opposite, all under one 60 s deadline. A refusal is an admission policy's (`denied request`); any other error (a missing CRD, a refused impersonation, a name that exists) fails at once, never a skip. The
+   expected verdict is the probe's, never read from a policy (a denied probe names its `message` or its `policy`, matched as `ValidatingAdmissionPolicy '<policy>'`; a 429, a timeout or a reset connection is retried inside the deadline). RBAC runs before admission, so a probe whose user the part's own rights first grant is refused as forbidden: it is asked again after the rights are written, in the same step and deadline, so \"before any right\" holds except for a first grant. A probe that fails leaves the bindings enforcing (stricter, never looser); the next release starts over. An app writes the probe's object from the same CUE facts as the policy it proves. `--check` asks none (a dry run enforces nothing).
+   **Staged guards** (PRONTO-737, `#ClusterPart.staged: true`, off by default): applied in place, a changed policy enforces as soon as `kubectl apply` writes it, so a type-check warning or a failed
+   apply leaves a mix of old and new rules. Staged, each policy and binding is renamed `<name>-<h10>` (h10: ten hex digits of the sha256 of its spec with keys sorted; a binding's is taken after
+   its `policyName` is renamed, so a changed policy renames its binding; the app's name is kept in the annotation `pronto.dev/cluster-part-base`), so a changed rule is a new object beside the old one.
+   Order: the new policies (unbound, inert) and their type check; the new bindings (old and new both enforce, the stricter); the probes (a denial by either generation meets them, so they prove only that the overlap enforces); then the swap in two halves, before the first right: the old bindings are deleted and the probes run again (own deadline), met only by the new policies' exact hashed names (a staged part's denied probes name their `policy`; a probe with no `policy` cannot tell the generations apart, and a part with no denied probe has nothing to check the new bindings with), so a rule that admits what the old one denied is caught; then the old policies are deleted. A failure after the new bindings went in (a failed apply, a probe, a delete) deletes the bindings this run created, and after the old bindings went, creates them again from what step 1 read (server-side applied under `manager`; their policies still exist), so the old guards alone enforce; if one cannot be put back, the new bindings are kept, never both removed. A binding changed over an unchanged policy shares its policy's name with its predecessor, which the probes cannot tell apart. A rerun after a run that died leaves that run's bindings bound beside the old set until its own swap. The guards an earlier hand applied
+   under the app's own names (no label, under `manager`) are retired by the first staged release; the same names held for someone else stop it before any write. A probe's `policy` stays the app's name and is met by
+   `<policy>` or `<policy>-<h10>`, since either generation may refuse during the overlap. A guard's name is at most 242 characters. A release that dies between the swap's two deletes leaves an unbound old policy, which the next one retires.
 3. **Retire** what carries the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each `kubectl delete --raw` carrying the uid and
    resourceVersion that were read. Nothing without the label is deleted.
 

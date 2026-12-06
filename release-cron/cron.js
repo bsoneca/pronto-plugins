@@ -412,6 +412,39 @@ export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed) => ({
   env: { ...rehearsalEnv(env, live, isCommandTarget, rehearsed), STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release" },
   clearEnv: true,
 });
+// --- Keyless rehearsal (PRONTO-2544 part B): the rehearsal and android spawns run as a root-run wrapper's keyless account. ---
+
+// The account the run is asked to rehearse as (env PRONTO_REHEARSE_AS=pronto-rehearse-<N>), {n}, else null: unset, or any other name.
+export const rehearseAs = (env) => { const m = /^pronto-rehearse-([0-9]+)$/.exec(env?.PRONTO_REHEARSE_AS ?? ""); return m ? { n: m[1] } : null; };
+export const rehearseWrapper = "/Library/pronto-tools/rehearse";
+// PRONTO_REHEARSE_AS set to something that names no account: the run fails closed, never as this account. Unset and empty are not asking.
+export const rehearseInvalid = (env) => !!env?.PRONTO_REHEARSE_AS && !rehearseAs(env);
+// What the wrapper is told of the spawn's env: a short allowlist and the STACK_* names, never a secret by name or by value (androidEnv's filters).
+const WRAP_ENV = new Set(["SLOW", "SHOTS", "CI", "NO_COLOR", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL", "REHEARSE_LIVE", "REHEARSE_COMMIT", "STACK_WAIT_MINUTES", "STACK_PRIORITY", "LANG", "TZ"]);
+export const wrapEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => (WRAP_ENV.has(k) || k.startsWith("STACK_")) && !SECRET_NAME.test(k) && !SECRET_VALUE.test(String(v))));
+// The wrapper's stop for one run's wrapped children: the account, the app and the same lockpid `run` was given.
+export const wrapStop = (n, app, lockpid) => ["-n", rehearseWrapper, "stop", String(n), app, String(lockpid)];
+// A slot holder's pid as tests/slot.ts writes it: a positive integer, nothing else.
+export const holderPid = (text) => /^[1-9]\d*$/.test(text ?? "") ;
+// A wrapped child as the log names it: up to `run N app`, never the K=V words after.
+export const wrapLabel = (cmd, args) => args[1] === rehearseWrapper && args[2] === "run" ? `${cmd} ${args.slice(0, 5).join(" ")}` : `${cmd} ${args.join(" ")}`;
+// The account's slot pool and the checkout the wrapper makes for the app, where the slot-owner lookup looks when wrapped.
+export const rehearsePool = (n) => `/Library/pronto-pools/pronto-rehearse-${n}`;
+export const rehearseDir = (n, app, appRel) => `/Users/pronto-rehearse-${n}/rehearse/${app}/${appRel}`;
+// The spawn that runs `argv` through the wrapper: `kind` is "rehearsal" or "android", `spawn` the spawn it replaces (its env goes as K=V
+// words; the wrapper filters them). Nothing of the parent's is inherited. With no account (`who` null) the spawn is returned unchanged.
+export const wrapSpawn = (kind, argv, spawn, who) => !who ? spawn : {
+  cmd: "/usr/bin/sudo",
+  args: ["-n", rehearseWrapper, "run", String(who.n), who.app, who.appRel, who.sha, kind, String(who.lockpid), ...Object.entries(wrapEnv(spawn.env)).map(([k, v]) => `${k}=${v}`), "--", ...argv],
+  env: { PATH: "/usr/bin:/bin" },
+  clearEnv: true,
+};
+// The wrapper's verdict line `<sha> <kind> <code> <ms>` (/Library/pronto-handoff/N/out/<app>.verdict): its code only when the commit,
+// the kind and the wrapper's own exit all agree, else 3 (no verdict).
+export const handoffCode = (line, sha, kind, exit) => {
+  const m = /^([0-9a-f]{40}) (rehearsal|android) (\d+) (\d+)\s*$/.exec(line ?? "");
+  return m && m[1] === sha && m[2] === kind && Number(m[3]) === exit ? exit : 3;
+};
 // The commit offered the rehearsal's selection as production's baseline: the serving commit read when the rehearsal is started, before
 // its slot wait (`read`, a commit that resolved, else null), never the one read at the run's start (`earlier`): a preview run first
 // leaves time for another release to land (the slot wait is not covered). Nothing reads it yet. An unread one is unknown (null, REHEARSE_LIVE omitted), not the stale one. `moved`:

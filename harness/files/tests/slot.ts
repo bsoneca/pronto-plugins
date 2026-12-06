@@ -369,6 +369,57 @@ export function staleRuns(names: string[], isDead: (pid: number) => boolean, mti
     return pid !== undefined && isDead(pid) && (mtimes[name] ?? now) < now - keepMs;
   });
 }
+// The folders to remove, oldest first, to bring the run folders' total size (bytes, in `sizes`) under capBytes: only dead ones (a live
+// pid's folder is never removed), by mtime. A failed gate keeps its logs (keepFailed), so a run of failures must not fill the disk.
+export function overCap(names: string[], isDead: (pid: number) => boolean, sizes: Record<string, number>, mtimes: Record<string, number>, capBytes: number): string[] {
+  let total = names.reduce((n, name) => n + (sizes[name] ?? 0), 0);
+  const out: string[] = [];
+  for (const name of names.filter((n) => { const pid = runPid(n); return pid !== undefined && isDead(pid); }).sort((x, y) => (mtimes[x] ?? 0) - (mtimes[y] ?? 0))) {
+    if (total <= capBytes) break;
+    out.push(name);
+    total -= sizes[name] ?? 0;
+  }
+  return out;
+}
+// What a failed gate keeps of its run folder: its logs, trimmed. Every `served` folder (the launch's work/served, the gate's bayt-host-*/served), postgres data folder (pg-<pid>-<n>) and initdb.d goes, the bulky parts, and no file stays
+// over maxBytes: its last maxBytes do. Nothing is copied in (the folder is 0700 and may hold what the stack read), so no .env file appears.
+export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promise<void> {
+  const walk = async (d: string): Promise<void> => {
+    const entries: Deno.DirEntry[] = [];
+    try { for await (const e of Deno.readDir(d)) entries.push(e); } catch { return; }
+    for (const e of entries) {
+      const path = `${d}/${e.name}`;
+      const st = await Deno.lstat(path).catch(() => null);
+      if (!st || st.isSymlink) { if (st) await Deno.remove(path).catch(() => {}); continue; }
+      if (st.isDirectory && (e.name === "served" || e.name === "initdb.d" || /^pg-[0-9]/.test(e.name))) await Deno.remove(path, { recursive: true }).catch(() => {});
+      else if (st.isDirectory) await walk(path);
+      else if (st.isFile && st.size > maxBytes) {
+        const f = await Deno.open(path, { read: true }).catch(() => null);
+        if (!f) continue;
+        try {
+          await f.seek(st.size - maxBytes, Deno.SeekMode.Start);
+          const tail = new Uint8Array(maxBytes);
+          let n = 0;
+          while (n < maxBytes) { const r = await f.read(tail.subarray(n)); if (!r) break; n += r; }
+          await Deno.writeFile(path, tail.subarray(0, n));
+        } finally { f.close(); }
+      }
+    }
+  };
+  await walk(dir);
+}
+// A folder's size in bytes, summed in-process (a spawned `du` is a binary the studio image would have to hold): links are not followed.
+const sizeOf = async (path: string): Promise<number> => {
+  let total = 0;
+  try {
+    for await (const e of Deno.readDir(path)) {
+      const st = await Deno.lstat(`${path}/${e.name}`).catch(() => null);
+      if (!st) continue;
+      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`) : st.size;
+    }
+  } catch { /* gone or unreadable: counted as what was read */ }
+  return total;
+};
 // Removes them; cheap, and never throws.
 async function reapRuns(): Promise<void> {
   try {
@@ -391,6 +442,14 @@ async function reapRuns(): Promise<void> {
     for (const name of staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep)) {
       await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
     }
+    // Past STACK_RUNS_CAP_GB (2) in all, the oldest dead runs go too, whatever their age.
+    const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep).includes(n));
+    const deadNow = new Set<number>(dead);
+    for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
+    // Only dead runs are measured (a `du` each) and counted: a live run's folder is neither removable nor read.
+    const sizes: Record<string, number> = {};
+    for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await sizeOf(`${base}/${n}`); }
+    for (const name of overCap(left, (pid) => deadNow.has(pid), sizes, mtimes, capBytes)) await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
   } catch { /* no runs folder, or unreadable: nothing to reap */ }
 }
 // The System V shared memory segments a dead postgres left. Every postgres cluster takes one (its
@@ -1615,6 +1674,13 @@ export const slowVisual = (script: string): string => {
   const at = "merge { BAYT_LOCAL_WORK_DIR: $sdir })";
   if (!script.includes(at)) throw new Error(".bayt/Taskfile.integrate.yaml has no `load-env` of BAYT_LOCAL_WORK_DIR: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape");
   return script.replace(at, "merge { BAYT_LOCAL_WORK_DIR: $sdir } | merge (if $suite == 'visual' and (($env.SLOW? | default '') == '') { { SLOW: '1' } } else { {} }))");
+};
+// The generated script's `try { rm -rf $work } catch { }` runs on a failure too, before the gate sees the exit: it removes the stack's
+// logs (PRONTO-821). Made to run only on a pass; the work folder is under the gate's run folder (RUNNER_TEMP, in the gate's env), where keepFailed trims it.
+export const keepingWork = (script: string): string => {
+  const at = "try { rm -rf $work } catch { }";
+  if (!script.includes(at)) throw new Error(".bayt/Taskfile.integrate.yaml has no `rm -rf $work`: regenerate it (./saytw generate), or slot.ts's gate no longer reads its shape");
+  return script.replace(at, "if $ok { try { rm -rf $work } catch { } }");
 };
 // The ports the host integrate's suites bring their stack up on are the slot's own (PRONTO-697). The generated script picks a start by hash and chance
 // (15000 + a random block of 200, from `mut next_p`) and walks up to free ports for every `_PORT` variable of the process-compose, one allocation a suite
@@ -3087,12 +3153,12 @@ if (import.meta.main) {
     const tmp = hostGate || gateSteps ? await runDir("gate.") : "";
     if (gateSteps) await gateSteps.upgrade(slot.dir, tmp);
     // On the slot's own ports (slotPorts): from its first unused port, each suite again, never past its 100.
-    const script = hostGate ? slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free, slot.door + 99) : "";
+    const script = hostGate ? keepingWork(slotPorts(integrating(await Deno.readTextFile(`${slot.dir}/.bayt/Taskfile.integrate.yaml`)), slot.n, slot.free, slot.door + 99)) : "";
     // INTEGRATE_LOCAL_RUN marks every host-tier integrate run (integrate@host and its alias), as integrate-local.ts's
     // tag did: Studio's builder reads it to run on the model's recordings and a clone of the repo, not the live model.
     // The command runs as the root of a run this process owns: a signal ends it, and what it started, in ownRun.
     const env = hostGate
-      ? { ...ports, PATH: misePath(), TMPDIR: tmp, MISE_ENV: "host", SAYT_PLATFORM: "host", INTEGRATE_LOCAL_RUN: crypto.randomUUID() }
+      ? { ...ports, PATH: misePath(), TMPDIR: tmp, RUNNER_TEMP: tmp, MISE_ENV: "host", SAYT_PLATFORM: "host", INTEGRATE_LOCAL_RUN: crypto.randomUUID() }
       : { ...ports, PATH: misePath() };
     const argv = hostGate ? ["sh", "-c", 'exec mise x -- nu -c "$1"', "sh", gateSteps ? slowVisual(script) : script] : [cmd, ...rest];
     owned = true;
@@ -3102,7 +3168,9 @@ if (import.meta.main) {
     const stallMs = hostGate || gateSteps ? stallWindowMs(Deno.env.get("STACK_STALL_MINUTES")) : 0;
     code = (await ownRun(argv, { what: defaultWhat(args), cwd: slot.dir, env, control, onSpawn: (pid) => { unwatch = watchStall(pid, stallMs, () => control.stop?.(3)); } })).code;
     unwatch();
-    if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
+    // A failed run keeps its stack logs, trimmed (a signal's end is no failure to read); reapRuns prunes them later, by age and size.
+    if (tmp && code !== 0 && code !== 129 && code !== 130) { await keepFailed(tmp); say(`${defaultWhat(args)} failed: its logs are kept in ${tmp}`); }
+    else if (tmp) await Deno.remove(tmp, { recursive: true }).catch(() => {});
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {
       const after = await gateSteps.key();

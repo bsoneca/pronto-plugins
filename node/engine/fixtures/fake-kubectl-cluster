@@ -5,8 +5,9 @@
 #
 # Answers: get (a name, or -l key=value, --ignore-not-found), apply [--server-side] [--dry-run=server] [--field-manager=m] -f -, create [--dry-run=server] -f -,
 # label <plural> <name> [-n ns] --overwrite k=v, delete --raw <path> -f - (DeleteOptions: preconditions uid and resourceVersion, dryRun).
+# create --dry-run=server --as=<user> -f - answers a probe (PRONTO-735): see probes.json, probe_nocrd below.
 # State files (all optional, in $FAKE_DIR): get_fail (every read fails), list_fail (only a read by label fails), apply_fail (a Kind whose apply fails), typecheck_warn (a policy's name: its type check warns), typecheck_never (a policy's name whose
-# observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete).
+# observedGeneration never advances), change_before_delete (a name whose resourceVersion moves between the read and the delete), probes.json ("Kind/name": {verdicts: [admitted|denied, ...], message}, the last repeating), probe_nocrd (a Kind whose probe finds no CRD), probe_rbac.json (user: the ClusterRoleBinding it needs, forbidden until it exists), probe_transient (N: the first N probe calls fail with a 429).
 import json, os, sys
 
 d = os.environ["FAKE_DIR"]
@@ -33,6 +34,7 @@ def path(plural_, ns, name):
 KINDS = {"namespaces": "Namespace", "serviceaccounts": "ServiceAccount", "secrets": "Secret", "clusterroles": "ClusterRole", "clusterrolebindings": "ClusterRoleBinding",
          "validatingadmissionpolicies": "ValidatingAdmissionPolicy", "validatingadmissionpolicybindings": "ValidatingAdmissionPolicyBinding"}
 PLURALS = {v: k for k, v in KINDS.items()}
+PLURALS_RES = {"Namespace": "namespaces"}
 
 def load(plural_, ns, name):
     try:
@@ -111,10 +113,40 @@ if verb == "get":
     print(json.dumps(present(o)))
     sys.exit(0)
 
+if verb == "create" and dry and any(a.startswith("--as=") for a in args):
+    # a probe (PRONTO-735): probes.json maps "Kind/name" to {"verdicts": [...], "message": "..."}, the last verdict repeating; none listed is admitted
+    o = objs[0]
+    key = f'{o["kind"]}/{o["metadata"]["name"]}'
+    if read("probe_nocrd") == o["kind"]:
+        fail(f'error: resource mapping not found for name: "{o["metadata"]["name"]}": no matches for kind "{o["kind"]}" in version "{o["apiVersion"]}"')
+    # RBAC runs before admission: probe_rbac.json maps a user to the ClusterRoleBinding it needs, forbidden until that object is in the cluster
+    need = json.loads(read("probe_rbac.json", "{}")).get(next(a for a in args if a.startswith("--as="))[5:])
+    if need and load("clusterrolebindings", None, need) is None:
+        fail(f'Error from server (Forbidden): {PLURALS_RES.get(o["kind"], o["kind"].lower() + "s")} is forbidden: User "{next(a for a in args if a.startswith("--as="))[5:]}" cannot create resource in API group at the cluster scope')
+    # probe_transient: N, the first N probe calls fail as an API server under load does
+    tn = int(read("probe_transient", "0") or 0)
+    if tn > 0:
+        open(d + "/probe_transient", "w").write(str(tn - 1))
+        fail("Error from server (TooManyRequests): the server has received too many requests and has asked us to try again later")
+    cfg = json.loads(read("probes.json", "{}")).get(key)
+    counts = json.loads(read("probe_counts.json", "{}"))
+    n = counts.get(key, 0)
+    counts[key] = n + 1
+    open(d + "/probe_counts.json", "w").write(json.dumps(counts))
+    verdict = "admitted"
+    if cfg:
+        verdict = cfg["verdicts"][min(n, len(cfg["verdicts"]) - 1)]
+    if verdict == "denied":
+        fail(f'Error from server (Invalid): {o["kind"]} "{o["metadata"]["name"]}" is invalid: ValidatingAdmissionPolicy \'{cfg.get("policy", "p")}\' with binding \'p-binding\' denied request: {cfg.get("message", "")}')
+    print(f'{o["kind"].lower()}/{o["metadata"]["name"]} created (server dry run)')
+    sys.exit(0)
+
 if verb in ("apply", "create"):
     manager = opt("--field-manager") if "--field-manager" in args else "kubectl-client-side-apply"
     for o in objs:
         p = PLURALS[o["kind"]]
+        if verb == "apply" and read("apply_fail_after_delete") == o["kind"] and any('"delete"' in l and '"write": true' in l for l in open(d + "/calls.jsonl")):
+            fail(f'Error from server (InternalError): the apply of {o["kind"]} failed after a delete')
         if verb == "apply" and read("apply_fail") == o["kind"]:
             fail(f'Error from server (InternalError): the apply of {o["kind"]} failed')
         cur = load(p, o["metadata"].get("namespace"), o["metadata"]["name"])

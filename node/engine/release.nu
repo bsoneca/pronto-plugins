@@ -228,7 +228,8 @@ export def check-operators [node: record] {
 export def refuse [app_info: record, node: record, meta: record, compose: record, has_render: bool] {
 	if $node.name != $app_info.name { error make {msg: $"the app's folder is ($app_info.name), but its Node is named ($node.name)"} }
 	if $meta.name != $node.name { error make {msg: $"App.name is ($meta.name), but Node.name is ($node.name)"} }
-	if $meta.namespace != $node.namespace { error make {msg: $"App.namespace is ($meta.namespace), but Node.namespace is ($node.namespace): set it to Node.namespace"} }
+	# From upstream 1.29 App.namespace is App.name, whatever the Node's (a preview's or a tenant's): the engine moves upstream's objects to Node.namespace (node.cue's #Manifests).
+	if $meta.namespace != $node.namespace and $meta.namespace != $meta.name { error make {msg: $"App.namespace is ($meta.namespace), but Node.namespace is ($node.namespace): set it to Node.namespace, or leave it to App.name"} }
 	if $meta.type != "pronto" { error make {msg: $"Only Pronto applications are supported for k8s release: ($app_info.name)"} }
 	if ($node.preview | is-not-empty) and $node.namespace == $node.name { error make {msg: $"the preview ($node.preview) would release into the production namespace ($node.name)"} }
 	let refused = (render refusals $compose)
@@ -504,6 +505,48 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 	}
 }
 
+# PRONTO-2918: what a Cluster switchover waits for the old primary's fast shutdown is `spec.switchoverDelay` (CloudNativePG's default is 3600 s; brawl-chess-db sat
+# 61 min on it, 2026-12-05). A render that changes the image or a parameter (parameters count as restart-needing, as in cluster-steps) is refused over a live
+# multi-instance Cluster that still has more than #SwitchoverDelayGuardSeconds of it (300): lower it first. Single instances have no switchover.
+export def guard-switchover [rendered: any, live: any] {
+	if $rendered == null or $live == null { return }
+	if ($live | get -o spec.instances | default 1) <= 1 { return }
+	# a render that does not switch over (one instance, or no switchover method) restarts in place: no delay applies
+	if ($rendered | get -o spec.instances | default 1) <= 1 or ($rendered | get -o spec.primaryUpdateMethod) != "switchover" { return }
+	let delay = ($live | get -o spec.switchoverDelay | default 3600)
+	if $delay <= 300 { return }
+	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	if $image_changes or $params_change {
+		error make {msg: $"cluster/($live.metadata.name) has ($live.spec.instances) instances and spec.switchoverDelay ($delay) s, and this release changes its image or a parameter that restarts it: the switchover would wait up to ($delay) s for the old primary to stop. Lower switchoverDelay first \(120 s, PRONTO-2918\), then release again"}
+	}
+}
+
+# PRONTO-2918: the switchoverDelay to set before anything else, or null. When the live multi-instance Cluster holds one past the guard, the render lowers it,
+# and the render also changes the image or a parameter, the switchover must not run under the old delay: the release patches that one field first
+# (patch-switchover-delay), with no wait, since a switchoverDelay is read when a switchover starts and nothing restarts for it. cluster-steps then judges the
+# live Cluster as having the new delay.
+export def delay-step [rendered: any, live: any]: nothing -> any {
+	if $rendered == null or $live == null { return null }
+	if ($live | get -o spec.instances | default 1) <= 1 { return null }
+	let want_delay = ($rendered | get -o spec.switchoverDelay)
+	if $want_delay == null or $want_delay > 300 { return null }
+	if ($live | get -o spec.switchoverDelay | default 3600) <= 300 { return null }
+	let want = ($rendered | get -o spec.postgresql.parameters | default {})
+	let have = ($live | get -o spec.postgresql.parameters | default {})
+	let params_change = ($want | columns | any {|k| ($have | get -o $k) != ($want | get $k) })
+	let image_changes = ($live | get -o spec.imageName) != null and ($rendered | get -o spec.imageName) != ($live | get -o spec.imageName)
+	if $image_changes or $params_change { $want_delay } else { null }
+}
+
+# The one-field patch delay-step asks for.
+def patch-switchover-delay [app: string, namespace: string, delay: int] {
+	let r = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $namespace --type merge -p ({spec: {switchoverDelay: $delay}} | to json --raw) | complete)
+	if $r.exit_code != 0 { error make {msg: $"lowering switchoverDelay of cluster/($app)-db to ($delay) s failed, so its image and parameters are not changed: ($r.stderr | str trim)"} }
+}
+
 # The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
 # `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", brawl-chess-db, 2026-12-03). When the live
 # Cluster's image differs from the render's and a rendered `postgresql.parameters` value differs from the live one (CloudNativePG fills its own
@@ -512,6 +555,9 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 export def cluster-steps [rendered: any, live: any]: nothing -> list {
 	if $rendered == null { return [] }
 	if $live == null { return [$rendered] }
+	# PRONTO-2918: the render's switchoverDelay is patched first, on its own (delay-step), so the live Cluster is judged as having it.
+	let live = if (delay-step $rendered $live) != null { $live | upsert spec.switchoverDelay ($rendered | get spec.switchoverDelay) } else { $live }
+	guard-switchover $rendered $live
 	let live_image = ($live | get -o spec.imageName)
 	let want = ($rendered | get -o spec.postgresql.parameters | default {})
 	let have = ($live | get -o spec.postgresql.parameters | default {})
@@ -1312,7 +1358,7 @@ export def early-secret-check [app_info: record, node: record, compose: record, 
 	let major = (placeholder-database-major $app_info.name (if $tenant { [$node.namespace] } else { [$node.namespace $node.name] }))
 	let placeholders = (render placeholder-pushed $services "release" $major)
 	let pushed = if $tenant and "database" in $services { let b = (tenant database-images | first); $placeholders | insert "database-base" {tag: $b.major, digest: $b.digest} } else { $placeholders }
-	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant))
+	let data = (render release-data $app_info.dir $compose $facts $pushed "" --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = if $tenant { render objects $app_info.cue_path $data $node.preview --tenant $node.namespace --host $node.host } else { render objects $app_info.cue_path $data $node.preview }
 	let engine_made = if ((render oidc-secrets $compose $app_info.dir) | is-not-empty) { [$"($app_info.name)-oidc"] } else { [] }
 	check-read-secrets $node $objects $secrets $engine_made --tenant=$tenant
@@ -1379,7 +1425,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	if $tenant and ($node.doorEgress? | default false) { error make {msg: "Node.doorEgress is the operator's: a tenant's release gives its door no egress past the cluster"} }
 	# A tenant's clients are registered at the operator's host (--host, which the binding checked against the Node), never at an origin the Node names.
 	let origin = if $check { '' } else if $tenant { $"https://($node.host)" } else { $node.origin }
-	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant))
+	let data = (render release-data $app_info.dir $compose $facts $pushed $origin --auth-oidc ($node.auth?.oidc? | default {}) --auth-door (auth-door $node $tenant) --name $node.name)
 	let objects = (render objects $app_info.cue_path $data $node.preview --tenant $tenant_ns --host $tenant_host)
 	# The game's own release.cue rendered these: what its publisher may write is checked again here, whatever schema it loaded. A container that
 	# leaves allowPrivilegeEscalation unset is made to say false first, and what it will retire is the engine's to decide, before any write.
@@ -1466,6 +1512,13 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		try {
 			print $"node: (stamp) applying manifests for ($app)"
 			let manifests = ($objects | where {|o| $o.kind not-in [Deployment Job Namespace] })
+			# PRONTO-2918: a switchoverDelay the render lowers is patched before any switchover, on its own (delay-step)
+			let delay_first = (delay-step (of-kind $objects Cluster | get -o 0) $live_cluster)
+			if $delay_first != null {
+				print $"node: (stamp) cluster/($app)-db: switchoverDelay to ($delay_first) s first, before its image or parameters change"
+				patch-switchover-delay $app $ns $delay_first
+				if $ns_lease != "" { nslease renew $ns $ns_lease }
+			}
 			if ($cluster_steps | length) > 1 {
 				# 8a. the database's parameters first, on its live image; its image only once every instance runs them (cluster-steps)
 				print $"node: (stamp) cluster/($app)-db changes both its image and its parameters: the parameters first, on ($previous_image)"
