@@ -619,6 +619,15 @@ export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Dat
  * state, the open issues (the `WAITING` least recently updated) with `{key, state, role, since}`, `since` when each entered
  * its state (its latest move into it, else its `updated_at`), the dashboard's oldest-waiting table. */
 export async function flowStatus(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, pacing: Pace = pace) {
+  // What was read is kept even when a later read fails (a 429, the breaker): the next run goes on from there.
+  try {
+    return await flowRead(board, ctx, all, now, days, cache, pacing);
+  } finally {
+    cache?.save(new Set(all.map((i) => i.id)));
+  }
+}
+
+async function flowRead(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache: ReadCache | undefined, pacing: Pace) {
   if (!board.stateMoves) throw new Error("this board gives no state moves");
   const since = now.getTime() - days * DAY;
   const done = all.filter((i) => ["merged", "live", "done"].includes(ctx.roleAt(i.state) ?? "") && Date.parse(i.completed_at ?? i.updated_at ?? "") >= since);

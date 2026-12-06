@@ -750,7 +750,7 @@ export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
 
 /** The release events of `runs` (reduced lines) at or after `opts.since` (default all), and the notes (text only), as `releaseReplay` gives them. */
 export function releaseReplayOf(runs, app, opts = {}) {
-  const r = releaseReplay(runs, app, { readAt: opts.readAt });
+  const r = releaseReplay(runs, app, { readAt: opts.readAt, pollMin: opts.pollMin });
   const since = opts.since ? Date.parse(opts.since) : -Infinity;
   return { events: r.events.filter((e) => Date.parse(e.at) >= since), notes: r.notes.map((n) => n.text) };
 }
@@ -850,20 +850,41 @@ export async function plane429() {
 }
 
 /** `tokenOf` for a Secret Manager token of project `project` on a fake gcloud whose configurations are `configs` (`[{name, project}]`; their accounts are never in it): the calls it made as `[verb, config chosen for it]`, and the token. `envSet`: a CLOUDSDK_ACTIVE_CONFIG_NAME already in the environment. */
-export async function tokenRuns(configs, project, envSet = null) {
+export async function tokenRuns(configs, project, envSet = null, opts = {}) {
   const saved = { cfg: Deno.env.get('CLOUDSDK_ACTIVE_CONFIG_NAME'), tok: Deno.env.get('PLANE_TOKEN') };
   Deno.env.delete('PLANE_TOKEN');
   envSet === null ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', envSet);
   const calls = [];
-  const run = (_c, args, opts = {}) => {
-    calls.push([args[0] === 'config' ? 'list' : 'access', opts.env?.CLOUDSDK_ACTIVE_CONFIG_NAME ?? null]);
-    return Promise.resolve(args[0] === 'config' ? { ok: true, out: JSON.stringify(configs.map((c) => ({ name: c.name, properties: { core: { project: c.project, account: 'someone' } } }))), err: '' } : { ok: true, out: 'secret-value\n', err: '' });
+  const run = (_c, args, o = {}) => {
+    const name = o.env?.CLOUDSDK_ACTIVE_CONFIG_NAME ?? null;
+    calls.push([args[0] === 'config' ? 'list' : 'access', name]);
+    if (args[0] === 'config') return Promise.resolve({ ok: true, out: JSON.stringify(configs.map((c) => ({ name: c.name, is_active: c.active === true, properties: { core: { project: c.project, account: 'someone' } } }))), err: '' });
+    return Promise.resolve(name !== null && name === opts.failUnder ? { ok: false, out: '', err: 'denied' } : { ok: true, out: 'secret-value\n', err: '' });
   };
   try {
-    const token = await tokenOf({ token: { kind: 'secret-manager', secret: 's', project } }, run);
+    let token = null;
+    for (let i = 0; i < (opts.times ?? 1); i++) token = await tokenOf({ token: { kind: 'secret-manager', secret: 's', project } }, run);
     return { calls, got: token === 'secret-value' };
   } finally {
     saved.cfg === undefined ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', saved.cfg);
     if (saved.tok !== undefined) Deno.env.set('PLANE_TOKEN', saved.tok);
   }
+}
+
+/** `flowStatus` on the seed's board (whose stateMoves answer a 429 after `limitAfter` calls) with a cache that counts its saves: whether it threw a 429, how many times the cache was saved and how many reads it held then. */
+export async function flowLimited(seed) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const kept = new Map();
+  let saves = 0;
+  let held = 0;
+  const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => { saves++; held = kept.size; } };
+  let error = null;
+  try {
+    await flowStatus(f.board, ctx, await f.board.issues('p-acme', true), new Date(seed.now), 7, cache, { ms: 0, sleep: () => Promise.resolve(), now: () => 0 });
+  } catch (e) {
+    error = e.message;
+  }
+  return { threw429: /429/.test(error ?? ''), saves, held };
 }

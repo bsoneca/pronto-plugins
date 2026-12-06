@@ -644,13 +644,13 @@ cases: {
 		{call: "queue.eventShape", args: ["$r.events"], expect: []},
 		{call: "queue.unknownOf", args: ["$r.events"], expect: [["fetching", []], ["rehearsing", []], ["failed", []], ["fetching", ["unhandled"]]]},
 	]}
-	"events: a pause after a release, and a skip past the gap that finds nothing changed: paused at the first line, over one tick after the last, fetching when the gap ends": {suite: "devflow", steps: [
+	"events: a pause after a release, and a skip past the gap that finds nothing changed: paused at the first line, over 1.5 polls after the last, fetching when the gap ends": {suite: "devflow", steps: [
 		{call: "queue.releaseReplayOf", args: [[_relR1, _relPaused, _relNothing], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
 		{keep: "r"},
 		{get: "events", holds: [
 			{to: "waiting-gap", at: "2026-12-04T10:00:00.000Z", src: {kind: "end", ref: "released"}},
 			{from: "waiting-gap", to: "paused", at: "2026-12-04T10:20:05.000Z", src: {kind: "skip", ref: "paused"}, facts: {paused: true}},
-			{from: "paused", to: "waiting-gap", at: "2026-12-04T10:30:05.000Z", src: {kind: "deadline", ref: "paused tick 10"}, facts: {paused: false}},
+			{from: "paused", to: "waiting-gap", at: "2026-12-04T10:35:05.000Z", src: {kind: "deadline", ref: "paused hold 15"}, facts: {paused: false}},
 			{from: "waiting-gap", to: "fetching", at: "2026-12-04T12:00:00.000Z", src: {kind: "deadline", ref: "gapMin 120"}, facts: {due: true}},
 		]},
 		{call: "queue.eventShape", args: ["$r.events"], expect: []},
@@ -778,9 +778,12 @@ cases: {
 	]}
 }
 
-// A pause, then a gap, then a run: the pause ends one tick after its last line, and no run event says paused.
+// A pause, then a gap, then a run: the pause ends one and a half polls after its last line, and no run event says paused.
 _relPause1: #Line & {started: "2026-12-04T10:20:00Z", ended: "2026-12-04T10:20:05Z", outcome: "skipped", paused: true}
 _relPause2: #Line & {started: "2026-12-04T10:30:00Z", ended: "2026-12-04T10:30:05Z", outcome: "skipped", paused: true}
+_relPausedB: #Line & {started: "2026-12-04T10:30:00Z", ended: "2026-12-04T10:30:06Z", outcome: "skipped", paused: true}
+_relPausedC: #Line & {started: "2026-12-04T10:40:00Z", ended: "2026-12-04T10:40:07Z", outcome: "skipped", paused: true}
+_relPausedD: #Line & {started: "2026-12-04T10:50:00Z", ended: "2026-12-04T10:50:08Z", outcome: "skipped", paused: true}
 _relAfterPause: #Line & {started: "2026-12-04T12:10:00Z", ended: "2026-12-04T12:30:00Z", outcome: "released", steps: [["prepare", 10], ["rehearse", 300], ["release", 100]], gapMin: 120, commit: "88888888", record: true}
 // A failed run, a run that starts the second it ended, and a skip written in that same second.
 _relSame1: #Line & {started: "2026-12-04T09:00:00Z", ended: "2026-12-04T10:00:00Z", outcome: "failed", cause: "rehearsalFailed", steps: [["prepare", 10], ["rehearse", 300]], gapMin: 120, commit: "aaaa0001"}
@@ -788,10 +791,10 @@ _relSame2: #Line & {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:20:00
 _relSkipTie: #Line & {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:00:00Z", outcome: "skipped"}
 
 cases: {
-	"events: a pause lifted in the gap ends one tick after its last line, and a run's start proves it over": {suite: "devflow", steps: [
+	"events: a pause lifted in the gap ends one and a half polls after its last line, and a run's start proves it over": {suite: "devflow", steps: [
 		{call: "queue.releaseReplayOf", args: [[_relR1, _relPause1, _relPause2, _relAfterPause], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
 		{keep: "r"},
-		{get: "events.2", holds: {from: "paused", to: "waiting-gap", at: "2026-12-04T10:40:05.000Z", src: {kind: "deadline", ref: "paused tick 10"}, facts: {paused: false}}},
+		{get: "events.2", holds: {from: "paused", to: "waiting-gap", at: "2026-12-04T10:45:05.000Z", src: {kind: "deadline", ref: "paused hold 15"}, facts: {paused: false}}},
 		{use: "r"},
 		{get: "events.3", holds: {from: "waiting-gap", to: "fetching", at: "2026-12-04T12:00:00.000Z", src: {kind: "deadline", ref: "gapMin 120"}}},
 		{use: "r"},
@@ -803,9 +806,27 @@ cases: {
 		{use: "r"},
 		{call: "queue.eventShape", args: ["$r.events"], expect: []},
 	]}
-	"events: a run that starts the second the last ended does not take its end facts, head or outcome": {suite: "devflow", steps: [
+	"events: paused lines a second or so more than ten minutes apart hold the pause on: no flicker, and it ends 1.5 polls after the last": {suite: "devflow", steps: [
+		{call: "queue.releaseReplayOf", args: [[_relR1, _relPaused, _relPausedB, _relPausedC, _relPausedD], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
+		{keep: "r"},
+		{call: "queue.stateOf", args: ["$r.events"], expect: ["waiting-gap", "paused", "waiting-gap", "fetching"]},
+		{use: "r"},
+		{get: "events.2", holds: {at: "2026-12-04T11:05:09.500Z", src: {kind: "deadline", ref: "paused hold 15"}}},
+	]}
+	"events: a poll of 15 minutes holds lines 15 minutes and a second apart, and the default poll of 10 would flicker": {suite: "devflow", steps: [
+		{call: "queue.releaseReplayOf", args: [[_relR1, #Line & {started: "2026-12-04T10:20:00Z", ended: "2026-12-04T10:20:05Z", outcome: "skipped", paused: true}, #Line & {started: "2026-12-04T10:35:00Z", ended: "2026-12-04T10:35:06Z", outcome: "skipped", paused: true}, #Line & {started: "2026-12-04T10:50:00Z", ended: "2026-12-04T10:50:07Z", outcome: "skipped", paused: true}], "brawl-chess", {since: "2026-12-04T09:59:00Z", pollMin: 15}]},
+		{get: "events"},
+		{call: "queue.stateOf", args: ["$"], expect: ["waiting-gap", "paused", "waiting-gap", "fetching"]},
+		{call: "queue.releaseReplayOf", args: [[_relR1, #Line & {started: "2026-12-04T10:20:00Z", ended: "2026-12-04T10:20:05Z", outcome: "skipped", paused: true}, #Line & {started: "2026-12-04T10:35:00Z", ended: "2026-12-04T10:35:06Z", outcome: "skipped", paused: true}, #Line & {started: "2026-12-04T10:50:00Z", ended: "2026-12-04T10:50:07Z", outcome: "skipped", paused: true}], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
+		{get: "events"},
+		{call: "queue.stateOf", args: ["$"], expect: ["waiting-gap", "paused", "waiting-gap", "paused", "waiting-gap", "paused", "waiting-gap", "fetching"]},
+	]}
+	"events: a run that starts the second the last ended gives its own start event, and the one before keeps its end facts, head and outcome": {suite: "devflow", steps: [
 		{call: "queue.releaseReplayOf", args: [[_relSame1, _relSame2], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
-		{get: "events.0", holds: {at: "2026-12-04T10:00:00.000Z", src: {kind: "end", ref: "failed"}, head: "aaaa0001", facts: {outcome: "failed", cause: "rehearsalFailed", steps: {prepare: 10, rehearse: 300}}}},
+		{keep: "r"},
+		{get: "events.0", holds: {at: "2026-12-04T10:00:00.000Z", from: "rehearsing", to: "failed", src: {kind: "end", ref: "failed"}, head: "aaaa0001", facts: {outcome: "failed", cause: "rehearsalFailed", steps: {prepare: 10, rehearse: 300}}}},
+		{use: "r"},
+		{get: "events.1", holds: {at: "2026-12-04T10:00:00.000Z", from: "failed", to: "fetching", src: {kind: "start", ref: "bbbb0002"}, head: "bbbb0002", facts: {running: true}}},
 	]}
 	"events: a skip written the second a failed run ended does not hide the failure": {suite: "devflow", steps: [
 		{call: "queue.releaseReplayOf", args: [[_relSame1, _relSkipTie], "brawl-chess", {since: "2026-12-04T09:59:00Z"}]},
@@ -844,12 +865,24 @@ cases: {
 
 cases: {
 	"devflow token: the gcloud configuration whose project is the token's is used for the secrets call alone": {suite: "devflow", steps: [
-		{call: "queue.tokenRuns", args: [[{name: "default", project: "other"}, {name: "pronto", project: "brawl-chess"}], "brawl-chess"], expect: {calls: [["list", null], ["access", "pronto"]], got: true}},
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other", active: true}, {name: "pronto", project: "tok-a"}], "tok-a"], expect: {calls: [["list", null], ["access", "pronto"]], got: true}},
 	]}
 	"devflow token: a configuration the environment already names is left alone, and no list is read": {suite: "devflow", steps: [
-		{call: "queue.tokenRuns", args: [[{name: "pronto", project: "brawl-chess"}], "brawl-chess", "mine"], expect: {calls: [["access", null]], got: true}},
+		{call: "queue.tokenRuns", args: [[{name: "pronto", project: "tok-b"}], "tok-b", "mine"], expect: {calls: [["access", null]], got: true}},
 	]}
 	"devflow token: with no configuration of that project gcloud is called as before": {suite: "devflow", steps: [
-		{call: "queue.tokenRuns", args: [[{name: "default", project: "other"}], "brawl-chess"], expect: {calls: [["list", null], ["access", null]], got: true}},
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other", active: true}], "tok-c"], expect: {calls: [["list", null], ["access", null]], got: true}},
+	]}
+	"devflow token: when the active configuration is the token's project's, no override is added, however many others have it": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "first", project: "tok-d"}, {name: "mine", project: "tok-d", active: true}], "tok-d"], expect: {calls: [["list", null], ["access", null]], got: true}},
+	]}
+	"devflow token: an override whose read fails is tried once more with none": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other", active: true}, {name: "pronto", project: "tok-e"}], "tok-e", null, {failUnder: "pronto"}], expect: {calls: [["list", null], ["access", "pronto"], ["access", null]], got: true}},
+	]}
+	"devflow token: the choice is kept for the process: the second call lists nothing": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other", active: true}, {name: "pronto", project: "tok-f"}], "tok-f", null, {times: 2}], expect: {calls: [["list", null], ["access", "pronto"], ["access", "pronto"]], got: true}},
+	]}
+	"events: flow keeps what it read when a later read hits Plane's limit": {suite: "devflow", steps: [
+		{call: "queue.flowLimited", args: [_flowPair & {limitAfter: 1}], expect: {threw429: true, saves: 1, held: 1}},
 	]}
 }

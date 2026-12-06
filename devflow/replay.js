@@ -393,7 +393,14 @@ export function releaseReplay(runs, app, opts = {}) {
     if (!instants.has(t)) instants.set(t, []);
     instants.get(t).push({ tag, ref, line });
   };
-  const tickMs = cfg.assumed.pausedTickMin * 60000;
+  // A paused loop writes a line every poll, a second or so more than the poll apart: a paused line holds for 1.5 polls (events.release.assumed.pausedHold),
+  // so a pause still on never flickers. The poll is `opts.pollMin`, else events.release.pollMin[app], else the spacing of this app's paused lines
+  // (their median, from three pairs within an hour of each other), else events.release.assumed.pausedTickMin.
+  const pauses = lines.filter((l) => l.paused).map((l) => l.e);
+  const spacing = pauses.slice(1).map((e, i) => e - pauses[i]).filter((d) => d > 0 && d <= 3600000).sort((a, b) => a - b);
+  const pollMin = opts.pollMin ?? cfg.pollMin?.[app];
+  const pollMs = pollMin !== undefined ? pollMin * 60000 : spacing.length >= 3 ? spacing[spacing.length >> 1] : cfg.assumed.pausedTickMin * 60000;
+  const holdMs = pollMs * cfg.assumed.pausedHold;
   // The phase the run is in at `t`.
   const phaseOf = (l, t) => {
     let acc = l.s;
@@ -410,7 +417,7 @@ export function releaseReplay(runs, app, opts = {}) {
     if (!l.isRun) {
       add(l.e, "skip", l.paused ? "paused" : undefined);
       // A paused loop writes a line every tick: with no later one, the pause is over one tick after this.
-      if (l.paused) add(l.e + tickMs, "deadline", `paused tick ${cfg.assumed.pausedTickMin}`);
+      if (l.paused) add(l.e + holdMs, "deadline", `paused hold ${Math.round(holdMs / 60000)}`);
       continue;
     }
     add(l.s, "start", l.commit ?? undefined, l);
@@ -452,39 +459,46 @@ export function releaseReplay(runs, app, opts = {}) {
       lastRun: last ? { outcome: last.outcome, cause: last.cause } : null,
       lastEnd: spacedLast ? spacedLast.e : null,
       gapMin: spacedLast ? spacedLast.gapMin ?? machine.gapMin : machine.gapMin,
-      // A run start proves the pause was lifted; a paused line holds for the one tick it stands for.
-      paused: !running && last?.paused === true && t < last.e + tickMs,
+      // A run start proves the pause was lifted; a paused line holds for 1.5 polls.
+      paused: !running && last?.paused === true && t < last.e + holdMs,
       forceNow: cfg.assumed.forceNow,
       mainMovedConcerning: cfg.assumed.mainMovedConcerning,
     };
-    const tried = (unhandled === null ? cfg.unknownDomains.unhandled : [unhandled]).map((u) => releaseState({ ...base, unhandled: u }, machine));
-    const first = tried[0];
-    const unknown = tried.some((x) => x.state !== first.state);
     const tags = instants.get(t).sort((a, b) => RELEASE_TAGS.indexOf(a.tag) - RELEASE_TAGS.indexOf(b.tag) || cmp(String(a.ref), String(b.ref)));
-    const isEnd = tags[0].tag === "end";
-    if (first.state === prev && !isEnd) continue;
-    const unhandledUnknown = unhandled === null;
-    const facts = Object.fromEntries(Object.entries(first.facts).filter(([k]) => !(unhandledUnknown && k === "unhandled")));
-    // The run an end, start or step is of is the line the tag names, never the one found by time: a run that starts the second the last ended is another.
-    const lineOfRun = tags[0].line;
-    if (isEnd) {
-      const l = lineOfRun;
-      Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });
-    }
-    const guards = new Set(tried.map((x) => x.guard));
-    out.push({
-      machine: "release",
-      id: app,
-      at: new Date(t).toISOString(),
-      from: prev,
-      to: first.state,
-      ...(lineOfRun?.commit ? { head: lineOfRun.commit } : {}),
-      ...(unknown || guards.size !== 1 ? {} : { guard: first.guard }),
-      facts,
-      ...(unknown ? { unknown: ["unhandled"] } : {}),
-      src: { kind: tags[0].tag, ...(tags[0].ref ? { ref: refOf(tags[0].ref) } : {}) },
-    });
-    prev = first.state;
+    const stateOf = (b) => {
+      const tried = (unhandled === null ? cfg.unknownDomains.unhandled : [unhandled]).map((u) => releaseState({ ...b, unhandled: u }, machine));
+      return { tried, first: tried[0], unknown: tried.some((x) => x.state !== tried[0].state) };
+    };
+    const emit = (tag, r) => {
+      const isEnd = tag.tag === "end";
+      if (r.first.state === prev && !isEnd) return;
+      // The facts the machine was decided on, but the unhandled one when it is unknown.
+      const facts = Object.fromEntries(Object.entries(r.first.facts).filter(([k]) => !(unhandled === null && k === "unhandled")));
+      // The run an end, start or step is of is the line the tag names, never the one found by time: a run that starts the second the last ended is another.
+      const l = tag.line;
+      if (isEnd) Object.assign(facts, { outcome: l.outcome, cause: l.cause, steps: Object.fromEntries(l.steps), ...(Number.isInteger(l.gapMin) && l.gapMin > 0 ? { gapMin: l.gapMin } : {}) });
+      const guards = new Set(r.tried.map((x) => x.guard));
+      out.push({
+        machine: "release",
+        id: app,
+        at: new Date(t).toISOString(),
+        from: prev,
+        to: r.first.state,
+        ...(l?.commit ? { head: l.commit } : {}),
+        ...(r.unknown || guards.size !== 1 ? {} : { guard: r.first.guard }),
+        facts,
+        ...(r.unknown ? { unknown: ["unhandled"] } : {}),
+        src: { kind: tag.tag, ...(tag.ref ? { ref: refOf(tag.ref) } : {}) },
+      });
+      prev = r.first.state;
+    };
+    // A run that starts the second the last one ended gives both events: the end into the state without the new run, then the start.
+    const ended = tags.find((x) => x.tag === "end");
+    const started = tags.find((x) => x.tag === "start");
+    if (ended && started && ended.line !== started.line) {
+      emit(ended, stateOf({ ...base, running: false, active: null }));
+      emit(started, stateOf(base));
+    } else emit(tags[0], stateOf(base));
   }
   return { events: dedupeEvents(out), notes };
 }

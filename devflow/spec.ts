@@ -81,23 +81,39 @@ export async function devflowOf(repo: string): Promise<DevFlow | null> {
   return await exportFlow<DevFlow>(repo, "devFlow");
 }
 
+/** The gcloud configuration chosen for a token's project, kept for the life of the process: the name to run its secrets call under, or null for gcloud as it is. */
+const configFor = new Map<string, string | null>();
+
 /** The board's token: PLANE_TOKEN wins for every kind; else by the token's kind, Secret Manager
  * with the reader's own gcloud or the environment variable it names; null when none has one. */
 export async function tokenOf(flow: DevFlow, run: typeof cmd = cmd): Promise<string | null> {
   const env = Deno.env.get("PLANE_TOKEN");
   if (env) return env.trim();
   if (flow.token.kind === "env") return Deno.env.get(flow.token.name)?.trim() || null;
-  // With no gcloud configuration chosen by the environment, the one whose project is the token's is used for this one call (its account is never read or printed).
-  const project = flow.token.project;
-  let chosen: Record<string, string> | undefined;
-  if (!Deno.env.get("CLOUDSDK_ACTIVE_CONFIG_NAME")) {
+  const { project, secret } = flow.token;
+  const args = ["secrets", "versions", "access", "latest", `--secret=${secret}`, `--project=${project}`];
+  const access = async (name: string | null) => await run("gcloud", args, name ? { env: { ...Deno.env.toObject(), CLOUDSDK_ACTIVE_CONFIG_NAME: name } } : {}).catch(() => ({ ok: false, out: "" }));
+  // With no gcloud configuration chosen by the environment: when the active one is the token's project's, gcloud is called as it is; else the first configuration of that
+  // project is used for this call alone (its account is never read or printed), and if that read fails gcloud is called once more as it is. The choice is kept for the process.
+  if (!Deno.env.get("CLOUDSDK_ACTIVE_CONFIG_NAME") && !configFor.has(project)) {
+    let name: string | null = null;
     const l = await run("gcloud", ["config", "configurations", "list", "--format=json"]).catch(() => ({ ok: false, out: "" }));
     try {
-      const name = (JSON.parse(l.out) as { name?: string; properties?: { core?: { project?: string } } }[]).find((c) => c.properties?.core?.project === project)?.name;
-      if (l.ok && typeof name === "string" && /^[\w-]{1,64}$/.test(name)) chosen = { ...Deno.env.toObject(), CLOUDSDK_ACTIVE_CONFIG_NAME: name };
+      const all = JSON.parse(l.out) as { name?: string; is_active?: boolean; properties?: { core?: { project?: string } } }[];
+      const own = all.filter((c) => c.properties?.core?.project === project);
+      if (l.ok && !own.some((c) => c.is_active)) {
+        const pick = own[0]?.name;
+        if (typeof pick === "string" && /^[\w-]{1,64}$/.test(pick)) name = pick;
+      }
     } catch { /* no list: gcloud as it is */ }
+    configFor.set(project, name);
   }
-  const r = await run("gcloud", ["secrets", "versions", "access", "latest", `--secret=${flow.token.secret}`, `--project=${flow.token.project}`], chosen ? { env: chosen } : {}).catch(() => ({ ok: false, out: "" }));
+  const name = Deno.env.get("CLOUDSDK_ACTIVE_CONFIG_NAME") ? null : configFor.get(project) ?? null;
+  let r = await access(name);
+  if (name && !(r.ok && r.out.trim())) {
+    configFor.set(project, null);
+    r = await access(null);
+  }
   return r.ok && r.out.trim() ? r.out.trim() : null;
 }
 

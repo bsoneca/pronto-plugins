@@ -135,9 +135,12 @@ events: release: {
 	// The two facts the log never says. They are taken as false at every instant, never listed as unknown: their only effect is to start a run before
 	// the gap ends (`forceNow`: RELEASE_CRON_NOW; `mainMovedConcerning`: main moved past a failed commit by a change that concerns it), and every run start
 	// is in the log. The replay can miss at most one tick (poll, 10 minutes) of `fetching` before such a run. Listing them unknown would put `?` on every gap.
-	assumed: {forceNow: false, mainMovedConcerning: false, pausedTickMin: 10}
-	// `paused` is held from the newest line for one tick (`pausedTickMin`, the poll): a paused loop writes a line every tick, so the pause is over one tick after the last
-	// paused line, and a run's start proves it over. The error left: a pause lifted inside the gap shows for up to one tick, and the loop's `paused` file is never read.
+	assumed: {forceNow: false, mainMovedConcerning: false, pausedTickMin: 10, pausedHold: 1.5}
+	// `paused` is held from the newest paused line for `pausedHold` polls: a paused loop writes a line every poll, a second or so more than the poll apart, so a hold of exactly one
+	// poll would flicker while the pause is on. The poll is the one given to the replay, else `pollMin` for the app (release-cron's `poll`, per app: neither runs.jsonl nor the log
+	// says it, so this holds only what is written here), else the median spacing of the app's paused lines (three pairs within an hour), else `pausedTickMin`, release-cron's default.
+	// A run's start proves the pause over. The error left: a pause lifted inside the gap shows for up to 1.5 polls, and the loop's `paused` file is never read.
+	pollMin: {[string]: number & >0}
 	// The causes a run's `cause` may name (#ReleaseCause): any other is read as none.
 	causes: _releaseCauses
 	// The values `unhandled` (the loop has not handled the last run) is tried at when it is unknown.
