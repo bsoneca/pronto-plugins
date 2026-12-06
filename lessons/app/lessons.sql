@@ -71,15 +71,26 @@ BEGIN
   END IF;
 END $hints$;
 
--- The attempt (PRONTO-2950): `lesson_progress.last_attempt` is the id the page sent with the last move judged at the row, so a move sent again (the
--- answer was lost) is told apart from a new guess. Added here like `hints`, raw and idempotent, never in the pgroll migration.
+-- The attempt (PRONTO-2950): `lesson_progress.step_attempts` holds the ids the page sent with the wrong moves judged at the row's current ply (the
+-- most recent 32, oldest dropped; a retry older than that is judged anew), so a move sent again (the answer was lost) is told apart from a new guess
+-- even when another tab guessed at the same ply meanwhile. It is emptied when the ply advances and wherever the row is reset. Added here like `hints`,
+-- raw and idempotent, never in the pgroll migration. `last_attempt` (one id) of an earlier draft never released is dropped where it is found.
 DO $attempt$
 BEGIN
-  IF pg_catalog.to_regclass('public.lesson_progress') IS NOT NULL AND NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_attribute a
-    WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'last_attempt' AND NOT a.attisdropped
-  ) THEN
-    ALTER TABLE public.lesson_progress ADD COLUMN last_attempt text;
+  IF pg_catalog.to_regclass('public.lesson_progress') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'step_attempts' AND NOT a.attisdropped
+    ) THEN
+      ALTER TABLE public.lesson_progress ADD COLUMN step_attempts text[] NOT NULL DEFAULT '{}';
+    END IF;
+    -- Guarded, as the add is: a bare DROP ... IF EXISTS would take the table's ACCESS EXCLUSIVE lock on every replay.
+    IF EXISTS (
+      SELECT 1 FROM pg_catalog.pg_attribute a
+      WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'last_attempt' AND NOT a.attisdropped
+    ) THEN
+      ALTER TABLE public.lesson_progress DROP COLUMN last_attempt;
+    END IF;
   END IF;
 END $attempt$;
 
@@ -289,7 +300,7 @@ BEGIN
   END IF;
   IF NOT v_new AND r.step >= v_n THEN
     UPDATE public.lesson_progress lp
-      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, hints = 0, last_attempt = NULL, updated = now()
+      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, hints = 0, step_attempts = '{}', updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
@@ -302,7 +313,7 @@ GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
 -- A move at `step`: judged by the token's equality with the script's (or a step's `also`); the row carries `verdict`, 'right', 'wrong' or 'stale', which is the
 -- page's only grade. A move at any other step, after the end, or past a
 -- script since shortened, is a retry or a stale page and changes nothing: the row is returned for the page to adopt.
--- `attempt` (PRONTO-2950) is the page's id for the move it plays: the row keeps the last one, and the same id again at the same step (the answer was
+-- `attempt` (PRONTO-2950) is the page's id for the move it plays: the row keeps every wrong one judged at the ply (the last 32), and the same id again at the same step (the answer was
 -- lost and the page sent it again) returns the row as it stands, verdict 'wrong', without judging or spending again; a new id is a new guess. No id
 -- (NULL) is no such protection. A budget course's lives and hints are read under the row's lock; a refusal for no lives comes before 'stale'.
 DROP FUNCTION IF EXISTS public.lesson_move(text, text, int, text);
@@ -348,7 +359,7 @@ BEGIN
     v_budget := lessons.budget_of(v_who, course);
   END IF;
   -- The same attempt again: a wrong move already judged (a right one moved the step), told back as it was.
-  IF attempt IS NOT NULL AND r.last_attempt = attempt AND v_step = r.step AND r.step < v_n THEN
+  IF attempt IS NOT NULL AND attempt = ANY (r.step_attempts) AND v_step = r.step AND r.step < v_n THEN
     RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', 'wrong'))::json;
   END IF;
   IF v_budget IS NOT NULL THEN
@@ -364,7 +375,7 @@ BEGIN
     v_next := lessons.advance(v_step + 1, v_n, v_player);
     v_was_done := r.done;
     UPDATE public.lesson_progress lp
-      SET step = v_next, step_wrongs = 0, done = lp.done OR v_next >= v_n, last_attempt = attempt, updated = now()
+      SET step = v_next, step_wrongs = 0, done = lp.done OR v_next >= v_n, step_attempts = '{}', updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
     IF v_next >= v_n AND NOT v_was_done THEN
@@ -389,7 +400,10 @@ BEGIN
     v_own := coalesce((v_ch -> 'own' ->> v_step::text)::int, 0);
     UPDATE public.lesson_progress lp
       SET wrongs = lp.wrongs + 1, step_wrongs = lp.step_wrongs + 1,
-          pool_said = lp.pool_said + CASE WHEN lp.step_wrongs + 1 > v_own THEN 1 ELSE 0 END, last_attempt = attempt, updated = now()
+          pool_said = lp.pool_said + CASE WHEN lp.step_wrongs + 1 > v_own THEN 1 ELSE 0 END,
+          step_attempts = CASE WHEN attempt IS NULL THEN lp.step_attempts
+            ELSE (array_append(lp.step_attempts, attempt))[greatest(1, cardinality(lp.step_attempts) + 1 - 31):cardinality(lp.step_attempts) + 1] END,
+          updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
