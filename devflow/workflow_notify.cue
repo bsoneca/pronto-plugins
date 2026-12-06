@@ -11,7 +11,7 @@ import "encoding/json"
 // A route's source: #Source's, or a line quoted from one more file; `pronto:AGENTS.md` is bsoneca/pronto's own,
 // a repository this one does not hold, so its quotes are not read by the unit cases.
 #NSource: #Source | {
-	file!:  "devflow/README.md" | "alerts/README.md" | "pronto:AGENTS.md"
+	file!:  "devflow/README.md" | "alerts/README.md" | "pronto:AGENTS.md" | "pronto:docs/history/agent-rules.md"
 	quote!: string & =~"^.{10,240}$"
 }
 
@@ -63,7 +63,7 @@ workflow: notify: {
 			audience: "the PR's agent"
 			dedup:    "edited each push"
 			closedBy: "P1 fixed; P2 replied with its key"
-			src: {file: "pronto:AGENTS.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
 		}
 		releaseCulprit: {
 			event:    "a release fails on a culprit, a flake or a new feature"
@@ -119,7 +119,7 @@ workflow: notify: {
 			audience: "the owner"
 			dedup:    "once per ask and head"
 			closedBy: "a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it"
-			src: {file: "pronto:AGENTS.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
 		}
 	}
 
@@ -147,16 +147,16 @@ workflow: notify: {
 			{
 				says:  "a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head"
 				short: "a held file is asked in chat (PR, head SHA, diff) and merged only on the yes for that head"
-				src: {file: "pronto:AGENTS.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
 			},
 			{
 				says: "a push after the yes needs a new one"
-				src: {file: "pronto:AGENTS.md", quote: "a push after the yes needs a new one."}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "a push after the yes needs a new one."}
 			},
 			{
 				says:  "the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head"
 				short: "the owner's yes stands for the owner's own PRs held only for changing .github/ files; any other held file needs a yes for that head"
-				src: {file: "pronto:AGENTS.md", quote: "yes is standing for the owner's own pull requests held only because they change files under .github/"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "yes is standing for the owner's own pull requests held only because they change files under .github/"}
 			},
 		]
 	}
