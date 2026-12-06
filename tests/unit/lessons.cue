@@ -1086,15 +1086,20 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "zz", "idA"]], holds: {state: {verdict: "wrong", wrongs: 2, step_wrongs: 1}}, why: "the same id at the next ply is a new guess"},
 		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 1},
 	]])}
-	"a ply keeps the 32 most recent attempt ids: an older retry is judged anew, a recent one is not": {suite: "lessons", steps: list.Concat([_lsDb, [
+	"a ply keeps every attempt id: a retry after 33 other guesses is still told back, and past 256 a new guess is refused, never an id dropped": {suite: "lessons", steps: list.Concat([_lsDb, [
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
 		for i, _ in list.Repeat([0], 34) {
 			{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w\(i)"]]}
 		},
-		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 32},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w33"]], holds: {state: {verdict: "wrong", wrongs: 34}}, why: "recent: told back"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w2"]], holds: {state: {verdict: "wrong", wrongs: 34}}, why: "the oldest kept (w2): told back"},
-		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w0"]], holds: {state: {verdict: "wrong", wrongs: 35}}, why: "older than the 32 kept: judged anew"},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 34},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w0"]], holds: {state: {verdict: "wrong", wrongs: 34}}, why: "the first, after 33 others: told back, not counted again"},
+		for i, _ in list.Repeat([0], 222) {
+			{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "x\(i)"]]}
+		},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 256},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "w0"]], holds: {state: {verdict: "wrong", wrongs: 256}}, why: "a retry at the bound is still told back"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "y0"]], expect: {refused: "23514: lessons: too many guesses"}, why: "a new guess past the bound is refused, so no id is ever dropped"},
+		{call: "lessonsdb.attemptIds", args: ["$pg"], expect: 256},
 	]])}
 	"an attempt id does not hold back a right move, and a stale retry of it changes nothing; a replay of the chapter forgets it": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "g1"]], holds: {state: {verdict: "right", step: 2}}},
