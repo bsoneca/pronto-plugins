@@ -1260,7 +1260,7 @@ const ghWrites = (a) => !(a[0] === 'pr' && ['list', 'view'].includes(a[1])) && !
 
 /** The server's tools called on the seed's board and a fake gh. `steps`: `{tool, args}` (run in order), `{parallel: [steps]}` (started together) or `{advance: ms}` (the clock). `opts`: `fix` (a whatIfReads fixture the read answers
  * with, else the real `flowReadsOf` on the seed's board with no repository), `prs`, `view`, `ghErr`, `boardErr` (the board cannot be reached, with this message), `noBoard`, `links` `{issue id: [urls]}`, `readsFail` (the first that many reads reject with this message), `cacheMs`,
- * `timeline` (the pullRequest of gh's GraphQL answer, for a pull request's history), `authFail` (the board's issue list answers Plane's 401 that many times).
+ * `timeline` (the pullRequest of gh's GraphQL answer, for a pull request's history), `authFail` (the board's issue list answers Plane's 401, or `authMessage`'s, that many times).
  * Returns each call's text, whether it was an error and its data, what gh and the board were asked and every write, `served` (the board's requests by method after each call), `sleeps` (what the pacing waited), `forgot` (how many times the kept board was dropped). */
 export async function mcpRun(seed, steps, opts = {}) {
   const { server } = await import('../../devflow/mcp_flow.ts');
@@ -1277,7 +1277,7 @@ export async function mcpRun(seed, steps, opts = {}) {
   const sleeps = [];
   if (opts.authFail) {
     const issues = f.board.issues;
-    f.board.issues = (...a) => (authFails-- > 0 ? Promise.reject(new Error('plane GET /workspaces/acme/projects/p-acme/issues/: 401 {"detail":"bad token"}')) : issues(...a));
+    f.board.issues = (...a) => (authFails-- > 0 ? Promise.reject(new Error(opts.authMessage ?? 'plane GET /workspaces/acme/projects/p-acme/issues/: 401 {"detail":"bad token"}')) : issues(...a));
   }
   const dir = Deno.makeTempDirSync();
   const was = Deno.env.get('XDG_CACHE_HOME');
@@ -1286,7 +1286,7 @@ export async function mcpRun(seed, steps, opts = {}) {
     reads.push({ repos: c.flow.prs.repos, days: o.days, queue: o.queue === true, board: c.board !== null, boardKeys: c.board ? Object.keys(c.board).sort() : null });
     if (failing-- > 0) throw new Error(opts.readsFail.message);
     if (opts.spend !== undefined) o.progress?.(`0 Plane activity reads, 3 pull requests read from GitHub, 0 from the cache (${opts.spend} GraphQL points spent)`);
-    if (opts.fix) return { ...whatIfReads({ ...opts.fix, ...(opts.fixDays ? { days: o.days } : {}) }), notes: opts.notes ?? [] };
+    if (opts.fix) return { ...whatIfReads({ ...opts.fix, ...(opts.fixDays ? { days: o.days } : {}) }), notes: opts.notes ?? [], unavailable: opts.unavailable ?? [] };
     return await flowReadsOf({ ...c, flow: { ...c.flow, prs: { ...c.flow.prs, repos: [] } } }, { ...o, runs: dir });
   };
   const board = () => (opts.boardErr ? Promise.reject(new Error(opts.boardErr)) : Promise.resolve(opts.noBoard ? null : { board: f.board, project: 'p-acme' }));
@@ -1445,7 +1445,7 @@ export async function mcpRealRun(seed) {
 
 /** `stats` calls through the server with the real reads (`flowReadsOf`, `prEvents`, the board) on the seed's fake board and a `gh` script that lists no pull request, the pacing instant. `steps`: `{tool, args}`, `{advance: ms}` (the clock),
  * `{touch: seq, updated, move: {state, at}}` (an issue changed on the board) and `{unlimit: true}` (Plane stops answering 429). For each call: whether it was an error, the lines it named unavailable and how many activity reads the board had been asked
- * for in all after it (`moves`; a read answered with a 429 counts too). */
+ * for in all after it (`moves`; a read answered with a 429 counts too), how many since the call before (`reads`, and `commentReads`) and every wait the pacing has made (`sleeps`). Tools: `stats`, `now`, ... */
 export async function mcpFlowRun(seed, steps) {
   const { server } = await import('../../devflow/mcp_flow.ts');
   seed = { now: DEFAULT_NOW, ...seed };
@@ -1459,9 +1459,12 @@ export async function mcpFlowRun(seed, steps) {
   Deno.env.set('XDG_CACHE_HOME', `${dir}/cache`);
   let clock = Date.parse(seed.now);
   const out = [];
+  const sleeps = [];
+  let before = 0;
+  let beforeComments = 0;
   try {
     const flow = { ...flowOf(seed), prs: { repos: ['acme/app'], idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } }, stuckHours: 6 };
-    const pace = { ms: 1300, sleep: () => Promise.resolve(), now: () => clock };
+    const pace = { ms: 1300, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => clock };
     const s = server({ flow, repo: '/work/acme', board: () => Promise.resolve({ board: f.board, project: 'p-acme' }), now: () => new Date(clock), runs: `${dir}/runs`, pace });
     let id = 0;
     for (const st of steps) {
@@ -1474,7 +1477,11 @@ export async function mcpFlowRun(seed, steps) {
       } else {
         const r = await s.handle({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: st.tool, arguments: st.args } });
         const data = r.result.isError ? null : JSON.parse(r.result.content[0].text);
-        out.push({ isError: r.result.isError, unavailable: data?.unavailable ?? [], moves: f.served.stateMoves ?? 0 });
+        const moves = f.served.stateMoves ?? 0;
+        const comments = f.served.comments ?? 0;
+        out.push({ isError: r.result.isError, unavailable: data?.unavailable ?? [], moves, reads: moves - before, commentReads: comments - beforeComments, sleeps: [...sleeps] });
+        before = moves;
+        beforeComments = comments;
       }
     }
   } finally {

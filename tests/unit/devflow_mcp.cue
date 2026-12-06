@@ -3,7 +3,10 @@
 // for `whatif` and `stats`, a whatIfReads fixture (devflow_whatif.cue `_wFix`) standing in for the read. The token the cases try to leak is `tok-secret-0123456789`.
 package unit
 
-import df "github.com/bsoneca/pronto-plugins/devflow"
+import (
+	"list"
+	df "github.com/bsoneca/pronto-plugins/devflow"
+)
 
 _mSeed: {issues: [{seq: 1, state: "Implementing", name: "SECRET ISSUE TITLE", created: "2026-11-10T00:00:00Z", updated: "2026-11-17T10:00:00Z", moves: [{state: "Implementing", at: "2026-11-17T10:00:00Z"}]}]}
 
@@ -38,6 +41,15 @@ _mTL: {
 }
 _mTimeline:        (_mTL & {extra: []}).out
 _mTimelineLabelled: (_mTL & {extra: [{"__typename": "LabeledEvent", createdAt: "2026-11-17T10:20:00Z", label: {name: _mHostileLabel}}]}).out
+
+// Sixty issues in Ready, and fifty in Implementing that nobody has touched for hours: `now` reads each Ready issue's activity and each Implementing one's comments (the claim).
+_mReadySeed: {issues: [for n in list.Range(1, 61, 1) {seq: n, state: "Ready", module: "aprende", created: "2026-11-10T00:00:00Z", ready: "2026-11-16T10:00:00Z", updated: "2026-11-16T10:00:00Z"}]}
+_mClaimSeed: {issues: [for n in list.Range(1, 51, 1) {seq: n, state: "Implementing", created: "2026-11-10T00:00:00Z", updated: "2026-11-17T10:00:00Z", moves: [{state: "Implementing", at: "2026-11-17T10:00:00Z"}]}]}
+// Two claims to read and four issues Merged: six reads, by `now` and `stats` together.
+_mMixSeed: {issues: [
+	for n in [1, 2] {seq: n, state: "Implementing", created: "2026-11-10T00:00:00Z", updated: "2026-11-17T10:00:00Z", moves: [{state: "Implementing", at: "2026-11-17T10:00:00Z"}]},
+	for n in [3, 4, 5, 6] {seq: n, state: "Merged", created: "2026-11-10T00:00:00Z", completed: "2026-11-15T00:00:00Z", updated: "2026-11-15T00:00:00Z", moves: [{state: "Implementing", at: "2026-11-11T00:00:00Z"}, {state: "Merged", at: "2026-11-15T00:00:00Z"}]},
+]}
 
 cases: {
 	// --- The protocol and the tool list ---
@@ -560,8 +572,8 @@ cases: {
 		{use: "r"},
 		{get: "1.unavailable", expect: []},
 	]}
-	"mcp: now keeps what it read for a minute and spaces its reads as the other reads are spaced: three claims cost 3 comments reads, none 30 s later, 3 more after a minute, and each read starts 1300 ms after the one before": {suite: "devflow", steps: [
-		{call: "queue.mcpRun", args: [_mNowSeed, [{tool: "now"}, {advance: 30000}, {tool: "now"}, {advance: 40000}, {tool: "now"}], {}]},
+	"mcp: now keeps a claim ten minutes and spaces its reads as the other reads are spaced: three claims cost 3 comments reads, none 30 s later, 3 more after ten minutes, and each read starts 1300 ms after the one before": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mNowSeed, [{tool: "now"}, {advance: 30000}, {tool: "now"}, {advance: 600000}, {tool: "now"}], {}]},
 		{keep: "r"},
 		{get: "served"},
 		{map: {get: "comments"}, expect: [3, 3, 6]},
@@ -642,5 +654,56 @@ cases: {
 		{get: "stdout", matches: "stuck: no PR, no commits"},
 		{use: "r"},
 		{get: "stderr", expect: ""},
+	]}
+
+	"mcp: now's Ready times are kept for the server's life: 60 Ready issues cost 60 activity reads, and none two minutes later, past the minute a claim is kept": {suite: "devflow", steps: [
+		{call: "queue.mcpFlowRun", args: [_mReadySeed, [{tool: "now"}, {advance: 120000}, {tool: "now"}]]},
+		{map: {get: "reads"}, expect: [60, 0]},
+	]}
+	"mcp: a now that Plane's 429 cut short goes on from the Ready times it had: the next call reads only the 30 left, and the one after none": {suite: "devflow", steps: [
+		{call: "queue.mcpFlowRun", args: [_mReadySeed & {limitAfter: 30}, [{tool: "now"}, {unlimit: true}, {advance: 120000}, {tool: "now"}, {advance: 120000}, {tool: "now"}]]},
+		{keep: "r"},
+		{get: "0.unavailable"},
+		{call: "queue.jsonHas", args: ["$", "(HTTP 429)"], expect: true},
+		{use: "r"},
+		{get: "1.reads", expect: 30},
+		{use: "r"},
+		{get: "2.reads", expect: 0},
+		{use: "r"},
+		{get: "1.unavailable", expect: []},
+	]}
+	"mcp: a claim is kept ten minutes: fifty claims cost 50 comments reads, none two minutes later, 50 again after ten minutes": {suite: "devflow", steps: [
+		{call: "queue.mcpFlowRun", args: [_mClaimSeed, [{tool: "now"}, {advance: 120000}, {tool: "now"}, {advance: 600000}, {tool: "now"}]]},
+		{map: {get: "commentReads"}, expect: [50, 0, 50]},
+	]}
+	"mcp: every activity and comments read the server makes goes through one gate: now's two claims and stats' four activity reads are six reads, 1300 ms apart": {suite: "devflow", steps: [
+		{call: "queue.mcpFlowRun", args: [_mMixSeed, [{tool: "now"}, {tool: "stats"}]]},
+		{get: "1.sleeps", expect: [1300, 2600, 3900, 5200, 6500]},
+	]}
+	"mcp: with the hour's points spent a read that the board cut short is served as it was, saying so, instead of repeating the GitHub half: the third call reads nothing": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [{tool: "stats"}, {tool: "stats"}, {tool: "stats"}], {fix: _wFix, spend: 900, budget: 1500, unavailable: ["board: unavailable (HTTP 429)"]}]},
+		{keep: "r"},
+		{get: "results"},
+		{map: {get: "isError"}, expect: [false, false, false]},
+		{use: "r"},
+		{get: "reads.length", expect: 2},
+		{use: "r"},
+		{get: "results.2.data.unavailable"},
+		{call: "queue.jsonHas", args: ["$", "so the earlier read, cut short by the board, is served as it was"], expect: true},
+	]}
+	"mcp: at most 20 notes are returned and the last line says how many more were cut": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [{tool: "stats"}], {fix: _wFix, notes: [for n in list.Range(0, 25, 1) {"note \(n)"}]}]},
+		{keep: "r"},
+		{get: "results.0.data.notes.length", expect: 21},
+		{use: "r"},
+		{get: "results.0.data.notes.20", expect: "5 more notes cut"},
+	]}
+	"mcp: a 401 from the GitHub Projects adapter drops the kept board as Plane's does, and is named by its code": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [{tool: "now"}], {authFail: 1, authMessage: "github GET /x: 401 {}"}]},
+		{keep: "r"},
+		{get: "forgot", expect: 1},
+		{use: "r"},
+		{get: "results.0.data.unavailable"},
+		{call: "queue.jsonHas", args: ["$", "(Error (HTTP 401))"], expect: true},
 	]}
 }

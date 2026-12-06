@@ -41,8 +41,11 @@ const FEW_LEFT = 500;
 export const MAX_DAYS = 90;
 /** `why` shows this many of a history's newest events, and says how many older ones it cut. */
 export const MAX_HISTORY = 50;
-/** `now` keeps what it read (claims, Ready times) this long: a claim comment does not change an issue's `updated_at`, so an answer must not outlive it for long. */
-export const NOW_CACHE_MS = 60000;
+/** `now` keeps a claim it read (`holder:`) this long: a claim comment does not change an issue's `updated_at`, so that answer must not outlive it for ever. It is the settle time of queue.ts, and long enough
+ * for a read cut short by a 429 to go on: at one read every 1.3 s, 10 minutes are some 460 reads. The Ready and Review times (`ready:`, `entered:`) are kept for the server's life: a state move changes `updated_at`. */
+export const NOW_CACHE_MS = 10 * 60000;
+/** The notes a result carries at most; the rest is counted. */
+export const MAX_NOTES = 20;
 /** The labels of a pull request the flow knows (flow.js `noAutomerge`): any other is a stranger's word. */
 const KNOWN_LABELS = ["no-automerge"];
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -79,7 +82,7 @@ export type Deps = {
 export type ReadBoard = Pick<Board, "states" | "labels" | "modulesByIssue" | "issues" | "issue" | "comments" | "links" | "stateMoves">;
 
 /** Whether a board error is Plane's 401 or 403 (a token it no longer takes). */
-const AUTH = /^plane \w+ \S+: (401|403)\b/;
+const AUTH = /^(?:plane|github) \w+ \S+: (401|403)\b/;
 
 /** `b`'s read methods alone, each told apart when Plane refuses the token (`onAuth`); `gate`, when given, spaces the reads that cost a call an issue (comments and activity). */
 export function readOnly(b: ReadBoard, onAuth?: () => void, gate?: () => Promise<void>): ReadBoard {
@@ -107,6 +110,8 @@ export function readOnly(b: ReadBoard, onAuth?: () => void, gate?: () => Promise
 
 /** A refusal whose message is the server's own words: it is shown as it is. Every other error is shown by its class name. */
 export class Refuse extends Error {}
+/** The refusal of a read the hour's GraphQL points no longer allow. */
+class Spent extends Refuse {}
 
 /** Anything a result says that could be a secret or a place: each of `secrets`, a GitHub or bearer token, and the home directory. (Paths in free lines are `scrubLine`'s.) */
 export function redact(s: string, secrets: string[] = []): string {
@@ -131,7 +136,7 @@ export const unpath = (s: string) => s.replace(/(^|[\s"'(=])(?:~\/|\/)[\w.@%+~-]
 /** A thrown error as the client sees it: the class name, and Plane's status code when its message names one; never the message (a path, a body, a token). */
 export function errText(e: unknown): string {
   const name = e instanceof Error ? e.name : "Error";
-  const code = /^plane \w+ \S+: ([1-5]\d\d)\b/.exec(String((e as Error)?.message ?? ""))?.[1];
+  const code = /^(?:plane|github) \w+ \S+: ([1-5]\d\d)\b/.exec(String((e as Error)?.message ?? ""))?.[1];
   return `${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error"}${code ? ` (HTTP ${code})` : ""}`;
 }
 
@@ -197,11 +202,17 @@ class Reads {
   /** What the board's reads answered, for the server's life: one cache for every key, so a window read again (or another window, or a what-if) reads an activity only for an issue that changed since. */
   cache = memoryCache(null, this.clock);
   /** What `now` read (claims, Ready times), kept `NOW_CACHE_MS`. */
-  nowCache = memoryCache(NOW_CACHE_MS, this.clock);
-  /** One gate for the server's `now` reads: the next activity or comments read starts `pace.ms` after the one before. */
+  nowCache = memoryCache(NOW_CACHE_MS, this.clock, "holder:");
+  /** One gate for every activity and comments read the server makes, whichever tool asks (Plane limits a key to about 60 calls a minute): the next read starts `pace.ms` after the one before. */
   nowGate: () => Promise<void>;
+  /** The pace the flow's reads are given: the same gate. */
+  pace: Pace;
+  /** The newest partial read of each key and when it was made: what is served when the budget is spent. */
+  partials = new Map<string, { r: FlowReads; at: number }>();
   constructor(private d: Deps) {
-    this.nowGate = gateOf(d.pace ?? pace);
+    const base = d.pace ?? pace;
+    this.nowGate = gateOf(base);
+    this.pace = { ...base, gate: this.nowGate };
   }
 
   /** One call at a time for a key: the callers that come while it runs get its answer. */
@@ -230,10 +241,19 @@ class Reads {
       // A read that Plane stopped (a 429, an outage) is not kept: the next call goes on from what the cache holds.
       if (partial(r)) {
         if (this.slots.get(mine) === slot) this.slots.delete(mine);
-      } else slot.at = this.clock();
+        this.partials.delete(mine);
+        this.partials.set(mine, { r, at: this.clock() });
+        while (this.partials.size > MAX_SLOTS) this.partials.delete(this.partials.keys().next().value!);
+      } else {
+        slot.at = this.clock();
+        this.partials.delete(mine);
+      }
       return r;
     }, (e) => {
       if (this.slots.get(mine) === slot) this.slots.delete(mine);
+      // With the points spent, a retry would repeat the GitHub half to finish the board's: the earlier partial read is served instead, saying so.
+      const was = this.partials.get(mine);
+      if (e instanceof Spent && was && this.clock() - was.at < HOUR) return { ...was.r, unavailable: [...was.r.unavailable, "github: this server has spent its GraphQL points of the hour, so the earlier read, cut short by the board, is served as it was"] };
       throw e;
     });
     this.slots.set(mine, slot);
@@ -248,7 +268,7 @@ class Reads {
     const t = this.clock();
     this.spent = this.spent.filter((x) => t - x.at < HOUR);
     const used = this.spent.reduce((n, x) => n + x.pts, 0) + this.reserved;
-    if (used >= budget) throw new Refuse(`github: unavailable (this server has spent its ${budget} GraphQL points of the hour; cached reads still answer, a new window is read when the hour has passed)`);
+    if (used >= budget) throw new Spent(`github: unavailable (this server has spent its ${budget} GraphQL points of the hour; cached reads still answer, a new window is read when the hour has passed)`);
     let said = 0;
     this.reserved += RESERVE;
     let r: FlowReads | undefined;
@@ -277,7 +297,7 @@ class Reads {
       const n = /\((\d+) GraphQL points spent\)/.exec(line)?.[1];
       if (n !== undefined) spent(Number(n));
     };
-    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: (b?.board as Board | undefined) ?? null, project: b?.project ?? "", readCache: () => this.cache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue, progress, pace: this.d.pace });
+    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: (b?.board as Board | undefined) ?? null, project: b?.project ?? "", readCache: () => this.cache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue, progress, pace: this.pace });
     // The board's own refusal, named by its status, replaces the "no token" line the read wrote for a board it was given none of.
     return note ? { ...r, unavailable: [note, ...r.unavailable.filter((u) => !u.startsWith("board: no token"))] } : r;
   }
@@ -287,8 +307,8 @@ class Reads {
 const partial = (r: FlowReads) => r.unavailable.some((u) => u.startsWith("board: unavailable")) || (r.queue?.unread ?? 0) > 0;
 
 /** A read cache that keeps its answers in memory and writes nothing: the server touches no file of its own. Keys are queue.ts's, `<kind>:<issue id>@<time>`: the time is the issue's `updated_at` (or completion), so an issue
- * that changed has a key of its own and is read again, and an answer for an older key of the same issue goes (the cache does not grow with every change). `save` drops the issues no longer listed. With `ttlMs`, an answer older than that is not served. */
-export function memoryCache(ttlMs: number | null, clock: () => number): ReadCache {
+ * that changed has a key of its own and is read again, and an answer for an older key of the same issue goes (the cache does not grow with every change). `save` drops the issues no longer listed. With `ttlMs`, an answer whose key starts with `ttlKind` (any, by default) and is older than that is not served. */
+export function memoryCache(ttlMs: number | null, clock: () => number, ttlKind = ""): ReadCache {
   const kept = new Map<string, { v: string; at: number }>();
   const stem = (k: string) => k.slice(0, k.lastIndexOf("@"));
   const newest = new Map<string, string>();
@@ -296,7 +316,7 @@ export function memoryCache(ttlMs: number | null, clock: () => number): ReadCach
     get(k) {
       const e = kept.get(k);
       if (!e) return undefined;
-      if (ttlMs !== null && clock() - e.at >= ttlMs) {
+      if (ttlMs !== null && k.startsWith(ttlKind) && clock() - e.at >= ttlMs) {
         kept.delete(k);
         return undefined;
       }
@@ -374,6 +394,9 @@ function dataText(d: Deps, data: Json): string {
   const secrets = d.secrets?.() ?? [];
   return redact(JSON.stringify(data, (_k, v) => (typeof v === "string" ? unpath(v) : v)), secrets);
 }
+
+/** The notes on what was not read, as a client may see them: at most `MAX_NOTES`, and a last line says how many more there were. */
+const noteLines = (d: Deps, xs: unknown[]) => [...lines(d, xs.slice(0, MAX_NOTES)), ...(xs.length > MAX_NOTES ? [`${xs.length - MAX_NOTES} more notes cut`] : [])];
 
 /** The lines a reader named as unavailable, as a client may see them. */
 const lines = (d: Deps, xs: unknown[]) => xs.map((x) => scrubLine(x, d.secrets?.() ?? []));
@@ -490,7 +513,7 @@ async function statsTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
   onlyKeys(a, ["repo", "days"]);
   const r = await reads.get(repoOf(d, a.repo), daysOf(a.days), false);
   const s = snapshotOf(r);
-  return { verdict: s.verdict, bottlenecks: s.bottlenecks, machines: s.machines, lead: s.lead, compare: s.compare, unavailable: lines(d, s.unavailable), notes: lines(d, r.notes) };
+  return { verdict: s.verdict, bottlenecks: s.bottlenecks, machines: s.machines, lead: s.lead, compare: s.compare, unavailable: lines(d, s.unavailable), notes: noteLines(d, r.notes) };
 }
 
 async function whatifTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
@@ -500,7 +523,7 @@ async function whatifTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
   const specs = whatIfOfArgs(a.changes);
   const r = await reads.get(repo, days, specs.some((s) => s.param === "slots" || s.param === "fixFirst"));
   const made = whatIfsOf(r, specs);
-  return { whatif: made.whatif, unavailable: lines(d, [...r.unavailable, ...made.unavailable]), notes: lines(d, r.notes) };
+  return { whatif: made.whatif, unavailable: lines(d, [...r.unavailable, ...made.unavailable]), notes: noteLines(d, r.notes) };
 }
 
 /** One tool call: its data as text, or why it was refused or failed (a refusal in the server's words, anything else as its class). */
