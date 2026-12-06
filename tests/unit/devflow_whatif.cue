@@ -1018,3 +1018,49 @@ cases: {
 		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: 1, today: 1, exact: true, releasedOnlyByPolicy: "<i>", figures: [], bounds: {}}]}, {}, ["what if &lt;p&gt;=1"]], expect: {missing: [], script: false}, why: "a count that is no integer prints nothing"},
 	]}
 }
+
+// --- Where each figure ends, and which pull requests it is over. B starts at 08:20 with two slots and merges at 10:10; with one slot it starts at 09:10 and would merge at 11:00, after now (10:30): implemented, not merged. ---
+_wImplFix: {
+	now: "2026-12-04T10:30:00Z", days: 7
+	runs: "brawl-chess": [_wRel & {started: "2026-12-04T10:11:00.000Z", ended: "2026-12-04T10:25:00.000Z", commit: "a0000001"}]
+	issueEvents: _q6ImplEvents, prEvents: _q6ImplPrs, links: {"bsoneca/pronto#1": {keys: ["ACME-1"], apps: ["brawl-chess"]}, "bsoneca/pronto#2": {keys: ["ACME-2"], apps: ["brawl-chess"]}}
+	queue: {facts: _q6Facts, events: _q6ImplEvents, today: {slots: {engineer: 2, SRE: 1, architect: 1}, reserved: 0, order: "ready", jump: ["P0", "P1"]}, unread: 0}
+}
+_q6ImplEvents: [
+	#QE & {id: "ACME-1", at: "2026-12-04T08:00:00Z", from: "backlog", to: "ready"},
+	#QE & {id: "ACME-1", at: "2026-12-04T08:05:00Z", from: "ready", to: "implementing"},
+	#QE & {id: "ACME-1", at: "2026-12-04T09:00:00Z", from: "implementing", to: "review"},
+	#QE & {id: "ACME-1", at: "2026-12-04T10:00:00Z", from: "review", to: "merged"},
+	#QE & {id: "ACME-2", at: "2026-12-04T08:10:00Z", from: "backlog", to: "ready"},
+	#QE & {id: "ACME-2", at: "2026-12-04T08:20:00Z", from: "ready", to: "implementing"},
+	#QE & {id: "ACME-2", at: "2026-12-04T09:10:00Z", from: "implementing", to: "review"},
+	#QE & {id: "ACME-2", at: "2026-12-04T10:10:00Z", from: "review", to: "merged"},
+]
+_q6ImplPrs: [
+	#PE & {id: "bsoneca/pronto#1", at: "2026-12-04T09:00:00Z", from: null, to: "checking"},
+	#PE & {id: "bsoneca/pronto#1", at: "2026-12-04T10:00:00Z", from: "checking", to: "merged"},
+	#PE & {id: "bsoneca/pronto#2", at: "2026-12-04T09:10:00Z", from: null, to: "checking"},
+	#PE & {id: "bsoneca/pronto#2", at: "2026-12-04T10:10:00Z", from: "checking", to: "merged"},
+]
+
+cases: {
+	"whatif: an issue with no row that has started by now is a sample of the stage that ends at Implementing, and censored only in the figures that end at the merge": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wImplFix, {param: "slots", lane: "engineer", value: 1}]},
+		{keep: "r"},
+		{get: "figures.0.say", matches: "^p50 5m → 5m "},
+		{use: "r"},
+		{get: "figures.1.say", matches: "→ ≥ "},
+		{use: "r"},
+		{get: "bounds.issuesPushedOut", expect: 1},
+		{call: "whatif.leadCohort", args: [["B"], [{key: "B", tReady: 0, tPr: 3, tMerge: 6, tEnd: 8}], [], 20, [], [{id: "B", to: "implementing", at: "1970-01-01T00:00:00.007Z"}]]},
+		{pick: ["figs.readyStage.p50", "figs.readyStage.atLeast", "figs.readyToMerge.p50", "figs.readyToMerge.atLeast"], expect: [7, false, 20, true], why: "ends at Implementing at 7, not merged"},
+	]}
+	"whatif: the pull requests behind prToMerge are those the links tie to the cohort, so one merged before the window of an issue released in it is counted": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wOldFix, {param: "rounds", value: 0}]},
+		{get: "figures.0", holds: {name: "prToMerge", n: [2, 2]}, why: "PR 0 merged on 11-27, before the window, and PR 1"},
+	]}
+	"whatif: fixFirst=off on an old issue and a queue replays today's policy": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wOldSlotFix, {param: "fixFirst", value: false}]},
+		{get: "exact", expect: true},
+	]}
+}

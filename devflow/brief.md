@@ -99,7 +99,7 @@ Bottlenecks are ranked by their share of lead time across all three machines, wi
 - `fixFirst=off` is the first what-if, because 142 of 250 brawl-chess starts were early retries after a failure: the retry waits for the gap, and the fix-first issue does not jump the queue.
 - `rounds=<n>` takes out the time spent in rounds beyond N.
 
-**Oracle:** with today's policy, each replay must reproduce the observed figures exactly.
+**Oracle:** with today's policy, each replay must reproduce the observed figures exactly. The what-if's issue figures are over one cohort (the issues observed released in the window); a stage's zero wait is a sample, not dropped.
 
 **Done when:** FLOW-14 and FLOW-15 hold.
 

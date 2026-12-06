@@ -8,7 +8,7 @@
 // pass takes the same decisions at the same instants, so what it returns is its input: that identity is the oracle, held by the unit suite and by every `whatIfOf`
 // (the figures of the observed events and of the events replayed at today's value are compared as JSON, tolerance zero). What the replay cannot know is kept as observed
 // and counted, under fixed ids (devflow/stats.cue #WhatIfAssumption).
-import { leadRows, machineStats, nextReady, pctOf, prMachine, reachedPrIds, releaseState, SAMPLE_FLOOR, staysOf, workflowJson } from "./flow.js";
+import { leadRows, machineStats, nextReady, pctOf, prMachine, releaseState, SAMPLE_FLOOR, staysOf, workflowJson } from "./flow.js";
 import { cmp, isRunLine, isSpaced, releaseInAt, releasePrep, releaseReplay } from "./replay.js";
 
 const DAY_MS = 86400000;
@@ -512,7 +512,7 @@ function windowOf(reads, evs, cohort, extra = {}) {
       ...(reads.prRead ? { pr: machineStats(evs.prEvents, "pr", win, { ids: cohort.ids }) } : {}),
       ...(evs.releaseEvents ? { release: machineStats(evs.releaseEvents, "release", win) } : {}),
     },
-    issue: reads.issue ? leadCohort(cohort.keys, cohort.obsRows, rows, reads.now.getTime(), cohort.fixSet) : null,
+    issue: reads.issue ? leadCohort(cohort.keys, cohort.obsRows, rows, reads.now.getTime(), cohort.fixSet, evs.issueEvents) : null,
     hasFix: !!reads.queue,
     extra,
     win,
@@ -606,6 +606,12 @@ export function releaseCohort(reads, world, eventsOf, win, origin = "observed") 
   return { releaseRun: pctOf(lengths), waitingGap: { ...pctOf(gaps), atLeast: gapsOpen > 0 }, restore: { ...pctOf(restores), open, atLeast: open > 0 }, restoreOpen: open };
 }
 
+/** The pull requests of the cohort: those the links tie to a key of it, whenever they ended, so a pull request merged before the window of an issue released in it is in. */
+function idsOf(reads, keys) {
+  const set = new Set(keys);
+  return Object.entries(reads.links ?? {}).filter(([, l]) => (l?.keys ?? []).some((k) => set.has(k))).map(([id]) => id).sort();
+}
+
 /** The issue cohort, defined once for every figure, side (observed, today's, the what-if's) and parameter: the issues observed released in the window, taken from the observed rows (`leadRows`, UNPINNED: every issue the read holds, over its whole
  * lookback, so one merged before the window and released in it is in) whose `tEnd` is in `[from, to]`, as leadRows' own bound is. Sorted keys. */
 export function issueCohort(obsRows, win) {
@@ -618,35 +624,53 @@ export function issueCohort(obsRows, win) {
  * the pull request to Merged; gapStage: Merged to the run's start; readyToRelease: Ready to the run's end). A cohort issue that has reached the end by now is a sample; one that has not (its row has no release: `pushed`) is censored at what it has
  * waited since the figure's start, and one with no row at all (`absent`) from its observed start, each with `atLeast`; nothing is dropped. `figs` holds each figure, `sampled` the keys each was taken over (always the cohort, the fix-first ones
  * for fixFirstReady), `released` counts the cohort's issues with a release. An issue observed never released that the policy releases (`onlyByPolicy`) is in no figure. */
-export function leadCohort(keys, obsRows, rows, readAt, fixSet = new Set()) {
+export function leadCohort(keys, obsRows, rows, readAt, fixKeys = [], events = []) {
+  const fixSet = new Set(fixKeys);
   const obs = new Map(obsRows.map((o) => [o.key, o]));
   const by = new Map(rows.map((r) => [r.key, r]));
   const cohort = new Set(keys);
   const ended = (r) => r.tEnd !== null;
+  // Where an issue with no row stands: its first entry into Implementing at or after its Ready, on this side's events, if it has happened by now (readyStage and fixFirstReady end there, not at the merge).
+  const implemented = (key) => {
+    const o = obs.get(key);
+    const at = events.filter((e) => e.id === key && e.to === "implementing").map((e) => toMs(e.at)).filter((t) => t >= o.tReady && t <= readAt).sort((a, b) => a - b)[0];
+    return at === undefined ? null : at;
+  };
   const spec = {
-    readyStage: { start: (x) => x.tReady, value: (r) => r.stages.ready },
+    readyStage: { start: (x) => x.tReady, value: (r) => r.stages.ready, noRowEnd: implemented },
     readyToMerge: { start: (x) => x.tReady, value: (r) => r.tMerge - r.tReady },
     prStage: { start: (x) => x.tPr, value: (r) => r.stages.pr },
     gapStage: { start: (x) => x.tMerge, value: (r) => r.stages.gap, ended },
     readyToRelease: { start: (x) => x.tReady, value: (r) => r.tEnd - r.tReady, ended },
-    fixFirstReady: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: fixSet },
+    fixFirstReady: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: fixSet, noRowEnd: implemented },
   };
   const figs = {};
   const sampled = {};
   for (const [name, f] of Object.entries(spec)) {
     const over = keys.filter((k) => !f.only || f.only.has(k));
     const xs = [];
+    // The keys the figure was really taken over, appended where each sample or censored value is: never copied from the input.
+    const seen = [];
     let censored = 0;
     for (const key of over) {
       const r = by.get(key);
-      if (r && (!f.ended || f.ended(r))) xs.push(f.value(r));
-      else {
-        censored++;
-        xs.push(Math.max(0, readAt - f.start(r ?? obs.get(key))));
+      let x;
+      if (r) {
+        if (!f.ended || f.ended(r)) x = f.value(r);
+      } else if (f.noRowEnd) {
+        const t = f.noRowEnd(key);
+        if (t !== null) x = t - f.start(obs.get(key));
       }
+      if (x === undefined) {
+        censored++;
+        x = Math.max(0, readAt - f.start(r ?? obs.get(key)));
+      }
+      xs.push(x);
+      seen.push(key);
     }
+    if (xs.length !== over.length) throw new Error(`${name}: ${xs.length} values for ${over.length} issues`);
     figs[name] = { ...pctOf(xs), atLeast: censored > 0 };
-    sampled[name] = [...over];
+    sampled[name] = seen;
   }
   const released = keys.filter((k) => by.get(k) && ended(by.get(k))).length;
   figs.released = released;
@@ -669,7 +693,7 @@ export function whatIfOf(reads, spec, probe = null) {
   const allKeys = [...new Set(issueEvents.map((e) => e.id))];
   const obsRows = reads.issue ? leadRows(issueEvents, reads.prEvents, reads.releaseEvents, reads.links, win, { cohort: allKeys }) : [];
   const keys = issueCohort(obsRows, win);
-  const cohort = { keys, allKeys, obsRows, ids: reachedPrIds(reads.prEvents, win), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
+  const cohort = { keys, allKeys, obsRows, ids: idsOf(reads, keys), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
   const bounds = {};
   const add = (k, n) => {
     if (n > 0) bounds[k] = (bounds[k] ?? 0) + n;
