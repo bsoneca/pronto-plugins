@@ -406,6 +406,7 @@ cases: {
 		{call: "queue.snapshotRuns", args: [_reads]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {pick: ["machines.pr.partial", "previous.machines.pr.partial", "compare.0.say", "compare.3.say"], expect: [true, true, "partial data: not compared", "too few to compare (3 vs 0, floor 7)"]},
 		{call: "queue.snapshotRuns", args: [_reads & {prPartial: true}]}, {call: "queue.vetSnapshot", args: ["$"], expect: {ok: true, err: ""}},
+		{call: "queue.snapshotRuns", args: [_reads & {prRead: false}]}, {pick: ["machines.pr", "compare.0.say", "compare.1.say"], expect: [null, "partial data: not compared", "partial data: not compared"], why: "no list, no links: the lead rests on pull requests that were never read"},
 		{call: "queue.snapshotRuns", args: [_reads & {prRead: false, issue: null}]}, {pick: ["machines.pr", "lead", "summary"], expect: [null, null, "flow 7d: the board could not be read"]},
 	]}
 	"page: the unread and follow-up counts, the notes, and a partial pull request panel are shown, and the notes never touch the verdict": {suite: "devflow", steps: [

@@ -59,7 +59,7 @@ export function snapshotOf(r: FlowReads): Json {
     machines,
     previous,
     lead,
-    compare: compareWindows({ machines, lead }, previous),
+    compare: compareWindows({ machines, lead, prPartial: !r.prRead || r.prPartial }, { ...previous, prPartial: !r.prRead || r.prPartial }),
     unavailable: r.unavailable,
     notes: r.notes,
     ...(r.dora ? { dora: r.dora } : {}),

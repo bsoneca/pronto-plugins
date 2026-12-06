@@ -888,7 +888,7 @@ export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
   };
 }
 
-/** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead}` (machineStats and leadStages of each window). A metric whose
+/** This window against the last, for four headline metrics: `cur` and `prev` are `{machines: {pr?, release?}, lead, prPartial?}` (`prPartial`: the pull requests could not be read at all, so no `machines.pr` carries the flag) (machineStats and leadStages of each window). A metric whose
  * sample is under `floor` in either window gets no delta (and one resting on pull requests, when either window's read of them was partial, says `partial data: not compared`) and says `too few to compare (5 vs 9, floor 7)` (FLOW-9); else `delta` is `cur - prev` and `say` reads `+0.4d` or `-6 pts`. */
 export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
   const dur = (delta, a, b) => {
@@ -907,7 +907,7 @@ export function compareWindows(cur, prev, floor = SAMPLE_FLOOR) {
     ["releaseSuccess", (w) => [w.machines?.release?.success, (w.machines?.release?.outcomes?.released ?? 0) + (w.machines?.release?.outcomes?.failed ?? 0)], (d) => pts(d)],
   ];
   // The pull request read left some out (the list's limit, the budget, a read that failed): what rests on them is not compared.
-  const partial = cur?.machines?.pr?.partial === true || prev?.machines?.pr?.partial === true;
+  const partial = [cur, prev].some((w) => w?.prPartial === true || w?.machines?.pr?.partial === true);
   return metrics.map(([name, get, say]) => {
     const [c, nc] = get(cur ?? {});
     const [p, np] = get(prev ?? {});
