@@ -6,6 +6,12 @@ package unit
 
 import "list"
 
+// Two issues Done in the window of a week, each moved once.
+_flowPair: {now: "2026-11-07T00:00:00Z", issues: [
+	{seq: 1, state: "Done", module: "aprende", created: "2026-11-01T00:00:00Z", completed: "2026-11-05T12:00:00Z", updated: "2026-11-05T12:00:00Z", moves: [{state: "Done", at: "2026-11-05T12:00:00Z"}]},
+	{seq: 2, state: "Done", module: "aprende", created: "2026-11-04T00:00:00Z", completed: "2026-11-06T12:00:00Z", updated: "2026-11-06T12:00:00Z", moves: [{state: "Done", at: "2026-11-06T12:00:00Z"}]},
+]}
+
 cases: {
 	"a lane pulls a P1 bug first, then the oldest in Ready, and touches no cycle": {suite: "devflow", steps: [
 		{call: "queue.pulls", args: [{cycles: [{name: "Sprint 8", issues: [3]}], issues: [
@@ -15,7 +21,8 @@ cases: {
 		]}, "engineer", 3]}, {pick: ["started", "writes"], expect: [
 			["ACME-5", "ACME-3", "ACME-2"],
 			["moveIssue ACME-5 Implementing", "comment i-acme-5", "moveIssue ACME-3 Implementing", "comment i-acme-3", "moveIssue ACME-2 Implementing", "comment i-acme-2"],
-		], why: "an open Sprint 8 holds #3 and cycles() says so, but no verb reads or writes a cycle: the writes are the moves and their comments"},
+		], why: "an open Sprint 8 holds #3 and cycles() says so, but no verb reads or writes a cycle: the writes are the moves and their comments"
+		},
 	]}
 	"priority and number do not order the queue: a later Ready issue never comes before an earlier one": {suite: "devflow", steps: [
 		{call: "queue.pulls", args: [{issues: [
@@ -233,7 +240,8 @@ cases: {
 			"queue order: ready, jump: P0/P1 bugs",
 			"  ready to pull, engineer: ACME-3 next (3h)",
 			"held: ACME-2, ACME-4",
-		], why: "a held issue is no part of the queue and never starves, but status says it waits, in the order of the board"},
+		], why: "a held issue is no part of the queue and never starves, but status says it waits, in the order of the board"
+		},
 		{call: "queue.statusRuns", args: [{order: "filed", childrenAtUmbrella: true, jump: ["P0"], issues: [{seq: 3, state: "Ready", module: "aprende", created: "2026-11-03T10:00:00Z", ready: "2026-11-03T10:00:00Z"}]}]}, {pick: ["0.lines.1"], expect: ["queue order: filed (children at umbrella), jump: P0 bugs"], why: "status prints the order in force"},
 	]}
 	"status reads merges from completed_at, and the history only of what was completed today": {suite: "devflow", steps: [
@@ -246,11 +254,13 @@ cases: {
 			[for n in list.Range(1, 6, 1) {seq: n, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}],
 			[for n in list.Range(100, 140, 1) {seq: n, state: "Done", module: "aprende", completed: "2026-11-15T10:00:00Z"}],
 			[{seq: 200, state: "Done", module: "aprende", completed: "2026-11-17T12:00:00Z", moves: [{state: "Merged", at: "2026-11-17T11:00:00Z"}, {state: "Done", at: "2026-11-17T12:00:00Z"}]}],
-		], 1)}, 2]}, {pick: ["0.requests", "0.activity", "1.requests", "1.activity", "1.json.merged.week"], expect: [13, 6, 6, 0, 41], why: "every request counted, the inbox's too: cold has 5 Ready issues' activity reads, today's one Done issue's, and its claim read (it completed within the day, a session may have just left it); warm has none"},
+		], 1)
+		}, 2]}, {pick: ["0.requests", "0.activity", "1.requests", "1.activity", "1.json.merged.week"], expect: [13, 6, 6, 0, 41], why: "every request counted, the inbox's too: cold has 5 Ready issues' activity reads, today's one Done issue's, and its claim read (it completed within the day, a session may have just left it); warm has none"},
 		{call: "queue.statusRuns", args: [{issues: list.FlattenN([
 			[for n in list.Range(1, 61, 1) {seq: n, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"}],
 			[for n in list.Range(100, 400, 1) {seq: n, state: "Done", module: "aprende", completed: "2026-11-15T10:00:00Z"}],
-		], 1)}, 2]}, {pick: ["1.requests", "1.activity", "1.json.merged.week"], expect: [6, 0, 300], why: "60 Ready and 300 merged issues: a warm status makes the same requests"},
+		], 1)
+		}, 2]}, {pick: ["1.requests", "1.activity", "1.json.merged.week"], expect: [6, 0, 300], why: "60 Ready and 300 merged issues: a warm status makes the same requests"},
 	]}
 	"status prints each phase in order, says a failed one, and exits with its failures": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{failMoves: true, failLinks: true, issues: [
@@ -273,7 +283,8 @@ cases: {
 			{unavailable: "stuck: unavailable (plane GET links: 500)"},
 			0,
 			["ACME-1"],
-		], why: "the ready and stuck phases fail, the rest still print, the JSON carries {unavailable} where they failed, and a board's links error is not read as 'no pull request'"},
+		], why: "the ready and stuck phases fail, the rest still print, the JSON carries {unavailable} where they failed, and a board's links error is not read as 'no pull request'"
+		},
 	]}
 	"a Ready issue that leaves Ready and returns is read again, once, and queues from its new time": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{nows: ["2026-11-17T15:00:00Z", "2026-11-17T15:00:00Z", "2026-11-17T15:00:00Z", "2026-11-17T15:00:00Z"], touches: [
@@ -283,14 +294,16 @@ cases: {
 			{seq: 3, name: "old", state: "Ready", module: "aprende", ready: "2026-11-13T12:00:00Z", updated: "2026-11-13T12:00:00Z"},
 		]}, 4]}, {pick: ["0.activity", "0.json.queue.engineer.0.readyAt", "1.activity", "2.activity", "3.activity", "3.json.queue.engineer.0.readyAt"], expect: [
 			1, "2026-11-13T12:00:00.000Z", 0, 0, 1, "2026-11-17T13:00:00.000Z",
-		], why: "read once; kept while unchanged; the issue is Implementing, then Ready again with a new updated_at: one new read and its new Ready time"},
+		], why: "read once; kept while unchanged; the issue is Implementing, then Ready again with a new updated_at: one new read and its new Ready time"
+		},
 	]}
 	"an issue's merge day is kept, so it stays on the day it was counted exactly": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{nows: ["2026-11-16T22:00:00Z", "2026-11-17T15:00:00Z"], issues: [
 			{seq: 1, state: "Done", module: "aprende", completed: "2026-11-16T20:00:00Z", moves: [{state: "Merged", at: "2026-11-14T10:00:00Z"}, {state: "Done", at: "2026-11-16T20:00:00Z"}]},
 		]}, 2]}, {pick: ["0.activity", "0.json.merged.byDay", "1.activity", "1.json.merged.byDay"], expect: [
 			1, [{day: "2026-11-14", count: 1}], 0, [{day: "2026-11-14", count: 1}],
-		], why: "completed today on the 16th: its history is read, it merged on the 14th; the next day it is yesterday's and the kept answer still holds"},
+		], why: "completed today on the 16th: its history is read, it merged on the 14th; the next day it is yesterday's and the kept answer still holds"
+		},
 	]}
 	"status counts every request, the links of each held issue and the inbox's too": {suite: "devflow", steps: [
 		{call: "queue.statusRuns", args: [{issues: [
@@ -311,7 +324,8 @@ cases: {
 			"2 of 6 engineer slots busy (ACME-1 (local_x), ACME-2), 0 of 1 SRE slots busy, 0 of 1 architect slots busy",
 			{"ACME-1": "local_x", "ACME-2": null},
 			2, 0,
-		], why: "the slots line names the session of a key whose claim names one; a key started by hand has none; each issue's comments are read once and kept while it is unchanged"},
+		], why: "the slots line names the session of a key whose claim names one; a key started by hand has none; each issue's comments are read once and kept while it is unchanged"
+		},
 		{call: "queue.statusRuns", args: [{issues: [
 			{seq: 1, name: "just started", state: "Implementing", module: "aprende", updated: "2026-11-17T14:55:00Z"},
 			{seq: 2, name: "started long ago", state: "Implementing", module: "aprende", updated: "2026-11-17T08:00:00Z"},
@@ -347,6 +361,12 @@ cases: {
 			{seq: 3, name: "head", state: "Ready", module: "aprende", ready: "2026-11-17T10:00:00Z"},
 		]}, 1]}, {pick: ["0.lines.7", "0.json.flow", "0.requests"], expect: ["flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% · biggest wait: merged (38%) (read 2d ago)", {line: "flow 7d: lead p50 2.1d p85 5.0d · throughput 3.4/day · efficiency 31% · biggest wait: merged (38%)", at: "2026-11-15T15:00:00Z"}, 7], why: "status prints the last flow summary with its age and makes no board call for it: the 7 requests are the six of a status and the one Ready issue's activity"},
 	]}
+	"flow keeps a read made before `from` was kept (it reads only to and at), and paces the reads it makes": {suite: "devflow", steps: [
+		{call: "queue.flowRuns", args: [_flowPair, 7, 1, {kept: {"moves:i-acme-1@2026-11-05T12:00:00Z": "[{\"to\":\"s-acme-Done\",\"at\":\"2026-11-05T12:00:00Z\"}]", "moves:i-acme-2@2026-11-06T12:00:00Z": "[{\"to\":\"s-acme-Done\",\"at\":\"2026-11-06T12:00:00Z\"}]"}, paceMs: 1000}]},
+		{pick: ["0.activity", "0.sleeps"], expect: [0, []], why: "both kept entries lack from: flow keeps them"},
+		{call: "queue.flowRuns", args: [_flowPair, 7, 1, {paceMs: 1000}]},
+		{pick: ["0.activity", "0.sleeps"], expect: [2, [1000]], why: "two cold reads start 1000 ms apart"},
+	]}
 	"flow reads the issues completed in the window, counts each stage, keeps its reads, and lists every move (PRONTO-2778)": {suite: "devflow", steps: [
 		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: [
 			{seq: 1, state: "Done", module: "aprende", created: "2026-11-01T00:00:00Z", completed: "2026-11-05T12:00:00Z", updated: "2026-11-05T12:00:00Z", moves: [
@@ -372,7 +392,8 @@ cases: {
 			2, 0, 2,
 			{key: "ACME-1", from: null, to: "Ready", at: "2026-11-01T12:00:00Z"},
 			{key: "ACME-2", from: "Review", to: "Merged", at: "2026-11-06T00:00:00Z"},
-		], why: "only the two issues completed in the window count (3 is October's, 4 is not done); the second run reads no history; transitions are every move of the counted issues, by state name"},
+		], why: "only the two issues completed in the window count (3 is October's, 4 is not done); the second run reads no history; transitions are every move of the counted issues, by state name"
+		},
 		{call: "queue.flowRuns", args: [{now: "2026-11-07T00:00:00Z", issues: []}, 7]}, {pick: ["0.lines", "0.stats.lead", "0.transitions"], expect: [["flow 7d: nothing reached Merged, Live or Done"], null, []], why: "nothing completed is said so, never a zero lead time"},
 	]}
 	"flow lists the open issues in each wait state with when they entered it, the second run reading no history again (PRONTO-2786)": {suite: "devflow", steps: [
@@ -390,7 +411,8 @@ cases: {
 		{call: "queue.filed", args: [{}, {title: "crash", app: "aprende", bug: true, priority: "P1"}]}, {pick: ["key", "state", "module", "madeState", "priority", "labels.length", "writes"], expect: [
 			"ACME-100", "Refine", "aprende", "Refine", "high", 1,
 			["createLabel bug", "createIssue crash", "addToModule aprende"],
-		], why: "no cycles, cycleIssues, addToCycle or createCycle call, though a Sprint cycle may be open"},
+		], why: "no cycles, cycleIssues, addToCycle or createCycle call, though a Sprint cycle may be open"
+		},
 		{call: "queue.filed", args: [{}, {title: "ui", app: "aprende", bug: true, priority: "P3"}]}, {pick: ["state", "priority"], expect: ["Backlog", "low"]},
 		{call: "queue.filed", args: [{}, {title: "idea", app: "aprende"}]}, {pick: ["state", "priority", "labels.length", "writes"], expect: ["Backlog", "none", 0, ["createIssue idea", "addToModule aprende"]]},
 		{call: "queue.filed", args: [{}, {title: "idea", app: "nope"}]}, {pick: ["module", "writes"], expect: [null, ["createIssue idea"]]},
@@ -403,7 +425,8 @@ cases: {
 			"1 of 6 engineer slots busy (ACME-1), 0 of 1 SRE slots busy, 0 of 1 architect slots busy",
 			"waiting for release: ACME-238 3d",
 			1, 1, [{key: "ACME-238", age: "3d"}],
-		], why: "ACME-238 is not in the slots line, has no stuck line and its links were never read"},
+		], why: "ACME-238 is not in the slots line, has no stuck line and its links were never read"
+		},
 		{call: "queue.pulls", args: [{team: {engineers: 1, sre: 1, architect: 1, product: 1}, issues: [
 			{seq: 1, name: "Flip daily_notify on in brawl-chess", state: "Implementing", module: "aprende", wait: true},
 			{seq: 2, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},

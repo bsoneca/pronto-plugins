@@ -930,6 +930,34 @@ export function prState(machine, facts) {
   };
 }
 
+/** #ReleaseIn (defaults applied as in workflow_release.cue) -> #ReleaseFacts: the flat facts the release machine's top state is decided on.
+ * `running`; `phase` the phase of this app's run (release-active's line, only when it is this app's), else ""; `unhandled` the last
+ * run's outcome (released or failed) while the loop has not handled it, else ""; `paused`; `due` a run is due (no run yet, a forced
+ * run, main moved past a failed commit by a change that concerns it, or the gap elapsed). Derives facts only: the rules are the
+ * machine's `top`. */
+export function releaseFactsOf(input) {
+  const gapMin = input.gapMin ?? workflowJson().release.gapMin;
+  const last = input.lastRun ?? null;
+  const lastEnd = input.lastEnd ?? null;
+  const due = lastEnd === null || input.forceNow === true || (input.mainMovedConcerning === true && last?.outcome === "failed") || input.now >= lastEnd + gapMin * 60000;
+  const active = input.active ?? null;
+  return {
+    running: input.running === true,
+    phase: active !== null && active.app === input.app ? active.phase : "",
+    unhandled: input.unhandled === true && (last?.outcome === "released" || last?.outcome === "failed") ? last.outcome : "",
+    paused: input.paused === true,
+    due,
+  };
+}
+
+/** `{state, guard, facts}` of the release machine for `input` (#ReleaseIn): the first row of `machine.top` (workflow.json's `release`)
+ * whose `when` holds on `releaseFactsOf(input)`, `guard` the index of the guard of that row that held first. */
+export function releaseState(input, machine = workflowJson().release) {
+  const facts = releaseFactsOf({ ...input, gapMin: input.gapMin ?? machine.gapMin });
+  const row = machine.top.find((r) => anyHolds(r.when, facts));
+  return { state: row.name, guard: row.when.findIndex((g) => guardHolds(g, facts)), facts };
+}
+
 /** A guard as a line: `ci=pending, gate!=failure, round>=3`, `{}` (holds on any facts) as `always`. */
 export function guardText(g) {
   const parts = [
