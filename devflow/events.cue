@@ -73,7 +73,7 @@ package devflow
 #ReleaseStateName: or([for k, _ in workflow.release.states {k}])
 
 // The names of the steps of a run, as release-cron/schema.cue `steps` writes them.
-#ReleaseStep: "prepare" | "slot" | "rehearse" | "android" | "preview" | "rehearse+preview" | "release" | "confirm" | "error"
+#ReleaseStep: "prepare" | "slot" | "rehearse" | "android" | "preview" | "rehearse+preview" | "pre-release" | "release" | "confirm" | "error"
 
 // The facts of a release event: the machine's own (#ReleaseFacts) and, on a run's `end` event, what its line says.
 #ReleaseEventFacts: {
@@ -133,7 +133,7 @@ events: {
 // What the replay of a release (replay.js releaseReplay) reads that the log of runs does not say.
 events: release: {
 	// The release-active phase each step ran under (release-cron.ts active() calls); null keeps the previous one. `prepare` runs before any phase: "".
-	stepPhase: {prepare: "", slot: "slot", rehearse: "rehearse", "rehearse+preview": "rehearse", android: "android", preview: "preview", release: "release", confirm: "confirm", error: null}
+	stepPhase: {prepare: "", slot: "slot", rehearse: "rehearse", "rehearse+preview": "rehearse", android: "android", preview: "preview", "pre-release": null, release: "release", confirm: "confirm", error: null}
 	// The two facts the log never says. They are taken as false at every instant, never listed as unknown: their only effect is to start a run before
 	// the gap ends (`forceNow`: RELEASE_CRON_NOW; `mainMovedConcerning`: main moved past a failed commit by a change that concerns it), and every run start
 	// is in the log. The replay can miss at most one tick (poll, 10 minutes) of `fetching` before such a run. Listing them unknown would put `?` on every gap.

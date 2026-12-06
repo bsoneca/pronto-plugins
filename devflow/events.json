@@ -145,6 +145,7 @@
             "rehearse+preview": "rehearse",
             "android": "android",
             "preview": "preview",
+            "pre-release": null,
             "release": "release",
             "confirm": "confirm",
             "error": null
@@ -166,7 +167,8 @@
             "endedBeforeSlot",
             "signal",
             "treeMoved",
-            "androidFailed"
+            "androidFailed",
+            "preReleaseRefused"
         ],
         "unknownDomains": {
             "unhandled": [
