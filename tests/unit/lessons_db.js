@@ -102,7 +102,7 @@ CREATE TABLE test.wallet (account uuid PRIMARY KEY, gold int NOT NULL);
 CREATE TABLE test.calls (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL, entry_key text NOT NULL, sum int NOT NULL);
 CREATE TABLE test.budget (account uuid NOT NULL, course text NOT NULL, lives int, hints int, refuse boolean NOT NULL DEFAULT false, shape text, PRIMARY KEY (account, course));
 CREATE TABLE test.budget_reads (n serial PRIMARY KEY, locked boolean NOT NULL, advisory boolean NOT NULL DEFAULT false);
-CREATE TABLE test.spends (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL);
+CREATE TABLE test.spends (n serial PRIMARY KEY, kind text NOT NULL, account uuid NOT NULL, entry text);
 CREATE SCHEMA pronto_flags;
 CREATE FUNCTION pronto_flags.flag_on_strict(flag text, player uuid DEFAULT NULL) RETURNS boolean LANGUAGE sql STABLE AS $$
   SELECT EXISTS (SELECT 1 FROM test.flags f WHERE f.flag = flag_on_strict.flag AND (f.player IS NULL OR f.player = flag_on_strict.player)) $$;
@@ -167,8 +167,8 @@ BEGIN
   IF b.shape = 'scalar' THEN RETURN '3'::jsonb; END IF;
   RETURN jsonb_build_object('lives', b.lives, 'hints', b.hints);
 END $h$;
-DROP FUNCTION IF EXISTS lessons_app.spend(uuid, text, text);
-CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void LANGUAGE plpgsql AS $h$
+DROP FUNCTION IF EXISTS lessons_app.spend(uuid, text, text, text);
+CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text, entry text) RETURNS void LANGUAGE plpgsql AS $h$
 DECLARE b test.budget;
 BEGIN
   SELECT * INTO b FROM test.budget x WHERE x.account = who AND x.course = spend.course FOR UPDATE;
@@ -182,10 +182,10 @@ BEGIN
     IF b.hints IS NOT NULL AND b.hints <= 0 THEN RAISE EXCEPTION 'lessons: no hints' USING ERRCODE = 'check_violation'; END IF;
     UPDATE test.budget x SET hints = x.hints - 1 WHERE x.account = who AND x.course = spend.course;
   END IF;
-  INSERT INTO test.spends (kind, account) VALUES (kind, who);
+  INSERT INTO test.spends (kind, account, entry) VALUES (kind, who, entry);
 END $h$;
 REVOKE ALL ON FUNCTION lessons_app.budget(uuid, text) FROM PUBLIC;
-REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text, text) FROM PUBLIC;
 `;
 
 const functions = () => Deno.readTextFileSync(`${root}lessons/app/lessons.sql`);
@@ -339,6 +339,11 @@ export async function moveOverloads(pg, old) {
 /** How many attempt ids the row of the toy course's chapter holds at its ply. */
 export async function attemptIds(pg) {
   return (await pg.query('SELECT coalesce(max(cardinality(step_attempts)), 0)::int AS n FROM public.lesson_progress')).rows[0].n;
+}
+
+/** The entries the plugin handed the budget hook with each spend: "<life|hint> <entry>". */
+export async function spendEntries(pg) {
+  return (await pg.query('SELECT kind, entry FROM test.spends ORDER BY n')).rows.map((r) => `${r.kind} ${r.entry}`);
 }
 
 /** The budget hook's spends so far, as it recorded them: "<life|hint> <account>". */

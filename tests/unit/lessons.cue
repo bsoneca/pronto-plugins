@@ -998,6 +998,11 @@ cases: {
 		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1, budget: {lives: 3, hints: 0}}}, why: "the same move, a new attempt: spent again"},
 		{call: "lessonsdb.spends", args: ["$pg"], expect: ["hint FREE", "hint FREE"]},
 	]])}
+	"a budget course hands the hook each spend's entry, the move's own ledger entry (the hint's as settle names it), so the app never guesses the chapter": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {token: "a1", hints: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "e1"]], holds: {state: {verdict: "wrong"}}},
+		{call: "lessonsdb.spendEntries", args: ["$pg"], expect: ["hint lesson/budget/bchap/0", "life lesson/budget/bchap/0"]},
+	]])}
 	"a budget course's row returns hints and budget from start, move and hint alike": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
 		{call: "lessonsdb.keys", args: ["$pg", "FREE", "start", _lsBudget], expect: ["budget", "chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "wrongs"]},
 		{call: "lessonsdb.keys", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], expect: ["budget", "chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "token", "wrongs"]},

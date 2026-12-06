@@ -97,7 +97,9 @@ END $attempt$;
 -- The budget's two hooks, made only where the app has none (an app's own is never replaced). The `budget` stub limits nothing; the `spend`
 -- stub refuses (0A000, as the price, pay and reward stubs do), so a budget course never runs unspent on stubs alone:
 --   budget(who, course) -> jsonb   what is left, e.g. {"lives": 3, "hints": 2, ...}; a key absent or null is unlimited, `{}` all
---   spend(who, course, kind)       one 'life' (a wrong move) or one 'hint' (a new hint at a move) is used; a raise refuses it
+--   spend(who, course, kind, entry) one 'life' (a wrong move) or one 'hint' (a new hint at a move) is used; a raise refuses it. `entry`
+--                                  is the move's ledger entry, lesson/<course>/<chapter>/<step> (the hint's as settle names it), so a hook
+--                                  that charges or records per move never has to guess which chapter's row the call holds
 CREATE SCHEMA IF NOT EXISTS lessons_app;
 REVOKE ALL ON SCHEMA lessons_app FROM PUBLIC;
 DO $budget$
@@ -107,11 +109,11 @@ BEGIN
       LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $b$ SELECT '{}'::jsonb $b$;
     REVOKE ALL ON FUNCTION lessons_app.budget(uuid, text) FROM PUBLIC;
   END IF;
-  IF pg_catalog.to_regprocedure('lessons_app.spend(uuid, text, text)') IS NULL THEN
-    CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text) RETURNS void
+  IF pg_catalog.to_regprocedure('lessons_app.spend(uuid, text, text, text)') IS NULL THEN
+    CREATE FUNCTION lessons_app.spend(who uuid, course text, kind text, entry text) RETURNS void
       LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $b$
       BEGIN RAISE EXCEPTION 'lessons: the app defines lessons_app.spend' USING ERRCODE = 'feature_not_supported'; END $b$;
-    REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text) FROM PUBLIC;
+    REVOKE ALL ON FUNCTION lessons_app.spend(uuid, text, text, text) FROM PUBLIC;
   END IF;
 END $budget$;
 
@@ -399,7 +401,7 @@ BEGIN
     -- The page's own count (lessons.js pick): a wrong move past the ply's own lines says one of the part's pool.
     -- A budget course: the app spends a life first, and a raise (no lives left) takes the move with it. What is left is read again after.
     IF v_budget IS NOT NULL THEN
-      PERFORM lessons_app.spend(v_who, course, 'life');
+      PERFORM lessons_app.spend(v_who, course, 'life', 'lesson/' || course || '/' || chapter || '/' || v_step);
       v_budget := lessons.budget_of(v_who, course);
     END IF;
     v_own := coalesce((v_ch -> 'own' ->> v_step::text)::int, 0);
@@ -455,7 +457,7 @@ BEGIN
   END IF;
   -- A budget course: a hint at a move not yet hinted this attempt is spent and counted once; the same move again is free.
   IF v_budget IS NOT NULL AND r.hinted <> v_step THEN
-    PERFORM lessons_app.spend(v_who, course, 'hint');
+    PERFORM lessons_app.spend(v_who, course, 'hint', 'lesson/' || course || '/' || chapter || '/' || v_step);
     v_budget := lessons.budget_of(v_who, course);
     v_new := true;
   END IF;
