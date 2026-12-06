@@ -145,9 +145,33 @@ export function nowLines(d: NowData, now: Date | string | number): string[] {
 
 // --- why ---
 
+/** What `why` prints of a pull request's history: `history (BRT):` and a row for each event, `<time>  <state>  <time in it>  <what moved it>`,
+ * the state marked `?` when its facts were not all known (and the unknown ones named), a Codex round beside `codex-fix`, and the last row
+ * `(now)`, as `moveLines` shows an issue's. */
+export function historyLines(events: HistoryEvent[], at: Date | string | number): string[] {
+  const now = new Date(at);
+  const ev = events.filter((e) => Number.isFinite(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const rows = ev.map((e, i) => {
+    const end = i + 1 < ev.length ? Date.parse(ev[i + 1].at) : now.getTime();
+    const round = e.to === "codex-fix" && typeof e.facts?.round === "number" && e.facts.round > 0 ? `  round ${e.facts.round}` : "";
+    const unknown = e.unknown?.length ? `  (${e.unknown.map(safe).join(", ")} unknown)` : "";
+    return `  ${brt(e.at)}  ${`${safe(e.to)}${e.unknown?.length ? "?" : ""}`.padEnd(13)}${dur(end - Date.parse(e.at))}${i + 1 < ev.length ? "" : " (now)"}  ${safe(e.src.kind)}${e.src.ref ? ` ${safe(e.src.ref)}` : ""}${round}${unknown}`;
+  });
+  return ["  history (BRT):", ...rows.map((r) => `  ${r}`)];
+}
+
+/** The part of an event `historyLines` reads (events.cue #PrEvent). */
+export interface HistoryEvent {
+  at: string;
+  to: string;
+  facts?: Record<string, unknown>;
+  unknown?: string[];
+  src: { kind: string; ref?: string };
+}
+
 /** The lines `why` prints for a pull request: its facts, its state with the guard that matched, its steps, what holds each item
- * of `before`, its actor, and last the `next:` line `prstate` prints for the same head. */
-export function whyPrLines(repo: string, n: number, pr: PrFacts): string[] {
+ * of `before`, its actor, then its `history` (`historyLines`, when given), and last the `next:` line `prstate` prints for the same head. */
+export function whyPrLines(repo: string, n: number, pr: PrFacts, history: string[] = []): string[] {
   const m = prMachine();
   const d = derive(pr);
   const s = m.states.find((x: { name: string }) => x.name === d.state)!;
@@ -160,12 +184,13 @@ export function whyPrLines(repo: string, n: number, pr: PrFacts): string[] {
     for (const b of d.before) lines.push(`  before ${b.name}: held by ${d.blockedBy[b.name].filter((k) => k !== "open").join(", ")}: ${b.says}`);
   } else lines.push("  before: nothing missing");
   lines.push(`  actor: ${d.actor}`);
+  lines.push(...history);
   if (d.steps.length) lines.push(`  next: ${d.steps.join(" | ")}`);
   return lines;
 }
 
-/** The data of `why` for a pull request. */
-export function whyPrData(repo: string, n: number, pr: PrFacts) {
+/** The data of `why` for a pull request. `history` is its events, or null (with `historyUnavailable` naming why) when they could not be read. */
+export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknown[] | null, historyUnavailable?: string | null) {
   const m = prMachine();
   const d = derive(pr);
   const s = m.states.find((x: { name: string }) => x.name === d.state)!;
@@ -182,6 +207,8 @@ export function whyPrData(repo: string, n: number, pr: PrFacts) {
     actor: d.actor,
     since: pr.since ?? null,
     next: d.steps,
+    ...(history !== undefined ? { history } : {}),
+    ...(history === null ? { historyUnavailable: historyUnavailable ?? "history could not be read" } : {}),
   };
 }
 

@@ -949,7 +949,7 @@ export function heldByPolicy(view, repo) {
   const h8 = String(view.headRefOid ?? "").slice(0, 8);
   const owner = String(repo ?? "").split("/")[0].toLowerCase();
   // gh pr view (GraphQL) names the bot `github-actions`; REST (prs.ts) names it `github-actions[bot]`.
-  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, "github-actions", owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`].some((m) => String(c.body ?? "").includes(m)));
+  return h8.length === 8 && (view.comments ?? []).some((c) => [BOT, "github-actions", owner].includes(String(c.author?.login ?? "").toLowerCase()) && heldMarkers(h8).some((m) => String(c.body ?? "").includes(m)));
 }
 
 /** A pull request's checks as status reads them (board.ts openPr): `fail` when any check run ended in failure, a timeout, a
@@ -981,7 +981,7 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
   const owner = String(repo).split("/")[0].toLowerCase();
   const first = (ts) => Math.min(...ts.filter(Boolean));
   if (state === "held") {
-    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => String(c.body ?? "").includes(m)));
+    const marks = (comments ?? []).filter((c) => [BOT, owner].includes(String(c.author?.login ?? "").toLowerCase()) && heldMarkers(head).some((m) => String(c.body ?? "").includes(m)));
     const at = first(marks.map((c) => time(c.createdAt)));
     if (Number.isFinite(at)) return { at: iso(at), by: "marker" };
   }
@@ -1000,6 +1000,21 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
 const PASS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 const TRUSTED = ["OWNER", "MEMBER", "COLLABORATOR"];
 const BOT = "github-actions[bot]";
+
+/** The comment markers `prFactsOf` reads, as the patterns it uses (replay.js marksOf keeps exactly the lines these match, so what a
+ * replay reads of a comment is what this reads of it). A global pattern is for `matchAll`, which copies it. */
+export const CODEX_STATE_RE = /<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g;
+export const CODEX_REVIEW_RE = /^<!-- codex-review: (\S+) -->/gm;
+/** A Codex review's finding line at P2, and the `file:line` it names in backticks. */
+export const P2_ITEM_RE = /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/;
+export const P2_LOC_RE = /`([^`\s]+:\d+)`/;
+/** The reply that files a P2: `p2: <KEY> <reviewer>: <file>:<line>`. */
+export const P2_REPLY_RE = /^\s*p2: ([A-Z]+-\d+) (\S+): (\S+:\d+)\s*$/i;
+export const OPUS_RE = /<!-- opus-review: ([0-9a-f]{40}) code=(\S+) security=(\S+) -->/g;
+/** The automerge held marker for a head's first 8 hex digits, in both its spellings. */
+export const heldMarkers = (h8) => [`<!-- automerge: gate-changed-${h8} -->`, `<!-- automerge: fork-${h8} -->`];
+/** The held marker of any head: its spelling and its 8 hex digits are the captures. */
+export const HELD_RE = /<!-- automerge: (gate-changed|fork)-([0-9a-f]{8}) -->/g;
 
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
  * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
@@ -1074,18 +1089,18 @@ export function prFactsOf(view, opts) {
   const bots = comments.filter((c) => c.login === BOT).sort(byTime);
   const trusted = comments.filter((c) => c.trusted).sort(byTime);
 
-  const rounds = bots.flatMap((c) => [...c.body.matchAll(/<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g)].map((m) => Number(m[1])));
-  const held = comments.some((c) => (c.login === BOT || c.login === owner) && [`<!-- automerge: gate-changed-${head} -->`, `<!-- automerge: fork-${head} -->`].some((m) => c.body.includes(m)));
-  const marks = trusted.flatMap((c) => [...c.body.matchAll(/<!-- opus-review: ([0-9a-f]{40}) code=(\S+) security=(\S+) -->/g)]).filter((m) => m[1] === headFull);
+  const rounds = bots.flatMap((c) => [...c.body.matchAll(CODEX_STATE_RE)].map((m) => Number(m[1])));
+  const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));
+  const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);
 
   const replies = trusted.flatMap((c) =>
-    c.body.split("\n").map((l) => /^\s*p2: [A-Z]+-\d+ (\S+): (\S+:\d+)\s*$/i.exec(l)).filter(Boolean).map((m) => ({ reviewer: m[1].toLowerCase(), loc: m[2], at: c.at }))
+    c.body.split("\n").map((l) => P2_REPLY_RE.exec(l)).filter(Boolean).map((m) => ({ reviewer: m[2].toLowerCase(), loc: m[3], at: c.at }))
   );
   let p2Unfiled = 0;
-  for (const reviewer of new Set(bots.flatMap((c) => [...c.body.matchAll(/^<!-- codex-review: (\S+) -->/gm)].map((m) => m[1].toLowerCase())))) {
+  for (const reviewer of new Set(bots.flatMap((c) => [...c.body.matchAll(CODEX_REVIEW_RE)].map((m) => m[1].toLowerCase())))) {
     const mine = bots.filter((c) => new RegExp(`^<!-- codex-review: ${reviewer.replace(/[^a-z0-9-]/g, "")} -->`, "im").test(c.body)).at(-1);
-    const items = mine.body.split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/.test(l)).map((l) => /`([^`\s]+:\d+)`/.exec(l)?.[1] ?? null);
+    const items = mine.body.split("\n").filter((l) => P2_ITEM_RE.test(l)).map((l) => P2_LOC_RE.exec(l)?.[1] ?? null);
     const filedBy = replies.filter((r) => r.reviewer === reviewer);
     const unmatched = items.filter((loc) => loc && !filedBy.some((r) => r.loc === loc)).length;
     const after = filedBy.filter((r) => r.at > mine.updated).length;
