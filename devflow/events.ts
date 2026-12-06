@@ -527,8 +527,8 @@ export function eventLines(events: AnyEvent[]): string[] {
 }
 
 /** A line of an app's runs.jsonl, reduced to what the replay reads: times as ISO (UTC), the steps in the order run, the gap, the commit's first 8 hex digits, whether the
- * run made its own record (`notes`) and whether it is a paused skip (`why` is exactly `paused`). Nothing else of the line is kept, `why` above all: it is free text, often a
- * shell line holding local paths. */
+ * run made its own record (`notes`) and why a skipped line skipped (`skip`, a fixed name sorted from `why` by SKIP_PATTERNS, null on any other line; `paused` is `skip === "paused"`).
+ * Nothing else of the line is kept, `why` above all: it is free text, often a shell line holding local paths. */
 export type ReleaseRun = {
   started: string;
   ended: string | null;
@@ -539,7 +539,28 @@ export type ReleaseRun = {
   commit: string | null;
   record: boolean;
   paused: boolean;
+  skip: SkipReason | null;
 };
+
+/** Why a skipped line skipped: the owner's pause, another run holding the lock, nothing new to release (main is serving, nothing it watches changed, or it is behind the last tried commit), any other reason. */
+export type SkipReason = "paused" | "lock" | "unchanged" | "other";
+
+/** How `why` of a skipped line is sorted into a SkipReason, in order, by the words release-cron/release-cron.ts writes (`run <pid> still going`, `main <8 hex> is serving as`, `nothing under <paths> changed since`,
+ * `<8 hex> is behind <8 hex>`); a line worded otherwise is "other". Held against quotes of those lines by tests/unit/devflow_events.cue. */
+export const SKIP_PATTERNS: [SkipReason, RegExp][] = [
+  ["paused", /^paused$/],
+  ["lock", /^run \d+ still going$/],
+  ["unchanged", /^nothing under /],
+  ["unchanged", /^main [0-9a-f]{8} is serving/],
+  ["unchanged", /^[0-9a-f]{8} is behind /],
+];
+
+/** The reason a skipped line's `why` gives, null for a line that is no skip. */
+export function skipOf(outcome: string, why: unknown): SkipReason | null {
+  if (outcome !== "skipped") return null;
+  const w = typeof why === "string" ? why : "";
+  return SKIP_PATTERNS.find(([, re]) => re.test(w))?.[0] ?? "other";
+}
 
 const OUTCOMES = ["released", "failed", "skipped", "dry", "bisect", "stopped"];
 
@@ -591,6 +612,7 @@ export function reduceRuns(text: string, app: string): { runs: ReleaseRun[]; inv
       commit: typeof r.commit === "string" && /^([0-9a-f]{8}|[0-9a-f]{40})$/i.test(r.commit) ? r.commit.slice(0, 8).toLowerCase() : null,
       record: typeof r.notes === "string" && r.notes !== "",
       paused: r.why === "paused",
+      skip: skipOf(r.outcome, r.why),
     });
   });
   return { runs, invalid, notes };
@@ -602,9 +624,10 @@ export const runsDir = () => `${Deno.env.get("HOME") ?? "."}/.cache/pronto/relea
 /** The release events of `apps` (null: every app with a runs.jsonl under `dir`) of the last `days` days, oldest first. Each app's whole file is read, a few ms, and replayed
  * (replay.js releaseReplay), so the state at the start of the window is right; the events that fell in the window are kept (`opts.full`: all of them). Local reads only: no network, no cache. A file
  * that is missing, a line that could not be reduced and a run line left out are named in `unavailable`, and the other apps are still read. */
-export function releaseEvents(apps: string[] | null, days: number, now: Date, dir: string = runsDir(), opts: { full?: boolean } = {}): { events: ReleaseEvent[]; unavailable: string[] } {
+export function releaseEvents(apps: string[] | null, days: number, now: Date, dir: string = runsDir(), opts: { full?: boolean; runs?: boolean } = {}): { events: ReleaseEvent[]; unavailable: string[]; runs?: Record<string, ReleaseRun[]> } {
   const unavailable: string[] = [];
   const events: ReleaseEvent[] = [];
+  const runsOf: Record<string, ReleaseRun[]> = {};
   const sinceMs = now.getTime() - days * 86400000;
   // What is printed of the directory: the default as `~/.cache/...`, never the expanded home; `--runs` as given.
   const shown = dir === runsDir() ? "~/.cache/pronto/release-cron" : dir;
@@ -635,11 +658,12 @@ export function releaseEvents(apps: string[] | null, days: number, now: Date, di
       continue;
     }
     const red = reduceRuns(text, app);
+    runsOf[app] = red.runs;
     unavailable.push(...red.invalid.map((m) => `${m}: left out`), ...red.notes);
     const r = releaseReplay(red.runs, app, { readAt: now.toISOString() }) as { events: ReleaseEvent[]; notes: { at: string; text: string }[] };
     events.push(...(opts.full ? r.events : r.events.filter((e) => Date.parse(e.at) >= sinceMs)));
     unavailable.push(...r.notes.filter((n) => Date.parse(n.at) >= sinceMs).map((n) => n.text));
   }
   events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
-  return { events, unavailable };
+  return opts.runs ? { events, unavailable, runs: runsOf } : { events, unavailable };
 }

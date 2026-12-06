@@ -460,12 +460,21 @@ cases: {
 		{call: "devflow.workflowJson", holds: {release: {top: df.workflow.release.top}}},
 		{call: "devflow.releaseState", args: [{app: "brawl-chess", now: 1790000000000}], holds: {state: "fetching", guard: 1, facts: {running: false, phase: "", unhandled: "", paused: false, due: true}}},
 	]}
-	// Every case of workflow_release_cases.cue goes through flow.js releaseState: the top state the CUE gives is the one the JS gives.
+	// Every case of workflow_release_cases.cue goes through flow.js releaseState and holds its whole `want`: the top state, the driver, and the
+	// bisect, fix-first and record flags the CUE gives are the ones the JS gives, read from the machine's tables.
 	for n, c in df.releaseCases {
 		"devflow workflow: release machine, \(n)": {suite: "devflow", steps: [
-			{call: "devflow.releaseState", args: [c.in], holds: {state: c.want.top}},
+			{call: "devflow.releaseState", args: [c.in], holds: {state: c.want.top, for k, v in c.want if k != "top" {(k): v}}},
 		]}
 	}
+	"devflow workflow: the release flags and drivers the JS reads are the tables workflow_release.cue exports": {suite: "devflow", steps: [
+		{call: "devflow.workflowJson", holds: {release: {flags: df.workflow.release.flags, drivers: df.workflow.release.drivers}}},
+	]}
+	"devflow workflow: flagFactsOf derives the flag facts from the machine's data: a cause that gave no verdict, and a lease touched less than driverLeaseMin ago": {suite: "devflow", steps: [
+		{call: "devflow.flagFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastRun: {outcome: "failed", cause: "noVerdict"}}, "failed"], expect: {top: "failed", noVerdict: true, leaseFresh: false}},
+		{call: "devflow.flagFactsOf", args: [{app: "brawl-chess", now: 1790000000000, lastRun: {outcome: "failed", cause: "previewFailed"}, driverTouched: 1790000000000 - 29*60000}, "failed"], expect: {top: "failed", noVerdict: false, leaseFresh: true}},
+		{call: "devflow.flagFactsOf", args: [{app: "brawl-chess", now: 1790000000000, driverTouched: 1790000000000 - 30*60000}, "waiting-gap"], expect: {top: "waiting-gap", noVerdict: false, leaseFresh: false}},
+	]}
 	"devflow workflow: releaseFactsOf takes the phase from this app's line alone, and a handled or skipped run is no unhandled outcome": {suite: "devflow", steps: [
 		{call: "devflow.releaseFactsOf", args: [{app: "studio", now: 1790000000000, running: true, active: {app: "brawl-chess", phase: "release"}}], holds: {running: true, phase: ""}},
 		{call: "devflow.releaseFactsOf", args: [{app: "brawl-chess", now: 1790000000000, running: true, active: {app: "brawl-chess", phase: "release"}}], holds: {phase: "release"}},
@@ -556,6 +565,12 @@ cases: {
 		]}
 	}
 
+	// #Next's `next` through the composition: the first of pullOrder that mayStart lets the lane start (flow.js nextReady).
+	for n, c in df.queueCases {
+		"devflow workflow: nextReady, \(n)": {suite: "devflow", steps: [
+			{call: "devflow.nextReady", args: [c.in.ready, c.in.lane, {order: c.in.order, jump: c.in.jump}], expect: c.want.next},
+		]}
+	}
 	for n, c in df.queueCases {
 		let pulls = [for q in c.in.ready {
 			key:      q.key

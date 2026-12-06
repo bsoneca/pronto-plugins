@@ -107,6 +107,8 @@ measureRefusals: {
 	// Where a pull request's time goes, for the bottleneck ranking (flow.js bottlenecks): `work` is someone or a machine acting on the head,
 	// `wait` the head sitting in a hold or a queue. Every state but merged and closed is exactly one of them.
 	measure!: {work: [...string], wait: [...string]}
+	// The most Codex rounds a pull request goes through, as the policy a what-if moves (flow.js whatif `rounds=<n>`): null is today's, no cap (_pr.rounds).
+	roundCap: *null | (int & >=0)
 	// The last state holds on any facts, so every facts have a state (#Derive never finds none).
 	_catchAll: true & (len(states[len(states)-1].when) == 1 && len(states[len(states)-1].when[0]) == 0)
 }

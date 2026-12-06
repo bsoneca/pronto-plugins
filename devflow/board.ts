@@ -5,7 +5,7 @@
 //   board.ts status <repo> [--json]                     the slots busy, what is stuck, each lane's Ready queue with ages, what starves, merges by day (from each issue's completed_at; today's from its history), the open issues by state
 //   board.ts start <repo> <KEY> [--session <id>]        Implementing, if its lane (engineer, SRE or architect) has a slot (a P0 always); the claim comment names the session (else env PRONTO_SESSION), so status shows who holds the key
 //   board.ts pull <repo> [--lane engineer|SRE|architect|feature] [--session <id>]  start the lane's first issue in the Ready queue (feature: an engineer's feature issue alone; the engineer lane's reserved slots take only those)
-//   board.ts flow <repo> [--days N] [--json] [--html <file>] [--from <snapshot.json>] [--dora <file>] [--runs <dir>]   how the flow ran over the last N days (7), against the N before: the verdict first (devflow/flow.js flowVerdict), then lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in the window (the summary line is kept for status), then the lead time from Ready split into Ready wait, work, PR states, release gap and release run, the bottlenecks (every state of the three machines ranked by its share of that lead time, waits apart from work: workflow.cue and workflow_pr.cue say which is which), the pull requests (time in each state, Codex rounds, red and its fix), the releases (outcomes by cause, time per step and state, from release-cron's runs.jsonl, --runs <dir> reads another state directory), the lanes' throughput and WIP, and this window against the last (`too few to compare` below 7 on either side), all computed from the event log (devflow/stats.cue); a source that cannot be read (the board, gh, runs.jsonl) is named, the rest is shown and the exit is 1. --json prints the snapshot (stats.cue #FlowSnapshot: titles and comments are never in it); --html writes the page from it (devflow/render.js flowHtml, in BRT, as one self-contained page); --html <file> --from <snapshot.json> renders a saved snapshot with no read at all (--from needs --html, else exit 2); --dora <file> sets a saved `tools/metrics/dashboard.ts --json-out` beside the lead time (three figures an app, nothing else of it)
+//   board.ts flow <repo> [--days N] [--json] [--html <file>] [--from <snapshot.json>] [--dora <file>] [--runs <dir>] [--whatif fixFirst=off|on|gap=<min>|slots=[<lane>:]<n>|rounds=<n>|none[,...]]   how the flow ran over the last N days (7), against the N before: the verdict first (devflow/flow.js flowVerdict), then lead time, throughput, flow efficiency and each stage's time, work or wait, from the issues completed in the window (the summary line is kept for status), then the lead time from Ready split into Ready wait, work, PR states, release gap and release run, the bottlenecks (every state of the three machines ranked by its share of that lead time, waits apart from work: workflow.cue and workflow_pr.cue say which is which), the pull requests (time in each state, Codex rounds, red and its fix), the releases (outcomes by cause, time per step and state, from release-cron's runs.jsonl, --runs <dir> reads another state directory), the lanes' throughput and WIP, and this window against the last (`too few to compare` below 7 on either side), all computed from the event log (devflow/stats.cue); a source that cannot be read (the board, gh, runs.jsonl) is named, the rest is shown and the exit is 1. --json prints the snapshot (stats.cue #FlowSnapshot: titles and comments are never in it); --html writes the page from it (devflow/render.js flowHtml, in BRT, as one self-contained page); --html <file> --from <snapshot.json> renders a saved snapshot with no read at all (--from needs --html, else exit 2); --dora <file> sets a saved `tools/metrics/dashboard.ts --json-out` beside the lead time (three figures an app, nothing else of it); --whatif (change 4b, devflow/whatif.js) replays the events with one parameter changed, each on its own against today's policy: gap=<min> (the release loop's gap, 10 to 1440), slots=[<lane>:]<n> (a lane's slots, the lane engineer by default), rounds=<n>|none (a cap on Codex rounds) and fixFirst=off (a failed release's retry waits the gap and its fix-first issue does not jump the queue); it prints what moved (Ready to release, the gap stage, restore time, ...) with the assumptions counted, first checking that today's policy replayed gives the observed figures exactly: when it does not, the values are withheld, the figures named and the exit is 1; a bad value, or --whatif with --from, is exit 2; slots and fixFirst also read every issue of two windows from Plane (the same cap and cache), gap and rounds read nothing more
 //   board.ts move <repo> <KEY> <State> [--why <text>]   Refine, Ready, Backlog or Cancelled, by the repository's name for the state or its role (the others are the hooks')
 //   board.ts file <repo> --title <t> --app <app> [--bug] [--priority P0..P3] [--flag <f>] [--body <text>]
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
@@ -23,15 +23,17 @@ import { cmd, flagsOf } from "../intents/shell.ts";
 import { type Board, esc } from "./board/board.ts";
 import { ageOf, doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, heldByPolicy, rollupCi, stuckOf, waitPlan } from "./flow.js";
 import { move as hookMove } from "./hook.ts";
-import { contextOf, file as fileIssue, flowStatus, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
+import { contextOf, file as fileIssue, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
 import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
-import { type AnyEvent, eventLines, type PrCost, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
-import { doraFrom, flowTextLines, pageFromSnapshot, pageOf, snapshotOf, wantedOf } from "./flowsnap.ts";
+import { type AnyEvent, eventLines, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
+import { flowTextLines, pageFromSnapshot, pageOf, snapshotOf } from "./flowsnap.ts";
+import { flowReadsOf } from "./flowread.ts";
+import { parseWhatIf, whatIfsOf } from "./whatif.js";
 import { cmp, issueReplay } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
@@ -90,9 +92,21 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
 }
 // `flow --from s.json --html p.html` with no repository: the first argument is then a flag, not the repository.
 const flowArgs = repoArg?.startsWith("--") ? [repoArg, ...rest] : rest;
+// A `--whatif` that is no what-if is a usage error before anything is read (exit 2), whatever else the verb was asked.
+if (verb === "flow" && flagsOf(flowArgs).whatif !== undefined) {
+  const parsed = parseWhatIf(flagsOf(flowArgs).whatif);
+  if ("error" in parsed) {
+    console.error(`flow: ${parsed.error}`);
+    Deno.exit(2);
+  }
+}
 if (verb === "flow" && flagsOf(flowArgs).from !== undefined) {
   // A saved snapshot rendered as a page: nothing is read but the snapshot, so it needs no repository, no board, no gh and no token.
   const f = flagsOf(flowArgs);
+  if (f.whatif !== undefined) {
+    console.error("flow: --whatif replays events; a saved snapshot holds none, so it cannot go with --from");
+    Deno.exit(2);
+  }
   if (f.from === "true" || !f.html || f.html === "true") {
     console.error("flow: --from <snapshot.json> needs --html <file>, and each a value");
     Deno.exit(2);
@@ -441,7 +455,8 @@ async function pull(f: Record<string, string>) {
 }
 
 /** How the flow ran over the last `--days` (7) against the `--days` before: the snapshot (flowsnap.ts, stats.cue #FlowSnapshot) printed as lines, or with `--json` as JSON, and with `--html` as a page. The
- * summary line is written to the cache, where status finds it. A source that cannot be read (the board, gh, runs.jsonl, the DORA file) is named, the others are shown, and the exit is 1. */
+ * summary line is written to the cache, where status finds it. `--whatif` adds what each change of policy would have done (whatif.js), each against today's alone. A source that cannot be read (the board, gh,
+ * runs.jsonl, the DORA file), or a what-if that is not exact, is named, the others are shown, and the exit is 1. The reads are flowread.ts's. */
 async function flowVerb() {
   const f = flagsOf(rest);
   for (const k of ["html", "dora", "runs"]) {
@@ -452,74 +467,29 @@ async function flowVerb() {
   }
   const days = Number(f.days ?? 7);
   if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error("--days is a whole number of days, 1 to 365");
-  const now = new Date();
-  const unavailable: string[] = [];
-  const notes: string[] = [];
-  const reads = { reads: 0 };
-  const cost: PrCost = { spent: 0, reads: 0, cached: 0 };
-  // What this run costs, said every 30 s and at the end: GraphQL points spent on pull requests and Plane's activity reads.
-  const say = () => console.error(`flow: progress: ${reads.reads} Plane activity reads, ${cost.reads} pull requests read from GitHub, ${cost.cached} from the cache (${cost.spent} GraphQL points spent)`);
-  const ticker = setInterval(say, 30000);
-  let issue: Awaited<ReturnType<typeof flowStatus>> | null = null;
-  let stateRoles: Record<string, string> = {};
-  const prs: AnyEvent[] = [];
-  const links: Record<string, { keys: string[]; apps: string[] }> = {};
-  // With no repository configured there is nothing to read and nothing partial.
-  let prRead = flow!.prs.repos.length > 0;
-  let prPartial = false;
-  let prRefused = false;
-  let rel: ReturnType<typeof releaseEvents> = { events: [], unavailable: [] };
-  let releaseRead = true;
-  let dora = null;
-  try {
-    if (!b) unavailable.push("board: no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)");
-    else {
-      try {
-        const cache = readCache();
-        const all = await board.issues(project, true);
-        const ctx = await contextOf(board, flow!, project);
-        stateRoles = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]).filter(([, r]) => r));
-        try {
-          issue = await flowStatus(board, ctx, all, now, days, cache, undefined, reads);
-        } finally {
-          cache.save(new Set(all.map((i) => i.id)));
-        }
-      } catch (e) {
-        // Plane's status code and nothing it said: its body can hold anything.
-        const code = /^plane \w+ \S+: ([1-5]\d\d)\b/.exec(String((e as Error).message))?.[1];
-        unavailable.push(`board: unavailable${code ? ` (HTTP ${code})` : ""}`);
-      }
+  // What is asked for is checked before anything is read: a bad --whatif is a usage error, exit 2.
+  let specs: { param: string; lane?: string; value: number | boolean | null }[] = [];
+  if (f.whatif !== undefined) {
+    const parsed = parseWhatIf(f.whatif);
+    if ("error" in parsed) {
+      console.error(`flow: ${parsed.error}`);
+      Deno.exit(2);
     }
-    // The last window and the one before it: both read at once, from the same caches `events` and `why` keep. A pull request that is open and not cached is not read
-    // (nothing here measures an open one), an older one is read only when it names an issue that finished in either window (`wantedOf`), and the whole run, every repository together, stops starting reads at 1000 GraphQL points.
-    const wanted = issue ? wantedOf(issue.issueEvents, now, days) : undefined;
-    for (const r of flow!.prs.repos) {
-      const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true, terminalOnly: true, maxPoints: 1000, wanted, cost });
-      prs.push(...got.events);
-      Object.assign(links, got.links);
-      unavailable.push(...got.unavailable);
-      notes.push(...got.notes);
-      if (!got.listed) prRead = false;
-      if (got.coverage.partial) prPartial = true;
-      if (got.coverage.refused) prRefused = true;
-    }
-    rel = releaseEvents(null, 2 * days, now, f.runs, { full: true });
-    unavailable.push(...rel.unavailable);
-    releaseRead = !(rel.events.length === 0 && rel.unavailable.some((u) => u.startsWith("release-cron: cannot read")));
-    if (f.dora) {
-      try {
-        const d = doraFrom(Deno.readTextFileSync(f.dora));
-        dora = d.dora;
-        if (!dora) unavailable.push(`--dora ${safe(f.dora)}: ${d.why}`);
-      } catch (e) {
-        unavailable.push(`--dora ${safe(f.dora)}: ${safe((e as Error).name)}`);
-      }
-    }
-    say();
-  } finally {
-    clearInterval(ticker);
+    specs = parsed.specs;
   }
-  const snap = snapshotOf({ now, days, issue, stateRoles, prEvents: prs, links, prRead, prPartial, prRefused, releaseEvents: rel.events, releaseRead, dora, unavailable, notes });
+  const now = new Date();
+  const reads = await flowReadsOf({ flow: flow!, board: b?.board ?? null, project, readCache }, {
+    days,
+    now,
+    runs: f.runs,
+    dora: f.dora,
+    queue: specs.some((s) => s.param === "slots" || s.param === "fixFirst"),
+    progress: (line) => console.error(`flow: progress: ${line}`),
+  });
+  const made = whatIfsOf(reads, specs);
+  reads.unavailable.push(...made.unavailable);
+  const { unavailable, notes, issue } = reads;
+  const snap = snapshotOf(reads, specs.length ? { whatif: made.whatif } : {});
   if (issue) {
     try {
       const file = flowFile();

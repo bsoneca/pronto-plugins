@@ -172,6 +172,27 @@ export function pullOrder(issues, order = "ready") {
   return [...issues].sort((a, b) => Number(!!b.jump && !!b.p0) - Number(!!a.jump && !!a.p0) || Number(!!b.jump) - Number(!!a.jump) || (t(a) < t(b) ? -1 : t(a) > t(b) ? 1 : 0) || u(a) - u(b) || a.sequence - b.sequence);
 }
 
+/** The split of a lane's slots for `mayStart`: only the engineer lane keeps `reserved` slots for feature issues (`featureBusy` of the busy ones are features, `feature` says whether this issue is one); another lane has none (null). */
+export function laneSplit(name, lane, feature) {
+  return name === "engineer" ? { reserved: lane.reserved ?? 0, featureBusy: lane.featureBusy ?? 0, feature } : null;
+}
+
+/** The composition `#Next` of workflow.cue names: the key of the first of `pullOrder(queued, cfg.order)` that `mayStart` lets the lane start, null
+ * when none. `queued` are `#Queued` (`{key, sequence, bug, feature, priority: "P0".."P3"|"none", readyAt, filedAt, umbrella?}`), `lane` is
+ * `{slots, busy, reserved, featureBusy}`, `cfg` is `{order, jump, name}` (`jump`: the priorities whose bugs jump, default P0 and P1; `name`: the
+ * lane's name for the `why`, default "engineer"). Pure: the queue's I/O (queue.ts `pull`) iterates the same two functions. */
+export function nextReady(queued, lane, cfg = {}) {
+  const jump = cfg.jump ?? ["P0", "P1"];
+  const rows = queued.map((q) => {
+    const j = !!q.bug && jump.includes(q.priority);
+    return { ...q, jump: j, p0: j && q.priority === "P0" };
+  });
+  const order = pullOrder(rows, cfg.order ?? "ready");
+  const name = cfg.name ?? "engineer";
+  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature)).ok);
+  return first ? first.key : null;
+}
+
 /** Where an issue sorts in "filed" order: when it was filed and the number it sorts at. With `inherit`
  * (`queue.childrenAtUmbrella`), a child takes its umbrella's creation time and number, found by the id
  * its `parent` names among `all` (`{id, sequence_id, created_at, parent}`); one level only, so a cycle
@@ -630,7 +651,7 @@ export function staysOf(events) {
   return Object.fromEntries([...byId(events)].map(([id, es]) => [id, es.map((e, n) => ({ state: e.to, at: e.at, end: es[n + 1]?.at ?? null, unknown: (e.unknown ?? []).filter((u) => !ALWAYS_UNKNOWN.includes(u)) }))]));
 }
 
-const pctOf = (xs) => ({ p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), count: xs.length });
+export const pctOf = (xs) => ({ p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), count: xs.length });
 
 /** Per-state figures from samples `{state, ms, unk}` (unk: ms of the sample whose entering event was unknown): for each state with time, p50 and p85 over the samples with time in it,
  * its share of all the time (sharesOf), and `unknownShare`, the part of the state's time that is unknown. */
@@ -649,7 +670,7 @@ function stateStats(samples) {
   return Object.fromEntries(names.map((n) => [n, { ...pctOf(by.get(n).xs), share: shares[n], unknownShare: round3(by.get(n).unk / by.get(n).total) }]));
 }
 
-/** One machine's figures over `win` = `{from, to}` (ISO), `[from, to)`; `opts.open` (issue only) is `{lane: n}` in work now. See devflow/stats.cue for the shapes. A pull request is counted when its last event
+/** One machine's figures over `win` = `{from, to}` (ISO), `[from, to)`; `opts.open` (issue only) is `{lane: n}` in work now, `opts.ids` (pr only) the ids of the pull requests that are the cohort, as a what-if pins it (the window then bounds nothing for the pull requests). See devflow/stats.cue for the shapes. A pull request is counted when its last event
  * (merged or closed) falls in the window, and its whole life with it; an issue when it last entered Merged, Live or Done in it (flowStats' rule); a release's outcomes and steps by the `end` events in it and its
  * states by the stays that ended in it, each stay one sample. A stay that began with an unknown fact counts as known time in its state and also in its `unknownShare` (conflict, always unknown, is left out). */
 export function machineStats(events, machine, win, opts = {}) {
@@ -657,16 +678,17 @@ export function machineStats(events, machine, win, opts = {}) {
   const to = Date.parse(win.to);
   const days = (to - from) / DAY_MS;
   const inWin = (t) => t >= from && t < to;
-  if (machine === "pr") return prStats(events, inWin, days);
+  if (machine === "pr") return prStats(events, inWin, days, opts.ids ? new Set(opts.ids) : null);
   if (machine === "release") return releaseStats(events, inWin);
   if (machine === "issue") return issueStats(events, inWin, days, opts);
   throw new Error(`no stats for machine ${machine}`);
 }
 
-function prStats(events, inWin, days) {
+function prStats(events, inWin, days, ids = null) {
   const all = byId(events);
   const stays = staysOf(events);
-  const cohort = [...all].filter(([, es]) => TERMINAL_PR.includes(es[es.length - 1].to) && inWin(Date.parse(es[es.length - 1].at)));
+  // `ids` (opts.ids, a what-if's pinned cohort) names the pull requests that count whatever their events say now; else those whose last event is in the window.
+  const cohort = [...all].filter(([id, es]) => TERMINAL_PR.includes(es[es.length - 1].to) && (ids ? ids.has(id) : inWin(Date.parse(es[es.length - 1].at))));
   const samples = [];
   const fix = [];
   const roundOf = [];
@@ -738,6 +760,17 @@ function releaseStats(events, inWin) {
     }
   }
   const tried = outcomes.released + outcomes.failed;
+  const restores = [];
+  let open = 0;
+  // Time to restore: from a failed run's end to the end of the next released run of its app, counted for the first failure of a streak (the one after a release, or none) that ended in the window; one with no release yet is open.
+  for (const rows of byId(events.filter((e) => e.src?.kind === "end" && ["released", "failed"].includes(e.facts?.outcome))).values()) {
+    rows.forEach((e, n) => {
+      if (e.facts.outcome !== "failed" || rows[n - 1]?.facts.outcome === "failed" || !inWin(Date.parse(e.at))) return;
+      const next = rows.slice(n + 1).find((x) => x.facts.outcome === "released");
+      if (next) restores.push(Date.parse(next.at) - Date.parse(e.at));
+      else open++;
+    });
+  }
   return {
     runs: ends.length,
     outcomes,
@@ -746,6 +779,7 @@ function releaseStats(events, inWin) {
     run: pctOf(runs),
     steps: Object.fromEntries([...steps].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, xs]) => [name, pctOf(xs)])),
     states: stateStats(samples),
+    restore: { ...pctOf(restores), open },
   };
 }
 
@@ -771,6 +805,17 @@ function reachedOf(es) {
   return i < es.length - 1 ? Date.parse(es[i + 1].at) : null;
 }
 
+/** The ids of the pull requests whose life ended (merged or closed) in `win`: the cohort of `machineStats(events, "pr", win)`, which a what-if pins by `opts.ids`. */
+export function reachedPrIds(prEvents, win) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  return [...byId(prEvents)].filter(([, es]) => {
+    const last = es[es.length - 1];
+    const t = Date.parse(last.at);
+    return TERMINAL_PR.includes(last.to) && t >= from && t < to;
+  }).map(([id]) => id);
+}
+
 /** The keys of the issues that reached Merged, Live or Done in `win`, for reading only the pull requests that matter to a window. */
 export function reachedKeys(issueEvents, win) {
   const from = Date.parse(win.from);
@@ -784,7 +829,7 @@ export function reachedKeys(issueEvents, win) {
 /** The lead from Ready to release, issue by issue (exported for the bottleneck ranking and the tests): for each issue that reached Merged, Live or Done in `win`, the instants `tReady`, `tImpl`, `tPr`,
  * `tMerge`, `tStart` and `tEnd` (ms; the last two null unless a run released it), made contiguous (each at least the one before), the five stages' ms, the PR states' ms of the `pr` stage (`prStates`), the release states' ms of the gap and of the run (`gapStates`, `runStates`: those of the releasing run's app) and how the issue joined: `released`, `notReleased` (its apps have no released run yet), `noRelease` (its pull requests touch no `apps/<x>/`) or `unread` (pull requests name its key but none was read) or `unlinked` (no pull request names its key:
  * its review and merged entries stand for them). A pull request is an issue's when `links` (`owner/repo#n` to `{keys, apps}`) names its key, and one opened after the issue reached Merged is a follow-up (`followUps`), not part of the lead. */
-export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
+export function leadRows(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
   const from = Date.parse(win.from);
   const to = Date.parse(win.to);
   const issues = byId(issueEvents);
@@ -798,10 +843,13 @@ export function leadRows(issueEvents, prEvents, releaseEvents, links, win) {
   // A pull request names an issue by each key in its title or branch: it is linked to all of them.
   const linkedBy = new Map();
   for (const [id, l] of Object.entries(links ?? {})) for (const k of l?.keys ?? []) linkedBy.set(k, [...(linkedBy.get(k) ?? []), id]);
+  // `opts.cohort` (issue keys, a what-if's pinned cohort) is the cohort instead of the issues that reached Merged, Live or Done in the window; the window then bounds only what has happened by `to`.
+  const pinned = opts.cohort ? new Set(opts.cohort) : null;
   const rows = [];
   for (const [key, es] of issues) {
+    if (pinned && !pinned.has(key)) continue;
     const reached = reachedOf(es);
-    if (reached === null || reached < from || reached >= to) continue;
+    if (reached === null || (pinned ? reached >= to : reached < from || reached >= to)) continue;
     const entries = (role) => es.filter((e) => e.to === role).map((e) => Date.parse(e.at));
     const all = linkedBy.get(key) ?? [];
     const read = all.filter((id) => prs.has(id));
@@ -877,8 +925,8 @@ function releaseSplit(app, releaseStays, a, b) {
 /** The lead from Ready to release, split into its five stages, for the issues that reached Merged, Live or Done in `win` (leadRows); null when none did. The stages, `ready`
  * (Ready wait), `work`, `pr` (PR states), `gap` (the release gap) and `run` (the release run), are contiguous, so they add up to the lead, and an issue not released adds 0 to the last two.
  * `toMerge` is Ready to merge for all of them, `toRelease` Ready to the run's end for the released. `prStates` splits the `pr` stage. */
-export function leadStages(issueEvents, prEvents, releaseEvents, links, win) {
-  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win);
+export function leadStages(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
+  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win, opts);
   if (!rows.length) return null;
   const count = (status) => rows.filter((r) => r.status === status).length;
   const names = ["ready", "work", "pr", "gap", "run"];
@@ -919,7 +967,7 @@ const STAGE_ORDER = ["ready", "work", "pr", "gap", "run"];
  * (an unlinked issue's `pr` stage, a gap no stay of the app covers), is `unknown` in the state `none`. Each stage's rows add up to its ms, and `share` is one sharesOf over every row, so they add up to 1;
  * `wait`, `work` and `unknown` and `byMachine` are the sums of the rows' shares, so each adds up to 1 too. Time not yet released adds nothing to the gap and the run. Ranked by ms, then machine, stage and state. */
 export function bottlenecks(issueEvents, prEvents, releaseEvents, links, win, opts = {}) {
-  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win);
+  const rows = leadRows(issueEvents, prEvents, releaseEvents, links, win, { cohort: opts.cohort });
   if (!rows.length) return null;
   const kinds = (opts.machine ?? workflowJson()).lead.stages;
   const measure = (opts.pr ?? prMachine()).measure;
@@ -1434,12 +1482,36 @@ export function releaseFactsOf(input) {
   };
 }
 
-/** `{state, guard, facts}` of the release machine for `input` (#ReleaseIn): the first row of `machine.top` (workflow.json's `release`)
- * whose `when` holds on `releaseFactsOf(input)`, `guard` the index of the guard of that row that held first. */
+/** The facts the release flags and the driver are decided on (#ReleaseFlagFacts): `top` the top state, `noVerdict` the last run's cause is one the
+ * bisect never judges (`machine.bisect.noVerdictCauses`), `leaseFresh` the lead's lease was touched strictly less than `machine.driverLeaseMin`
+ * minutes ago. Derives facts only: who drives and what is set going are the machine's `drivers` and `flags`. */
+export function flagFactsOf(input, top, machine = workflowJson().release) {
+  const last = input.lastRun ?? null;
+  const touched = input.driverTouched ?? null;
+  return {
+    top,
+    noVerdict: last !== null && machine.bisect.noVerdictCauses.includes(last.cause ?? ""),
+    leaseFresh: touched !== null && input.now - touched < machine.driverLeaseMin * 60000,
+  };
+}
+
+/** `{state, guard, facts, driver, bisects, fixFirst, record}` of the release machine for `input` (#ReleaseIn): the first row of `machine.top`
+ * (workflow.json's `release`) whose `when` holds on `releaseFactsOf(input)`, `guard` the index of the guard of that row that held first; `driver`
+ * the first row of `machine.drivers` that holds on `flagFactsOf`, and each flag true when some guard of its table in `machine.flags` holds. */
 export function releaseState(input, machine = workflowJson().release) {
   const facts = releaseFactsOf({ ...input, gapMin: input.gapMin ?? machine.gapMin });
   const row = machine.top.find((r) => anyHolds(r.when, facts));
-  return { state: row.name, guard: row.when.findIndex((g) => guardHolds(g, facts)), facts };
+  const flagFacts = flagFactsOf(input, row.name, machine);
+  const flag = (table) => table.some((g) => guardHolds(g, flagFacts));
+  return {
+    state: row.name,
+    guard: row.when.findIndex((g) => guardHolds(g, facts)),
+    facts,
+    driver: machine.drivers.find((r) => anyHolds(r.when, flagFacts)).name,
+    bisects: flag(machine.flags.bisects),
+    fixFirst: flag(machine.flags.fixFirst),
+    record: flag(machine.flags.record),
+  };
 }
 
 /** A guard as a line: `ci=pending, gate!=failure, round>=3`, `{}` (holds on any facts) as `always`. */
