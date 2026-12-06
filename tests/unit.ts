@@ -18,17 +18,18 @@ import { tmpdir } from "node:os";
 // budget wrapper when it exists. Self-contained: every app's copy of this file is the same.
 if (!Deno.env.get("CUE")) {
   const home = Deno.env.get("HOME") ?? "";
-  const appRoot = new URL("../", import.meta.url).pathname;
-  const pin = /"github:cue-lang\/cue"\s*=\s*"([^"]+)"/.exec(Deno.readTextFileSync(appRoot + ".mise.toml"))?.[1];
-  if (!pin) throw new Error("no github:cue-lang/cue pin in .mise.toml: set CUE");
-  const runs = (bin: string) => { try { return (Deno.statSync(bin).mode ?? 0) & 0o111 ? true : false; } catch { return false; } };
+  const appRoot = decodeURIComponent(new URL("../", import.meta.url).pathname);
+  const pin = /cue-lang\/cue['"]\s*=\s*(?:\{[^}]*?version\s*=\s*)?['"]([^'"]+)/.exec(Deno.readTextFileSync(appRoot + ".mise.toml"))?.[1];
+  if (!pin) throw new Error("no cue-lang/cue pin in .mise.toml: set CUE");
+  const runs = (bin: string) => { try { return ((Deno.statSync(bin).mode ?? 0) & 0o111) !== 0; } catch { return false; } };
   const text = (args: string[], cmd: string, cwd?: string) => {
     try { const o = new Deno.Command(cmd, { args, cwd, stdout: "piped", stderr: "null" }).outputSync(); return o.success ? new TextDecoder().decode(o.stdout).trim() : ""; } catch { return ""; }
   };
-  let real = `${home}/.local/share/mise/installs/github-cue-lang-cue/${pin}/cue`;
+  const data = Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${home}/.local/share`}/mise`;
+  let real = `${data}/installs/github-cue-lang-cue/${pin}/cue`;
   if (!runs(real)) {
     real = text(["which", "cue"], "mise", appRoot);
-    if (!real || !new RegExp(`\\b${pin.replaceAll(".", "\\.")}\\b`).test(text(["version"], real))) {
+    if (!real || /\bv?(\d+\.\d+\.\d+\S*)/.exec(text(["version"], real))?.[1] !== pin) {
       throw new Error(`cue ${pin} (the .mise.toml pin) is not installed: run \`mise install\` or set CUE`);
     }
   }
@@ -124,6 +125,7 @@ function fixed(): string[] | null {
     `args ${JSON.stringify(Deno.args.filter((a) => a !== "--all"))}`,
     `allow ${perms.join(" ")}`,
     `env CUE ${sha(Deno.env.get("CUE") ?? "")}`,
+    `env CUE_BUDGET_REAL ${sha(Deno.env.get("CUE_BUDGET_REAL") ?? "")}`,
     ...graph,
   ];
 }
