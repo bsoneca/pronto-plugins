@@ -17,7 +17,15 @@ replaced them and exit 2.
 
 ## The loop
 
-`pronto-devflow status .` is the lead's whole view: the `queue order:` in force, the slots busy, `stuck:` issues, each lane's
+Start each pass with `pronto-devflow now .`: its first line says how many pull requests merge by themselves and how many need
+someone, and which sessions are idle; each row after it is a pull request that needs someone: its state, how long, whose move it is
+and the first step. It reads the open pull requests of `prs.repos` through `gh`; the idle sessions need the board token. A source it
+could not read is named on stderr and the verdict says it is partial (exit 1): fix that before you trust the rest.
+`pronto-devflow why <owner/repo>#<n>` or `pronto-devflow why PRONTO-<n> .` says why one pull request is held or one issue is stuck:
+the guard that matched, what holds it before merge, whose move it is, its history and what to do next. Run it from the repository
+(`.`), which is where it reads the flow's rules. An issue's `why` needs the board token.
+
+`pronto-devflow status .` is the lead's whole view of the queue: the `queue order:` in force, the slots busy, `stuck:` issues, each lane's
 queue (`ready to pull, <lane>: KEY title (age); ...`, a jumping bug marked `P1 bug`), `starving:`
 issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the open issues by state, the Backlog's size and the inbox, and a
 `forgotten PRs:` line.
@@ -38,10 +46,11 @@ issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the op
    (`pronto-devflow file . --title "..." --app <app>`). Designed issues (the product manager's, the
    pronto-design skill) are already Ready.
 2. **Watch what starves.** `starving: KEY Ready 4d (over 3d)` names an issue that has waited in Ready
-   longer than `queue.starvingDays` (3). Find what is in the way: its lane's slots are all busy
+   longer than `queue.starvingDays` (3). Find what is in the way (`pronto-devflow why PRONTO-<n> .` names the cause): its lane's slots are all busy
    (more builders, or a long issue holding one), its lane has no builder, or it needs something the
    owner must do (then move it back to the Backlog with the question, below). Say what you found.
-3. **Watch what is stuck.** A `stuck:` line is an issue holding a slot that no work moves. Tell its
+3. **Watch what is stuck.** A `stuck:` line is an issue holding a slot that no work moves. Run `pronto-devflow why PRONTO-<n> .` first: it says which cause
+   applies and what its pull request waits on. Tell its
    session (SendMessage), or free the slot by moving the issue back (`move . PRONTO-<n> Ready` or
    `Backlog`) when its session is gone. An issue moved back to Ready queues again from that moment, so it
    goes to the back of its lane's queue.
@@ -50,7 +59,8 @@ issues, `held:` (on-hold Ready issues the queue skips), `merged:` by day, the op
    forgotten PR is an open, non-draft PR of `prs.repos` (`bsoneca/pronto` and `bsoneca/pronto-plugins`)
    with no commit, comment, review or finished check for `prs.idleHours` (1), or a failed check
    (Codex's reviews included) and no push since. Each entry reads `repo#n (age) idle 2h` or
-   `red: review (security) 2h, no push since`. Give every one to a lane: tell the session that owns it
+   `red: review (security) 2h, no push since`. Before giving one away, `pronto-devflow why <owner/repo>#<n>` says why it is held
+   and whose move it is (`now .` lists the same rows). Give every one to a lane: tell the session that owns it
    (SendMessage), or start an engineer on it when its session is gone. That lane drives the PR to
    merged or closed under the repository's rules: no admin merge without the owner's yes at a pinned
    head, and past two Codex rounds, P1s on code a PR merely touches become follow-ups. Never leave a
