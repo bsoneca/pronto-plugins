@@ -1528,6 +1528,49 @@ export const heldMarkers = (h8) => [`<!-- automerge: gate-changed-${h8} -->`, `<
 /** The held marker of any head: its spelling and its 8 hex digits are the captures. */
 export const HELD_RE = /<!-- automerge: (gate-changed|fork)-([0-9a-f]{8}) -->/g;
 
+const SCENARIO_FILE_RE = /^apps\/[^/]+\/tests\/scenarios\/[^/]+\.cue$/;
+const CASE_FILE_RE = /^(apps\/[^/]+)\/tests\/(?:scenarios|unit)\/[^/]+\.cue$/;
+const FLAGS_SPEC_RE = /^(apps\/[^/]+)\/flags_spec\.cue$/;
+const FLAG_OPEN_RE = /^\+\s*(?:flags:\s*)?(?:"?([A-Za-z_][\w-]*)"?|\(([^)]+)\)):\s*\{\s*$/;
+// The flags a case line names: `flags: [...]` up to its `]`, or `flag: <one token>` up to `,` or `}`, and nothing after (a later
+// key of the line is no flag). Each is `{quoted, text}`: a quoted string, or an unquoted identifier or expression (`d.flag`,
+// `spec.hatchFlagName.storeList`). `flags: {ads: true}` (a unit case's facts) names none.
+const flagsOf = (line) => {
+  const list = /\bflags\s*:\s*\[([^\]]*)/.exec(line)?.[1];
+  const one = /\bflag\s*:\s*([^,}\s][^,}]*)/.exec(line)?.[1];
+  return (list !== undefined ? list.split(",") : one !== undefined ? [one] : []).map((x) => x.trim()).filter(Boolean).map((x) => (/^"[^"]*"$/.test(x) ? { quoted: true, text: x.slice(1, -1) } : { quoted: false, text: x }));
+};
+
+/** The flags a diff (REST's pull request files) adds to an app's `flags_spec.cue` that no production scenario of the
+ * same app in the diff names: a flag is an added `<name>: {`, `flags: <name>: {` or computed `(<expression>): {` line
+ * followed, before the next such line, by an added `default:`. It is covered by an added scenario file
+ * (`apps/<app>/tests/scenarios/*.cue`) with an added `production: true` line and a `flags: [...]` or `flag:` value that
+ * names it: the name quoted, or for a computed key its expression text. Advisory, so for a named flag it errs towards no
+ * finding: any added case line of the app (scenario or unit) naming a flag by an unquoted expression leaves the coverage
+ * unknown and it is not reported. `[{app, flag}]`. */
+export function flagsWithoutCases(diff) {
+  const added = (f) => String(f.patch ?? "").split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++"));
+  const out = [];
+  for (const f of diff) {
+    const app = FLAGS_SPEC_RE.exec(f.filename)?.[1];
+    if (!app || f.status === "removed") continue;
+    const lines = added(f);
+    lines.forEach((l, i) => {
+      const m = FLAG_OPEN_RE.exec(l);
+      if (!m) return;
+      const rest = lines.slice(i + 1);
+      const next = rest.findIndex((x) => FLAG_OPEN_RE.test(x));
+      if (!(next < 0 ? rest : rest.slice(0, next)).some((x) => /^\+\s*default:/.test(x))) return;
+      const cases = diff.filter((c) => CASE_FILE_RE.exec(c.filename)?.[1] === app && c.status !== "removed").map((c) => ({ file: c.filename, lines: added(c) }));
+      const computed = m[2]?.trim();
+      if (!computed && cases.some((c) => c.lines.some((x) => flagsOf(x).some((v) => !v.quoted)))) return;
+      const covered = cases.some((c) => SCENARIO_FILE_RE.test(c.file) && c.lines.some((x) => /^\+\s*production:\s*true\b/.test(x)) && c.lines.some((x) => flagsOf(x).some((v) => (computed ? !v.quoted && v.text === computed : v.quoted && v.text === m[1]))));
+      if (!covered) out.push({ app, flag: computed ?? m[1] });
+    });
+  }
+  return out;
+}
+
 /** The facts of a pull request for the PR machine, from `gh pr view --json state,isDraft,mergeable,baseRefName,
  * headRefOid,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest` and its
  * comments (`view.comments`: `[{body, author: {login}, authorAssociation, createdAt, updatedAt}]`, all pages: prs.ts
@@ -1549,7 +1592,13 @@ export const HELD_RE = /<!-- automerge: (gate-changed|fork)-([0-9a-f]{8}) -->/g;
  * `file:line`; a finding with no `file:line` is filed by a reply of that reviewer posted after the comment's last
  * update. `ownerOnlyGithub`: the author is the repository's owner, the pull request is not from a fork, and every
  * changed file, all of them (`changedFiles` equals the files read: gh lists at most 100), is under .github/.
- * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed. */
+ * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed.
+ * The step facts (they add a next step to whatever state the pull request is in, none guards a state; read from
+ * `view.title`, `view.body` and `view.diff`, the pull request's files as REST gives them `[{filename, status, patch}]`;
+ * prs.ts reads them): `keyed` (the title starts with `<opts.key>-<n>:`; true when no `opts.key` is given, or no title is
+ * read), `scenarioChanged` (the diff adds or changes an `apps/<app>/tests/scenarios/*.cue`), `scenariosMarked` (a
+ * `<!-- scenarios: pass <head40> -->` in a comment of the owner, a member or a collaborator, never the body, which any editor writes), `flagWithoutCases` (the diff adds a flag to an app's `flags_spec.cue` and no added production scenario of that app
+ * names it; see flagsWithoutCases; a file whose patch GitHub omits is read as having no change). */
 export function prFactsOf(view, opts) {
   const names = opts.checks ?? { ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"] };
   const now = new Date(opts.now ?? Date.now()).getTime();
@@ -1623,6 +1672,10 @@ export function prFactsOf(view, opts) {
   const ownerYes = /^[0-9a-f]{40}$/i.test(headFull) && ownerAsksOf(trusted, headFull).settled.some((a) => a.kind === "held-file");
 
   const files = (view.files ?? []).map((f) => f.path);
+  const diff = view.diff ?? [];
+  const scenarioChanged = diff.some((f) => f.status !== "removed" && SCENARIO_FILE_RE.test(f.filename));
+  const scenariosMarked = /^[0-9a-f]{40}$/i.test(headFull) && trusted.some((c) => c.body.includes(`<!-- scenarios: pass ${headFull} -->`));
+  const keyed = !opts.key || view.title == null || new RegExp(`^\\s*${opts.key}-\\d+:`).test(String(view.title));
   const doneAt = Math.max(latest(names.ci)?.at ?? 0, latest(names.gate)?.at ?? 0);
   return {
     head,
@@ -1643,6 +1696,10 @@ export function prFactsOf(view, opts) {
       held,
       ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === owner && view.isCrossRepository === false && files.length > 0 && files.length === view.changedFiles && files.every((p) => p.startsWith(".github/")),
       ownerYes,
+      keyed,
+      scenarioChanged,
+      scenariosMarked,
+      flagWithoutCases: flagsWithoutCases(diff).length > 0,
       opusCode: opus?.[2] === "pass",
       opusSecurity: opus?.[3] === "pass" || opus?.[3] === "n/a",
       p2Unfiled,

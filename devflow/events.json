@@ -82,6 +82,22 @@
             true,
             false
         ],
+        "keyed": [
+            true,
+            false
+        ],
+        "scenarioChanged": [
+            true,
+            false
+        ],
+        "scenariosMarked": [
+            true,
+            false
+        ],
+        "flagWithoutCases": [
+            true,
+            false
+        ],
         "opusCode": [
             true,
             false
