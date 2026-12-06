@@ -9,7 +9,7 @@ import * as run from '../../intents/run.ts';
 import { prFactsOf, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
+import { binds, blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -315,32 +315,38 @@ export function workflowJsonSame(exported) {
   return JSON.stringify(canon(exported)) === JSON.stringify(canon(workflowJson()));
 }
 
-/** Whether devflow/workflow.md is what `workflowMd` renders from workflow.json, and whether workflow.json is
- * the one `cue export ./devflow -e workflow --out json` gives (that one is the `devflow.workflowJson` case). */
+/** Whether devflow/workflow.md is what `workflowFull` renders from workflow.json. */
 export function workflowMdDrift() {
   const file = Deno.readTextFileSync(new URL('../../devflow/workflow.md', import.meta.url));
   return { same: file === workflowFull(workflowJson()) };
 }
 
-/** The compact section's size and what it keeps: its words, the states and Never lines of every machine it lacks,
- * the commands of its intro it lacks, and whether `--check-md`'s comparison (`blockOf` of a text holding it) accepts it. */
+/** The compact section against the machines: its words; for each machine the exact `States:` line it lacks; every
+ * prohibition and every binding rule (`binds`) it lacks, by the first five words of the rule with its parentheticals
+ * out; the checks of the PR machine and the intro's commands it lacks; a source quote in it; and whether `blockOf`
+ * accepts it inside a text. */
 export function workflowMdCompact() {
   const w = workflowJson();
   const md = workflowMd(w);
-  const states = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
+  const lines = md.split('\n');
+  const names = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
   const machines = [w.lane, w.pr, w.release, w.release.bisect, w.alerts.incident, w.alerts.fingerprint];
-  const ruled = [...w.release.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict].map((r) => r.says);
-  const missingStates = [...w.issue.roles, ...machines.flatMap((m) => states(m.states))].filter((n) => !md.includes(n));
-  const missingNever = machines.flatMap((m) => (m.forbid ?? []).map((f) => f.says)).filter((s) => !ruled.includes(s) && !md.includes(`- ${s}\n`));
-  const missingQueue = w.queue.rules.map((r) => r.says).filter((t) => !md.includes(`- ${t}\n`));
-  const missingChecks = w.pr.before.map((b) => b.name).filter((n) => !md.includes(n));
+  const stateLines = [`States, in order: ${w.issue.roles.join(' -> ')}. Ends: ${w.issue.dones.join(', ')}.`, ...machines.map((m) => `States: ${names(m.states).join(', ')}.`)];
+  const rules = [...w.queue.rules, ...w.issue.rules, ...w.release.rules, ...w.release.record.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict, ...w.notify.ownerAsk.rules];
+  const head = (says) => says.replace(/\s*\([^()]*\)/g, '').split(': ')[0].split(/\s+/).slice(0, 5).join(' ');
+  const has = (says) => lines.some((l) => l.includes(head(says)));
+  const never = [...machines, w.queue].flatMap((m) => m.forbid ?? []).map((f) => f.says);
   const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
-  const cites = /\(pronto-plugins:|\(owner, |: "/.test(md);
   return {
     under: md.split(/\s+/).filter(Boolean).length < 1000,
-    missingStates, missingNever, missingQueue, missingChecks, missingNeedles: needles.filter((n) => !md.includes(n)), cites,
+    missingStateLines: stateLines.filter((l) => !lines.includes(l)),
+    missingNever: never.filter((s) => !has(s)),
+    missingRules: rules.filter((r) => binds(r) && !has(r.says)).map((r) => r.says),
+    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !md.includes(`${n} (`)),
+    missingNeedles: needles.filter((n) => !md.includes(n)),
+    cites: /\(pronto-plugins:|\(owner, |: "/.test(md),
     accepted: blockOf(`before\n${md}after\n`) === md,
-    fullLonger: workflowFull(w).split(/\s+/).filter(Boolean).length > 4000,
+    fullHeader: workflowFull(w).split('\n')[1].includes('workflow --full'),
   };
 }
 

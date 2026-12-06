@@ -1,5 +1,5 @@
 <!-- devflow:workflow begin -->
-<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->
+<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --full`: the whole text, every state, step, actor, guard and source. Not edited by hand. -->
 
 ## The dev flow's rules
 

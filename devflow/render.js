@@ -177,56 +177,89 @@ const alertsMd = (w) => [
 const wrap = (lines) => lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n\n(<!-- devflow:workflow end -->)/, "\n$1") + "\n";
 const GENERATED = "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->";
 const names = (states) => (Array.isArray(states) ? states.map((s) => s.name) : Object.keys(states)).join(", ");
-/** The Never lines of a machine as bullets, each its rule alone: no source quote, no parenthetical. */
-const neverLines = (forbid, ...ruled) => never(forbid, ...ruled).filter((l) => l.startsWith("- ")).map((l) => l.replace(/ \((?:owner, [^()]*|[^()]*): ".*"\)$/, ""));
 
-/** A rules list as bullets of each rule's text alone: no source quote, no parenthetical. */
-const ruleLines = (title, list) => [title, ...(list ?? []).map((r) => `- ${r.says}`), ""];
+/** What satisfies a check: its text before the first colon, parentheticals out, at most 14 words, the first comma cutting it sooner. */
+export function clauseOf(says) {
+  const head = says.replace(/\s*\([^()]*\)/g, "").split(": ")[0].split(", ")[0];
+  const words = head.split(/\s+/);
+  return words.length > 14 ? words.slice(0, 14).join(" ") : head;
+}
+
+/** A rule cut to its clause: parentheticals out, and the explanation after its first colon out unless that holds a
+ * prohibition word (never, no, not, nor), which stays. */
+export function ruleClause(says, keep = /\b(never|no|not|nor)\b/i) {
+  const [head, ...tail] = says.replace(/\s*\([^()]*\)/g, "").split(": ");
+  const text = tail.length && !keep.test(tail.join(": ")) ? head : [head, ...tail].join(": ");
+  // A trailing ", so ..." or ", and ..." explanation goes too, unless it holds a `keep` word.
+  const m = text.match(/^(.*?)(, (?:so|and|which|since|because) .*)$/);
+  return m && !keep.test(m[2]) ? m[1] : text;
+}
+
+/** Whether a rule forbids, requires or limits something (a prohibition word): the rules without one are the first
+ * to stay `--full`-only when the compact block would pass its word budget. */
+export const binds = (r) => /\b(never|no|not|nor|only|must|unless|gates|one (?:issue|release))\b/i.test(r.says);
+
+/** One machine of the compact section: its heading and, when it has them, a `States:` line, `lines` of its own,
+ * `rules` (each rule's text alone) and `never` (each prohibition's text alone). Never a source quote. */
+const machine = (title, { states, lines = [], rules = [], never = [] }) => [
+  `### ${title}`,
+  ...(states ? [`States: ${names(states)}.`] : []),
+  ...lines,
+  ...(rules.length ? ["Rules:", ...rules.map((r) => `- ${ruleClause(r.says)}`)] : []),
+  ...(never.length ? ["Never:", ...never.map((f) => `- ${ruleClause(f.says)}`)] : []),
+  "",
+];
 
 /** The compact section of bsoneca/pronto's AGENTS.md: between MD_BEGIN and MD_END, where the rest lives, then
- * each machine's heading, its state names and its Never lines, without their sources. `workflowFull` has the rest. */
+ * each machine's heading, state names, rules and Never lines, without their sources. `workflowFull` has the rest:
+ * the issue's moves table, every state's description, steps and actor, the PR's guards and check texts, the
+ * notify routes' columns and every source quote. */
 export function workflowMd(w) {
   const r = w.release;
-  const machine = (title, states, forbid, ...ruled) => {
-    const extra = typeof ruled.at(-1) === "string" ? [ruled.pop()] : [];
-    return [`### ${title}`, `States: ${names(states)}.`, ...extra, ...(forbid?.length ? ["Never:", ...neverLines(forbid, ...ruled)] : []), ""];
-  };
+  const i = w.issue;
+  const a = w.notify.ownerAsk;
+  // The issue's "is Done when" rules say what each of `dones` is: Ends names them.
+  const doneRule = new Set(Object.values(i.doneKinds).map((d) => d.says));
   const lines = [
     MD_BEGIN,
     GENERATED,
     "",
     "## The dev flow's rules",
     "",
-    "Each machine lists its states and what must never happen. The rest lives in the machines (pronto-plugins `devflow/workflow*.cue`):",
-    "- `pronto-devflow workflow --full` prints every state, step, actor, guard and source.",
-    "- `pronto-devflow why <repo#n | KEY>` gives an item's state, whose move it is and the next step.",
-    "- `pronto-devflow flow` gives the metrics.",
+    "States, rules and prohibitions of each machine; the rest is in `devflow/workflow*.cue` (pronto-plugins):",
+    "- `pronto-devflow workflow --full`: every state, step, actor, guard and source.",
+    "- `pronto-devflow why <repo#n | KEY>`: an item's state, whose move it is, the next step.",
+    "- `pronto-devflow flow`: the metrics.",
     "",
-    "### Issue",
-    `States, in order: ${w.issue.roles.join(" -> ")}. Ends: ${w.issue.dones.join(", ")}.`,
-    "",
-    "### Queue",
-    ...ruleLines("Rules:", w.queue.rules),
-    "",
-    ...machine("Lane (one session's turn)", w.lane.states, w.lane.forbid),
-    ...machine("Pull request", w.pr.states, w.pr.forbid, [], `Checks before it merges (reported by \`pronto-devflow prstate\`): ${w.pr.before.map((b) => b.name).join(", ")}.`),
-    ...machine("Release", r.states, r.forbid, r.rules),
-    ...machine("Bisect of a failed release", r.bisect.states, r.bisect.forbid, r.bisect.toldOnce, r.bisect.noVerdict),
-    "### Notify routes",
-    `Routes: ${Object.keys(w.notify.routes).join(", ")}.`,
-    "",
-    ...machine("Incident (Cloud Monitoring)", w.alerts.incident.states, w.alerts.incident.forbid),
-    ...machine("Fingerprint (production error logs)", w.alerts.fingerprint.states, w.alerts.fingerprint.forbid),
+    ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules.filter((x) => !doneRule.has(x.says) && !/ is Done when /.test(x.says)) }),
+    ...machine("Queue", { rules: w.queue.rules.filter(binds) }),
+    ...machine("Lane (one session's turn)", { states: w.lane.states, never: w.lane.forbid }),
+    ...machine("Pull request", {
+      states: w.pr.states,
+      lines: [`Checks before it merges (reported by \`pronto-devflow prstate\`): ${w.pr.before.map((b) => `${b.name} (${clauseOf(b.says)})`).join("; ")}.`],
+      never: w.pr.forbid,
+    }),
+    ...machine("Release", { states: r.states, rules: r.rules.filter(binds), never: r.forbid }),
+    ...machine("Record steps after a release", { lines: [`Steps: ${Object.keys(r.record.steps).join(", ")}.`], rules: r.record.rules }),
+    ...machine("Bisect of a failed release", { states: r.bisect.states, rules: [r.bisect.toldOnce, r.bisect.noVerdict], never: r.bisect.forbid }),
+    ...machine("Notify routes", {
+      lines: [`Routes: ${Object.keys(w.notify.routes).join(", ")}.`, `Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`; kinds: ${[...a.kinds].sort().join(", ")}; never asked: ${a.never.join(", ")}.`],
+      rules: a.rules,
+    }),
+    ...machine("Incident (Cloud Monitoring)", { states: w.alerts.incident.states, never: w.alerts.incident.forbid }),
+    ...machine("Fingerprint (production error logs)", { states: w.alerts.fingerprint.states, never: w.alerts.fingerprint.forbid }),
     MD_END,
   ];
   return wrap(lines);
 }
 
+const GENERATED_FULL = "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --full`: the whole text, every state, step, actor, guard and source. Not edited by hand. -->";
+
 /** The whole section, every machine's states, steps, actors and rules, each citing its source (`--full`; devflow/workflow.md). */
 export function workflowFull(w) {
   const lines = [
     MD_BEGIN,
-    GENERATED,
+    GENERATED_FULL,
     "",
     "## The dev flow's rules",
     "",
