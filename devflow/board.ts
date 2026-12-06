@@ -21,7 +21,7 @@
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { type Board, esc } from "./board/board.ts";
-import { ageOf, doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, heldByPolicy, rollupCi, stuckOf, waitPlan } from "./flow.js";
+import { ageOf, doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, stuckOf, waitPlan } from "./flow.js";
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
@@ -30,7 +30,7 @@ import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
 import { approve, show } from "./suggestions.ts";
-import { brt, exitCode, ghOr, historyLines, nowData, nowLines, nowPrs, prRefs, safe, whyPrData, whyPrLines } from "./now.ts";
+import { brt, exitCode, ghOr, historyLines, lastCommitIn, nowData, nowLines, nowPrs, prRefs, prStateOf, safe, whyPrData, whyPrLines } from "./now.ts";
 import { type AnyEvent, eventLines, prEvents, prHistory, type PrEvent, releaseEvents } from "./events.ts";
 import { flowTextLines, pageFromSnapshot, pageOf, snapshotOf } from "./flowsnap.ts";
 import { flowReadsOf } from "./flowread.ts";
@@ -294,32 +294,10 @@ const own = (k: string) => {
   return own;
 };
 
-/** The newest commit, an ISO time, on a branch of the repository whose name carries `k` (local and remote refs). */
-async function lastCommit(k: string): Promise<string | null> {
-  const r = await cmd("git", ["-C", repo, "for-each-ref", "--sort=-committerdate", "--format=%(refname)\t%(committerdate:iso-strict)", "refs/heads", "refs/remotes"]);
-  if (!r.ok) return null;
-  for (const l of r.out.split("\n")) {
-    const [ref, at] = l.split("\t");
-    if (ref && at && keyOf(id, ref.replace(/^refs\/(heads|remotes)\//, "")) === k) return at;
-  }
-  return null;
-}
-
-/** A pull request as status reads it: `read` false when gh cannot read it, else whether it is open and, when it is, its ci
- * (flow.js rollupCi) and whether auto-merge counts as armed. A pull request the automerge sweep holds by policy (the
- * no-automerge label, a fork, the gate's files) has its native auto-merge disarmed by the sweep: unarmed is its expected state
- * there, never "stuck" (re-arming it would loop), so it counts as armed. */
-async function prStateOf(url: string): Promise<{ read: false } | { read: true; pr: { ci: "pass" | "fail" | "pending"; auto: boolean } | null }> {
-  const r = await cmd("gh", ["pr", "view", url, "--json", "state,autoMergeRequest,statusCheckRollup,labels,headRefOid,comments"]).catch(() => ({ ok: false, out: "", err: "" }));
-  if (!r.ok) return { read: false };
-  try {
-    const p = JSON.parse(r.out) as { state: string; autoMergeRequest: unknown; statusCheckRollup: { conclusion?: string; status?: string }[] };
-    if (p.state !== "OPEN") return { read: true, pr: null };
-    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(url)?.[1] ?? "";
-    return { read: true, pr: { ci: rollupCi(p.statusCheckRollup), auto: !!p.autoMergeRequest || heldByPolicy(JSON.parse(r.out), repo) } };
-  } catch {
-    return { read: false };
-  }
+/** The newest commit of a branch of the repository whose name carries `k` (now.ts lastCommitIn). */
+// A declaration, not a const: `why <KEY>` (above) calls it before this line runs.
+function lastCommit(k: string): Promise<string | null> {
+  return lastCommitIn(repo, id, k);
 }
 
 /** A pull request's ci and auto-merge, or null when it is not open or gh cannot read it. */

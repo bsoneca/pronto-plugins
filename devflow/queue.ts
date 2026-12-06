@@ -569,9 +569,10 @@ export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCach
 
 /** How `issueEvents` spaces its activity reads: `ms` between the starts of two reads, across all its workers (Plane limits a key to about 60 calls a minute, shared by every
  * session on the machine, and `contextOf` and the issue list spend some of them: 1300 ms is 46 reads a minute). A test injects `sleep` and `now`. */
-export type Pace = { ms: number; sleep: (ms: number) => Promise<void>; now: () => number };
+export type Pace = { ms: number; sleep: (ms: number) => Promise<void>; now: () => number; /** A gate the caller already made: every `gateOf(p)` is this one (a server shares one among all its reads; the CLI sets none). */ gate?: () => Promise<void> };
 /** A gate that lets one caller through every `ms`: the next read starts `ms` after the one before it, whichever worker takes it. Per process: other sessions have their own. */
 export function gateOf(p: Pace): () => Promise<void> {
+  if (p.gate) return p.gate;
   let next = 0;
   return async () => {
     const at = Math.max(p.now(), next);

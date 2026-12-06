@@ -2,7 +2,7 @@
 // repositories (GitHub, through the cache `events` keeps), release-cron's runs.jsonl on this machine, and, only when a slots or fixFirst what-if asks for it, the whole issue queue (Plane only,
 // inside the cap and the cache of the issue events). Nothing here decides anything: it fills a `FlowReads` that flowsnap.ts (snapshotOf) and whatif.js (whatIfOf) turn into figures, pure.
 import type { Board } from "./board/board.ts";
-import { contextOf, flowStatus, issueEvents, pace, queueFactsOf, type ReadCache } from "./queue.ts";
+import { contextOf, flowStatus, issueEvents, pace, type Pace, queueFactsOf, type ReadCache } from "./queue.ts";
 import { type AnyEvent, type PrCost, prEvents, releaseEvents } from "./events.ts";
 import { doraFrom, type FlowReads, wantedOf } from "./flowsnap.ts";
 import { safe } from "./now.ts";
@@ -12,8 +12,8 @@ import type { DevFlow } from "./spec.ts";
 export type FlowReadCtx = { flow: DevFlow; board: Board | null; project: string; readCache: () => ReadCache };
 
 /** `days` the window; `now` the clock (default now); `runs` another release-cron state directory; `dora` a saved `dashboard.ts --json-out` file; `queue` also read every issue of two windows for a slots or
- * fixFirst what-if; `progress` is told what the run has cost, every 30 s and at the end. */
-export type FlowReadOpts = { days: number; now?: Date; runs?: string; dora?: string; queue?: boolean; progress?: (line: string) => void };
+ * fixFirst what-if; `progress` is told what the run has cost, every 30 s and at the end; `pace` spaces the activity reads (default queue.ts `pace`: a test injects its own). */
+export type FlowReadOpts = { days: number; now?: Date; runs?: string; dora?: string; queue?: boolean; progress?: (line: string) => void; pace?: Pace };
 
 /** Everything `flow` reads, as `FlowReads`. A source that cannot be read is named in `unavailable` and the others are still read (FLOW-10); nothing is printed here but through `opts.progress`. */
 export async function flowReadsOf(c: FlowReadCtx, o: FlowReadOpts): Promise<FlowReads> {
@@ -48,10 +48,10 @@ export async function flowReadsOf(c: FlowReadCtx, o: FlowReadOpts): Promise<Flow
         const ctx = await contextOf(board, flow, project);
         stateRoles = Object.fromEntries(ctx.states.map((s) => [ctx.stateName(s.id), ctx.roleAt(s.id)]).filter(([, r]) => r));
         try {
-          issue = await flowStatus(board, ctx, all, now, days, cache, undefined, reads);
+          issue = await flowStatus(board, ctx, all, now, days, cache, o.pace, reads);
           // The whole queue, only for a what-if that moves it: every issue updated in the two windows, its events not cut, from the same moves cache and inside the same cap (a rate limit or the cap leaves some out, said in `notes`, and the what-if is partial).
           if (o.queue) {
-            const ev = await issueEvents(board, ctx, all, now, 2 * days, cache, 250, pace, { full: true });
+            const ev = await issueEvents(board, ctx, all, now, 2 * days, cache, 250, o.pace ?? pace, { full: true });
             queue = { facts: queueFactsOf(ctx, all), events: ev.events, unread: ev.unread, today: { slots: ctx.slots, reserved: ctx.reserved, order: flow.queue.order ?? "ready", jump: flow.queue.jump ?? ["P0", "P1"] } };
             notes.push(...ev.unavailable);
           }
