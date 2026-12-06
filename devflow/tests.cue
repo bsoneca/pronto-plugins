@@ -1,7 +1,10 @@
 // The flow's schema (schema.cue) held to what a repository may write: `cue vet -c=false ./devflow`.
 // A check that fails is a conflict, so the vet fails; a refusal is a value the schema must make
-// an error (`== _|_`).
+// an error (`== _|_`). Bind a unification to a field before reading a field off it
+// (`_x: #D & {...}`, then `_x.f == _|_`): read inline, cue v0.18 does not terminate.
 package devflow
+
+import "encoding/json"
 
 // A repository whose board exists already: no cluster, so `connect plane` installs nothing.
 _existing: #DevFlow & {
@@ -37,7 +40,9 @@ envToken: {
 	named: _envNamed.token & {kind: "env", name: "ACME_PLANE_TOKEN"}
 	// An env token has no Secret Manager project, and a Secret Manager token needs one.
 	noProject: (_env.token.project == _|_) & true
-	needsProject: (_needsProject.token.project == _|_) & true
+	// The token cannot be exported without it: reading the absent field would be _|_ even if it
+	// were optional.
+	needsProject: (json.Marshal(_needsProject.token) == _|_) & true
 	// Another kind of token is refused.
 	refused: ((#DevFlow & {token: kind: "vault"}).token == _|_) & true
 }
