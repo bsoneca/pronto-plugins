@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Checks that an app's run fetches main into a ref of its own (PRONTO-962): bash release-cron/fetchref_test.sh (deno, git; no network). Another git (a person's fetch, another app's run) holds the
+# lock of refs/remotes/origin/main in the shared repository: the run must still take its checkout at main, because it writes refs/release-cron/<app>/main (and, as any fetch does, new tags) and never refs/remotes/origin/*. Run as an app's copy is,
+# in a scratch repository whose origin is a bare clone, with a fresh mktemp HOME and RELEASE_ACTIVE, a stub `mise` that answers the app's config and stub release and serving commands, and
+# RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
+cp "$here/release-cron.ts" "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
+printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
+printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
+printf '[env]\nX = "1"\n' > apps/demo/.mise.toml
+git add -A; git -c user.email=t@t -c user.name=t commit -qm x
+head=$(git rev-parse HEAD)
+git clone -q --bare . "$T/origin.git"; git remote add origin "$T/origin.git"
+mkdir -p "$T/bin"
+cat > "$T/bin/release.sh" <<'EOS'
+#!/bin/sh
+echo release >> "$CALLS"; echo "$HEAD_SHA" > "$SERVED"
+EOS
+cat > "$T/bin/serving.sh" <<'EOS'
+#!/bin/sh
+cat "$SERVED" 2>/dev/null || echo 0000000000000000000000000000000000000000
+EOS
+cat > "$T/bin/mise" <<'EOS'
+#!/bin/sh
+case "$*" in *"cue export"*) cat "$CONFIG" ;; *) exit 1 ;; esac
+EOS
+chmod +x "$T/bin/"*
+export HOME=$T/home RELEASE_ACTIVE=$T/active CALLS=$T/calls SERVED=$T/served CONFIG=$T/config HEAD_SHA=$head
+mkdir -p "$HOME"; : > "$CALLS"
+cat > "$CONFIG" <<EOJ
+{"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
+ "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"},
+ "rehearsal": {"command": null, "slot": false, "holder": "x"}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
+EOJ
+fail() { echo "FAIL $1" >&2; exit 1; }
+# The lock another git holds, as a concurrent fetch of origin would.
+mkdir -p .git/refs/remotes/origin; touch .git/refs/remotes/origin/main.lock
+code=0
+(cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$T/out" 2>&1) || code=$?
+[ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "the run must exit 0 beside a held origin/main lock, not $code"; }
+! grep -q "cannot lock ref" "$T/out" || { cat "$T/out" >&2; fail "no ref lock error"; }
+[ "$(cat "$CALLS")" = release ] || fail "the run released (the stub was called)"
+[ "$(git --git-dir .git rev-parse refs/release-cron/demo/main)" = "$head" ] || fail "the app's own ref is at main"
+[ ! -e .git/refs/remotes/origin/main ] || fail "origin/main was never written"
+# RELEASE_CRON_REF=<commit>, CD's form: main is fetched into the app's ref and that commit is checked out (a dry run ends once it would rehearse); a commit that is not on main
+# is refused before the state is touched (no `last`, no record).
+runref() { # <ref> -> exit code in $code
+  rm -rf "$HOME/.cache" "$SERVED"; mkdir -p "$HOME/.cache/pronto/release-cron/demo/runs"; : > "$CALLS"; code=0
+  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 RELEASE_CRON_DRY=1 RELEASE_CRON_REF="$1" perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$T/out" 2>&1) || code=$?
+}
+state=$HOME/.cache/pronto/release-cron/demo
+rm -f .git/refs/remotes/origin/main.lock
+runref "$head"
+[ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "RELEASE_CRON_REF=<commit>: the dry run must exit 0, not $code"; }
+grep -q "would rehearse and release ${head:0:8}" "$T/out" || { cat "$T/out" >&2; fail "RELEASE_CRON_REF=<commit>: the run took the commit"; }
+grep -q '"outcome":"dry"' "$state/runs.jsonl" || fail "RELEASE_CRON_REF=<commit>: the run is dry"
+runref aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "an unreachable commit must exit 1, not $code"; }
+grep -q "RELEASE_CRON_REF aaaaaaaa .*nothing run" "$T/out" || { cat "$T/out" >&2; fail "the refusal names the commit and git's reason"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "an unreachable commit leaves no last and no record"
+# a commit this repository has that main does not (a side branch's): git answers 1, and the refusal says it is not on main
+git checkout -q -b side; git -c user.email=t@t -c user.name=t commit -q --allow-empty -m side; side=$(git rev-parse HEAD); git checkout -q main
+runref "$side"
+[ "$code" -eq 1 ] && grep -q "is not on main" "$T/out" || { cat "$T/out" >&2; fail "a commit off main is refused as not on main"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a commit off main leaves no last and no record"
+runref abc1234
+[ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "a short id that is no branch must exit 1, not $code"; }
+grep -q "full 40-character id" "$T/out" || { cat "$T/out" >&2; fail "the refusal asks for the full id"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a short id leaves no last and no record"
+echo "fetchref_test.sh: 5 passed"

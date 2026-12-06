@@ -7,8 +7,8 @@
 //   deno run -A release-cron/release-cron.ts <app> status      the job, the pause, the last runs
 //   deno run -A release-cron/release-cron.ts <app> report      every release measured, the newest's phases against those before
 //   deno run -A release-cron/release-cron.ts <app> bisect [--dry|--no-notify]  the commit that broke the last failed run (a failed run starts it as it ends)
-// RELEASE_CRON_REF names the ref a run takes in place of origin/main (a branch's, to try a change to
-// this script); RELEASE_CRON_DRY=1 ends a run once it knows whether it would rehearse (RELEASE_CRON_DRY=android runs only the android step, ending dry with its exit code);
+// RELEASE_CRON_REF names the branch a run takes in place of main (to try a change to
+// this script), or the full 40-character id of a commit on main (CD's run for the commit its push carried): a branch is fetched into refs/release-cron/<app>/trial, as main is into refs/release-cron/<app>/main (PRONTO-962); RELEASE_CRON_DRY=1 ends a run once it knows whether it would rehearse (RELEASE_CRON_DRY=android runs only the android step, ending dry with its exit code);
 // RELEASE_CRON_NOW=1 starts the run without waiting the gap (a CD job's run for the commit it was pushed for).
 // An app whose releaseCron has a `target` (aprende, on Cloudflare Pages, with no release.cue) runs
 // its own release and serving commands in place of `./saytw release@gcp` and gcloud, and its probes ask the target's origin.
@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -342,7 +342,7 @@ if (verb === "bisect") {
   const runHolder = () => { try { return Number(Deno.readTextFileSync(`${state}/lock/pid`)); } catch { return 0; } };
   const starter = Number(Deno.env.get("RELEASE_CRON_BISECT_BY") ?? 0);
   const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
-  { const f = fetchOrigin(repo); if (!f.ok) throw new Error(`git fetch origin: ${f.err || f.out}`); }
+  { const f = fetchOrigin(repo, runRef(app).args); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
   const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
   const { gcp: g, cron } = config(top);
   const gcpName = g?.name as string | undefined;
@@ -410,8 +410,8 @@ if (verb === "bisect") {
   const halt = () => {
     const h = runHolder();
     const after = jsonl(`${state}/runs.jsonl`).slice(at + 1).find((r) => r.outcome === outcomes.released && r.commit);
-    fetchOrigin(repo, [], 120);
-    const since = (sh("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H", `${failed.commit}..origin/main`], undefined, {}, 60).out ?? "").split("\n").filter(Boolean).reverse();
+    fetchOrigin(repo, runRef(app).args, 120);
+    const since = (sh("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H", `${failed.commit}..${mainRefOf(app)}`], undefined, {}, 60).out ?? "").split("\n").filter(Boolean).reverse();
     return stopsBisect(h, starter, h > 0 && sh("kill", ["-0", String(h)]).ok, after?.commit ?? null, fixedBy(since, sig, evidence()));
   };
   // A yield is not recorded: the next bisect takes the same failed run up, on the verdicts kept.
@@ -613,7 +613,7 @@ if (verb === "bisect") {
 }
 
 // The run's worktree, at main: its own checkout, never one a person or a session works in.
-const ref = Deno.env.get("RELEASE_CRON_REF") ?? "origin/main";
+const { ref, args: refArgs, commit: pinned } = runRef(app, Deno.env.get("RELEASE_CRON_REF") || undefined);
 function worktree() {
   // The repository of the checkout that is there. A folder with no repository behind its `.git` (gone, or pointing at a repository that is gone) is retired and made again
   // through this script's own repository; any other failure is thrown, never a reason to delete (install calls this without the run's lock). A folder with no `.git` is retired too.
@@ -625,7 +625,20 @@ function worktree() {
     else throw new Error(`git rev-parse in ${wt}: ${found.err || found.out}`);
   } else if (exists(wt)) { console.error(`release-cron: ${wt} is no checkout (no .git): made again`); retireWorktree(wt); }
   if (!repo) repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
-  { const f = fetchOrigin(repo); if (!f.ok) throw new Error(`git fetch origin: ${f.err || f.out}`); }
+  // A RELEASE_CRON_REF that names no run: nothing runs, the lock goes and the state stays as it was (a failed run would write `last` with no commit).
+  const refuseRef = (why: string) => { console.error(`${local(Date.now())} ${app}: RELEASE_CRON_REF ${why}: nothing run, the state as it was`); dropLock(); Deno.exit(1); };
+  // A 7 to 39 character hex id is no commit for this run: it is a branch of origin of that name or it is refused.
+  if (!pinned && /^[0-9a-f]{7,39}$/i.test((Deno.env.get("RELEASE_CRON_REF") ?? "").replace(/^origin\//, ""))) {
+    const short = (Deno.env.get("RELEASE_CRON_REF") ?? "").replace(/^origin\//, "");
+    const br = sh("git", remote(["--git-dir", repo, "ls-remote", "--heads", "origin", `refs/heads/${short}`]), undefined, {}, 60);
+    if (!br.ok || !br.out) refuseRef(`${short} ${br.ok ? "is no branch of origin: give the full 40-character id of a commit on main" : gitFailedWhy("git ls-remote", br.code, br.err)}`);
+  }
+  { const f = fetchOrigin(repo, refArgs); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
+  // A commit named by RELEASE_CRON_REF must be on the main just fetched: else nothing runs, and `last` is never written (a failed run would write it with no commit).
+  if (pinned) {
+    const on = sh("git", ["--git-dir", repo, "merge-base", "--is-ancestor", pinned, mainRefOf(app)], undefined, {}, 60);
+    if (!on.ok) { refuseRef(`${pinned.slice(0, 8)} ${on.code === 1 ? "is not on main" : gitFailedWhy("git merge-base --is-ancestor", on.code, on.err)}`); }
+  }
   for (const old of oldWts) retireWorktree(old);
   // -f: the registration of a checkout that was removed (git still lists it as missing) is taken over, not refused.
   if (!exists(`${wt}/.git`)) { Deno.mkdirSync(share, { recursive: true }); must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", wt, ref]); }
@@ -820,11 +833,7 @@ const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, 
 // A git call whose failure is no answer (moved, judged): its name, exit code and the first `fatal:` or `error:` line of its
 // stderr (else its first line), with any credentials of a URL in it cut out (`//token@host` is printed `//host`).
 class GitFailed extends Error {}
-const gitFailed = (what: string, r: { code: number; err: string }) => {
-  const lines = r.err.split("\n").map((l) => l.trim()).filter(Boolean);
-  const why = (lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output").replace(/\/\/[^/@]*@/g, "//");
-  return new GitFailed(`${what} (exit ${r.code}): ${why}`);
-};
+const gitFailed = (what: string, r: { code: number; err: string }) => new GitFailed(gitFailedWhy(what, r.code, r.err));
 
 // Not due: the wake ends here, with no line (it was no run). The gap is the config of the tree last
 // run, kept beside its end; the first run has none.
@@ -862,7 +871,9 @@ function judged(failed: string, head: string): string | null {
     if (hit) return hit.verdict;
   } catch { /* not judged yet */ }
   const verdict = (() => {
-    const fetched = sh("git", remote(["fetch", "-q", "origin", "main"]), gitHere(), {}, 120);
+    const common = sh("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], gitHere(), {}, 30);
+    if (!common.ok || !common.out) throw gitFailed("git rev-parse", common);
+    const fetched = fetchOrigin(common.out, runRef(app).args, 120);
     if (!fetched.ok) throw gitFailed("git fetch", fetched);
     const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
     if (!diff.ok) throw gitFailed("git diff", diff);
@@ -886,7 +897,7 @@ function judged(failed: string, head: string): string | null {
         if (!newest) return null;
         served.push(...newest.served);
       }
-      const listed = sh("git", ["ls-tree", "-r", "--name-only", head, "--", appRel], gitHere(), {}, 60);
+      const listed = sh("git", lsTreeArgs(head, appRel), gitHere(), {}, 60);
       if (!listed.ok) throw gitFailed("git ls-tree", listed);
       const sql: Record<string, string> = {};
       for (const f of listed.out.split("\n").filter((x) => x.endsWith(".sql"))) {
@@ -1289,13 +1300,22 @@ try {
   // it is, means nothing is released and says nothing of the tree, so the bisect never takes the run up (noVerdictRun). The release
   // command's own exit 3 is not read this way: the node engine exits 3 after a release that landed.
   if (target?.preRelease) {
-    const tree = () => `${must("git", ["rev-parse", "HEAD"], wt)}\n${must("git", ["status", "--porcelain"], wt)}`;
+    // The tree as the check found it: HEAD, what `git status` lists and what `git diff HEAD` shows (a file already modified that the check edits again).
+    // Files git ignores are not covered. A tree that cannot be read is refused, never a throw that ends the run with no cause.
+    const tree = () => {
+      const parts = [["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"]].map((a) => sh("git", a, wt, {}, 120));
+      return parts.every((r) => r.ok) ? parts.map((r) => r.out).join("\n--\n") : null;
+    };
+    const refuse = (a: { code: number; changed?: boolean; unreadable?: boolean }) => { const f = failureOf("preRelease", a); end(outcomes.failed, f.why, 1, f.cause); };
     const treeBefore = tree();
+    if (treeBefore === null) refuse({ code: 0, unreadable: true });
     const pre = await child(target.preRelease[0], target.preRelease.slice(1), dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" });
     step(cron.steps.preRelease);
-    if (pre.code !== 0) { const f = failureOf("preRelease", { code: pre.code }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (pre.code !== 0) refuse({ code: pre.code });
     // A check reads the tree; one that changed it (HEAD, or any file) released a tree nobody rehearsed.
-    if (tree() !== treeBefore) { const f = failureOf("preRelease", { code: 0, changed: true }); end(outcomes.failed, f.why, 1, f.cause); }
+    const treeAfter = tree();
+    if (treeAfter === null) refuse({ code: 0, unreadable: true });
+    if (treeAfter !== treeBefore) refuse({ code: 0, changed: true });
   }
   active("release");
   const rel = await child(target ? target.release[0] : "./saytw", target ? target.release.slice(1) : ["release@gcp"], dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" }, (l) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; });

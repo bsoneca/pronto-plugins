@@ -57,6 +57,36 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
+// The reason of a git call that failed and is no answer (release-cron.ts GitFailed): its name, exit code and the first `fatal:` or `error:` line of its
+// stderr (else its first line), with anything from `//` to the last `@` of a word cut out, so a credential in a URL (even one holding a `/` or an
+// `@`) is never printed (PRONTO-905).
+export const gitFailedWhy = (what, code, err) => {
+  const lines = String(err).split("\n").map((l) => l.trim()).filter(Boolean);
+  // One line only: the first fatal: or error: line, else the first.
+  const why = redactUrls(lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output");
+  return `${what} (exit ${code}): ${why}`;
+};
+// A URL's credentials cut out: on the one line this is given, everything from the first `//` to the last `@` goes, whatever the secret holds (a quote, a space, a `/`, an
+// `@`). The host may go with it: hiding the secret always wins.
+const redactUrls = (text) => text.replace(/\/\/.*@/, "//");
+
+// The arguments of the `git ls-tree` that lists the app's files at a commit: `--full-tree` makes `appRel` (from the repository's root) read from the
+// root whatever folder git runs in (with no release worktree it runs in the script's own folder, where the path would match nothing).
+export const lsTreeArgs = (head, appRel) => ["ls-tree", "-r", "--name-only", "--full-tree", head, "--", appRel];
+
+// The ref an app's run fetches main into, and the refspec that does it (PRONTO-962): every app's own, under refs/release-cron/<app>/,
+// so two apps' runs, and a person's own fetch, never write the same ref of the shared repository. `override` is RELEASE_CRON_REF (a
+// branch to try a change to the script on: `origin/<branch>` or `<branch>`), fetched into the app's `trial` ref instead.
+export const mainRefOf = (app, trial = false) => `refs/release-cron/${app}/${trial ? "trial" : "main"}`;
+export const runRef = (app, override) => {
+  // A commit (CD's run for the commit its push carried: RELEASE_CRON_REF=<40 hex>): main is fetched into the app's ref as for any run, and that commit is checked out.
+  if (/^[0-9a-f]{40}$/i.test(override ?? "")) { const main = runRef(app); return { ref: override, commit: override, spec: main.spec, args: main.args }; }
+  const branch = override ? override.replace(/^origin\//, "") : "main", ref = mainRefOf(app, !!override);
+  const spec = `+refs/heads/${branch}:${ref}`;
+  // `--refmap=` keeps git from also updating refs/remotes/origin/* (the configured remote.origin.fetch) on the side: that is the ref this is to stay off.
+  return { ref, spec, args: ["--refmap=", spec] };
+};
+
 // The checks a failed rehearsal's summary marks failed: its `  ✗ <check>` lines (integrate@local,
 // premium, `scenarios, pass 1: …`), not a scenario's own `✗ <name> (12s) at step`.
 export const failedRehearsal = (text) =>
@@ -344,6 +374,7 @@ export const failureOf = (kind, a) => {
   if (kind === "beforeSlot") return { why: `${a.noVerdict ? `${causes.noVerdict}: ` : ""}${a.command} ${causes.endedBeforeSlot} (exit ${a.code}): nothing released${down}`, cause: a.noVerdict ? "noVerdict" : "endedBeforeSlot" };
   if (kind === "noVerdict") return { why: `${causes.noVerdict} (exit ${a.code}): nothing released${down}`, cause: "noVerdict" };
   if (kind === "rehearsalFailed") return { why: `${causes.rehearsalFailed} (exit ${a.code}): nothing released${down}`, cause: "rehearsalFailed" };
+  if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease") return { why: `${causes.preReleaseRefused} (exit ${a.code}): nothing released`, cause: "preReleaseRefused" };
   if (kind === "previewFailed") return { why: `${causes.previewFailed}: ${a.bad.join("; ")}${a.stopped ? `; ${causes.rehearsalStopped}` : ""}: nothing released`, cause: a.stopped ? "rehearsalStopped" : "previewFailed" };

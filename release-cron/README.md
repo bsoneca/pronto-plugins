@@ -87,7 +87,7 @@ existed, so an app that names none of them runs as it did.
 ## A run
 
 1. **prepare**: main is fetched into the run's own worktree (`~/.cache/pronto/release-cron/<app>/wt`,
-   never a checkout a person or session works in), reset to `origin/main` and cleaned. Main
+   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref of the shared repository, so no two apps' fetches write one ref: PRONTO-962) and cleaned. Main
    is compared with the commit of the newest run that **released** (`runs.jsonl`), while the
    revision it confirmed still takes 100% of the traffic. When nothing under the app's `watch`
    paths (the app's folder by default) changed since that commit, the run **skips**. A failed
@@ -120,7 +120,7 @@ existed, so an app that names none of them runs as it did.
 4. **pre-release**: a `target`'s `preRelease` (a command, a step of its own: `releaseCron.steps.preRelease`, `pre-release`), run right before the release on the tree the
    rehearsal passed, with the run's environment and `STACK_PRIORITY=release`, in the app's folder of the run's checkout, with no time limit of its own (an `ssh` in it carries
    `ServerAliveInterval`, as the release's does). Any non-zero exit, whatever the number, means nothing is released and says nothing of the tree: the run ends `failed` with the cause
-   `preReleaseRefused`, and the bisect never takes it up. A check that changed HEAD or any file of the checkout (`git status --porcelain`) is refused the same way. The release command's own exit 3 is not
+   `preReleaseRefused`, and the bisect never takes it up. A check that changed HEAD, the files `git status --porcelain` lists, or what `git diff HEAD` shows is refused the same way (files git ignores are not covered, and a change to the content of a file that was already untracked is not seen), and so is a tree whose `git rev-parse`, `git status` or `git diff` cannot be read: that too is `preReleaseRefused`, never a failed run with no cause. The release command's own exit 3 is not
    read like this (the node engine exits 3 after a release that landed), which is why the check is its own step. The run is a failed run for the gap: it is recorded with its commit, the
    next run waits the gap, and a later change to the app (main moving past that commit by a change that concerns it) waives it, as for any failed run. Studio's apt snapshot age
    is such a check (PRONTO-854, PRONTO-933); Bonk Chess sets none.
@@ -336,7 +336,7 @@ stops once it knows whether it would rehearse.
 ## Started by CD instead of launchd
 
 A CI/CD job can start the run itself, for the commit its push carried, in place of the launchd job:
-`RELEASE_CRON_REF=<commit> RELEASE_CRON_NOW=1 deno run -A release-cron/release-cron.ts <app> run`.
+`RELEASE_CRON_REF=<commit> RELEASE_CRON_NOW=1 deno run -A release-cron/release-cron.ts <app> run`, `<commit>` being the full 40-character id of a commit on main (a commit that is not on main, or a 7 to 39 character id that is no branch of origin, is refused with exit 1 and nothing written).
 `RELEASE_CRON_NOW` skips the gap (the push is the schedule). Everything else is the same run:
 the pause, the lock, the skip when nothing watched changed, the release, confirm and the measured
 record. A run never goes backwards: a ref that is a strict ancestor of the commit the last run
@@ -366,6 +366,8 @@ cases are suite `cron` of the plugins' unit cases.
 deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- cron
 bash release-cron/pause_test.sh   # pause and resume against a publisher (PRONTO-2575)
 bash release-cron/origin_test.sh  # a failed ls-remote, fetch or diff in the wake ends it with exit 0, the state as it was (PRONTO-905)
+bash release-cron/prerelease_test.sh  # a target's preRelease check: refused is no verdict and nothing released, passing is followed by the release (PRONTO-933)
+bash release-cron/fetchref_test.sh  # a run fetches main into refs/release-cron/<app>/main, so a lock on origin/main does not stop it (PRONTO-962)
 ```
 
 `deno run -A tests/unit.ts cron` runs the same cases (the runner starts the `deno test` itself); a suite with no cases fails with "no cases ran".

@@ -85,6 +85,35 @@ cases: {
 		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 main's change could not be read\n", "291a52a9", "0b2206c3"], expect: null, why: "PRONTO-905: and a failed diff"},
 		{call: "cron.memoHit", args: ["", "291a52a9", "0b2206c3"], expect: null, why: "no memo yet"},
 	]}
+	"a failed git call is named with its exit and first fatal line, and a credential in a URL is never printed": {suite: "cron", steps: [
+		{call: "cron.gitFailedWhy", args: ["git ls-remote", 128, "warning: x\nfatal: unable to access 'https://invalid.invalid/r.git/': Could not resolve host: invalid.invalid"], expect: "git ls-remote (exit 128): fatal: unable to access 'https://invalid.invalid/r.git/': Could not resolve host: invalid.invalid", why: "the first fatal: line, not the first line"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 1, "hint: x\nerror: cannot lock ref 'refs/x': y"], expect: "git fetch (exit 1): error: cannot lock ref 'refs/x': y"},
+		{call: "cron.gitFailedWhy", args: ["git diff", 129, "usage: git diff"], expect: "git diff (exit 129): usage: git diff", why: "no fatal or error line: the first"},
+		{call: "cron.gitFailedWhy", args: ["git diff", 1, ""], expect: "git diff (exit 1): no output"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://x-access-token:tok/en@ghp@github.com/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://github.com/o/r.git/': 500", why: "a credential holding a slash and an @ is cut whole"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://u:SEC'RET@host/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://host/o/r.git/': 500", why: "a quote in the secret does not end the cut"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://u:SE CRET@host/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://host/o/r.git/': 500", why: "nor does a space"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://host/o/r.git/@v1/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://v1/': 500", why: "hiding the secret always wins: from the first // to the last @ goes, the host with it"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access https://u:SECRET@a.com/x,https://v:SECRET2@b.com/y: 500"], expect: "git fetch (exit 128): fatal: unable to access https://b.com/y: 500", why: "two URLs: no part of either secret"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access http://SEC/RET@host/o/r.git: 500"], expect: "git fetch (exit 128): fatal: unable to access http://host/o/r.git: 500", why: "a secret that is all slash"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access http://u:SE@C/RET@host/o/r.git: 500"], expect: "git fetch (exit 128): fatal: unable to access http://host/o/r.git: 500", why: "an @ in the secret"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access https://u:SEC/R ET@host/o/r.git: 500"], expect: "git fetch (exit 128): fatal: unable to access https://host/o/r.git: 500", why: "a slash and a space"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: repository 'https://user:pw@host/o/r.git/' not found"], expect: "git fetch (exit 128): fatal: repository 'https://host/o/r.git/' not found"},
+	]}
+	"the app's files at a commit are listed from the repository's root": {suite: "cron", steps: [
+		{call: "cron.lsTreeArgs", args: ["abc123", "apps/studio"], expect: ["ls-tree", "-r", "--name-only", "--full-tree", "abc123", "--", "apps/studio"], why: "PRONTO-905: with no release worktree git runs in the script's folder, and appRel read from there matched nothing"},
+	]}
+	"each app's run fetches main into a ref of its own, so no two apps' fetches write one ref": {suite: "cron", steps: [
+		{call: "cron.mainRefOf", args: ["studio"], expect: "refs/release-cron/studio/main", why: "PRONTO-962: 2026-11-20 07:00 BRT, Studio and Bonk Chess fetched origin/main at once and one failed on its ref lock"},
+		{call: "cron.mainRefOf", args: ["brawl-chess"], expect: "refs/release-cron/brawl-chess/main", why: "another app's ref is another ref"},
+		{call: "cron.mainRefOf", args: ["studio", true], expect: "refs/release-cron/studio/trial"},
+		{call: "cron.runRef", args: ["studio"], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "the fetch's arguments hold the refspec"},
+		{call: "cron.runRef", args: ["studio", "origin/fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}, why: "RELEASE_CRON_REF: a branch to try the script on, fetched into the app's trial ref"},
+		{call: "cron.runRef", args: ["studio", "fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}},
+		{call: "cron.runRef", args: ["studio", "0123456789abcdef0123456789abcdef01234567"], expect: {ref: "0123456789abcdef0123456789abcdef01234567", commit: "0123456789abcdef0123456789abcdef01234567", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "CD's RELEASE_CRON_REF=<commit>: main is fetched into the app's ref and the commit checked out; refs/heads/<commit> is no branch"},
+		{call: "cron.runRef", args: ["studio", "0123456"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/0123456:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/0123456:refs/release-cron/studio/trial"]}, why: "only a whole commit id is a commit"},
+		{call: "cron.runRef", args: ["studio", ""], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "an empty override is none"},
+	]}
 	"a change is the app's when the path is a watched one or lies beneath it": {suite: "cron", steps: [
 		{call: "cron.changed", args: [["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess", "README.md"], ["apps/brawl-chess"]], expect: ["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess"]},
 		{call: "cron.changed", args: [["apps/brawl-chess-x/a.js", "apps/brawl-chess2"], ["apps/brawl-chess"]], expect: [], why: "a sibling that only shares the prefix is another folder"},
@@ -223,6 +252,7 @@ cases: {
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["home /: 502", "x"], stopped: false}], expect: {why: "\(_causes.previewFailed): home /: 502; x: nothing released", cause: "previewFailed"}, why: "the after and first paths"},
 		{call: "cron.failureOf", args: ["preRelease", {code: 3}], expect: {why: "\(_causes.preReleaseRefused) (exit 3): nothing released", cause: "preReleaseRefused"}, why: "PRONTO-933: Studio's apt snapshot check past 14 days"},
 		{call: "cron.failureOf", args: ["preRelease", {code: 0, changed: true}], expect: {why: "\(_causes.preReleaseRefused) (it changed the tree): nothing released", cause: "preReleaseRefused"}, why: "a check that edits the tree or moves HEAD releases a tree nobody rehearsed"},
+		{call: "cron.failureOf", args: ["preRelease", {code: 0, unreadable: true}], expect: {why: "\(_causes.preReleaseRefused) (the tree could not be read): nothing released", cause: "preReleaseRefused"}, why: "a git call that fails around the check is a refusal with a cause, never a failed run with none"},
 		{call: "cron.noVerdictRun", args: ["x", "preReleaseRefused"], expect: true, why: "a check before the release says nothing of the tree: never bisected"},
 		{call: "cron.noVerdictRun", args: ["x", "rehearsalFailed"], expect: false, why: "a record of another cause is as before"},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["up failed"], stopped: true}], expect: {why: "\(_causes.previewFailed): up failed; \(_causes.rehearsalStopped): nothing released", cause: "rehearsalStopped"}, why: "the beside path with the rehearsal stopped"},

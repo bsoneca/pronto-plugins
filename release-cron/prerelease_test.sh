@@ -20,7 +20,10 @@ mkdir -p "$T/bin"
 cat > "$T/bin/check.sh" <<'EOS'
 #!/bin/sh
 echo check >> "$CALLS"
+echo "${STACK_PRIORITY:-unset}" > "$PRIO"
 [ "${CHECK_TOUCH:-}" = 1 ] && echo two >> "$CHECK_DIR/tracked.txt"
+[ "${CHECK_BREAK:-}" = 1 ] && echo garbage > "$(git -C "$CHECK_DIR" rev-parse --absolute-git-dir)/index"
+[ "${CHECK_COMMIT:-}" = 1 ] && git -C "$CHECK_DIR" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c
 exit "${CHECK_EXIT:-0}"
 EOS
 cat > "$T/bin/release.sh" <<'EOS'
@@ -42,7 +45,7 @@ pass=0; n=0
 # case <name> <preRelease JSON or ""> <CHECK_EXIT> <CHECK_TOUCH> <expected calls> <expected cause: a key or "">
 runcase() {
   n=$((n + 1)); local name=$1 pre=$2 want=$4 cause=$5
-  export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head CHECK_EXIT=$3 CHECK_TOUCH=${6:-0}
+  export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n PRIO=$T/prio$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head CHECK_EXIT=$3 CHECK_TOUCH=${6:-0} CHECK_COMMIT=${7:-0} CHECK_BREAK=${8:-0}
   export CHECK_DIR=$HOME/pronto-release-cron/demo/wt/apps/demo
   mkdir -p "$HOME"; : > "$CALLS"
   local prejson=""; [ -n "$pre" ] && prejson=", \"preRelease\": $pre"
@@ -52,7 +55,7 @@ runcase() {
  "rehearsal": {"command": null, "slot": false, "holder": "x"}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
   local out=$T/out$n code=0
-  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
   local state=$HOME/.cache/pronto/release-cron/demo
   [ "$(tr '\n' ' ' < "$CALLS" | sed 's/ $//')" = "$want" ] || { cat "$out" >&2; fail "$name: the calls were '$(tr '\n' ' ' < "$CALLS")', not '$want'"; }
   if [ -n "$cause" ]; then
@@ -60,12 +63,19 @@ EOJ
     grep -q "\"cause\":\"$cause\"" "$state/runs.jsonl" || { cat "$state/runs.jsonl" "$out" >&2; fail "$name: the run records the cause $cause"; }
     grep -q '"outcome":"failed"' "$state/runs.jsonl" || fail "$name: the run failed"
     [ "$(awk '{print $3, $4}' "$state/last")" = "$head $head" ] || fail "$name: last keeps the failed commit ($(cat "$state/last"))"
+  else
+    [ "$code" -eq 0 ] || { cat "$out" >&2; fail "$name: the run must exit 0, not $code"; }
+    grep -q '"outcome":"released"' "$state/runs.jsonl" || { cat "$state/runs.jsonl" "$out" >&2; fail "$name: the run is released"; }
   fi
+  # The check, when it ran, was given the release's priority.
+  if [ -n "$pre" ]; then [ "$(cat "$PRIO")" = release ] || fail "$name: the check runs with STACK_PRIORITY=release (got $(cat "$PRIO"))"; fi
   pass=$((pass + 1))
 }
 runcase "a check that exits 3"        '["'"$T"'/bin/check.sh"]' 3 "check" "preReleaseRefused"
 runcase "a check that exits 1"        '["'"$T"'/bin/check.sh"]' 1 "check" "preReleaseRefused"
 runcase "a check that edits the tree" '["'"$T"'/bin/check.sh"]' 0 "check" "preReleaseRefused" 1
+runcase "a check that commits"        '["'"$T"'/bin/check.sh"]' 0 "check" "preReleaseRefused" 0 1
+runcase "a check that breaks the index" '["'"$T"'/bin/check.sh"]' 0 "check" "preReleaseRefused" 0 0 1
 runcase "a check that exits 0"        '["'"$T"'/bin/check.sh"]' 0 "check release" ""
 runcase "no preRelease"               ''                         0 "release" ""
 echo "prerelease_test.sh: $pass passed"
