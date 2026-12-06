@@ -236,7 +236,7 @@ _journeysHours: {
 		},
 		if j.slo.latency != _|_ {
 			kind:  "latency"
-			count: "sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[$W]))"
+			count: "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[$W]))"
 			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
 			// exporter as "3": the matcher takes either.
