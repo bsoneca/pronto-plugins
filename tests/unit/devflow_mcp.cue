@@ -379,4 +379,124 @@ cases: {
 		{get: "reads"},
 		{map: {pick: ["repos", "days", "board"]}, expect: [[["acme/app"], 30, true]]},
 	]}
+
+	// --- The write to the pipe, the GitHub budget, the cache file, the protocol's edges ---
+	"mcp: a result is written whole when the pipe takes it a few bytes at a time": {suite: "devflow", steps: [
+		{call: "queue.writeAllRuns", args: ["{\"a\":\"a long line, with an accent: é, and a dash: —\"}\n", 3]},
+		{get: "text", expect: "{\"a\":\"a long line, with an accent: é, and a dash: —\"}\n"},
+	]}
+	"mcp: the server spends at most its budget of GraphQL points an hour over every repository and window: the read that would pass it is refused as unavailable, and what is cached still answers": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [
+			{tool: "stats", args: {days: 7}},
+			{tool: "stats", args: {days: 14}},
+			{tool: "stats", args: {days: 30}},
+			{tool: "stats", args: {days: 45}},
+			{tool: "stats", args: {days: 7}},
+			{advance: 3600001},
+			{tool: "stats", args: {days: 45}},
+		], {fix: _wFix, spend: 900, budget: 2000}]},
+		{keep: "r"},
+		{get: "results"},
+		{map: {get: "isError"}, expect: [false, false, false, true, false, false]},
+		{use: "r"},
+		{get: "results.3.text", matches: "^github: unavailable \\(this server has spent its 2000 GraphQL points of the hour"},
+		{use: "r"},
+		{get: "reads"},
+		{map: {get: "days"}, expect: [7, 14, 30, 45], why: "the refused read never reached flowReadsOf; the cached days=7 answered; after the hour the budget is whole"},
+	]}
+	"mcp: reads in flight count against the budget before they say what they spent: three new windows at once under a budget of 1500 make two reads": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [
+			{parallel: [{tool: "stats", args: {days: 5}}, {tool: "stats", args: {days: 6}}, {tool: "stats", args: {days: 8}}]},
+		], {fix: _wFix, budget: 1500}]},
+		{keep: "r"},
+		{get: "results.0"},
+		{map: {get: "isError"}, expect: [false, false, true]},
+		{use: "r"},
+		{get: "reads.length", expect: 2},
+	]}
+	"mcp: a read that finds GitHub nearly out of points shuts the server's reads for the hour, the cache still answering": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [_mSeed, [
+			{tool: "stats", args: {days: 7}},
+			{tool: "stats", args: {days: 14}},
+			{tool: "stats", args: {days: 7}},
+			{advance: 3600001},
+			{tool: "stats", args: {days: 14}},
+		], {fix: _wFix, spend: 100, notes: ["acme/app: 5 of 9 PRs not read (GraphQL budget: 150 points left)"]}]},
+		{keep: "r"},
+		{get: "results"},
+		{map: {get: "isError"}, expect: [false, true, false, false]},
+		{use: "r"},
+		{get: "reads.length", expect: 2},
+	]}
+	"mcp: a path in any string of a result is <path>, and a slash, a tilde or an owner/repo that is none is left alone": {suite: "devflow", steps: [
+		{call: "queue.unpathOf", args: [["/Users/x/y.ts", "see (/etc/hosts) and ~/.config/gh", "merge / close, about ~5m, acme/app#5, a/b", "path=/tmp/x/y"]], expect: ["<path>", "see (<path>) and <path>", "merge / close, about ~5m, acme/app#5, a/b", "path=<path>"]},
+	]}
+	"mcp: the PR event cache is written through a tmp name of its own and merged with what is on disk just before the rename: nothing a concurrent call wrote is lost, a final entry is kept over an open one, another machine's file is not merged": {suite: "devflow", steps: [
+		{call: "queue.cacheMergeRuns"},
+		{keep: "r"},
+		{get: "keys", expect: ["1", "a", "b"]},
+		{use: "r"},
+		{get: "one", expect: true},
+		{use: "r"},
+		{get: "tmp", expect: []},
+		{use: "r"},
+		{get: "otherMachine", expect: ["z"]},
+	]}
+	"mcp: why of an issue: one that holds no slot says so, one whose linked pull request gh cannot read is unknown, one with no pull request and an old branch commit is stuck, and no branch name is said": {suite: "devflow", steps: [
+		{call: "queue.mcpRun", args: [{issues: [
+			{seq: 1, state: "Implementing", name: "one", created: "2026-11-10T00:00:00Z", updated: "2026-11-16T10:00:00Z", moves: [{state: "Implementing", at: "2026-11-16T10:00:00Z"}]},
+			{seq: 2, state: "Backlog", name: "two", created: "2026-11-10T00:00:00Z", updated: "2026-11-16T10:00:00Z"},
+			{seq: 3, state: "Implementing", name: "three", created: "2026-11-10T00:00:00Z", updated: "2026-11-17T14:00:00Z", moves: [{state: "Implementing", at: "2026-11-17T14:00:00Z"}]},
+		]}, [
+			{tool: "why", args: {target: "ACME-1"}},
+			{tool: "why", args: {target: "ACME-2"}},
+			{tool: "why", args: {target: "ACME-3"}},
+		], {viewFails: true, links: {"i-acme-3": ["https://github.com/acme/app/pull/7"]}, git: "refs/remotes/origin/ACME-1-secret-branch\t2026-11-16T09:00:00+00:00\n"}]},
+		{keep: "r"},
+		{get: "results.0.data", holds: {key: "ACME-1", state: "Implementing"}},
+		{use: "r"},
+		{get: "results.0.data.cause", matches: "^no PR, last commit "},
+		{use: "r"},
+		{get: "results.0.data.stuck", matches: "^no PR, last commit "},
+		{use: "r"},
+		{get: "results.1.data", holds: {cause: "stuckOf does not apply: Backlog holds no slot", stuck: "n/a"}},
+		{use: "r"},
+		{get: "results.2.data", holds: {cause: "unknown (PR acme/app#7 unavailable)", stuck: "n/a"}},
+		{use: "r"},
+		{get: "results"},
+		{call: "queue.jsonHas", args: ["$", "secret-branch"], expect: false},
+	]}
+	"mcp: a line over 1 MiB is dropped up to its newline with one error, and the next message is answered; one cut off by the end of the input is dropped without a second error": {suite: "devflow", steps: [
+		{call: "queue.mcpRpcChunks", args: [[{repeat: "x", n: 1200000}, "yyy\n", "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n"]]},
+		{map: {pick: ["id", "error.code", "error.message"]}, expect: [[null, -32600, "a message is at most 1 MiB"], [9, null, null]]},
+		{call: "queue.mcpRpcChunks", args: [[{repeat: "x", n: 1200000}, "no newline at the end"]]},
+		{map: {get: "error.code"}, expect: [-32600]},
+	]}
+	"mcp: a message that does not say jsonrpc 2.0, has no method, or is a request with no id is answered with an error and a notification is not": {suite: "devflow", steps: [
+		{call: "queue.mcpRpc", args: [[
+			{id: 6, method: "ping"},
+			{jsonrpc: "2.0", id: 5},
+			{jsonrpc: "2.0", method: "tools/list"},
+			{jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: 1}},
+			{jsonrpc: "2.0", id: 7, method: "ping"},
+		]]},
+		{map: {pick: ["id", "error.code"]}, expect: [[6, -32600], [5, -32600], [null, -32600], [7, null]]},
+	]}
+	"mcp: a board token that is not there yet is looked for again after a minute, a board found is kept, and a failure is not kept": {suite: "devflow", steps: [
+		{call: "queue.memoBoardRuns", args: [[null, "b"], [0, 30000, 61000, 200000], 60000], expect: [{r: "none", asked: 1}, {r: "none", asked: 1}, {r: "board", asked: 2}, {r: "board", asked: 2}]},
+		{call: "queue.memoBoardRuns", args: [["err", "b"], [0, 1], 60000], expect: [{r: "threw", asked: 1}, {r: "board", asked: 2}]},
+	]}
+	"mcp: one stats call through the real reads (flowReadsOf, prEvents and the board) on a fake gh asks gh only to list and to query, and writes nothing": {suite: "devflow", steps: [
+		{call: "queue.mcpRealRun", args: [_mSeed]},
+		{keep: "r"},
+		{get: "isError", expect: false},
+		{use: "r"},
+		{get: "data"},
+		{call: "queue.keysOf", args: ["$"], expect: ["bottlenecks", "compare", "lead", "machines", "unavailable", "verdict"]},
+		{use: "r"},
+		{get: "writes", expect: []},
+		{use: "r"},
+		{get: "calls"},
+		{call: "queue.onlyReadCalls", args: ["$"], expect: true},
+	]}
 }

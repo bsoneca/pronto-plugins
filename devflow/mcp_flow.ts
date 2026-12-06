@@ -27,6 +27,13 @@ import { parseWhatIf, whatIfParams, whatIfsOf } from "./whatif.js";
 export const CACHE_MS = 5 * 60000;
 /** The cache holds this many reads at most (each is a whole window's events). */
 const MAX_SLOTS = 8;
+/** The GraphQL points one server may spend in an hour: `flow` caps a run at 1000, and each new (repo, days) key is a run. */
+export const POINT_BUDGET = 3000;
+/** What a read in flight counts for until it says what it spent. */
+const RESERVE = 1000;
+const HOUR = 3600000;
+/** A read that finds GitHub with fewer points left than this shuts the server's reads for the hour. */
+const FEW_LEFT = 500;
 /** The longest window a client may ask for. */
 export const MAX_DAYS = 90;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -49,6 +56,8 @@ export type Deps = {
   runs?: string;
   secrets?: () => string[];
   cacheMs?: number;
+  /** The GraphQL points this server may spend on GitHub in an hour, over every key it reads (default POINT_BUDGET). */
+  pointBudget?: number;
   /** The git runner of an issue's last commit (default: git itself). */
   git?: typeof cmd;
 };
@@ -70,8 +79,11 @@ export function redact(s: string, secrets: string[] = []): string {
 
 /** A line a reader wrote (an `unavailable` entry): no control character, no secret, no path, at most 200 characters. */
 export function scrubLine(s: unknown, secrets: string[] = []): string {
-  return redact(safe(s), secrets).replace(/(^|[\s"'(=])(~|\/)[\w.@%+~-]*(?:\/[\w.@%+~-]+)*/g, "$1<path>").slice(0, 200);
+  return unpath(redact(safe(s), secrets)).slice(0, 200);
 }
+
+/** A path (`/a/b`, `~/a`) after a space, a quote, a bracket or `=` is `<path>`: a place on this machine is nobody's to read. */
+export const unpath = (s: string) => s.replace(/(^|[\s"'(=])(?:~\/|\/)[\w.@%+~-]+(?:\/[\w.@%+~-]+)*/g, "$1<path>");
 
 /** A thrown error as the client sees it: the class name, and Plane's status code when its message names one; never the message (a path, a body, a token). */
 export function errText(e: unknown): string {
@@ -134,6 +146,9 @@ type Slot = { at: number | null; p: Promise<FlowReads> };
 
 class Reads {
   slots = new Map<string, Slot>();
+  /** What reads spent on GitHub in the last hour, and what the reads in flight may still spend. */
+  spent: { at: number; pts: number }[] = [];
+  reserved = 0;
   flights = new Map<string, Promise<unknown>>();
   constructor(private d: Deps) {}
   private clock = () => (this.d.now ?? (() => new Date()))().getTime();
@@ -174,6 +189,28 @@ class Reads {
 
   private async make(repo: string | null, days: number, queue: boolean): Promise<FlowReads> {
     const flow = repo ? { ...this.d.flow, prs: { ...this.d.flow.prs, repos: [repo] } } : this.d.flow;
+    // One budget for the server, whatever the keys: a read that would pass it is not made (the cache still serves what it has).
+    const budget = this.d.pointBudget ?? POINT_BUDGET;
+    const t = this.clock();
+    this.spent = this.spent.filter((x) => t - x.at < HOUR);
+    const used = this.spent.reduce((n, x) => n + x.pts, 0) + this.reserved;
+    if (used >= budget) throw new Refuse(`github: unavailable (this server has spent its ${budget} GraphQL points of the hour; cached reads still answer, a new window is read when the hour has passed)`);
+    let said = 0;
+    this.reserved += RESERVE;
+    let r: FlowReads | undefined;
+    try {
+      r = await this.read(flow, days, queue, (n) => (said = n));
+    } finally {
+      this.reserved -= RESERVE;
+      this.spent.push({ at: this.clock(), pts: r || said ? said : RESERVE });
+    }
+    // GitHub itself says it is nearly out: no more reads this hour.
+    const left = r.notes.map((n) => /GraphQL budget: (\d+) points left/.exec(n)?.[1]).filter((x) => x !== undefined).map(Number);
+    if (left.some((n) => n < FEW_LEFT)) this.spent.push({ at: this.clock(), pts: budget });
+    return r;
+  }
+
+  private async read(flow: DevFlow, days: number, queue: boolean, spent: (n: number) => void): Promise<FlowReads> {
     let b: { board: Board; project: string } | null = null;
     let note: string | null = null;
     try {
@@ -181,7 +218,12 @@ class Reads {
     } catch (e) {
       note = `board: unavailable (${errText(e)})`;
     }
-    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: b?.board ?? null, project: b?.project ?? "", readCache: memoryCache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue });
+    // The read says what it has spent as it goes ("... (N GraphQL points spent)"): the last figure is what it cost.
+    const progress = (line: string) => {
+      const n = /\((\d+) GraphQL points spent\)/.exec(line)?.[1];
+      if (n !== undefined) spent(Number(n));
+    };
+    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: b?.board ?? null, project: b?.project ?? "", readCache: memoryCache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue, progress });
     // The board's own refusal, named by its status, replaces the "no token" line the read wrote for a board it was given none of.
     return note ? { ...r, unavailable: [note, ...r.unavailable.filter((u) => !u.startsWith("board: no token"))] } : r;
   }
@@ -246,7 +288,8 @@ type Result = { text: string; isError: boolean };
 
 /** A tool's data as the text a result carries, with every secret and the home directory taken out. */
 function dataText(d: Deps, data: Json): string {
-  return redact(JSON.stringify(data), d.secrets?.() ?? []);
+  const secrets = d.secrets?.() ?? [];
+  return redact(JSON.stringify(data, (_k, v) => (typeof v === "string" ? unpath(v) : v)), secrets);
 }
 
 /** The lines a reader named as unavailable, as a client may see them. */
@@ -385,9 +428,12 @@ export function server(d: Deps) {
     reads,
     async handle(msg: unknown): Promise<unknown | null> {
       if (!msg || typeof msg !== "object" || Array.isArray(msg)) return err(null, -32600, "a request is an object");
-      const m = msg as { id?: unknown; method?: unknown; params?: unknown };
+      const m = msg as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+      if (m.jsonrpc !== "2.0") return err(m.id, -32600, 'a message says jsonrpc "2.0"');
       const isNote = m.id === undefined;
-      if (typeof m.method !== "string") return isNote ? null : err(m.id, -32600, "no method");
+      if (typeof m.method !== "string") return err(m.id, -32600, "no method");
+      // A request with no id is a notification and gets no answer; a method that is no notification's is told so.
+      if (isNote && !m.method.startsWith("notifications/")) return err(null, -32600, "a request has an id");
       const p = (m.params && typeof m.params === "object" ? m.params : {}) as Record<string, unknown>;
       switch (m.method) {
         case "initialize": {
@@ -442,8 +488,32 @@ export async function serve(d: Deps, input: ReadableStream<Uint8Array>, write: (
       write(JSON.stringify(err(null, -32600, "a message is at most 1 MiB")));
     }
   }
-  take(buf);
+  if (!skipping) take(buf);
   await Promise.all(running);
+}
+
+/** All of `bytes` to `sink`: a write to a pipe may take only part of them. */
+export function writeAll(sink: { writeSync(b: Uint8Array): number }, bytes: Uint8Array) {
+  for (let o = 0; o < bytes.length;) o += sink.writeSync(bytes.subarray(o));
+}
+
+/** The board of `sign`, made once and kept; an answer of null (no token yet) is kept for `ttlMs` only, so a token put in place later is found without a restart. A failure is not kept. */
+export function memoBoard<T>(sign: () => Promise<T | null>, clock: () => number, ttlMs = 60000): () => Promise<T | null> {
+  let kept: { p: Promise<T | null>; at: number | null } | undefined;
+  return () => {
+    if (kept && kept.at !== null && clock() - kept.at >= ttlMs) kept = undefined;
+    if (kept) return kept.p;
+    const mine: { p: Promise<T | null>; at: number | null } = { p: undefined as unknown as Promise<T | null>, at: null };
+    mine.p = sign().then((b) => {
+      if (b === null) mine.at = clock();
+      return b;
+    }, (e) => {
+      if (kept === mine) kept = undefined;
+      throw e;
+    });
+    kept = mine;
+    return mine.p;
+  };
 }
 
 /** The deps of a repository on this machine: the board signed in as the CLI is, once, and the tokens it knows kept out of every result. */
@@ -451,20 +521,15 @@ export async function depsOf(repo: string): Promise<Deps | null> {
   const flow = await devflowOf(repo);
   if (!flow) return null;
   const secrets: string[] = [];
-  let signed: Promise<{ board: Board; project: string } | null> | undefined;
-  const board = () =>
-    signed ??= (async () => {
-      const token = await tokenOf(flow);
-      if (!token) return null;
-      secrets.push(token);
-      const b = adapterOf(flow, token);
-      const p = (await b.projects()).find((x) => x.identifier === flow.board.project.identifier);
-      if (!p) throw new Error("no project");
-      return { board: b, project: p.id };
-    })().catch((e) => {
-      signed = undefined;
-      throw e;
-    });
+  const board = memoBoard<{ board: Board; project: string }>(async () => {
+    const token = await tokenOf(flow);
+    if (!token) return null;
+    secrets.push(token);
+    const b = adapterOf(flow, token);
+    const p = (await b.projects()).find((x) => x.identifier === flow.board.project.identifier);
+    if (!p) throw new Error("no project");
+    return { board: b, project: p.id };
+  }, () => Date.now());
   return { flow, repo, board, secrets: () => [...secrets, ...["PLANE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].map((k) => Deno.env.get(k) ?? "").filter(Boolean)] };
 }
 
@@ -476,5 +541,5 @@ if (import.meta.main) {
     Deno.exit(2);
   }
   const enc = new TextEncoder();
-  await serve(d, Deno.stdin.readable, (line) => void Deno.stdout.writeSync(enc.encode(`${line}\n`)));
+  await serve(d, Deno.stdin.readable, (line) => writeAll(Deno.stdout, enc.encode(`${line}\n`)));
 }

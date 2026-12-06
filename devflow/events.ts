@@ -296,8 +296,8 @@ export async function prTimeline(repo: string, n: number, flow: DevFlow, gh: Gh 
   return (await readTimeline(repo, n, flow, now, gh)).timeline;
 }
 
-type CacheEntry = { updatedAt: string; head?: string; final: boolean; timeline?: PrTimeline; events: PrEvent[]; notes?: string[] };
-type CacheFile = { machine: string; prs: Record<string, CacheEntry> };
+export type CacheEntry = { updatedAt: string; head?: string; final: boolean; timeline?: PrTimeline; events: PrEvent[]; notes?: string[] };
+export type CacheFile = { machine: string; prs: Record<string, CacheEntry> };
 
 const cacheFile = (repo: string) => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/events/pr-${encodeURIComponent(repo)}.json`;
 
@@ -311,7 +311,7 @@ function hashOf(repo: string, flow: DevFlow) {
 const shaped = (e: any) => !!e && typeof e === "object" && typeof e.id === "string" && typeof e.at === "string" && typeof e.to === "string" && (e.from === null || typeof e.from === "string") && !!e.src && typeof e.src.kind === "string" && !!e.facts && typeof e.facts === "object" && (e.unknown === undefined || Array.isArray(e.unknown));
 
 /** The cache, with an entry that does not have the shape written dropped (it is read afresh). */
-function readCache(file: string, machine: string): CacheFile {
+export function readCache(file: string, machine: string): CacheFile {
   try {
     const c = JSON.parse(Deno.readTextFileSync(file));
     if (c && c.machine === machine && c.prs && typeof c.prs === "object" && !Array.isArray(c.prs)) {
@@ -324,14 +324,24 @@ function readCache(file: string, machine: string): CacheFile {
   return { machine, prs: {} };
 }
 
-/** The cache written whole to a temporary file and renamed, as board.ts readCache does; a cache that cannot be written costs the next run its reads. */
-function writeCache(file: string, c: CacheFile) {
-  const tmp = `${file}.${Deno.pid}.tmp`;
+/** The cache written whole to a temporary file of its own and renamed, as board.ts readCache does; a cache that cannot be written costs the next run its reads. Another process (or call) may have written
+ * the file since `c` was read, so what is on disk now is read again just before the rename and each of its pull requests is kept when `c` has none, or has an older read of it (a final entry beats one that is not). */
+export function writeCache(file: string, c: CacheFile) {
+  const tmp = `${file}.${Deno.pid}.${crypto.randomUUID()}.tmp`;
   try {
     Deno.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
+    const disk = readCache(file, c.machine);
+    for (const [k, d] of Object.entries(disk.prs)) {
+      const mine = c.prs[k];
+      if (!mine || (d.final && !mine.final) || (d.final === mine.final && Date.parse(d.updatedAt) > Date.parse(mine.updatedAt))) c.prs[k] = d;
+    }
     Deno.writeTextFileSync(tmp, JSON.stringify(c));
     Deno.renameSync(tmp, file);
-  } catch { /* see above */ }
+  } catch {
+    try {
+      Deno.removeSync(tmp);
+    } catch { /* none was made */ }
+  }
 }
 
 /** Below this many GraphQL points left, no more pull requests are read in this run. */

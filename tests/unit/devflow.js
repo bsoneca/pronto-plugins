@@ -15,7 +15,7 @@ import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { queueWhatIf, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
-import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
+import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay, writeCache } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
@@ -1156,6 +1156,7 @@ function mcpGh(opts, calls) {
     if (opts.ghErr) return { ok: false, out: '', err: `${opts.ghErr}\nsecond line\n` };
     if (args[0] === 'pr' && args[1] === 'list') return { ok: true, err: '', out: JSON.stringify(((opts.prs ?? {})[args[args.indexOf('--repo') + 1]] ?? []).map((number) => ({ number }))) };
     if (args[0] === 'pr' && args[1] === 'view') {
+      if (opts.viewFails && String(args[2]).startsWith('https://')) return { ok: false, out: '', err: 'gh: no such pull request\n' };
       const hex = 'a'.repeat(40);
       return { ok: true, err: '', out: JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }], autoMergeRequest: { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...(opts.view ?? {}) }) };
     }
@@ -1186,11 +1187,12 @@ export async function mcpRun(seed, steps, opts = {}) {
   const readsOf = async (c, o) => {
     reads.push({ repos: c.flow.prs.repos, days: o.days, queue: o.queue === true, board: c.board !== null });
     if (failing-- > 0) throw new Error(opts.readsFail.message);
-    if (opts.fix) return { ...whatIfReads({ ...opts.fix, ...(opts.fixDays ? { days: o.days } : {}) }) };
+    if (opts.spend !== undefined) o.progress?.(`0 Plane activity reads, 3 pull requests read from GitHub, 0 from the cache (${opts.spend} GraphQL points spent)`);
+    if (opts.fix) return { ...whatIfReads({ ...opts.fix, ...(opts.fixDays ? { days: o.days } : {}) }), notes: opts.notes ?? [] };
     return await flowReadsOf({ ...c, flow: { ...c.flow, prs: { ...c.flow.prs, repos: [] } } }, { ...o, runs: dir });
   };
   const board = () => (opts.boardErr ? Promise.reject(new Error(opts.boardErr)) : Promise.resolve(opts.noBoard ? null : { board: f.board, project: 'p-acme' }));
-  const s = server({ flow, repo: '/work/acme', board, gh: mcpGh(opts, ghCalls), readsOf, now: () => new Date(clock), secrets: () => [MCP_SECRET], cacheMs: opts.cacheMs, git: () => Promise.resolve({ ok: false, out: '', err: '' }) });
+  const s = server({ flow, repo: '/work/acme', board, gh: mcpGh(opts, ghCalls), readsOf, now: () => new Date(clock), secrets: () => [MCP_SECRET], cacheMs: opts.cacheMs, pointBudget: opts.budget, git: () => Promise.resolve({ ok: !!opts.git, out: opts.git ?? '', err: '' }) });
   const results = [];
   let id = 0;
   const call = async (st) => {
@@ -1245,3 +1247,93 @@ export const keysOf = (o) => Object.keys(o).sort();
 
 /** How many of `lines` hold `needle`. */
 export const countWith = (lines, needle) => lines.filter((l) => l.includes(needle)).length;
+
+/** The server over its protocol with the input in `chunks` (strings, as a pipe delivers them): the answers, parsed, in the order written. */
+export async function mcpRpcChunks(chunks) {
+  const { serve } = await import('../../devflow/mcp_flow.ts');
+  const flow = { ...flowOf({}), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } } };
+  const out = [];
+  const input = new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(new TextEncoder().encode(typeof x === 'string' ? x : x.repeat.repeat(x.n))); c.close(); } });
+  await serve({ flow, repo: '/work/acme', board: () => Promise.resolve(null), gh: mcpGh({}, []) }, input, (l) => out.push(JSON.parse(l)));
+  return out;
+}
+
+/** `writeAll` on a sink that takes `step` bytes at a time (a full pipe): what it was given, and how many writes it took. */
+export async function writeAllRuns(text, step) {
+  const { writeAll } = await import('../../devflow/mcp_flow.ts');
+  const got = [];
+  writeAll({ writeSync: (b) => { const n = Math.min(step, b.length); got.push(...b.subarray(0, n)); return n; } }, new TextEncoder().encode(text));
+  return { text: new TextDecoder().decode(new Uint8Array(got)) };
+}
+
+/** `memoBoard` on a signer that answers `answers` in turn (`null` for no token, `'err'` for a failure) and a clock: for each of `ats` (ms), what the board call gave (`board`, `none` or `threw`) and how many times the signer was asked. */
+export async function memoBoardRuns(answers, ats, ttl) {
+  const { memoBoard } = await import('../../devflow/mcp_flow.ts');
+  let asked = 0;
+  let t = 0;
+  const b = memoBoard(() => { const a = answers[Math.min(asked++, answers.length - 1)]; return a === 'err' ? Promise.reject(new Error('x')) : Promise.resolve(a); }, () => t, ttl);
+  const out = [];
+  for (const at of ats) {
+    t = at;
+    let r;
+    try { r = (await b()) === null ? 'none' : 'board'; } catch { r = 'threw'; }
+    out.push({ r, asked });
+  }
+  return out;
+}
+
+/** `writeCache` of two callers that read the cache before either wrote: the pull requests the file holds after both, the tmp files left, and the entry of #1 (the final one wins over a stale open one). */
+export function cacheMergeRuns() {
+  const dir = Deno.makeTempDirSync();
+  const file = `${dir}/sub/pr-x.json`;
+  try {
+    const entry = (updatedAt, final) => ({ updatedAt, final, events: [], timeline: { items: [] } });
+    const a = { machine: 'm1', prs: { '1': entry('2026-12-01T00:00:00Z', false), a: entry('2026-12-01T00:00:00Z', true) } };
+    const b = { machine: 'm1', prs: { '1': entry('2026-12-02T00:00:00Z', true), b: entry('2026-12-01T00:00:00Z', true) } };
+    writeCache(file, b);
+    writeCache(file, a);
+    const disk = JSON.parse(Deno.readTextFileSync(file));
+    const other = { machine: 'm2', prs: { z: entry('2026-12-01T00:00:00Z', true) } };
+    writeCache(file, other);
+    const after = JSON.parse(Deno.readTextFileSync(file));
+    return { keys: Object.keys(disk.prs).sort(), one: disk.prs['1'].final, tmp: [...Deno.readDirSync(`${dir}/sub`)].map((e) => e.name).filter((n) => n.endsWith('.tmp')), otherMachine: Object.keys(after.prs) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** One `stats` call through the server with the real reads (`flowReadsOf` and `prEvents`) on the seed's board and a `gh` that is a script on PATH answering the list with no pull request and the rate limit: the result, and every call gh got. */
+export async function mcpRealRun(seed) {
+  const { server } = await import('../../devflow/mcp_flow.ts');
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const dir = Deno.makeTempDirSync();
+  const log = `${dir}/calls.log`;
+  Deno.mkdirSync(`${dir}/bin`);
+  Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh\necho "$*" | cut -c1-60 >> "${log}"\ncase "$1 $2" in "pr list") echo '[]' ;; *) echo '{"data":{"rateLimit":{"remaining":4000,"limit":5000}}}' ;; esac\n`, { mode: 0o755 });
+  const was = { path: Deno.env.get('PATH'), cache: Deno.env.get('XDG_CACHE_HOME') };
+  Deno.env.set('PATH', `${dir}/bin:${was.path}`);
+  Deno.env.set('XDG_CACHE_HOME', `${dir}/cache`);
+  try {
+    const flow = { ...flowOf(seed), prs: { repos: ['acme/app'], idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } }, stuckHours: 6 };
+    Deno.mkdirSync(`${dir}/runs`);
+    const s = server({ flow, repo: '/work/acme', board: () => Promise.resolve({ board: f.board, project: 'p-acme' }), now: () => new Date(seed.now), runs: `${dir}/runs` });
+    const r = await s.handle({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'stats', arguments: { days: 7 } } });
+    let calls = [];
+    try { calls = Deno.readTextFileSync(log).split('\n').filter(Boolean); } catch { /* none */ }
+    return { isError: r.result.isError, data: r.result.isError ? null : JSON.parse(r.result.content[0].text), calls, writes: f.take() };
+  } finally {
+    Deno.env.set('PATH', was.path);
+    was.cache === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was.cache);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `unpath` of each string. */
+export async function unpathOf(list) {
+  const { unpath } = await import('../../devflow/mcp_flow.ts');
+  return list.map(unpath);
+}
+
+/** Whether every gh call (`calls`, as joined) is a list or a GraphQL query. */
+export const onlyReadCalls = (calls) => calls.length > 0 && calls.every((c) => c.startsWith('pr list') || c.startsWith('api graphql'));
