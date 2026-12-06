@@ -491,7 +491,7 @@ async function flowVerb() {
       }
     }
     // The last window and the one before it: both read at once, from the same caches `events` and `why` keep. A pull request that is open and not cached is not read
-    // (nothing here measures an open one), the previous window reads only pull requests naming an issue that finished in it, and the whole run, every repository together, stops starting reads at 1000 GraphQL points.
+    // (nothing here measures an open one), an older one is read only when it names an issue that finished in either window (`wantedOf`), and the whole run, every repository together, stops starting reads at 1000 GraphQL points.
     const wanted = issue ? wantedOf(issue.issueEvents, now, days) : undefined;
     for (const r of flow!.prs.repos) {
       const got = await prEvents(r, 2 * days, flow!, now, undefined, undefined, { full: true, terminalOnly: true, maxPoints: 1000, wanted, cost });
