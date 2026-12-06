@@ -342,7 +342,7 @@ if (verb === "bisect") {
   const runHolder = () => { try { return Number(Deno.readTextFileSync(`${state}/lock/pid`)); } catch { return 0; } };
   const starter = Number(Deno.env.get("RELEASE_CRON_BISECT_BY") ?? 0);
   const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
-  { const f = fetchOrigin(repo, runRef(app).args); if (!f.ok) throw new Error(`git fetch origin: ${f.err || f.out}`); }
+  { const f = fetchOrigin(repo, runRef(app).args); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
   const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
   const { gcp: g, cron } = config(top);
   const gcpName = g?.name as string | undefined;
@@ -613,7 +613,7 @@ if (verb === "bisect") {
 }
 
 // The run's worktree, at main: its own checkout, never one a person or a session works in.
-const { ref, args: refArgs } = runRef(app, Deno.env.get("RELEASE_CRON_REF") || undefined);
+const { ref, args: refArgs, commit: pinned } = runRef(app, Deno.env.get("RELEASE_CRON_REF") || undefined);
 function worktree() {
   // The repository of the checkout that is there. A folder with no repository behind its `.git` (gone, or pointing at a repository that is gone) is retired and made again
   // through this script's own repository; any other failure is thrown, never a reason to delete (install calls this without the run's lock). A folder with no `.git` is retired too.
@@ -625,7 +625,12 @@ function worktree() {
     else throw new Error(`git rev-parse in ${wt}: ${found.err || found.out}`);
   } else if (exists(wt)) { console.error(`release-cron: ${wt} is no checkout (no .git): made again`); retireWorktree(wt); }
   if (!repo) repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
-  { const f = fetchOrigin(repo, refArgs); if (!f.ok) throw new Error(`git fetch origin: ${f.err || f.out}`); }
+  { const f = fetchOrigin(repo, refArgs); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
+  // A commit named by RELEASE_CRON_REF must be on the main just fetched: else nothing runs, and `last` is never written (a failed run would write it with no commit).
+  if (pinned) {
+    const on = sh("git", ["--git-dir", repo, "merge-base", "--is-ancestor", pinned, mainRefOf(app)], undefined, {}, 60);
+    if (!on.ok) { console.error(`${local(Date.now())} ${app}: RELEASE_CRON_REF ${pinned.slice(0, 8)} is not on main (git merge-base --is-ancestor: exit ${on.code}): nothing run, the state as it was`); dropLock(); Deno.exit(1); }
+  }
   for (const old of oldWts) retireWorktree(old);
   // -f: the registration of a checkout that was removed (git still lists it as missing) is taken over, not refused.
   if (!exists(`${wt}/.git`)) { Deno.mkdirSync(share, { recursive: true }); must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", wt, ref]); }

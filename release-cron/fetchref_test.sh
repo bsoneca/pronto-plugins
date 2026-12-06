@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks that an app's run fetches main into a ref of its own (PRONTO-962): bash release-cron/fetchref_test.sh (deno, git; no network). Another git (a person's fetch, another app's run) holds the
-# lock of refs/remotes/origin/main in the shared repository: the run must still take its checkout at main, because it writes refs/release-cron/<app>/main alone and never origin/*. Run as an app's copy is,
+# lock of refs/remotes/origin/main in the shared repository: the run must still take its checkout at main, because it writes refs/release-cron/<app>/main (and, as any fetch does, new tags) and never refs/remotes/origin/*. Run as an app's copy is,
 # in a scratch repository whose origin is a bare clone, with a fresh mktemp HOME and RELEASE_ACTIVE, a stub `mise` that answers the app's config and stub release and serving commands, and
 # RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
 set -euo pipefail
@@ -45,4 +45,20 @@ code=0
 [ "$(cat "$CALLS")" = release ] || fail "the run released (the stub was called)"
 [ "$(git --git-dir .git rev-parse refs/release-cron/demo/main)" = "$head" ] || fail "the app's own ref is at main"
 [ ! -e .git/refs/remotes/origin/main ] || fail "origin/main was never written"
-echo "fetchref_test.sh: 1 passed"
+# RELEASE_CRON_REF=<commit>, CD's form: main is fetched into the app's ref and that commit is checked out (a dry run ends once it would rehearse); a commit that is not on main
+# is refused before the state is touched (no `last`, no record).
+runref() { # <ref> -> exit code in $code
+  rm -rf "$HOME/.cache" "$SERVED"; mkdir -p "$HOME/.cache/pronto/release-cron/demo/runs"; : > "$CALLS"; code=0
+  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 RELEASE_CRON_DRY=1 RELEASE_CRON_REF="$1" perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$T/out" 2>&1) || code=$?
+}
+state=$HOME/.cache/pronto/release-cron/demo
+rm -f .git/refs/remotes/origin/main.lock
+runref "$head"
+[ "$code" -eq 0 ] || { cat "$T/out" >&2; fail "RELEASE_CRON_REF=<commit>: the dry run must exit 0, not $code"; }
+grep -q "would rehearse and release ${head:0:8}" "$T/out" || { cat "$T/out" >&2; fail "RELEASE_CRON_REF=<commit>: the run took the commit"; }
+grep -q '"outcome":"dry"' "$state/runs.jsonl" || fail "RELEASE_CRON_REF=<commit>: the run is dry"
+runref aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+[ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "an unreachable commit must exit 1, not $code"; }
+grep -q "is not on main" "$T/out" || { cat "$T/out" >&2; fail "the refusal says so"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "an unreachable commit leaves no last and no record"
+echo "fetchref_test.sh: 3 passed"

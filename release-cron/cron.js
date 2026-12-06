@@ -62,9 +62,18 @@ export const memoHit = (text, failed, head) => {
 // `@`) is never printed (PRONTO-905).
 export const gitFailedWhy = (what, code, err) => {
   const lines = String(err).split("\n").map((l) => l.trim()).filter(Boolean);
-  const why = (lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output").replace(/\/\/[^\s']*@/g, "//");
+  const why = redactUrls(lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output");
   return `${what} (exit ${code}): ${why}`;
 };
+// A URL's credentials cut out. The authority (what follows `//` up to the first `/`, quotes and spaces included: a secret may hold them) ends at its last `@`;
+// with no `@` there, a later one cuts only when what precedes it holds a `:` (`user:secret/with/slashes@host`), so a path's `@v1` leaves the host alone. Where
+// the two cannot both hold, the secret is hidden.
+const redactUrls = (text) => text.replace(/\/\/([^/\n]*)(\S*)/g, (m, authority, rest) => {
+  const at = authority.lastIndexOf("@");
+  if (at >= 0) return `//${authority.slice(at + 1)}${rest}`;
+  const all = authority + rest, last = all.lastIndexOf("@");
+  return last >= 0 && all.slice(0, last).includes(":") ? `//${all.slice(last + 1)}` : m;
+});
 
 // The arguments of the `git ls-tree` that lists the app's files at a commit: `--full-tree` makes `appRel` (from the repository's root) read from the
 // root whatever folder git runs in (with no release worktree it runs in the script's own folder, where the path would match nothing).
@@ -75,6 +84,8 @@ export const lsTreeArgs = (head, appRel) => ["ls-tree", "-r", "--name-only", "--
 // branch to try a change to the script on: `origin/<branch>` or `<branch>`), fetched into the app's `trial` ref instead.
 export const mainRefOf = (app, trial = false) => `refs/release-cron/${app}/${trial ? "trial" : "main"}`;
 export const runRef = (app, override) => {
+  // A commit (CD's run for the commit its push carried: RELEASE_CRON_REF=<40 hex>): main is fetched into the app's ref as for any run, and that commit is checked out.
+  if (/^[0-9a-f]{40}$/i.test(override ?? "")) { const main = runRef(app); return { ref: override, commit: override, spec: main.spec, args: main.args }; }
   const branch = override ? override.replace(/^origin\//, "") : "main", ref = mainRefOf(app, !!override);
   const spec = `+refs/heads/${branch}:${ref}`;
   // `--refmap=` keeps git from also updating refs/remotes/origin/* (the configured remote.origin.fetch) on the side: that is the ref this is to stay off.

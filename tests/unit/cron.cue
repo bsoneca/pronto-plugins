@@ -91,6 +91,9 @@ cases: {
 		{call: "cron.gitFailedWhy", args: ["git diff", 129, "usage: git diff"], expect: "git diff (exit 129): usage: git diff", why: "no fatal or error line: the first"},
 		{call: "cron.gitFailedWhy", args: ["git diff", 1, ""], expect: "git diff (exit 1): no output"},
 		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://x-access-token:tok/en@ghp@github.com/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://github.com/o/r.git/': 500", why: "a credential holding a slash and an @ is cut whole"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://u:SEC'RET@host/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://host/o/r.git/': 500", why: "a quote in the secret does not end the cut"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://u:SE CRET@host/o/r.git/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://host/o/r.git/': 500", why: "nor does a space"},
+		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: unable to access 'https://host/o/r.git/@v1/': 500"], expect: "git fetch (exit 128): fatal: unable to access 'https://host/o/r.git/@v1/': 500", why: "an @ later in the path does not eat the host"},
 		{call: "cron.gitFailedWhy", args: ["git fetch", 128, "fatal: repository 'https://user:pw@host/o/r.git/' not found"], expect: "git fetch (exit 128): fatal: repository 'https://host/o/r.git/' not found"},
 	]}
 	"the app's files at a commit are listed from the repository's root": {suite: "cron", steps: [
@@ -103,6 +106,8 @@ cases: {
 		{call: "cron.runRef", args: ["studio"], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "the fetch's arguments hold the refspec"},
 		{call: "cron.runRef", args: ["studio", "origin/fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}, why: "RELEASE_CRON_REF: a branch to try the script on, fetched into the app's trial ref"},
 		{call: "cron.runRef", args: ["studio", "fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}},
+		{call: "cron.runRef", args: ["studio", "0123456789abcdef0123456789abcdef01234567"], expect: {ref: "0123456789abcdef0123456789abcdef01234567", commit: "0123456789abcdef0123456789abcdef01234567", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "CD's RELEASE_CRON_REF=<commit>: main is fetched into the app's ref and the commit checked out; refs/heads/<commit> is no branch"},
+		{call: "cron.runRef", args: ["studio", "0123456"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/0123456:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/0123456:refs/release-cron/studio/trial"]}, why: "only a whole commit id is a commit"},
 		{call: "cron.runRef", args: ["studio", ""], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "an empty override is none"},
 	]}
 	"a change is the app's when the path is a watched one or lies beneath it": {suite: "cron", steps: [
