@@ -77,6 +77,8 @@ import "list"
 #PrState: {
 	name!: string
 	says!: string
+	// The state's wording in the compact block (`workflowMd`), when it has a line there; `workflowFull` ignores it.
+	short?: string
 	src!:  #Source
 	when!: #When
 	// Whose move it is in this state when no step says otherwise: the actor of the first step that holds is the
@@ -215,6 +217,7 @@ workflow: pr: #Machine & {
 	states: [for s in _prStates {
 		name:  s.name
 		says:  s.says
+		if s.short != _|_ {short: s.short}
 		src:   s.src
 		when:  s.when
 		actor: s.actor
@@ -259,7 +262,8 @@ _prStates: [
 		]
 	},
 	{
-		name: "labelled"
+		name:  "labelled"
+		short: "in bsoneca/pronto ci fails while the no-automerge label is on, even when every other check passed"
 		says: "the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold)"
 		when: [{eq: {noAutomerge: true}}]
 		src:   _pr.ciHold

@@ -556,10 +556,56 @@ cases: {
 		// `cue export ./devflow` and this package, and the content is what must not drift.
 		{call: "queue.workflowJsonSame", args: [df.workflow], expect: true},
 	]}
+	// bin/pronto-devflow with a stub saytw: `why` and `prstate` take an item first and run in the caller's directory; the verbs that take <repo> still `cd` to it.
+	"devflow wrapper: why and prstate take no <repo> first and hand the caller's directory to board.ts, the other verbs keep theirs": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[
+			["why", "PRONTO-2964"],
+			["why", "bsoneca/pronto#2258"],
+			["why", "PRONTO-2964", "REPO", "--json"],
+			["prstate", "bsoneca/pronto#2258"],
+			["flow", "REPO", "--days", "3"],
+			["status", "REPO", "--json"],
+			["pr", "REPO", "--warn"],
+			["why"],
+		]], expect: [
+			"here|repo|devflow/board.ts why PRONTO-2964",
+			"here|repo|devflow/board.ts why bsoneca/pronto#2258",
+			"here|repo|devflow/board.ts why PRONTO-2964 REPO --json",
+			"here|repo|devflow/board.ts prstate bsoneca/pronto#2258",
+			"here|none|devflow/board.ts flow REPO --days 3",
+			"here|none|devflow/board.ts status REPO --json",
+			"here|none|devflow/hook.ts pr REPO --warn",
+			"exit 2",
+		]},
+	]}
+	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
+	]}
+	"devflow wrapper: board.ts takes the caller's directory from the variable, the current one when it is unset or empty, and a relative repo is the caller's": {suite: "devflow", steps: [
+		{call: "queue.callerRuns", args: [[
+			["/caller", "/checkout", null],
+			[null, "/checkout", null],
+			["", "/checkout", null],
+			["/caller", "/checkout", "."],
+			["/caller", "/checkout", "sub/repo"],
+			["/caller dir", "/checkout", "my repo/x y"],
+			["/caller", "/checkout", "/abs/repo"],
+			["", "/checkout", "r"],
+		]], expect: [
+			["/caller", "/caller"],
+			["/checkout", "/checkout"],
+			["/checkout", "/checkout"],
+			["/caller", "/caller"],
+			["/caller", "/caller/sub/repo"],
+			["/caller dir", "/caller dir/my repo/x y"],
+			["/caller", "/abs/repo"],
+			["/checkout", "/checkout/r"],
+		]},
+	]}
 	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
 	]}
-	"devflow workflow: workflowMd is under 1450 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
+	"devflow workflow: workflowMd is under 1500 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}
 	"devflow workflow: quotesOf collects the file quotes at any depth, never an owner's decision": {suite: "devflow", steps: [
