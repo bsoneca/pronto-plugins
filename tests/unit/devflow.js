@@ -910,6 +910,9 @@ export function bottleneckStages(rows) {
   return Object.fromEntries(['ready', 'work', 'pr', 'gap', 'run'].filter((k) => k in sums).map((k) => [k, sums[k]]));
 }
 
+/** The rows no state covers (state `none`): `{machine, stage, kind, ms}` of each. */
+export const bottleneckNone = (rows) => rows.filter((r) => r.state === 'none').map(({ machine, stage, kind, ms }) => ({ machine, stage, kind, ms }));
+
 /** `bottlenecks` over the same events given in the opposite order: the ranking does not depend on the order they were read in. */
 export const bottlenecksReversed = (issue, pr, release, links, win) => bottlenecks([...issue].reverse(), [...pr].reverse(), [...release].reverse(), links, win);
 

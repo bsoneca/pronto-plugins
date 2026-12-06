@@ -1575,11 +1575,11 @@
     },
     "lead": {
         "stages": {
-            "ready": "wait",
-            "work": "work",
-            "pr": "byState",
             "gap": "wait",
-            "run": "work"
+            "pr": "byState",
+            "ready": "wait",
+            "run": "work",
+            "work": "work"
         }
     },
     "lane": {

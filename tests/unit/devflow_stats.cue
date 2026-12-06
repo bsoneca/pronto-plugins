@@ -238,6 +238,17 @@ _missed: release: [
 	#RE & {id: "brawl-chess", at: "2026-11-30T21:30:00Z", from: "waiting-gap", to: "fetching", src: {kind: "start"}},
 	#RE & {id: "brawl-chess", at: "2026-11-30T22:30:00Z", from: "fetching", to: "waiting-gap", facts: {outcome: "released", cause: "", steps: {prepare: 10, release: 100}, runSec: 3600}, src: {kind: "end", ref: "released"}},
 ]
+// The first release event comes at 18:30, after the merge: the half hour before it is in no stay.
+_noneRelease: [
+	#RE & {id: "brawl-chess", at: "2026-11-30T18:30:00Z", from: null, to: "waiting-gap", src: {kind: "deadline", ref: "gapMin 120"}},
+	_bn.release[1], _bn.release[2], _bn.release[3], _bn.release[4],
+]
+// Two pull requests for PRONTO-1: #11 (checking from 14:00, merged at 18:00) and #13 (opened 15:00 green, closed 17:00).
+_bnTwo: list.Concat([[for e in _bn.pr {e}], [
+	#PE & {id: "bsoneca/pronto#13", at: "2026-11-30T15:00:00Z", from: null, to: "green"},
+	#PE & {id: "bsoneca/pronto#13", at: "2026-11-30T17:00:00Z", from: "green", to: "closed"},
+]])
+_bnTwoLinks: _lead.links & {"bsoneca/pronto#13": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}
 // The green stay entered with a fact that could have changed the state (held), and with the one that is always unknown (conflict).
 _bnHeld: list.Concat([_bn.pr[0:3], [#PE & {id: "bsoneca/pronto#11", at: "2026-11-30T17:00:00Z", from: "checking", to: "green", unknown: ["held"]}], _bn.pr[4:5]])
 _bnConflict: list.Concat([_bn.pr[0:3], [#PE & {id: "bsoneca/pronto#11", at: "2026-11-30T17:00:00Z", from: "checking", to: "green", unknown: ["conflict"]}], _bn.pr[4:5]])
@@ -456,6 +467,14 @@ cases: {
 		{call: "devflow.bottlenecks", args: [_missed.issue, _missed.pr, _missed.release, _missed.links, _win]}, {get: "rows"}, {call: "queue.bottleneckStages", args: ["$"], expect: {ready: 7200000, work: 7200000, pr: 14400000, gap: 12600000, run: 3600000}, why: "3.5 h from the merge at 18:00 to the run at 21:30, then its hour"},
 		{call: "devflow.bottlenecks", args: [_missed.issue, _missed.pr, _missed.release, _missed.links, _win]}, {pick: ["rows.3.state", "rows.3.stage", "rows.3.kind", "rows.3.ms", "rows.4.state", "rows.4.kind", "rows.4.ms"], expect: ["waiting-gap", "gap", "wait", 7200000, "rehearsing", "wait", 5400000]},
 	]}
+	"bottlenecks: a gap the app's first event starts late is covered only from it: the rest is one `release none` row, and the stage still adds up": {suite: "devflow", steps: [
+		{call: "devflow.bottlenecks", args: [_bn.issue, _bn.pr, _noneRelease, _bn.links, _win]}, {get: "rows"}, {call: "queue.bottleneckStages", args: ["$"], expect: {ready: 7200000, work: 7200000, pr: 14400000, gap: 3600000, run: 7200000}},
+		{call: "devflow.bottlenecks", args: [_bn.issue, _bn.pr, _noneRelease, _bn.links, _win]}, {get: "rows"}, {call: "queue.bottleneckNone", args: ["$"], expect: [{machine: "release", stage: "gap", kind: "unknown", ms: 1800000}], why: "the merge at 18:00, the first release event at 18:30"},
+	]}
+	"bottlenecks: of two linked pull requests the newest open one is the state: #13 (green, 15:00 to 17:00) over #11 (checking) while both are open": {suite: "devflow", steps: [
+		{call: "devflow.bottlenecks", args: [_bn.issue, _bnTwo, _bn.release, _bnTwoLinks, _win]}, {get: "rows"}, {call: "queue.bottleneckStages", args: ["$"], expect: {ready: 7200000, work: 7200000, pr: 14400000, gap: 3600000, run: 7200000}},
+		{call: "devflow.bottlenecks", args: [_bn.issue, _bnTwo, _bn.release, _bnTwoLinks, _win]}, {pick: ["rows.0.state", "rows.0.ms", "rows.4.state", "rows.4.ms", "rows.5.state"], expect: ["green", 10800000, "checking", 3600000, "waiting-gap"], why: "#11 is checking 14-15, then #13 (newer) green 15-17, then #11 again, green, 17-18: green 3 h, checking 1 h, and #11's codex-fix hour is hidden by #13"},
+	]}
 	"bottlenecks: a stay entered with an unknown fact gives its row an unknownShare, and the one fact that is always unknown (conflict) does not": {suite: "devflow", steps: [
 		{call: "devflow.bottlenecks", args: [_bn.issue, _bnHeld, _bn.release, _bn.links, _win]}, {pick: ["rows.5.state", "rows.5.unknownShare", "rows.2.unknownShare"], expect: ["green", 1, 0]},
 		{call: "devflow.bottlenecks", args: [_bn.issue, _bnConflict, _bn.release, _bn.links, _win]}, {pick: ["rows.5.state", "rows.5.unknownShare"], expect: ["green", 0]},
@@ -467,12 +486,12 @@ cases: {
 	"bottlenecks: the terminal prints the top waits and the top work with the totals, each name through safe": {suite: "devflow", steps: [
 		{call: "queue.textLines", args: [_snap]}, {pick: ["0"], expect: [_verdict]},
 		{call: "queue.textLinesMissing", args: [_snap, [
-					"bottlenecks (share of the lead from Ready, 1 issues; wait 45.5%, work 54.5%, unknown 0.0%):",
-					"  wait   1. issue ready               18.2%  p50 2.0h p85 2.0h  (1 issues)",
-					"  wait   2. pr green                  18.2%  p50 2.0h p85 2.0h  (1 issues)",
-					"  wait   3. release waiting-gap        9.1%  p50 1.0h p85 1.0h  (1 issues)",
-					"  work   1. issue implementing        18.2%  p50 2.0h p85 2.0h  (1 issues)",
-					"  work   3. release fetching          18.1%  p50 2.0h p85 2.0h  (1 issues)",
+					"bottlenecks (share of the lead from Ready, 1 issue; wait 45.5%, work 54.5%, unknown 0.0%):",
+					"  wait   1. issue ready               18.2%  p50 2.0h p85 2.0h  (1 issue)",
+					"  wait   2. pr green                  18.2%  p50 2.0h p85 2.0h  (1 issue)",
+					"  wait   3. release waiting-gap        9.1%  p50 1.0h p85 1.0h  (1 issue)",
+					"  work   1. issue implementing        18.2%  p50 2.0h p85 2.0h  (1 issue)",
+					"  work   3. release fetching          18.1%  p50 2.0h p85 2.0h  (1 issue)",
 		]], expect: [], why: "the same rows the page's tables hold, in the same order"
 		},
 	]}
