@@ -29,7 +29,8 @@ while [ "$n" -gt 0 ]; do
 	a=$1
 	shift
 	case "$prev" in
-		--check-md|--check-quotes|--html|--from|--dora|--runs) case "$a" in /*|--*) ;; *) b=$PWD/$a ;; esac ;;
+		--check-md|--check-quotes|--html) case "$a" in /*|--*) ;; *) b=$PWD/$a ;; esac ;;
+		--from|--dora|--runs) case "$a" in ''|/*|--*) ;; *) b=$PWD/$a ;; esac ;;
 	esac
 	prev=$a
 	set -- "$@" "${b:-$a}"

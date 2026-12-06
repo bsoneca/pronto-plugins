@@ -594,16 +594,35 @@ cases: {
 			"exit 2",
 		]},
 	]}
-	// board.ts itself: a flag first and no --from names no repository, which is a usage error before realPath and before any read.
+	// board.ts itself: a flag first and no --from names no repository, which is a usage error before realPath and before any read, whatever follows.
 	"devflow board: flow with a flag first and no --from is a usage error that needs a repository, exit 2, not a crash": {suite: "devflow", steps: [
-		{call: "queue.boardRuns", args: [[
-			["flow", "--days", "3"],
-			["flow", "--json"],
-			["flow"],
+		{call: "queue.boardCli", args: [["flow", "--days", "3"]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^flow: needs a repository: board.ts flow <repo> \\[--days N\\] \\[--json\\] \\[--html <file>\\], or flow --from <snapshot.json> --html <file>\n$"},
+		{call: "queue.boardCli", args: [["flow", "--json"]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^flow: needs a repository: board.ts flow <repo> \\[--days N\\] \\[--json\\] \\[--html <file>\\], or flow --from <snapshot.json> --html <file>\n$"},
+		{call: "queue.boardCli", args: [["flow", "--days", "3", "."]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^flow: needs a repository: board.ts flow <repo> \\[--days N\\] \\[--json\\] \\[--html <file>\\], or flow --from <snapshot.json> --html <file>\n$"},
+		{call: "queue.boardCli", args: [["flow", "--json", "--days", "3", "."]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^flow: needs a repository: board.ts flow <repo> \\[--days N\\] \\[--json\\] \\[--html <file>\\], or flow --from <snapshot.json> --html <file>\n$"},
+		{call: "queue.boardCli", args: [["flow"]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^usage: board.ts status\\|flow"},
+	]}
+	"devflow board: flow --from with a stray argument is an argument error, exit 2, not a stack trace": {suite: "devflow", steps: [
+		{call: "queue.boardCli", args: [["flow", "--from", "s.json", "--html", "p.html", "."]], holds: {code: 2, stdout: ""}},
+		{get: "stderr", matches: "^flow: a flag and its value: \\.\n$"},
+	]}
+	// An empty value after --from, --dora or --runs stays empty (board.ts reads it as unreadable, never as the caller's directory); --html's is as before.
+	"devflow wrapper: an empty value after --from, --dora or --runs is passed on empty, a relative one is the caller's": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[
+			["flow", "REPO", "--runs", "", "--days", "3"],
+			["flow", "REPO", "--dora", "", "--days", "3"],
+			["flow", "--from", "", "--html", "p.html"],
+			["flow", "REPO", "--html", "", "--days", "3"],
 		]], expect: [
-			"exit 2|flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>",
-			"exit 2|flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>",
-			"exit 2|usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...",
+			"here|none|devflow/board.ts flow REPO --runs  --days 3",
+			"here|none|devflow/board.ts flow REPO --dora  --days 3",
+			"here|none|devflow/board.ts flow --from  --html REPO/p.html",
+			"here|none|devflow/board.ts flow REPO --html REPO/ --days 3",
 		]},
 	]}
 	// mcp-flow takes <repo> like mcp: it runs devflow/mcp_flow.ts from the checkout, whatever the caller's PRONTO_DEVFLOW_CWD.
@@ -612,7 +631,7 @@ cases: {
 		{call: "queue.wrapperRuns", args: [[["mcp-flow", "REPO"]], "/elsewhere"], expect: ["here|none|devflow/mcp_flow.ts REPO"]},
 	]}
 	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
-		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
+		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"], ["flow", "--from", "s.json", "--html", "p.html"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964", "here|none|devflow/board.ts flow --from REPO/s.json --html REPO/p.html"]},
 	]}
 	"devflow wrapper: board.ts takes the caller's directory from the variable, the current one when it is unset or empty, and a relative repo is the caller's": {suite: "devflow", steps: [
 		{call: "queue.callerRuns", args: [[
