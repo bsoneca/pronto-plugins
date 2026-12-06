@@ -9,7 +9,7 @@ import * as run from '../../intents/run.ts';
 import { prFactsOf, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -319,7 +319,27 @@ export function workflowJsonSame(exported) {
  * the one `cue export ./devflow -e workflow --out json` gives (that one is the `devflow.workflowJson` case). */
 export function workflowMdDrift() {
   const file = Deno.readTextFileSync(new URL('../../devflow/workflow.md', import.meta.url));
-  return { same: file === workflowMd(workflowJson()) };
+  return { same: file === workflowFull(workflowJson()) };
+}
+
+/** The compact section's size and what it keeps: its words, the states and Never lines of every machine it lacks,
+ * the commands of its intro it lacks, and whether `--check-md`'s comparison (`blockOf` of a text holding it) accepts it. */
+export function workflowMdCompact() {
+  const w = workflowJson();
+  const md = workflowMd(w);
+  const states = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
+  const machines = [w.lane, w.pr, w.release, w.release.bisect, w.alerts.incident, w.alerts.fingerprint];
+  const ruled = [...w.release.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict].map((r) => r.says);
+  const missingStates = [...w.issue.roles, ...machines.flatMap((m) => states(m.states))].filter((n) => !md.includes(n));
+  const missingNever = machines.flatMap((m) => (m.forbid ?? []).map((f) => f.says)).filter((s) => !ruled.includes(s) && !md.includes(`- ${s}\n`));
+  const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
+  const cites = /\(pronto-plugins:|\(owner, |: "/.test(md);
+  return {
+    under: md.split(/\s+/).filter(Boolean).length < 1000,
+    missingStates, missingNever, missingNeedles: needles.filter((n) => !md.includes(n)), cites,
+    accepted: blockOf(`before\n${md}after\n`) === md,
+    fullLonger: workflowFull(w).split(/\s+/).filter(Boolean).length > 4000,
+  };
 }
 
 /** The first two and last lines of the rendered section. */
@@ -331,7 +351,7 @@ export function workflowMdShape() {
 /** The `pronto:AGENTS.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
  * block (which quotes them all), plus `extra`: how many there are, how many are missing, and the block's own checks. */
 export function quotesInOwnBlock(extra) {
-  const block = workflowMd(workflowJson());
+  const block = workflowFull(workflowJson());
   const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:AGENTS.md');
   const missing = renderQuotesMissing(mine, () => block);
   const withExtra = renderQuotesMissing([{ file: 'pronto:AGENTS.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
