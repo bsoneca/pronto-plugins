@@ -252,7 +252,7 @@ flooredSlow: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnSlow"], " a
 flooredLatency: strings.HasSuffix(_flooredAlert["JourneyLatencyBurnMedium"], " and sum(increase(journey_moment_seconds_count{journey=\"first\"}[6h])) >= 20") & true
 // The availability floor still counts good and bad runs, while the latency
 // floor (flooredLatency above) counts the timed moments (PRONTO-2974).
-flooredAvailabilityRuns: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnFast"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[1h])) >= 20") & true
+flooredAvailabilityRuns: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnMedium"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[6h])) >= 20") & true
 unflooredPlain: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast"].expr, ">=") & false
 // The gate's arithmetic as the operators read it: the ratio over its limit
 // pages only with the floor's runs in the window.
