@@ -75,7 +75,6 @@ Node: node.#Release & {
 
 _appFields: {
 	name:      "studio"
-	namespace: Node.namespace
 	render: enabled: true
 	gateway: host: Node.host
 }

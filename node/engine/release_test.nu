@@ -428,6 +428,7 @@ def main [] {
 	test_release_data_renders_on_the_older_runtimes_schema
 	test_release_data_on_the_deployments_runtime
 	test_release_data_on_the_providers_runtime_has_no_deployment
+	test_the_named_release_data_and_a_preview_in_its_own_namespace
 	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
@@ -1609,6 +1610,13 @@ def test_refusals [] {
 	assert (has $r4.stderr "the preview x would release into the production namespace aprende") $r4.stderr
 	let r5 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info $node $meta {services: {vector: {}}} false"))
 	assert (has $r5.stderr "runs events (vector and the lake writer)") $r5.stderr
+	# upstream 1.29 makes App.namespace the App's name, a preview's too: accepted (the schema moves upstream's objects); any other namespace is still refused
+	let r6 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'rc' | upsert namespace 'aprende-rc'\) \($meta | upsert namespace 'aprende'\) $compose false"))
+	assert equal $r6.exit_code 0 $"the App's name as its namespace is accepted in a preview: ($r6.stderr)"
+	let r7 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'rc' | upsert namespace 'aprende-rc'\) \($meta | upsert namespace 'aprende-rc'\) $compose false"))
+	assert equal $r7.exit_code 0 $"the Node's namespace as the App's is accepted, as before 1.29: ($r7.stderr)"
+	let r8 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'rc' | upsert namespace 'aprende-rc'\) \($meta | upsert namespace 'other'\) $compose false"))
+	assert (has $r8.stderr "App.namespace is other, but Node.namespace is aprende-rc") $r8.stderr
 	rm -rf $w.dir
 }
 
@@ -1716,6 +1724,42 @@ def test_release_data_on_the_providers_runtime_has_no_deployment [] {
 	assert ("providers" not-in ($auth | columns)) "no providers"
 	assert (not ((open --raw ($w.dir | path join deno.log)) | str contains "--broker")) "no broker"
 	rm -rf $w.dir
+}
+
+# The 1.31 runtime and module (module v1.31.2 names the 1.31.1 tool; k8s/ is v1.29.0's from 1.29.0 to 1.31.2): PRONTO_RUNTIME_1_31 (ci installs it), else mise's.
+def runtime-dir-1-31 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_31? | is-not-empty) { $env.PRONTO_RUNTIME_1_31 } else { ^mise where "github:bonisoft3/pronto@1.31.1" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.31.1 at ($d): set PRONTO_RUNTIME_1_31 or install github:bonisoft3/pronto@1.31.1"
+	$d
+}
+
+# From 1.29 the release data names the deployment (`App.name`), the App's namespace is its name, and the engine releases a preview into `<app>-rc` by moving upstream's objects there,
+# every name kept (the rc's Secrets): a preview's objects are production's, in the other namespace. Runtimes before 1.29 send no name.
+def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
+	print "test on runtime 1.31 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
+	let rt = (runtime-dir-1-31)
+	let w = (sandbox-1-28)
+	let mod = ($w.app | path join cue.mod module.cue)
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' 'pronto@v1": v: "v1.31.2"' | save -f $mod
+	let render = {|preview: string|
+		let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w --preview $preview) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --name $node.name\); {name: $data.App.name, objects: \(render objects $app_info.cue_path $data $node.preview\)} | to json --raw"))
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		$r.stdout | from json
+	}
+	let prod = (do $render "")
+	let rc = (do $render "rc")
+	assert equal $prod.name "aprende" "the data names the release"
+	assert equal $rc.name "aprende" "a preview's data names the app, not its namespace"
+	assert equal ($prod.objects | where kind != Namespace | get metadata.namespace | uniq) ["aprende"]
+	assert equal ($rc.objects | where kind != Namespace | get metadata.namespace | uniq) ["aprende-rc"] "the preview's objects are in its namespace"
+	assert equal ($rc.objects | where kind == Namespace | get metadata.name) ["aprende-rc"] "and its Namespace is that"
+	assert equal ($rc.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) ($prod.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) "no object is renamed"
+	# the 1.28 runtime's data names no release (nothing upstream's closed schema of that time lacks)
+	let old = (sandbox-1-28)
+	let r = (in-world $old --runtime (runtime-dir-1-28) -c (script $old $"(inputs $old) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --name $node.name | get App | columns | to json --raw"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert ("name" not-in ($r.stdout | from json)) "no App.name before 1.29"
+	rm -rf $w.dir $old.dir
 }
 
 # The deployment a release runs as is the one PRONTO_DEPLOYMENT names, or the only one config.json has on k8s; none, two, or one on another target is refused, saying which.
