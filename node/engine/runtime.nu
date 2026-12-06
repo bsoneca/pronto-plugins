@@ -57,7 +57,14 @@ const exports = {
 # `#ReleaseSpec.namespace` is then always: a preview's or a tenant's namespace can no longer be the App's), and the release data carries `App.name`. The engine follows it (`has-named-release`
 # below): it sends `App.name` and moves upstream's objects from the App's namespace to the release's (node.cue's #Manifests), never calling upstream's `named-as`. Module v1.29.0 names tool 1.28.2,
 # whose k8s/release.nu is the old one: never pin module v1.29.0 (the contract test's module/runtime check fails it). Module v1.31.2 names tool 1.31.1.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2"]
+# 1.32.0 to 1.32.1: k8s/ changed again, and the engine needs nothing for it. Upstream renamed its airlock "stand-ins" to "simulators" (`airlock-services`' `standIns` is `simulators`, `stand-in-bridges` and
+# `stand-in-env` are `simulator-bridges` and `simulator-env`, k8s/testdata/stand-ins is simulators): the engine calls none of them and the dev tier's bridges never reach a node's release. `#BuildManifests` takes
+# its gateway host from the new `#GatewayAddress` (the same `<name>.<domainSuffix>` or `gateway.host`, which the engine's objects still leave alone), and the initdb Job's script now builds the replay list before the
+# `pronto initdb` marker and runs it through `pronto_generated_set` (initdb/scripts.cue: a digest of every initdb input, kept in `_pronto_initdb.bundle`, so unchanged generated SQL is skipped) on a built database and
+# records it on a fresh one. The text the engine's #TuneInitdb goes before (`  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh`) and a tenant's roles step goes in place of
+# (`docker_process_init_files /docker-entrypoint-initdb.d/*`) is still there, so the raw migrations still replay just before the exit, after the generated set. Module v1.32.0 names tool 1.31.1 (the old k8s/): pin module
+# v1.32.1, which names tool 1.32.0. The tool's contract test runs it (CONTRACT_PIN=1.32.1).
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
