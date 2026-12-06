@@ -647,6 +647,7 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
+  let calls = 0;
   const out = { reads: [], states: [], ids: [], unavailable: [], links: [], leaked: false, coverage: [], cost: null, files: [], rewritten: [], entries: [], keys: [], legacyIntact: null };
   // `opts.sharedCost`: one cost kept across the steps, as `flow` keeps one across its repositories.
   const cost = opts.sharedCost ? { spent: 0, reads: 0, cached: 0 } : undefined;
@@ -686,20 +687,24 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
       }
       machine.states[0].says = step.says ?? said;
       machine.states[0].when = step.break ? null : walks;
+      // `opts.windows`: the `remaining` of each GraphQL answer in turn (cycling), as GitHub answers from two windows; `opts.elsewhere`: what another session spends between two answers;
+      // `opts.cost`/`opts.noCost`, `opts.followCost` and `opts.rateCost`: the `cost` each kind of answer carries (a read's is 1, the others none, unless said).
+      const left = (dflt) => (opts.windows ? opts.windows[calls % opts.windows.length] : dflt - (opts.elsewhere ?? 0) * calls);
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
+        if (args[0] !== 'pr') calls++;
         if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((step.numbers ?? opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
         const q = args.find((a) => a.startsWith('query='));
         if (!q.includes('pullRequest(') && step.follow && args.some((a) => a.startsWith('after='))) {
           const field = q.includes('on CheckSuite') ? 'checkRuns' : 'checkSuites';
           const after = args.find((a) => a.startsWith('after=')).slice(6);
-          return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 3999 }, node: { [field]: step.follow.find((p) => p.field === field && p.after === after)?.conn } } }) };
+          return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: opts.followCost, remaining: left(3999) }, node: { [field]: step.follow.find((p) => p.field === field && p.after === after)?.conn } } }) };
         }
-        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: step.remaining ?? opts.remaining ?? 4000, limit: step.hourly } } }), err: '' };
+        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { cost: opts.rateCost, remaining: left(step.remaining ?? opts.remaining ?? 4000), limit: step.hourly } } }), err: '' };
         counts.reads++;
         if (step.readFails) return { ok: false, out: '', err: 'boom: no read\n' };
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
-        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: (step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: opts.noCost ? undefined : (opts.cost ?? 1), remaining: left((step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads) }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
       const r = await prEvents(step.repo ?? 'bsoneca/pronto', 3, step.flow ?? flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);

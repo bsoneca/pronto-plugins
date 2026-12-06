@@ -446,7 +446,7 @@ cases: {
 		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, [for n in _ghNodes {n}, {"__typename": "MergedEvent", createdAt: "2026-12-04T10:50:00Z"}], [{now: "2026-12-04T10:55:00Z", updatedAt: "2026-12-04T10:50:00Z"}], {extra: {title: "PRONTO-12 a secret title"}, leak: ["secret title", "prose the bot wrote"]}], holds: {leaked: false, files: [["timeline-v1-bsoneca%2Fpronto.json"]], keys: [["armed", "author", "base", "createdAt", "crossRepo", "files", "head", "isDraft", "items", "labels", "n", "readAt", "repo", "updatedAt"]]}},
 	]}
 	"events: the kept timeline is read with the marker patterns and the query it was reduced with: a change to either needs TIMELINE bumped, or the digest pinned anew": {suite: "devflow", steps: [
-		{call: "queue.timelinePin", expect: {version: 1, digest: "fd8a98dcd5679b99061223b2588b2c10038b4602c782cbf3a464aacc35207e14"}, why: "bump TIMELINE in events.ts when a timeline kept before lacks something the replay now needs (every timeline is then read again); pin the digest anew when what is kept still suffices"},
+		{call: "queue.timelinePin", expect: {version: 1, digest: "f38ade5e0263711631f8f125fcc35615eac571e2d0e4c207f17da215b7d99ba2"}, why: "bump TIMELINE in events.ts when a timeline kept before lacks something the replay now needs (every timeline is then read again); pin the digest anew when what is kept still suffices"},
 	]}
 	"events: a pull request that merged while the run was reading it is merged in the run that read it, and in the next": {suite: "devflow", steps: [
 		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:25:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 1], states: [["checking", "green", "merged"], ["checking", "green", "merged"]]}, why: "the first run began before the merge it read"},
@@ -1035,9 +1035,47 @@ cases: {
 		{call: "devflow.keysOf", args: ["PRONTO", "a chore", null], expect: []},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-3 and PRONTO-4: both", headRefName: "pronto-5/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-3", "PRONTO-4", "PRONTO-5"], apps: []}}]}},
 	]}
-	"budget: the points cap is the run's, shared by repositories; a first rate read that failed is made up from the first answer; a cached pull request is no gap under an exhausted budget": {suite: "devflow", steps: [
+	"budget: the points cap is the run's, shared by repositories; a cached pull request is no gap under an exhausted budget": {suite: "devflow", steps: [
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, costPerRead: 1, options: {maxPoints: 1}}], holds: {reads: [1, 1], cost: {spent: 1, reads: 1, cached: 0}, coverage: [{partial: false}, {partial: true, refused: 0}]}, why: "the second repository finds the run's one point spent"},
-		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, costPerRead: 1, rateFails: true, options: {maxPoints: 1}}], holds: {reads: [1, 1], cost: {spent: 1}}, why: "with the rate limit unreadable, the first read's own answer says where the run started"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, costPerRead: 1, rateFails: true, options: {maxPoints: 1}}], holds: {reads: [1, 1], cost: {spent: 1}}, why: "with the rate limit unreadable, the run's spending is still the cost of the answers it received"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", remaining: 50}], {sharedCost: true}], holds: {reads: [1, 1], coverage: [{partial: false}, {partial: false}], cost: {reads: 1, cached: 1}}, why: "the second run is served from the cache: no gap though the budget is exhausted; the progress counts it apart"},
 	]}
+	"points: two windows alternating: maxPoints stops at the right read": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [9]}, {now: "2026-12-04T10:48:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [10]}, {now: "2026-12-04T10:49:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [11]}, {now: "2026-12-04T10:50:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [12]}], {sharedCost: true, cost: 100, windows: [3787, 4068], options: {maxPoints: 350}}], holds: {reads: [1, 2, 3, 4, 4, 4], cost: {spent: 400, reads: 4, cached: 0}}, why: "answers that alternate between two windows of the rate limit: the run counts 100 points a read and stops at the fourth, which passes 350"},
+	]}
+	"points: another session's spending is not this run's": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [9]}, {now: "2026-12-04T10:48:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [10]}, {now: "2026-12-04T10:49:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [11]}, {now: "2026-12-04T10:50:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [12]}], {sharedCost: true, cost: 10, elsewhere: 300, options: {maxPoints: 35}}], holds: {reads: [1, 2, 3, 4, 4, 4], cost: {spent: 40, reads: 4, cached: 0}}, why: "another session spends 300 points between two answers: that is not this run"},
+	]}
+	"points: six reads in parallel count each point once": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7,8,9,10,11,12]}], {sharedCost: true, cost: 5, windows: [3787, 4068]}], holds: {reads: [6], cost: {spent: 30, reads: 6, cached: 0}}, why: "six reads in parallel: each point once"},
+	]}
+	"points: two repositories sharing one cost count each point once": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{repo: "bsoneca/pronto", now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7,8,9]}, {repo: "bsoneca/other", now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7,8,9]}], {sharedCost: true, cost: 5, windows: [3787, 4068]}], holds: {reads: [3, 6], cost: {spent: 30, reads: 6, cached: 0}}, why: "two repositories sharing one cost: each point once"},
+	]}
+	"points: an answer with no cost adds 0": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7,8]}], {sharedCost: true, noCost: true, costPerRead: 50}], holds: {reads: [2], cost: {spent: 0, reads: 2, cached: 0}}, why: "an answer with no cost adds 0, whatever fell in what is left"},
+	]}
+	"points: the rate-limit question counts": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}], {sharedCost: true, cost: 1, rateCost: 2}], holds: {reads: [1], cost: {spent: 3, reads: 1, cached: 0}}, why: "the rate-limit question itself counts"},
+	]}
+	"points: a pull request whose read fails after answers still counts them": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}], {sharedCost: true, cost: 1, forever: true}], holds: {reads: [20], cost: {spent: 20, reads: 1, cached: 0}}, why: "a pull request whose read fails after answers: the answers cost their points"},
+	]}
+	"points: a call that fails with no answer adds nothing": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7], readFails: true}], {sharedCost: true, cost: 1}], holds: {reads: [1], cost: {spent: 0, reads: 1, cached: 0}}, why: "a call that fails with no answer: its cost is unknown, nothing is added"},
+	]}
+	"points: the follow-up query of suites counts": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _droppedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7], follow: _suiteFollow}], {sharedCost: true, cost: 3, followCost: 5}], holds: {reads: [1], cost: {spent: 8, reads: 1, cached: 0}}, why: "the follow-up query of suites counts"},
+	]}
+	"points: the follow-up query of runs counts": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _runPages, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7], follow: _runFollow}], {sharedCost: true, cost: 3, followCost: 7}], holds: {reads: [1], cost: {spent: 10, reads: 1, cached: 0}}, why: "the follow-up query of runs counts"},
+	]}
+	"points: the LOW floor still stops a run": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [9]}], {sharedCost: true, cost: 1, elsewhere: 1000, remaining: 3500, options: {maxPoints: 100000}}], holds: {reads: [1, 2, 2], cost: {spent: 2}}, why: "the LOW floor still stops a run, on the lowest remaining seen"},
+	]}
+	"points: the half-of-the-hourly-limit floor still stops a run": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _okOpen.pr, _okOpen.nodes, [{hourly: 6000, now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {hourly: 6000, now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, cost: 1, elsewhere: 1000, remaining: 5000, options: {maxPoints: 100000}}], holds: {reads: [1, 1], cost: {spent: 1}}, why: "the half-of-the-hourly-limit floor still stops a run, on the lowest remaining seen"},
+	]}
 }
+
+_okOpen: #Open & {ciEnd: "2026-12-04T10:20:00Z"}

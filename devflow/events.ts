@@ -85,8 +85,8 @@ export type AnyEvent = { id: string; at: string; from: string | null; to: string
 const RUN = `name status conclusion startedAt completedAt`;
 const COMMIT = `id oid committedDate checkSuites(first:10){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}} status{contexts{context state createdAt}}`;
 /** The follow-up reads of one commit's suites, and of one suite's runs, when the main query's page of them was full. */
-export const SUITES = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on Commit{checkSuites(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}}}`;
-export const RUNS = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
+export const SUITES = `query($id:ID!,$after:String){rateLimit{cost remaining} node(id:$id){... on Commit{checkSuites(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}}}`;
+export const RUNS = `query($id:ID!,$after:String){rateLimit{cost remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
 /** Follow-up pages read for one list of one commit before it is given up on (the commit is then `dropped`). */
 const MAX_FOLLOW = 10;
 /** Follow-up calls for one whole pull request (all its commits and suites) before the rest are given up on. */
@@ -202,8 +202,9 @@ export function reduceTimeline(repo: string, n: number, flow: DevFlow, pr: any, 
 }
 
 /** What one pull request's follow-up reads have spent: the calls made and the GraphQL points GitHub last said were left. */
-/** `first`: the points left before the first read, worked out from that read's answer when the rate limit could not be asked first. */
-type Points = { remaining: number; first?: number };
+/** `remaining`: the lowest points left any answer said (the floors read it). `spent`: the sum of the `cost` of every answer received, which is what a run spent: the fall in `remaining` is also what other sessions spend and what a window of the rate limit
+ * lags by. A call that fails with no answer has a cost nobody knows: nothing is added for it. */
+type Points = { remaining: number; spent: number };
 type Budget = { calls: number; pts: Points };
 
 /** The wait before the one more try of a read GitHub answered with a 5xx; a test sets it to 0. */
@@ -234,6 +235,7 @@ async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: N
       const d = JSON.parse(r?.out ?? "");
       c = d.data?.node?.[field];
       b.pts.remaining = Math.min(b.pts.remaining, d.data?.rateLimit?.remaining ?? Infinity);
+      b.pts.spent += costOf(d);
       if (!r?.ok || d.errors?.length || !c) return void (conn.why = "failed");
       (conn.nodes ??= []).push(...(c.nodes ?? []));
     } catch {
@@ -251,8 +253,11 @@ async function fillCommit(gh: Gh, c: Node, b: Budget) {
   for (const suite of c?.checkSuites?.nodes ?? []) if (suite.checkRuns) await pageOn(gh, RUNS, suite.id, "checkRuns", suite.checkRuns, b);
 }
 
+/** The points an answer says it cost, 0 when it carries none. */
+const costOf = (d: Node) => (Number.isFinite(d?.data?.rateLimit?.cost) ? d.data.rateLimit.cost : 0);
+
 /** The timeline of pull request `n` of `repo` (owner/name) and the rate limit left after reading it. A gh failure throws, naming the call. */
-async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh, pts: Points = { remaining: Infinity }) {
+async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, gh: Gh, pts: Points = { remaining: Infinity, spent: 0 }) {
   const [o, name] = repo.split("/");
   const nodes: Node[] = [];
   let pr: Node = null;
@@ -268,11 +273,11 @@ async function readTimeline(repo: string, n: number, flow: DevFlow, now: Date, g
     } catch {
       throw new Error(`gh api graphql ${repo}#${n}: its answer is not JSON`);
     }
+    // Counted before the answer is judged: a pull request whose read fails after it still cost its points.
+    pts.spent += costOf(d);
     if (d.errors?.length || !d.data?.repository?.pullRequest) throw new Error(`gh api graphql ${repo}#${n}: ${safe(d.errors?.[0]?.message ?? "no such pull request")}`);
     pr ??= d.data.repository.pullRequest;
-    const rl = d.data.rateLimit;
-    if (pts.first === undefined && Number.isFinite(rl?.remaining)) pts.first = rl.remaining + (Number.isFinite(rl.cost) ? rl.cost : 0);
-    pts.remaining = Math.min(pts.remaining, rl?.remaining ?? Infinity);
+    pts.remaining = Math.min(pts.remaining, d.data.rateLimit?.remaining ?? Infinity);
     nodes.push(...(d.data.repository.pullRequest.timelineItems.nodes ?? []).filter(Boolean));
     const info = d.data.repository.pullRequest.timelineItems.pageInfo;
     more = info?.hasNextPage === true;
@@ -480,14 +485,15 @@ export async function prHistory(repo: string, n: number, flow: DevFlow, now: Dat
   }
 }
 
-/** GraphQL points left and the hourly limit, or Infinity (and none) when GitHub does not say. */
-async function pointsLeft(gh: Gh): Promise<{ remaining: number; limit: number | null }> {
-  const r = await gh(["api", "graphql", "-f", "query={rateLimit{remaining limit}}"]).catch(() => null);
+/** GraphQL points left, the hourly limit and the `cost` of this question, or Infinity (no limit, cost 0) when GitHub does not say. A call that fails with no answer has a cost nobody knows: it adds nothing. */
+async function pointsLeft(gh: Gh): Promise<{ remaining: number; limit: number | null; cost: number }> {
+  const r = await gh(["api", "graphql", "-f", "query={rateLimit{cost remaining limit}}"]).catch(() => null);
   try {
-    const rl = JSON.parse(r?.out ?? "").data.rateLimit;
-    return { remaining: Number.isFinite(rl.remaining) ? rl.remaining : Infinity, limit: Number.isFinite(rl.limit) ? rl.limit : null };
+    const d = JSON.parse(r?.out ?? "");
+    const rl = d.data.rateLimit;
+    return { remaining: Number.isFinite(rl.remaining) ? rl.remaining : Infinity, limit: Number.isFinite(rl.limit) ? rl.limit : null, cost: costOf(d) };
   } catch {
-    return { remaining: Infinity, limit: null };
+    return { remaining: Infinity, limit: null, cost: 0 };
   }
 }
 
@@ -546,37 +552,36 @@ export async function prEvents(
   const cache = readCache(file, now);
   const was = { ...cache.prs };
   const events: PrEvent[] = [];
-  const pts: Points = { remaining: Infinity };
+  const pts: Points = { remaining: Infinity, spent: 0 };
   let ceiling: number | null = null;
-  let start = Infinity;
+  // The points this call spent that the shared `cost` has not yet been given (reads in parallel add to `pts.spent` as their answers come, so each point is given once).
+  let reported = 0;
+  const flush = () => {
+    if (opts.cost) opts.cost.spent += pts.spent - reported;
+    reported = pts.spent;
+  };
   // The rate limit is asked too when a retry is due, so a retry keeps to the same floor as a read.
   if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now) || retryDue(cache.prs[String(p.number)], now))) {
     const left = await pointsLeft(gh);
     pts.remaining = left.remaining;
+    pts.spent += left.cost;
     ceiling = left.limit;
-    start = left.remaining;
+    flush();
   }
-  // Points spent in this call: from the rate limit asked first, else from the first read's own answer (its remaining plus its cost).
-  const spentNow = () => {
-    const from = Number.isFinite(start) ? start : pts.first;
-    return from !== undefined && Number.isFinite(pts.remaining) ? from - pts.remaining : 0;
-  };
   // `maxPoints` is the run's: with a shared `cost` the points every repository spent count, else this call's. Up to 3 reads already in flight when it is reached still finish (the pool is 4 wide), so it can be passed by that many pull requests.
   const overBudget = () => {
-    const spent = opts.cost ? opts.cost.spent : spentNow();
+    const spent = opts.cost ? opts.cost.spent : pts.spent;
     return pts.remaining < LOW || (opts.maxPoints !== undefined && spent >= opts.maxPoints) || (ceiling !== null && pts.remaining < ceiling / 2);
   };
   const account = (github: boolean) => {
     if (!opts.cost) return;
     if (github) opts.cost.reads++;
     else opts.cost.cached++;
-    opts.cost.spent += spentNow() - reported;
-    reported = spentNow();
+    flush();
   };
   let used = 0;
   let budgetSkipped = 0;
   let refused = 0;
-  let reported = 0;
   let next = 0;
   const worker = async () => {
     while (next < prs.length) {
@@ -612,6 +617,7 @@ export async function prEvents(
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
+  flush();
   if (changed(cache, was)) writeCache(file, cache, now);
   if (budgetSkipped) notes.push(`${safe(repo)}: ${budgetSkipped} of ${prs.length} PRs not read (GraphQL budget: ${pts.remaining} points left)`);
   const kept = opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs);
