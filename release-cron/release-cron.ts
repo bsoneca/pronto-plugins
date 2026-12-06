@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -817,14 +817,28 @@ if (exists(`${state}/paused`)) end(outcomes.skipped, "paused");
 }
 const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, t] = Deno.readTextFileSync(`${state}/last`).trim().split(" "); return [Number(a), Number(g), f === "-" ? undefined : f, t === undefined ? (f === "-" ? undefined : f) : t === "-" ? undefined : t]; } catch { return [NaN, NaN, undefined, undefined]; } })();
 
+// A git call whose failure is no answer (moved, judged): its first line of stderr.
+class GitFailed extends Error {}
+const firstLine = (t: string) => t.trim().split("\n")[0] || "no output";
+
 // Not due: the wake ends here, with no line (it was no run). The gap is the config of the tree last
 // run, kept beside its end; the first run has none.
 {
   const [at, gap, failed] = [lastAt, lastGap, lastFailed];
   // After a failed run, main as the remote has it now (git ls-remote, no fetch): moved past the
-  // failed commit by a change that concerns what failed (judged), the run starts without the gap.
-  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), gitHere(), {}, 60); return r.ok ? r.out.split(/\s/)[0] || null : null; };
-  const early = () => { const head = moved(); return !!failed && retry(failed, head) && judged(failed, head!) !== null; };
+  // failed commit by a change that concerns what failed (judged), the run starts without the gap. A git call that fails
+  // is no answer (PRONTO-905): the wake ends nonzero, the lock released, `retry` and `last` as they were, and the gap is waited.
+  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), gitHere(), {}, 60); if (!r.ok) throw new GitFailed(`git ls-remote: ${firstLine(r.err)}`); return r.out.split(/\s/)[0] || null; };
+  const early = () => {
+    if (!failed) return false;
+    try { const head = moved(); return retry(failed, head) && judged(failed, head!) !== null; }
+    catch (e) {
+      if (!(e instanceof GitFailed)) throw e;
+      console.log(`${local(Date.now())} ${app}: main could not be read (${e.message}): the gap is waited`);
+      dropLock();
+      Deno.exit(1);
+    }
+  };
   // A run a CD job starts for a commit (RELEASE_CRON_NOW=1) has no gap to wait: the commit's push is its schedule.
   if (!Deno.env.get("RELEASE_CRON_NOW") && !Number.isNaN(at) && !due(Date.now(), at, Number.isNaN(gap) ? 60 : gap) && !early()) {
     dropLock();
@@ -835,17 +849,18 @@ const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, 
 // Whether main's change from the failed commit to `head` concerns what failed (cron.js's concerns): the
 // first file that does and why, or null, and the run waits the gap. Judged once per failed commit and
 // head (kept in <state>/retry), so the wakes in between fetch nothing; said once in launchd.log. A change
-// that cannot be fetched or read concerns it (fail open).
+// that cannot be fetched or read is no verdict: it throws GitFailed (fail closed), nothing is kept.
 function judged(failed: string, head: string): string | null {
   const memo = `${state}/retry`;
   try {
-    const [f, h, ...v] = Deno.readTextFileSync(memo).trim().split(" ");
-    if (f === failed && h === head) return v.join(" ") === "-" ? null : v.join(" ");
+    const hit = memoHit(Deno.readTextFileSync(memo), failed, head);
+    if (hit) return hit.verdict;
   } catch { /* not judged yet */ }
   const verdict = (() => {
-    if (!sh("git", remote(["fetch", "-q", "origin", "main"]), gitHere(), {}, 120).ok) return "main's change could not be fetched";
+    const fetched = sh("git", remote(["fetch", "-q", "origin", "main"]), gitHere(), {}, 120);
+    if (!fetched.ok) throw new GitFailed(`git fetch: ${firstLine(fetched.err)}`);
     const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
-    if (!diff.ok) return "main's change could not be read";
+    if (!diff.ok) throw new GitFailed(`git diff: ${firstLine(diff.err)}`);
     const run = jsonl(`${state}/runs.jsonl`).reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
     const text = (() => { try { return run ? Deno.readTextFileSync(`${state}/runs/${run.started}.log`) : ""; } catch { return ""; } })();
     const sig = signature(run?.why, text, run?.cause as string | undefined), flaked = flakedNames(text);

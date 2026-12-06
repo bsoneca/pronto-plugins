@@ -46,6 +46,17 @@ export const spaced = (outcome) => outcome === outcomes.released || outcome === 
 // past its period. The same commit waits the gap.
 export const retry = (failed, head) => !!failed && !!head && head !== failed;
 
+// What <state>/retry's text (`<failed> <head> <verdict | ->`) kept for this failed commit and head: `{verdict}` (null: nothing it
+// changed concerns what failed), or null when the text is for another pair, or its verdict is one of the two strings that
+// older versions kept for a git call that failed (a cache miss: judged again, PRONTO-905).
+export const memoHit = (text, failed, head) => {
+  const [f, h, ...v] = String(text).trim().split(" ");
+  const verdict = v.join(" ");
+  if (f !== failed || h !== head || !verdict) return null;
+  if (verdict === "main's change could not be fetched" || verdict === "main's change could not be read") return null;
+  return { verdict: verdict === "-" ? null : verdict };
+};
+
 // The checks a failed rehearsal's summary marks failed: its `  ✗ <check>` lines (integrate@local,
 // premium, `scenarios, pass 1: …`), not a scenario's own `✗ <name> (12s) at step`.
 export const failedRehearsal = (text) =>
