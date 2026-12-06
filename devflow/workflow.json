@@ -95,6 +95,14 @@
                         "file": "devflow/README.md",
                         "quote": "and a board check comes before every filing."
                     }
+                },
+                {
+                    "says": "a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug",
+                    "short": "a policy that fires again after its issue is Done is filed again",
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "each is filed once as a bug"
+                    }
                 }
             ],
             "forbid": [
@@ -657,6 +665,14 @@
                     }
                 },
                 {
+                    "says": "the owner-yes marker is posted only after the owner's yes in chat for that ask, never on an agent's own judgment; a push voids it",
+                    "short": "owner-yes is posted only after the owner's yes in chat for that ask, never on an agent's own judgment; a push voids it",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"
+                    }
+                },
+                {
                     "says": "a push after the yes needs a new one",
                     "src": {
                         "file": "pronto:docs/history/agent-rules.md",
@@ -789,6 +805,7 @@
             {
                 "name": "labelled",
                 "says": "the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold)",
+                "short": "in bsoneca/pronto ci fails while the no-automerge label is on: a red ci there is no defect",
                 "src": {
                     "file": "pronto:.github/workflows/ci.yml",
                     "quote": "ci, which main requires, fails while the pull request carries the label"

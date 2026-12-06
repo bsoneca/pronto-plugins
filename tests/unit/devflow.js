@@ -374,14 +374,14 @@ export function workflowMdCompact() {
   }
   const ask = section('Owner asks (notify)');
   const askMissing = [a.marker, a.settle, ...a.kinds, ...a.never].filter((x) => !ask.includes(x));
-  const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
+  const needles = ['workflow --full', 'why <owner/repo>#<n> | <KEY>', 'pronto-devflow flow <repo>', 'prstate <owner/repo>#<n>'];
   const needed = [
     ['Pull request', 'automerge enforces none of them'], ['Pull request', 'before it arms the merge'], ['Pull request', 'recorded for this head'],
     ['Release', 'once it is on main and its run releases it'], ['Release', 'the owner pauses release-cron'], ['Release', 'filed as a P1 bug'], ['Release', '(no RETRY_FAILED)'], ['Release', 'check which revision is serving'],
-    ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'],
+    ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'], ['Incident (Cloud Monitoring)', 'its issue is Done is filed again'], ['Owner asks (notify)', 'never on an agent'], ['Owner asks (notify)', 'a push voids it'], ['Pull request', 'a red ci there is no defect'],
   ];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1450,
+    under: md.split(/\s+/).filter(Boolean).length < 1500,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
     missing,
     askMissing,
@@ -1227,4 +1227,30 @@ export function vetSnapshot(snapshot) {
 export function wantedRuns(events, now, days, probes) {
   const wanted = wantedOf(events, new Date(now), days);
   return probes.map((p) => wanted({ updatedAt: p.updatedAt, link: { keys: p.keys } }));
+}
+
+/** What bin/pronto-devflow hands the script for each `argv` run from a directory of its own: the wrapper is copied beside a stub
+ * `saytw` that prints the working directory, PRONTO_DEVFLOW_CWD and the arguments, so nothing is fetched or run. `repo` in an argument is
+ * the caller's directory (made real, as the wrapper's `cd "$2" && pwd` does). Each row is `<cwd>|<caller>|<args after -A>`, `cwd`
+ * and `caller` as `here`, `repo` or `none`. */
+export function wrapperRuns(argvs) {
+  const root = Deno.realPathSync(Deno.makeTempDirSync());
+  Deno.mkdirSync(`${root}/bin`);
+  Deno.mkdirSync(`${root}/repo`);
+  Deno.copyFileSync(new URL('../../bin/pronto-devflow', import.meta.url), `${root}/bin/pronto-devflow`);
+  Deno.chmodSync(`${root}/bin/pronto-devflow`, 0o755);
+  Deno.writeTextFileSync(`${root}/saytw`, '#!/bin/sh\necho "$PWD|${PRONTO_DEVFLOW_CWD:-none}|$*"\n');
+  Deno.chmodSync(`${root}/saytw`, 0o755);
+  try {
+    return argvs.map((argv) => {
+      const out = new Deno.Command(`${root}/bin/pronto-devflow`, { args: argv.map((a) => a.replaceAll('REPO', `${root}/repo`)), cwd: `${root}/repo`, stdout: 'piped', stderr: 'piped' }).outputSync();
+      const text = new TextDecoder().decode(out.stdout).trim();
+      if (!out.success) return `exit ${out.code}`;
+      const [cwd, caller, ...args] = text.split('|');
+      const name = (p) => p === root ? 'here' : p === `${root}/repo` ? 'repo' : p;
+      return `${name(cwd)}|${caller === 'none' ? 'none' : name(caller)}|${args.join('|').replace(/^.*deno run --no-config -A /, '').replaceAll(`${root}/repo`, 'REPO')}`;
+    });
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+  }
 }

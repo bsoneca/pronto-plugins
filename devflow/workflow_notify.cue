@@ -150,6 +150,11 @@ workflow: notify: {
 				src: {file: "pronto:docs/history/agent-rules.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
 			},
 			{
+				says:  "the owner-yes marker is posted only after the owner's yes in chat for that ask, never on an agent's own judgment; a push voids it"
+				short: "owner-yes is posted only after the owner's yes in chat for that ask, never on an agent's own judgment; a push voids it"
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
+			},
+			{
 				says: "a push after the yes needs a new one"
 				src: {file: "pronto:docs/history/agent-rules.md", quote: "a push after the yes needs a new one."}
 			},

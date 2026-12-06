@@ -90,6 +90,11 @@ workflow: alerts: {
 				says: "an incident closing does not close its issue (owner question 7, open: nothing closes it on its own)"
 				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
 			},
+			{
+				says:  "a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug"
+				short: "a policy that fires again after its issue is Done is filed again"
+				src: {file: "devflow/README.md", quote: "each is filed once as a bug"}
+			},
 		]
 
 		forbid: [...#ARule] & [
