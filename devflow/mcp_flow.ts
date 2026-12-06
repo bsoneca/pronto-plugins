@@ -1,0 +1,480 @@
+// The flow's read-only MCP server (change 4c of the flow metrics sprint): `now`, `why`, `stats` and `whatif`, the verbs of `board.ts` that only read, offered to Claude Code over stdio as
+// tools (mcp.ts stays the Plane proxy, a second entry of the repository's .mcp.json). It reimplements nothing: the figures are flowread.ts `flowReadsOf` (the one read `flow` makes, with its
+// caps), flowsnap.ts `snapshotOf`, whatif.js `whatIfsOf` and `parseWhatIf`, and now.ts's `nowData`, `whyPrData` and `prStateOf`; the credentials are the CLI's (gh's own login, and the board's
+// token from PLANE_TOKEN or Secret Manager through spec.ts `tokenOf`). A client says what to read and nothing more: no path, no command, no free text goes past a check below.
+//   mcp_flow.ts <repo>
+//
+// What the server promises, each held by a case (tests/unit/devflow_mcp.cue):
+//   - it writes nothing: no board write, no gh call but a read, no file of its own (its cache is in memory; the pull request event cache `flow` keeps is the one file the reads may fill);
+//   - every input is checked before anything is read: `repo` is one of the flow's prs.repos, `days` a whole number of 1 to 90, a pull request `owner/repo#n` of those repos, an issue key `^[A-Z]+-\d+$`
+//     of the flow's project, a what-if goes through `parseWhatIf` and its refusal is the answer;
+//   - what a result or an error says passes `safe()` and `redact()`: no token, no home directory, no path, and an error is its class name (and Plane's status code, never its body);
+//   - the reads are those of `flow`, with its caps, kept for `CACHE_MS` for each (repo, days) and shared while in flight, so concurrent calls make one read.
+import { type Board } from "./board/board.ts";
+import { cmd } from "../intents/shell.ts";
+import { issueReplay } from "./replay.js";
+import { ageOf, stuckOf } from "./flow.js";
+import { type FlowReadCtx, type FlowReadOpts, flowReadsOf } from "./flowread.ts";
+import { type FlowReads, snapshotOf } from "./flowsnap.ts";
+import { ghOr, lastCommitIn, nowData, nowPrs, prRefs, prStateOf, safe, verdictLine, whyPrData } from "./now.ts";
+import { prHistory } from "./events.ts";
+import { prFacts } from "./prs.ts";
+import { contextOf, idleNow, type ReadCache, waits } from "./queue.ts";
+import { adapterOf, type DevFlow, devflowOf, tokenOf } from "./spec.ts";
+import { parseWhatIf, whatIfParams, whatIfsOf } from "./whatif.js";
+
+/** How long a read is kept for the next call. */
+export const CACHE_MS = 5 * 60000;
+/** The cache holds this many reads at most (each is a whole window's events). */
+const MAX_SLOTS = 8;
+/** The longest window a client may ask for. */
+export const MAX_DAYS = 90;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const PR_REF = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d{1,7})$/;
+const KEY = /^[A-Z]+-\d+$/;
+
+type Gh = typeof ghOr;
+type Json = unknown;
+export type ReadsOf = (c: FlowReadCtx, o: FlowReadOpts) => Promise<FlowReads>;
+
+/** What the server reads on: the flow and its repository's path, the board (null with no token; it throws when the board cannot be reached), gh, the one read `flow` makes, the clock, release-cron's state
+ * directory, the token or tokens to keep out of anything said, and the cache's clock and lifetime. */
+export type Deps = {
+  flow: DevFlow;
+  repo: string;
+  board: () => Promise<{ board: Board; project: string } | null>;
+  gh?: Gh;
+  readsOf?: ReadsOf;
+  now?: () => Date;
+  runs?: string;
+  secrets?: () => string[];
+  cacheMs?: number;
+  /** The git runner of an issue's last commit (default: git itself). */
+  git?: typeof cmd;
+};
+
+/** A refusal whose message is the server's own words: it is shown as it is. Every other error is shown by its class name. */
+export class Refuse extends Error {}
+
+/** Anything a result says that could be a secret or a place: each of `secrets`, a GitHub or bearer token, and the home directory. (Paths in free lines are `scrubLine`'s.) */
+export function redact(s: string, secrets: string[] = []): string {
+  let o = s;
+  for (const t of secrets) if (t.length >= 4) o = o.split(t).join("<secret>");
+  const home = Deno.env.get("HOME");
+  if (home && home.length > 1) o = o.split(home).join("~");
+  return o
+    .replace(/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}/g, "<secret>")
+    .replace(/\b(Bearer|token|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 <secret>")
+    .replace(/\bplane_api_[A-Za-z0-9]+/gi, "<secret>");
+}
+
+/** A line a reader wrote (an `unavailable` entry): no control character, no secret, no path, at most 200 characters. */
+export function scrubLine(s: unknown, secrets: string[] = []): string {
+  return redact(safe(s), secrets).replace(/(^|[\s"'(=])(~|\/)[\w.@%+~-]*(?:\/[\w.@%+~-]+)*/g, "$1<path>").slice(0, 200);
+}
+
+/** A thrown error as the client sees it: the class name, and Plane's status code when its message names one; never the message (a path, a body, a token). */
+export function errText(e: unknown): string {
+  const name = e instanceof Error ? e.name : "Error";
+  const code = /^plane \w+ \S+: ([1-5]\d\d)\b/.exec(String((e as Error)?.message ?? ""))?.[1];
+  return `${/^[A-Za-z][A-Za-z0-9]{0,40}$/.test(name) ? name : "Error"}${code ? ` (HTTP ${code})` : ""}`;
+}
+
+const clean = (s: unknown) => String(s).replace(/[^A-Za-z0-9_.:#/=-]/g, "?").slice(0, 40);
+
+// --- Inputs ---
+
+function onlyKeys(a: Record<string, unknown>, keys: string[]) {
+  for (const k of Object.keys(a)) if (!keys.includes(k)) throw new Refuse(`unknown argument ${clean(k)} (the arguments are ${keys.join(", ") || "none"})`);
+}
+
+function repoOf(d: Deps, v: unknown): string | null {
+  if (v === undefined) return null;
+  if (typeof v !== "string" || !REPO.test(v)) throw new Refuse("repo is owner/name");
+  if (!d.flow.prs.repos.includes(v)) throw new Refuse(`repo ${clean(v)} is none of the flow's prs.repos (${d.flow.prs.repos.join(", ")})`);
+  return v;
+}
+
+function daysOf(v: unknown): number {
+  if (v === undefined) return 7;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > MAX_DAYS) throw new Refuse(`days is a whole number of days, 1 to ${MAX_DAYS}`);
+  return v;
+}
+
+function argsOf(v: unknown): Record<string, unknown> {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw new Refuse("the arguments are an object");
+  return v as Record<string, unknown>;
+}
+
+/** The what-if a client asked for as the CLI's text, `gap=60,slots=SRE:5`, and parsed by `parseWhatIf`: a refusal is its words. */
+function whatIfOfArgs(v: unknown) {
+  const p = whatIfParams();
+  if (!Array.isArray(v) || v.length < 1 || v.length > p.params.length) throw new Refuse(`changes is a list of 1 to ${p.params.length} changes`);
+  const parts = v.map((c) => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) throw new Refuse("each change is {param, value} (and lane for slots)");
+    const o = c as Record<string, unknown>;
+    onlyKeys(o, ["param", "lane", "value"]);
+    if (typeof o.param !== "string" || !/^[A-Za-z]{1,20}$/.test(o.param)) throw new Refuse(`param is one of ${p.params.join(", ")}`);
+    const val = typeof o.value === "number" ? String(o.value) : o.value;
+    if (typeof val !== "string" || !/^(-?\d{1,6}|none|on|off)$/.test(val)) throw new Refuse("value is a whole number, none, on or off");
+    if (o.lane === undefined) return `${o.param}=${val}`;
+    if (o.param !== "slots") throw new Refuse("lane is for slots only");
+    if (typeof o.lane !== "string" || !/^[A-Za-z]{1,10}$/.test(o.lane)) throw new Refuse(`lane is one of ${p.lanes.join(", ")}`);
+    return `slots=${o.lane}:${val}`;
+  });
+  const parsed = parseWhatIf(parts.join(","));
+  if ("error" in parsed) throw new Refuse(`whatif: ${parsed.error}`);
+  return parsed.specs as { param: string; lane?: string; value: number | boolean | null }[];
+}
+
+// --- The cache of reads ---
+
+type Slot = { at: number | null; p: Promise<FlowReads> };
+
+class Reads {
+  slots = new Map<string, Slot>();
+  flights = new Map<string, Promise<unknown>>();
+  constructor(private d: Deps) {}
+  private clock = () => (this.d.now ?? (() => new Date()))().getTime();
+
+  /** One call at a time for a key: the callers that come while it runs get its answer. */
+  once<T>(key: string, f: () => Promise<T>): Promise<T> {
+    const g = this.flights.get(key);
+    if (g) return g as Promise<T>;
+    const p = f().finally(() => this.flights.delete(key));
+    this.flights.set(key, p);
+    return p;
+  }
+
+  /** The reads of `flow` for a repository (null: every one of the flow's) and a window, from the cache when one was made less than `cacheMs` ago (a read with the queue serves one without it), else made with
+   * `flowReadsOf`'s own caps, and shared by the calls that come while it runs. A failed read is not kept. */
+  get(repo: string | null, days: number, queue: boolean): Promise<FlowReads> {
+    const keyOf = (q: boolean) => `${repo ?? "*"}|${days}|${q ? "queue" : "plain"}`;
+    const now = this.clock();
+    const ttl = this.d.cacheMs ?? CACHE_MS;
+    for (const [k, s] of this.slots) if (s.at !== null && now - s.at >= ttl) this.slots.delete(k);
+    for (const q of queue ? [true] : [true, false]) {
+      const hit = this.slots.get(keyOf(q));
+      if (hit) return hit.p;
+    }
+    const mine = keyOf(queue);
+    const slot: Slot = { at: null, p: undefined as unknown as Promise<FlowReads> };
+    slot.p = this.make(repo, days, queue).then((r) => {
+      slot.at = this.clock();
+      return r;
+    }, (e) => {
+      if (this.slots.get(mine) === slot) this.slots.delete(mine);
+      throw e;
+    });
+    this.slots.set(mine, slot);
+    while (this.slots.size > MAX_SLOTS) this.slots.delete(this.slots.keys().next().value!);
+    return slot.p;
+  }
+
+  private async make(repo: string | null, days: number, queue: boolean): Promise<FlowReads> {
+    const flow = repo ? { ...this.d.flow, prs: { ...this.d.flow.prs, repos: [repo] } } : this.d.flow;
+    let b: { board: Board; project: string } | null = null;
+    let note: string | null = null;
+    try {
+      b = await this.d.board();
+    } catch (e) {
+      note = `board: unavailable (${errText(e)})`;
+    }
+    const r = await (this.d.readsOf ?? flowReadsOf)({ flow, board: b?.board ?? null, project: b?.project ?? "", readCache: memoryCache }, { days, now: (this.d.now ?? (() => new Date()))(), runs: this.d.runs, queue });
+    // The board's own refusal, named by its status, replaces the "no token" line the read wrote for a board it was given none of.
+    return note ? { ...r, unavailable: [note, ...r.unavailable.filter((u) => !u.startsWith("board: no token"))] } : r;
+  }
+}
+
+/** A read cache that keeps its answers in memory and writes nothing: the server touches no file of its own. */
+const memoryCache = (): ReadCache => {
+  const kept = new Map<string, string>();
+  return { get: (k) => kept.get(k), set: (k, v) => void kept.set(k, v), save: () => {} };
+};
+
+// --- The tools ---
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+
+/** The tools, with their input schemas: the what-if's parameters, lanes and ranges are `whatIfParams()`, which a case holds equal to stats.cue's `whatifParams`; the repositories are the flow's. */
+export function toolList(flow: DevFlow) {
+  const p = whatIfParams();
+  const repo = { type: "string", enum: flow.prs.repos, description: "One of the flow's repositories; every one when left out." };
+  const days = { type: "integer", minimum: 1, maximum: MAX_DAYS, default: 7, description: "The window in days, against the same number before it." };
+  const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", additionalProperties: false, properties, required });
+  return [
+    { name: "now", description: "What blocks merges and whose move it is: the open pull requests of the flow's repositories read through the PR machine, and the idle sessions with the next Ready key. Read only.", inputSchema: obj({ repo }), annotations: READ_ONLY },
+    {
+      name: "why",
+      description: "Why a pull request is held or an issue stuck: a pull request (owner/repo#n, of the flow's repositories) with its facts, state, guard, what holds each step, actor and history; an issue (KEY-n) with its state, which stuck cause applies and its history. Read only.",
+      inputSchema: obj({ target: { type: "string", pattern: "^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]{1,7}|[A-Z]+-[0-9]+)$", description: "owner/repo#n, or an issue key such as PRONTO-12." } }, ["target"]),
+      annotations: READ_ONLY,
+    },
+    {
+      name: "stats",
+      description: "How the flow ran over the last N days against the N before: the verdict, the bottlenecks (each state of the three machines by its share of the lead time, waits apart from work), the machines' figures, the lead time and the comparison. Read only.",
+      inputSchema: obj({ repo, days }),
+      annotations: READ_ONLY,
+    },
+    {
+      name: "whatif",
+      description: "What one change of policy would have done over the last N days, each change on its own against today's policy: gap (the release loop's gap in minutes), slots (a lane's slots), rounds (a cap on Codex rounds, or none) or fixFirst (off: a failed release's retry waits the gap). Today's policy is replayed first and the values are withheld when it does not give the observed figures. Read only.",
+      inputSchema: obj({
+        repo,
+        days,
+        changes: {
+          type: "array",
+          minItems: 1,
+          maxItems: p.params.length,
+          items: {
+            ...obj({
+              param: { type: "string", enum: p.params },
+              lane: { type: "string", enum: p.lanes, description: "slots only; engineer when left out." },
+              value: { oneOf: [{ type: "integer" }, { type: "string", enum: ["none", "on", "off"] }], description: "gap, slots and rounds: a whole number within `x-ranges` (rounds also none); fixFirst: off or on (today's)." },
+            }, ["param", "value"]),
+            "x-ranges": p.ranges,
+          },
+        },
+      }, ["changes"]),
+      annotations: READ_ONLY,
+    },
+  ];
+}
+
+type Result = { text: string; isError: boolean };
+
+/** A tool's data as the text a result carries, with every secret and the home directory taken out. */
+function dataText(d: Deps, data: Json): string {
+  return redact(JSON.stringify(data), d.secrets?.() ?? []);
+}
+
+/** The lines a reader named as unavailable, as a client may see them. */
+const lines = (d: Deps, xs: unknown[]) => xs.map((x) => scrubLine(x, d.secrets?.() ?? []));
+
+async function nowTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
+  onlyKeys(a, ["repo"]);
+  const repo = repoOf(d, a.repo);
+  return await reads.once(`now|${repo ?? "*"}`, async () => {
+    const at = (d.now ?? (() => new Date()))();
+    const { prs, unavailable } = await nowPrs(repo ? [repo] : d.flow.prs.repos, d.flow, at, d.gh ?? ghOr);
+    let idle: { session: string; key: string; next: string | null }[] | null = null;
+    try {
+      const b = await d.board();
+      if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
+      else idle = (await idleNow(b.board, d.flow, b.project, at, memoryCache())).map((s) => ({ session: s.session, key: s.key, next: s.next }));
+    } catch (e) {
+      unavailable.push(`board: unavailable (${errText(e)}): idle sessions unknown`);
+    }
+    const data = nowData(prs, idle, lines(d, unavailable), at);
+    return { verdict: verdictLine(data), ...data };
+  });
+}
+
+async function whyTool(d: Deps, a: Record<string, unknown>) {
+  onlyKeys(a, ["target"]);
+  const t = a.target;
+  if (typeof t !== "string") throw new Refuse("target is owner/repo#n or an issue key");
+  const gh = d.gh ?? ghOr;
+  const at = (d.now ?? (() => new Date()))();
+  const pr = PR_REF.exec(t);
+  if (pr) {
+    const repo = repoOf(d, pr[1])!;
+    const n = Number(pr[2]);
+    if (n < 1) throw new Refuse("a pull request number starts at 1");
+    return await prWhy(d, repo, n, at, gh);
+  }
+  if (!KEY.test(t)) throw new Refuse("target is owner/repo#n or an issue key like PRONTO-12");
+  const id = d.flow.board.project.identifier;
+  if (!t.startsWith(`${id}-`)) throw new Refuse(`${clean(t)} is no issue of ${id}`);
+  return await issueWhy(d, t, at, gh);
+}
+
+/** A pull request's `why` as `board.ts why --json` gives it: its facts, state, guard, steps, actor and history. */
+async function prWhy(d: Deps, repo: string, n: number, at: Date, gh: Gh) {
+  const facts = await prFacts(repo, n, d.flow, at, gh);
+  let history = null;
+  let error: string | null = null;
+  try {
+    history = await prHistory(repo, n, d.flow, at, gh, { updatedAt: facts.updatedAt, head: facts.headFull });
+  } catch (e) {
+    error = `history: unavailable (${errText(e)})`;
+  }
+  return whyPrData(repo, n, facts, history, error);
+}
+
+/** An issue's `why` as `board.ts why --json` gives it, composed of the same reads: its state and age, the cause `stuckOf` names, its history (`issueReplay`) and `why` of each linked open pull request of the flow's repositories. */
+async function issueWhy(d: Deps, k: string, at: Date, gh: Gh) {
+  const b = await d.board();
+  if (!b) throw new Refuse("board: unavailable (no board token: PLANE_TOKEN, or Secret Manager's)");
+  const ctx = await contextOf(b.board, d.flow, b.project);
+  const issue = await b.board.issue(k);
+  const state = ctx.stateName(issue.state);
+  const role = ctx.roleAt(issue.state);
+  const read = b.board.stateMoves ? await b.board.stateMoves(b.project, issue.id) : null;
+  const replay = read ? issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, ...(ctx.lanes ? { lane: ctx.laneOf(issue) } : {}), moves: read.map((m) => ({ to: m.to, from: m.from ?? null, at: m.at })) }, (sid: string) => ctx.roleAt(sid)) : null;
+  const since = issue.updated_at ?? "";
+  const refs = prRefs((await b.board.links(b.project, issue.id)).map((l) => l.url)).filter((r) => d.flow.prs.repos.includes(r.repo));
+  const reads = await Promise.all(refs.map(async (ref) => ({ ref, read: await prStateOf(`https://github.com/${ref.repo}/pull/${ref.n}`, gh) })));
+  const unread = reads.filter((r) => !r.read.read);
+  const open = reads.filter((r) => r.read.read && (r.read as { pr: unknown }).pr);
+  const prs = [];
+  for (const { ref } of open) {
+    try {
+      prs.push(await prWhy(d, ref.repo, ref.n, at, gh));
+    } catch (e) {
+      prs.push({ pr: `${ref.repo}#${ref.n}`, unavailable: errText(e) });
+    }
+  }
+  const holds = ["implementing", "review"].includes(role ?? "") && !waits(ctx, issue);
+  let stuck: { why: string } | null = null;
+  let cause: string;
+  if (!holds) cause = `stuckOf does not apply: ${safe(state)} holds no slot`;
+  else if (unread.length) cause = `unknown (PR ${unread.map((r) => `${r.ref.repo}#${r.ref.n}`).join(", ")} unavailable)`;
+  else {
+    const pr = (open[0]?.read as { pr: { ci: "pass" | "fail" | "pending"; auto: boolean } } | undefined)?.pr ?? null;
+    stuck = stuckOf({ key: k, state, since, pr, commit: pr ? null : await lastCommitIn(d.repo, d.flow.board.project.identifier, k, d.git ?? cmd) }, at, d.flow.stuckHours);
+    cause = stuck ? stuck.why : "not stuck";
+  }
+  return { key: k, state, age: ageOf(since, at), since: since || null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, history: replay ? replay.events : null, prs };
+}
+
+async function statsTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
+  onlyKeys(a, ["repo", "days"]);
+  const r = await reads.get(repoOf(d, a.repo), daysOf(a.days), false);
+  const s = snapshotOf(r);
+  return { verdict: s.verdict, bottlenecks: s.bottlenecks, machines: s.machines, lead: s.lead, compare: s.compare, unavailable: lines(d, s.unavailable) };
+}
+
+async function whatifTool(d: Deps, reads: Reads, a: Record<string, unknown>) {
+  onlyKeys(a, ["repo", "days", "changes"]);
+  const repo = repoOf(d, a.repo);
+  const days = daysOf(a.days);
+  const specs = whatIfOfArgs(a.changes);
+  const r = await reads.get(repo, days, specs.some((s) => s.param === "slots" || s.param === "fixFirst"));
+  const made = whatIfsOf(r, specs);
+  return { whatif: made.whatif, unavailable: lines(d, [...r.unavailable, ...made.unavailable]) };
+}
+
+/** One tool call: its data as text, or why it was refused or failed (a refusal in the server's words, anything else as its class). */
+export async function callTool(d: Deps, reads: Reads, name: string, args: unknown): Promise<Result> {
+  try {
+    const a = argsOf(args);
+    switch (name) {
+      case "now": return { text: dataText(d, await nowTool(d, reads, a)), isError: false };
+      case "why": return { text: dataText(d, await whyTool(d, a)), isError: false };
+      case "stats": return { text: dataText(d, await statsTool(d, reads, a)), isError: false };
+      case "whatif": return { text: dataText(d, await whatifTool(d, reads, a)), isError: false };
+      default: throw new Refuse(`no tool ${clean(name)}`);
+    }
+  } catch (e) {
+    return { text: redact(e instanceof Refuse ? e.message : `${name}: unavailable (${errText(e)})`, d.secrets?.() ?? []), isError: true };
+  }
+}
+
+// --- The protocol: JSON-RPC over stdio, one message a line ---
+
+const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const err = (id: unknown, code: number, message: string) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
+
+/** The server for `d`: `handle` answers one message (null for a notification). */
+export function server(d: Deps) {
+  const reads = new Reads(d);
+  const tools = toolList(d.flow);
+  return {
+    reads,
+    async handle(msg: unknown): Promise<unknown | null> {
+      if (!msg || typeof msg !== "object" || Array.isArray(msg)) return err(null, -32600, "a request is an object");
+      const m = msg as { id?: unknown; method?: unknown; params?: unknown };
+      const isNote = m.id === undefined;
+      if (typeof m.method !== "string") return isNote ? null : err(m.id, -32600, "no method");
+      const p = (m.params && typeof m.params === "object" ? m.params : {}) as Record<string, unknown>;
+      switch (m.method) {
+        case "initialize": {
+          const asked = typeof p.protocolVersion === "string" ? p.protocolVersion : "";
+          return { jsonrpc: "2.0", id: m.id, result: { protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[0], capabilities: { tools: { listChanged: false } }, serverInfo: { name: "devflow-flow", version: "1.0.0" } } };
+        }
+        case "ping": return isNote ? null : { jsonrpc: "2.0", id: m.id, result: {} };
+        case "tools/list": return { jsonrpc: "2.0", id: m.id, result: { tools } };
+        case "tools/call": {
+          if (typeof p.name !== "string" || !tools.some((t) => t.name === p.name)) return err(m.id, -32602, `no tool ${clean(p.name)}`);
+          const r = await callTool(d, reads, p.name, p.arguments);
+          return { jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: r.text }], isError: r.isError } };
+        }
+        default: return isNote ? null : err(m.id, -32601, `no method ${clean(m.method)}`);
+      }
+    },
+  };
+}
+
+/** Serves `input` (one JSON-RPC message a line) until it ends: each message is answered as it completes, so calls run side by side and share their reads. A line over 1 MiB is dropped. */
+export async function serve(d: Deps, input: ReadableStream<Uint8Array>, write: (line: string) => void) {
+  const s = server(d);
+  const running = new Set<Promise<void>>();
+  const take = (line: string) => {
+    if (!line.trim()) return;
+    let msg: unknown;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      write(JSON.stringify(err(null, -32700, "not JSON")));
+      return;
+    }
+    const job: Promise<void> = s.handle(msg).then((r) => {
+      if (r !== null) write(JSON.stringify(r));
+    }, () => write(JSON.stringify(err((msg as { id?: unknown })?.id, -32603, "internal error")))).finally(() => running.delete(job));
+    running.add(job);
+  };
+  let buf = "";
+  let skipping = false;
+  for await (const chunk of input.pipeThrough(new TextDecoderStream())) {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      if (skipping) skipping = false;
+      else take(line);
+    }
+    if (buf.length > 1 << 20) {
+      buf = "";
+      skipping = true;
+      write(JSON.stringify(err(null, -32600, "a message is at most 1 MiB")));
+    }
+  }
+  take(buf);
+  await Promise.all(running);
+}
+
+/** The deps of a repository on this machine: the board signed in as the CLI is, once, and the tokens it knows kept out of every result. */
+export async function depsOf(repo: string): Promise<Deps | null> {
+  const flow = await devflowOf(repo);
+  if (!flow) return null;
+  const secrets: string[] = [];
+  let signed: Promise<{ board: Board; project: string } | null> | undefined;
+  const board = () =>
+    signed ??= (async () => {
+      const token = await tokenOf(flow);
+      if (!token) return null;
+      secrets.push(token);
+      const b = adapterOf(flow, token);
+      const p = (await b.projects()).find((x) => x.identifier === flow.board.project.identifier);
+      if (!p) throw new Error("no project");
+      return { board: b, project: p.id };
+    })().catch((e) => {
+      signed = undefined;
+      throw e;
+    });
+  return { flow, repo, board, secrets: () => [...secrets, ...["PLANE_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"].map((k) => Deno.env.get(k) ?? "").filter(Boolean)] };
+}
+
+if (import.meta.main) {
+  const repo = Deno.args[0] ? await Deno.realPath(Deno.args[0]) : "";
+  const d = repo ? await depsOf(repo) : null;
+  if (!d) {
+    console.error(`devflow mcp-flow: ${repo || "(no repo)"} has no devflow/devflow.cue`);
+    Deno.exit(2);
+  }
+  const enc = new TextEncoder();
+  await serve(d, Deno.stdin.readable, (line) => void Deno.stdout.writeSync(enc.encode(`${line}\n`)));
+}
