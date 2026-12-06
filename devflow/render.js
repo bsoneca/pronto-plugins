@@ -178,26 +178,8 @@ const wrap = (lines) => lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n\
 const GENERATED = "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->";
 const names = (states) => (Array.isArray(states) ? states.map((s) => s.name) : Object.keys(states)).join(", ");
 
-/** What satisfies a check: its text before the first colon, parentheticals out, at most 14 words, the first comma cutting it sooner. */
-export function clauseOf(says) {
-  const head = says.replace(/\s*\([^()]*\)/g, "").split(": ")[0].split(", ")[0];
-  const words = head.split(/\s+/);
-  return words.length > 14 ? words.slice(0, 14).join(" ") : head;
-}
-
-/** A rule cut to its clause: parentheticals out, and the explanation after its first colon out unless that holds a
- * prohibition word (never, no, not, nor), which stays. */
-export function ruleClause(says, keep = /\b(never|no|not|nor)\b/i) {
-  const [head, ...tail] = says.replace(/\s*\([^()]*\)/g, "").split(": ");
-  const text = tail.length && !keep.test(tail.join(": ")) ? head : [head, ...tail].join(": ");
-  // A trailing ", so ..." or ", and ..." explanation goes too, unless it holds a `keep` word.
-  const m = text.match(/^(.*?)(, (?:so|and|which|since|because) .*)$/);
-  return m && !keep.test(m[2]) ? m[1] : text;
-}
-
-/** Whether a rule forbids, requires or limits something (a prohibition word): the rules without one are the first
- * to stay `--full`-only when the compact block would pass its word budget. */
-export const binds = (r) => /\b(never|no|not|nor|only|must|unless|gates|one (?:issue|release))\b/i.test(r.says);
+/** A rule's wording in the compact block: its `short` when the machine has one, else its text. */
+const said = (r) => r.short ?? r.says;
 
 /** One machine of the compact section: its heading and, when it has them, a `States:` line, `lines` of its own,
  * `rules` (each rule's text alone) and `never` (each prohibition's text alone). Never a source quote. */
@@ -205,8 +187,8 @@ const machine = (title, { states, lines = [], rules = [], never = [] }) => [
   `### ${title}`,
   ...(states ? [`States: ${names(states)}.`] : []),
   ...lines,
-  ...(rules.length ? ["Rules:", ...rules.map((r) => `- ${ruleClause(r.says)}`)] : []),
-  ...(never.length ? ["Never:", ...never.map((f) => `- ${ruleClause(f.says)}`)] : []),
+  ...(rules.length ? ["Rules:", ...rules.map((r) => `- ${said(r)}`)] : []),
+  ...(never.length ? ["Never:", ...never.map((f) => `- ${said(f)}`)] : []),
   "",
 ];
 
@@ -218,8 +200,6 @@ export function workflowMd(w) {
   const r = w.release;
   const i = w.issue;
   const a = w.notify.ownerAsk;
-  // The issue's "is Done when" rules say what each of `dones` is: Ends names them.
-  const doneRule = new Set(Object.values(i.doneKinds).map((d) => d.says));
   const lines = [
     MD_BEGIN,
     GENERATED,
@@ -231,19 +211,18 @@ export function workflowMd(w) {
     "- `pronto-devflow why <repo#n | KEY>`: an item's state, whose move it is, the next step.",
     "- `pronto-devflow flow`: the metrics.",
     "",
-    ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules.filter((x) => !doneRule.has(x.says) && !/ is Done when /.test(x.says)) }),
-    ...machine("Queue", { rules: w.queue.rules.filter(binds) }),
+    ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules }),
+    ...machine("Queue", { rules: w.queue.rules }),
     ...machine("Lane (one session's turn)", { states: w.lane.states, never: w.lane.forbid }),
     ...machine("Pull request", {
       states: w.pr.states,
-      lines: [`Checks before it merges (reported by \`pronto-devflow prstate\`): ${w.pr.before.map((b) => `${b.name} (${clauseOf(b.says)})`).join("; ")}.`],
+      lines: ["Checks before it merges, reported by `pronto-devflow prstate`:", ...w.pr.before.map((b) => `- ${b.name}: ${said(b)}`)],
       never: w.pr.forbid,
     }),
-    ...machine("Release", { states: r.states, rules: r.rules.filter(binds), never: r.forbid }),
-    ...machine("Record steps after a release", { lines: [`Steps: ${Object.keys(r.record.steps).join(", ")}.`], rules: r.record.rules }),
+    ...machine("Release", { states: r.states, lines: [`Driver: ${said(r.driver)}.`], rules: [...r.rules, ...r.record.rules], never: r.forbid }),
     ...machine("Bisect of a failed release", { states: r.bisect.states, rules: [r.bisect.toldOnce, r.bisect.noVerdict], never: r.bisect.forbid }),
-    ...machine("Notify routes", {
-      lines: [`Routes: ${Object.keys(w.notify.routes).join(", ")}.`, `Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`; kinds: ${[...a.kinds].sort().join(", ")}; never asked: ${a.never.join(", ")}.`],
+    ...machine("Owner asks (notify)", {
+      lines: [`Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`; kinds: ${[...a.kinds].sort().join(", ")}; never asked: ${a.never.join(", ")}.`],
       rules: a.rules,
     }),
     ...machine("Incident (Cloud Monitoring)", { states: w.alerts.incident.states, never: w.alerts.incident.forbid }),

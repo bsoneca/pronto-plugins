@@ -23,8 +23,9 @@ package devflow
 }
 
 #ARule: {
-	says!: string
-	src!:  #ASource
+	says!:  string
+	short?: string
+	src!:   #ASource
 }
 
 #AState: {

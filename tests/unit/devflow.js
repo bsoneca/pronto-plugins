@@ -9,7 +9,7 @@ import * as run from '../../intents/run.ts';
 import { prFactsOf, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrLines } from '../../devflow/now.ts';
-import { binds, blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -322,8 +322,8 @@ export function workflowMdDrift() {
 }
 
 /** The compact section against the machines: its words; for each machine the exact `States:` line it lacks; every
- * prohibition and every binding rule (`binds`) it lacks, by the first five words of the rule with its parentheticals
- * out; the checks of the PR machine and the intro's commands it lacks; a source quote in it; and whether `blockOf`
+ * rule, prohibition and PR check it lacks, by its `short` or else the first five words of its text; the intro's
+ * commands it lacks; a source quote in it; every `short` that is not shorter than its text; and whether `blockOf`
  * accepts it inside a text. */
 export function workflowMdCompact() {
   const w = workflowJson();
@@ -332,17 +332,18 @@ export function workflowMdCompact() {
   const names = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
   const machines = [w.lane, w.pr, w.release, w.release.bisect, w.alerts.incident, w.alerts.fingerprint];
   const stateLines = [`States, in order: ${w.issue.roles.join(' -> ')}. Ends: ${w.issue.dones.join(', ')}.`, ...machines.map((m) => `States: ${names(m.states).join(', ')}.`)];
-  const rules = [...w.queue.rules, ...w.issue.rules, ...w.release.rules, ...w.release.record.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict, ...w.notify.ownerAsk.rules];
-  const head = (says) => says.replace(/\s*\([^()]*\)/g, '').split(': ')[0].split(/\s+/).slice(0, 5).join(' ');
-  const has = (says) => lines.some((l) => l.includes(head(says)));
-  const never = [...machines, w.queue].flatMap((m) => m.forbid ?? []).map((f) => f.says);
+  const rules = [
+    ...w.queue.rules, ...w.issue.rules, ...w.release.rules, w.release.driver, ...w.release.record.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict, ...w.notify.ownerAsk.rules,
+    ...machines.flatMap((m) => m.forbid ?? []), ...w.pr.before,
+  ];
+  const has = (r) => (r.short ? md.includes(r.short) : md.includes(r.says.replace(/\s*\([^()]*\)/g, '').split(/\s+/).slice(0, 5).join(' ')));
   const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1000,
+    under: md.split(/\s+/).filter(Boolean).length < 1300,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
-    missingNever: never.filter((s) => !has(s)),
-    missingRules: rules.filter((r) => binds(r) && !has(r.says)).map((r) => r.says),
-    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !md.includes(`${n} (`)),
+    missing: rules.filter((r) => !has(r)).map((r) => r.says),
+    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !md.includes(`- ${n}: `)),
+    longShorts: rules.filter((r) => r.short && r.short.split(/\s+/).length >= r.says.split(/\s+/).length).map((r) => r.says),
     missingNeedles: needles.filter((n) => !md.includes(n)),
     cites: /\(pronto-plugins:|\(owner, |: "/.test(md),
     accepted: blockOf(`before\n${md}after\n`) === md,
