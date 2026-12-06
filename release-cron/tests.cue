@@ -122,6 +122,10 @@ _aliveCron: #Cron & {watch: ["x"], probes: {}, target: {
 	preview: {up: ["sh", "-c", "ssh \(_aliveOpts) h up"], reach: ["sh", "-c", "ssh -L 1:1:1 \(_aliveOpts) h"], down: ["sh", "-c", "ssh \(_aliveOpts) h down"]}
 }}
 sshAliveAccepted: _aliveCron.target._alive & [true, true, true, true, true]
+// The pre-release check is held to it too (PRONTO-933): an ssh without ServerAliveInterval could wait for ever, and the check has no time limit.
+_aliveOk: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "ssh \(_aliveOpts) h check"]}}
+preReleaseAliveAccepted: _aliveOk.target._alive & [true, true, true]
+preReleaseNoAliveRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "ssh h check"]}}) == _|_ {"refused"}, "accepted"][0] & "refused"
 // A preview against a long-lived https origin (PRONTO-740): no `reach`, the probes go straight to it.
 _prevT: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example"}
 _httpsPreview: #Cron & {watch: ["x"], probes: {}, target: _prevT & {preview: {up: ["./u.sh"], down: ["./d.sh"], origin: "https://rc.bonkchess.com"}}}
@@ -175,7 +179,7 @@ besideStep: _defaults.steps.beside & "rehearse+preview"
 noRenamedStep: [if (#Cron & {watch: ["x"], probes: {}, steps: beside: "both"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 
 // The phrases a run's `why` carries are written once, here, and never change under an app: runs.jsonl and its readers carry them.
-causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed"}
+causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed", preReleaseRefused: "the pre-release check refused"}
 noRenamedCause: [if (#Cron & {watch: ["x"], probes: {}, causes: noVerdict: "no verdict"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noNewCause: [if (#Cron & {watch: ["x"], probes: {}, causes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 // causes.js, which cron.js and release-cron.ts import, is releaseCron.causes emitted from the schema: the committed file is that text, and an app's copy too.

@@ -199,6 +199,7 @@ releaseCron: #Cron
 		if preview != _|_ {(#SshAlive & {cmd: preview.up}).ok},
 		if preview != _|_ if preview.reach != _|_ {(#SshAlive & {cmd: preview.reach}).ok},
 		if preview != _|_ {(#SshAlive & {cmd: preview.down}).ok},
+		if preRelease != _|_ {(#SshAlive & {cmd: preRelease}).ok},
 	]
 }
 

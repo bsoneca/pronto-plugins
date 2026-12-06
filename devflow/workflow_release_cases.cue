@@ -94,6 +94,10 @@ releaseCases: {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "treeMoved"}}
 		want: {top: "failed", bisects: false}
 	}
+	"a pre-release check that refused: nothing released, never bisected": {
+		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "preReleaseRefused"}}
+		want: {top: "failed", bisects: false}
+	}
 	"a failed preview is a verdict: bisected": {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "previewFailed"}}
 		want: {top: "failed", bisects: true}

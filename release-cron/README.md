@@ -117,25 +117,32 @@ existed, so an app that names none of them runs as it did.
    release goes on. `RELEASE_CRON_DRY=android` runs only this step (no rehearsal, no preview) and ends
    `dry` with its exit code, leaving `last` and the gap as they were and starting no bisect. A dry android run holds the app's lock while it runs, so a run cd starts meanwhile is skipped.
    The step runs in an allowlisted environment (`androidEnv` in cron.js, `clearEnv`): PATH, HOME, the Android SDK, Java, gradle, mise, sayt, `STACK_*` and `PRONTO_*`, never a token or a credential (`GH_TOKEN`, the Google credentials, `CLOUDFLARE_API_TOKEN`).
-4. **release**: `./saytw release@gcp` on the same tree, which reuses the rehearsal's local-gate
+4. **pre-release**: a `target`'s `preRelease` (a command, a step of its own: `releaseCron.steps.preRelease`, `pre-release`), run right before the release on the tree the
+   rehearsal passed, with the run's environment and `STACK_PRIORITY=release`, in the app's folder of the run's checkout, with no time limit of its own (an `ssh` in it carries
+   `ServerAliveInterval`, as the release's does). Any non-zero exit, whatever the number, means nothing is released and says nothing of the tree: the run ends `failed` with the cause
+   `preReleaseRefused`, and the bisect never takes it up. A check that changed HEAD or any file of the checkout (`git status --porcelain`) is refused the same way. The release command's own exit 3 is not
+   read like this (the node engine exits 3 after a release that landed), which is why the check is its own step. The run is a failed run for the gap: it is recorded with its commit, the
+   next run waits the gap, and a later change to the app (main moving past that commit by a change that concerns it) waives it, as for any failed run. Studio's apt snapshot age
+   is such a check (PRONTO-854, PRONTO-933); Bonk Chess sets none.
+5. **release**: `./saytw release@gcp` on the same tree, which reuses the rehearsal's local-gate
    pass and skips the rc preview unless a deploy-shaped file changed.
-5. **confirm**: the new revision takes 100% of the traffic and its live record is this tree's,
+6. **confirm**: the new revision takes 100% of the traffic and its live record is this tree's,
    each service in `ready` (Bonk Chess: `<service>-render`) is Ready, and the app's `probes` answer as expected (Bonk Chess: `/`, a
    `/player/<id>` link preview with `WhatsApp/2.23`, and `/table/<unknown room>`, which the
    renderer answers with 404). Retried until it is confirmed (no limit); every 5 minutes the log says what is still wrong. A release that changed
    nothing Cloud Run runs (tests, config) keeps the revision, and the log says so: `same image,
    nothing served changed`.
 
-6. **notes**: when the revision is new and the app has [release-notes](../release-notes/README.md),
+7. **notes**: when the revision is new and the app has [release-notes](../release-notes/README.md),
    its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`). The run
    records `notes` (`published` or `failed (exit N)`) and its outcome never changes with it.
 
-7. **source maps**: when the revision is new and the app has [pronto-errors](../errors/README.md)
+8. **source maps**: when the revision is new and the app has [pronto-errors](../errors/README.md)
    `errors/sourcemaps.ts`, its bundles are built again from the tree released, with their maps, and
    sent to GlitchTip (`errors/sourcemaps.ts upload`). The run records `maps` (`sent` or `failed (exit N)`)
    and its outcome never changes with it.
 
-8. **hooks**: `releaseCron.hooks` on `released`, as above.
+9. **hooks**: `releaseCron.hooks` on `released`, as above.
 
 Each step's output goes to `runs/<start>.log`. Each run appends one line to `release-cron.log`
 (and the same as JSON to `runs.jsonl`). Every time a person reads there (the line, the log's name,
@@ -149,8 +156,8 @@ the `paused` file) is Brasília's, with its offset (`cron.js`'s `local`):
 
 The reasons release-cron itself gives a failed run are declared once, as `releaseCron.causes` (schema.cue; fixed, like `steps`, and tested in
 tests.cue): `noVerdict` "the rehearsal gave no verdict", `rehearsalFailed` "the rehearsal failed", `rehearsalStopped` "the rehearsal was stopped",
-`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `endedBeforeSlot` "ended before its slot" and `signal`
-"stopped by a signal". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
+`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `endedBeforeSlot` "ended before its slot", `signal`
+"stopped by a signal", `treeMoved` "the run's tree moved", `androidFailed` "the android step failed" and `preReleaseRefused` "the pre-release check refused". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
 record carries the key beside it as `run.cause` (`"noVerdict"`, `"rehearsalStopped"`, ...): a reader (the bisect, pronto's tools/metrics) matches
 the key; a record written before `cause` existed is read by its `why` and the phrases above. `why` is unchanged, byte for byte.
 

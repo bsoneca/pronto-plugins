@@ -2694,7 +2694,8 @@
                 "noVerdict",
                 "rehearsalStopped",
                 "signal",
-                "treeMoved"
+                "treeMoved",
+                "preReleaseRefused"
             ],
             "noVerdict": {
                 "says": "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected",

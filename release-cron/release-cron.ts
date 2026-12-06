@@ -1268,9 +1268,13 @@ try {
   // it is, means nothing is released and says nothing of the tree, so the bisect never takes the run up (noVerdictRun). The release
   // command's own exit 3 is not read this way: the node engine exits 3 after a release that landed.
   if (target?.preRelease) {
-    const pre = await child(target.preRelease[0], target.preRelease.slice(1), dir, Deno.env.toObject());
+    const tree = () => `${must("git", ["rev-parse", "HEAD"], wt)}\n${must("git", ["status", "--porcelain"], wt)}`;
+    const treeBefore = tree();
+    const pre = await child(target.preRelease[0], target.preRelease.slice(1), dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" });
     step(cron.steps.preRelease);
     if (pre.code !== 0) { const f = failureOf("preRelease", { code: pre.code }); end(outcomes.failed, f.why, 1, f.cause); }
+    // A check reads the tree; one that changed it (HEAD, or any file) released a tree nobody rehearsed.
+    if (tree() !== treeBefore) { const f = failureOf("preRelease", { code: 0, changed: true }); end(outcomes.failed, f.why, 1, f.cause); }
   }
   active("release");
   const rel = await child(target ? target.release[0] : "./saytw", target ? target.release.slice(1) : ["release@gcp"], dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" }, (l) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; });
