@@ -475,16 +475,22 @@ cases: {
 	"mcp: a path in any string of a result is <path>, and a slash, a tilde or an owner/repo that is none is left alone": {suite: "devflow", steps: [
 		{call: "queue.unpathOf", args: [["/Users/x/y.ts", "see (/etc/hosts) and ~/.config/gh", "merge / close, about ~5m, acme/app#5, a/b", "path=/tmp/x/y"]], expect: ["<path>", "see (<path>) and <path>", "merge / close, about ~5m, acme/app#5, a/b", "path=<path>"]},
 	]}
-	"mcp: the PR event cache is written through a tmp name of its own and merged with what is on disk just before the rename: nothing a concurrent call wrote is lost, a final entry is kept over an open one, another machine's file is not merged": {suite: "devflow", steps: [
+	"mcp: the PR timeline cache is written through a tmp name of its own and merged with what is on disk just before the rename: nothing a concurrent call wrote is lost, a merged entry is kept over an open one, then the later updatedAt, then the later readAt, and a file that is no JSON is replaced": {suite: "devflow", steps: [
 		{call: "queue.cacheMergeRuns"},
 		{keep: "r"},
-		{get: "keys", expect: ["1", "a", "b"]},
+		{get: "keys", expect: ["1", "2", "3", "4", "5", "6"]},
 		{use: "r"},
 		{get: "one", expect: true},
 		{use: "r"},
+		{get: "four", expect: "2026-12-02T00:00:00Z"},
+		{use: "r"},
+		{get: "five", expect: "2026-12-03T00:00:00Z"},
+		{use: "r"},
+		{get: "six", expect: false},
+		{use: "r"},
 		{get: "tmp", expect: []},
 		{use: "r"},
-		{get: "otherMachine", expect: ["z"]},
+		{get: "garbled", expect: ["7"]},
 	]}
 	"mcp: why of an issue: one that holds no slot says so, one whose linked pull request gh cannot read is unknown, one with no pull request and an old branch commit is stuck, and no branch name is said": {suite: "devflow", steps: [
 		{call: "queue.mcpRun", args: [{issues: [

@@ -2,8 +2,9 @@
 // query a page: its commits with their check runs, labels, auto-merge, draft, base, merge and close events and its comments with
 // their edit history), reduced at once to a timeline that keeps ids, times and the marker lines of comments and nothing a
 // person wrote (no body, no title), and replayed by replay.js through the PR machine into events (events.cue). The reads are
-// cached by pull request number and `updatedAt` (a merged pull request's events are final), so a pull request is read again
-// only when it changed. Reads only; nothing is written to GitHub.
+// cached as the timeline, by pull request number and `updatedAt` (a merged pull request's timeline is final), so a pull request is read again
+// only when it changed. The timeline is kept without what depends on the flow's rules (its check names, `leadMerges`) and replayed under the
+// caller's own on every run, so a change of rules, or a checkout of other rules, reads nothing again. Reads only; nothing is written to GitHub.
 import { createHash } from "node:crypto";
 import { keysOf, prMachine } from "./flow.js";
 import { cmp, marksOf, prReplay, releaseReplay } from "./replay.js";
@@ -15,8 +16,8 @@ type Gh = (args: string[]) => Promise<{ ok: boolean; out: string; err: string }>
 
 export type Run = { name: string; startedAt: string; completedAt: string | null; conclusion: string };
 export type TimelineItem =
-  /** `dropped`: the query's page of suites or runs for this commit was full, so some runs were not read. */
-  | { at: string; kind: "push"; sha: string; runs: Run[]; statuses?: string[]; dropped?: true }
+  /** `dropped`: the query's page of suites or runs for this commit was full, so some runs were not read. `retry`: a follow-up read failed or the points were too few (it may work another time), not a page cap (it never will). */
+  | { at: string; kind: "push"; sha: string; runs: Run[]; statuses?: string[]; dropped?: true; retry?: true }
   | { at: string; kind: "label" | "unlabel"; name: string }
   | { at: string; kind: "arm" | "disarm" | "ready" | "draft" | "merge" | "close" | "reopen" }
   | { at: string; kind: "base"; from: string; to: string }
@@ -84,13 +85,13 @@ export type AnyEvent = { id: string; at: string; from: string | null; to: string
 const RUN = `name status conclusion startedAt completedAt`;
 const COMMIT = `id oid committedDate checkSuites(first:10){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}} status{contexts{context state createdAt}}`;
 /** The follow-up reads of one commit's suites, and of one suite's runs, when the main query's page of them was full. */
-const SUITES = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on Commit{checkSuites(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}}}`;
-const RUNS = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
+export const SUITES = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on Commit{checkSuites(first:30,after:$after){pageInfo{hasNextPage endCursor} nodes{id createdAt checkRuns(first:30){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}}}`;
+export const RUNS = `query($id:ID!,$after:String){rateLimit{remaining} node(id:$id){... on CheckSuite{checkRuns(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{${RUN}}}}}}`;
 /** Follow-up pages read for one list of one commit before it is given up on (the commit is then `dropped`). */
 const MAX_FOLLOW = 10;
 /** Follow-up calls for one whole pull request (all its commits and suites) before the rest are given up on. */
 const MAX_PR_FOLLOW = 40;
-const QUERY = `query($o:String!,$n:String!,$num:Int!,$first:Boolean!,$after:String){
+export const QUERY = `query($o:String!,$n:String!,$num:Int!,$first:Boolean!,$after:String){
   rateLimit{cost remaining}
   repository(owner:$o,name:$n){pullRequest(number:$num){
     createdAt updatedAt state isDraft baseRefName headRefOid isCrossRepository changedFiles
@@ -127,7 +128,7 @@ const first = (s: string) => safe(s.trim().split("\n")[0]);
 type Node = any;
 
 /** A commit as a push: its check runs and the names of its commit statuses; `at` is when its first check suite was created. */
-function pushOf(c: Node, at?: string) {
+export function pushOf(c: Node, at?: string) {
   const suites: Node[] = c.checkSuites?.nodes ?? [];
   const runs: Run[] = suites.flatMap((s) => (s.checkRuns?.nodes ?? []).map((r: Node) => {
     const startedAt = r.startedAt ?? s.createdAt;
@@ -136,13 +137,14 @@ function pushOf(c: Node, at?: string) {
   const times = suites.map((s) => Date.parse(s.createdAt)).filter(Number.isFinite);
   const statuses: string[] = (c.status?.contexts ?? []).map((x: Node) => String(x.context));
   const dropped = c.checkSuites?.pageInfo?.hasNextPage === true || suites.some((x) => x.checkRuns?.pageInfo?.hasNextPage === true);
-  return { suites: suites.length, item: { at: at ?? (times.length ? new Date(Math.min(...times)).toISOString() : c.committedDate), kind: "push" as const, sha: String(c.oid), runs, ...(statuses.length ? { statuses } : {}), ...(dropped ? { dropped: true as const } : {}) } };
+  const retry = (c.checkSuites?.pageInfo?.hasNextPage === true && c.checkSuites.why === "failed") || suites.some((x) => x.checkRuns?.pageInfo?.hasNextPage === true && x.checkRuns.why === "failed");
+  return { suites: suites.length, item: { at: at ?? (times.length ? new Date(Math.min(...times)).toISOString() : c.committedDate), kind: "push" as const, sha: String(c.oid), runs, ...(statuses.length ? { statuses } : {}), ...(dropped ? { dropped: true as const } : {}), ...(retry ? { retry: true as const } : {}) } };
 }
 
 /** A comment as its versions: each body version reduced to its marker lines (`marksOf`), the body itself dropped. Edits give each
  * earlier version in full (`diff`); one that was not read, or an original body that is missing, is a version with `marks: null`.
  * A comment none of whose versions holds a marker is dropped: it changes no fact. */
-function commentOf(n: Node): TimelineItem[] {
+export function commentOf(n: Node): TimelineItem[] {
   const login = String(n.author?.login ?? "");
   const base = { kind: "comment" as const, id: Number(n.databaseId), login: n.author?.__typename === "Bot" && !login.endsWith("[bot]") ? `${login}[bot]` : login, assoc: String(n.authorAssociation ?? ""), created: n.createdAt };
   const edits: Node[] = [...(n.userContentEdits?.nodes ?? [])].sort((a, b) => Date.parse(a.editedAt) - Date.parse(b.editedAt));
@@ -219,11 +221,12 @@ async function ghRetry(gh: Gh, args: string[]) {
 
 /** The rest of a list of a commit: `conn` (`{pageInfo, nodes}`) gets the nodes of the follow-up pages of `query` for node `id`, up to MAX_FOLLOW of them, and its
  * `hasNextPage` stays true when a page failed or a cap came first: MAX_FOLLOW here, MAX_PR_FOLLOW calls for the whole pull request, or the points left
- * under LOW. */
+ * under LOW. It then says why in `why`: "failed" (a page failed, or the points were too few: another read may get it) or "cap" (a page cap: another read gets the same). */
 async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: Node, b: Budget) {
   let after = conn.pageInfo?.endCursor;
   for (let i = 0; i < MAX_FOLLOW && conn.pageInfo?.hasNextPage; i++) {
-    if (typeof id !== "string" || !after || b.calls >= MAX_PR_FOLLOW || b.pts.remaining < LOW) return;
+    if (typeof id !== "string" || !after || b.calls >= MAX_PR_FOLLOW) return void (conn.why = "cap");
+    if (b.pts.remaining < LOW) return void (conn.why = "failed");
     b.calls++;
     const r = await ghRetry(gh, ["api", "graphql", "-f", `query=${query}`, "-f", `id=${id}`, "-f", `after=${after}`]).catch(() => null);
     let c: Node;
@@ -231,14 +234,15 @@ async function pageOn(gh: Gh, query: string, id: unknown, field: string, conn: N
       const d = JSON.parse(r?.out ?? "");
       c = d.data?.node?.[field];
       b.pts.remaining = Math.min(b.pts.remaining, d.data?.rateLimit?.remaining ?? Infinity);
-      if (!r?.ok || d.errors?.length || !c) return;
+      if (!r?.ok || d.errors?.length || !c) return void (conn.why = "failed");
       (conn.nodes ??= []).push(...(c.nodes ?? []));
     } catch {
-      return;
+      return void (conn.why = "failed");
     }
     conn.pageInfo = c.pageInfo;
     after = c.pageInfo?.endCursor;
   }
+  if (conn.pageInfo?.hasNextPage) conn.why = "cap";
 }
 
 /** Every suite and run of a commit, paged on from the main query's first page. */
@@ -296,45 +300,99 @@ export async function prTimeline(repo: string, n: number, flow: DevFlow, gh: Gh 
   return (await readTimeline(repo, n, flow, now, gh)).timeline;
 }
 
-export type CacheEntry = { updatedAt: string; head?: string; final: boolean; timeline?: PrTimeline; events: PrEvent[]; notes?: string[] };
-export type CacheFile = { machine: string; prs: Record<string, CacheEntry> };
+/** The version of what a kept timeline holds (the name of its file): bumped when a timeline kept before lacks something a replay now needs, which reads every pull request again. */
+export const TIMELINE = 1;
 
-const cacheFile = (repo: string) => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/events/pr-${encodeURIComponent(repo)}.json`;
+/** A timeline as it is kept: what a read gave, and nothing the flow's rules decide (`checks`, `leadMerges`: added at each replay). */
+export type KeptTimeline = Omit<PrTimeline, "checks" | "leadMerges">;
+export type CacheFile = { prs: Record<string, KeptTimeline> };
 
-/** What the events depend on besides the pull request: the machine, the marker dates and the flow's check names. A change drops the cache. */
-function hashOf(repo: string, flow: DevFlow) {
-  const leadMerges = flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase());
-  return createHash("sha256").update(JSON.stringify([prMachine(), eventsData, flow.prs.checks, leadMerges])).digest("hex");
-}
+/** One file for a repository whatever the letters of its name (GitHub's are not case-sensitive). */
+const cacheFile = (repo: string) => `${Deno.env.get("XDG_CACHE_HOME") ?? `${Deno.env.get("HOME") ?? "."}/.cache`}/pronto-devflow/events/timeline-v${TIMELINE}-${encodeURIComponent(repo.toLowerCase())}.json`;
 
+/** What a replay takes of the flow: its check names and whether `repo` lets the lead merge. */
+const rulesOf = (repo: string, flow: DevFlow): Pick<PrTimeline, "checks" | "leadMerges"> => ({
+  leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()),
+  checks: { ci: flow.prs.checks.ci, gate: flow.prs.checks.gate, codex: [...flow.prs.checks.codex] },
+});
+
+const isMerged = (t: KeptTimeline) => t.items.some((i) => i.kind === "merge");
+
+const isTime = (v: unknown) => typeof v === "string" && Number.isFinite(Date.parse(v));
+const isText = (v: unknown) => typeof v === "string";
+const isBool = (v: unknown) => typeof v === "boolean";
+const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+const texts = (v: unknown) => Array.isArray(v) && v.every(isText);
+/** How far ahead of the clock a time of the cache may be (the clocks of two machines). */
+const SKEW_MS = 5 * 60000;
+/** The real clock, which a test sets: a run may last long, and what another run saved meanwhile is dated by a later clock than the run's `now`. */
+export const clock = { now: () => new Date() };
+// What reduceTimeline can write, no more: a number that was NaN is null (JSON), a check run not ended has `completedAt` null, a comment version not read has `marks` null.
 // deno-lint-ignore no-explicit-any
-const shaped = (e: any) => !!e && typeof e === "object" && typeof e.id === "string" && typeof e.at === "string" && typeof e.to === "string" && (e.from === null || typeof e.from === "string") && !!e.src && typeof e.src.kind === "string" && !!e.facts && typeof e.facts === "object" && (e.unknown === undefined || Array.isArray(e.unknown));
+const shapedItem = (i: any) => {
+  if (!i || typeof i !== "object" || !isTime(i.at)) return false;
+  switch (i.kind) {
+    case "push":
+      return isText(i.sha) && Array.isArray(i.runs) && i.runs.every((r: Run) => !!r && isText(r.name) && isTime(r.startedAt) && (r.completedAt === null || isTime(r.completedAt)) && isText(r.conclusion)) && (i.statuses === undefined || texts(i.statuses)) && (i.dropped === undefined || i.dropped === true) && (i.retry === undefined || i.retry === true);
+    case "label":
+    case "unlabel":
+      return isText(i.name);
+    case "base":
+      return isText(i.from) && isText(i.to);
+    case "comment":
+      return (isNum(i.id) || i.id === null) && isText(i.login) && isText(i.assoc) && isTime(i.created) && (i.marks === null || texts(i.marks));
+    case "arm": case "disarm": case "ready": case "draft": case "merge": case "close": case "reopen":
+      return true;
+    default:
+      return false;
+  }
+};
+// deno-lint-ignore no-explicit-any
+const shaped = (t: any, ahead: number) =>
+  !!t && typeof t === "object" && Number.isInteger(t.n) && isText(t.repo) && isTime(t.readAt) && isTime(t.updatedAt) && isTime(t.createdAt) &&
+  Date.parse(t.readAt) <= ahead && Date.parse(t.updatedAt) <= ahead &&
+  isText(t.author) && isBool(t.crossRepo) && isBool(t.isDraft) && isBool(t.armed) && isText(t.head) && isText(t.base) && texts(t.labels) &&
+  !!t.files && typeof t.files === "object" && texts(t.files.hashes) && Array.isArray(t.files.under) && t.files.under.every((u: { github?: unknown }) => !!u && isBool(u.github)) && (isNum(t.files.total) || t.files.total === null) &&
+  Array.isArray(t.items) && t.items.every(shapedItem);
 
-/** The cache, with an entry that does not have the shape written dropped (it is read afresh). */
-export function readCache(file: string, machine: string): CacheFile {
+/** The cache, with a timeline that does not have the shape written, is kept under another number than its own, or is dated more than SKEW_MS after the later of `now` (the caller's) and the real clock
+ * at this opening of the file dropped (it is read afresh). */
+export function readCache(file: string, now: Date = new Date()): CacheFile {
   try {
+    const ahead = Math.max(now.getTime(), clock.now().getTime()) + SKEW_MS;
     const c = JSON.parse(Deno.readTextFileSync(file));
-    if (c && c.machine === machine && c.prs && typeof c.prs === "object" && !Array.isArray(c.prs)) {
-      for (const [k, v] of Object.entries(c.prs as Record<string, CacheEntry>)) {
-        if (!v || typeof v.updatedAt !== "string" || typeof v.final !== "boolean" || !Array.isArray(v.events) || !v.events.every(shaped) || (!v.final && !v.timeline)) delete c.prs[k];
-      }
+    if (c && c.prs && typeof c.prs === "object" && !Array.isArray(c.prs)) {
+      for (const [k, v] of Object.entries(c.prs)) if (!shaped(v, ahead) || k !== String((v as KeptTimeline).n)) delete c.prs[k];
       return c;
     }
-  } catch { /* no cache yet, an unreadable one, or one of another machine: read afresh */ }
-  return { machine, prs: {} };
+  } catch { /* no cache yet, or an unreadable one: read afresh */ }
+  return { prs: {} };
+}
+
+/** How many timelines a repository's file keeps: the last read (a listing returns at most 500). */
+const KEEP = 1000;
+
+/** Whether the timeline `d` of the disk is the one to keep over `mine` of the caller: a merged one, else the later `updatedAt`, else the later `readAt`. */
+function beats(d: KeptTimeline, mine: KeptTimeline) {
+  if (isMerged(d) !== isMerged(mine)) return isMerged(d);
+  // Of two merged ones, the one that lacks fewer runs: a retry that failed never replaces another run's complete one.
+  if (isMerged(d) && lacking(d) !== lacking(mine)) return lacking(d) < lacking(mine);
+  const [du, mu] = [Date.parse(d.updatedAt), Date.parse(mine.updatedAt)];
+  return du !== mu ? du > mu : Date.parse(d.readAt) > Date.parse(mine.readAt);
 }
 
 /** The cache written whole to a temporary file of its own and renamed, as board.ts readCache does; a cache that cannot be written costs the next run its reads. Another process (or call) may have written
- * the file since `c` was read, so what is on disk now is read again just before the rename and each of its pull requests is kept when `c` has none, or has an older read of it (a final entry beats one that is not). */
-export function writeCache(file: string, c: CacheFile) {
+ * the file since `c` was read, so what is on disk now is read again just before the rename and each of its pull requests is kept when `c` has none, or has a worse read of it (see `beats`). Only the `KEEP` last read are written. */
+export function writeCache(file: string, c: CacheFile, now: Date = new Date()) {
   const tmp = `${file}.${Deno.pid}.${crypto.randomUUID()}.tmp`;
   try {
     Deno.mkdirSync(file.slice(0, file.lastIndexOf("/")), { recursive: true });
-    const disk = readCache(file, c.machine);
+    const disk = readCache(file, now);
     for (const [k, d] of Object.entries(disk.prs)) {
       const mine = c.prs[k];
-      if (!mine || (d.final && !mine.final) || (d.final === mine.final && Date.parse(d.updatedAt) > Date.parse(mine.updatedAt))) c.prs[k] = d;
+      if (!mine || beats(d, mine)) c.prs[k] = d;
     }
+    c.prs = Object.fromEntries(Object.entries(c.prs).sort(([ka, a], [kb, b]) => Date.parse(b.readAt) - Date.parse(a.readAt) || cmp(ka, kb)).slice(0, KEEP));
     Deno.writeTextFileSync(tmp, JSON.stringify(c));
     Deno.renameSync(tmp, file);
   } catch {
@@ -344,53 +402,82 @@ export function writeCache(file: string, c: CacheFile) {
   }
 }
 
+/** Whether a timeline was added to or replaced in `cache` since `was` (a copy of its `prs`): only then is the file written. */
+const changed = (cache: CacheFile, was: CacheFile["prs"]) => Object.entries(cache.prs).some(([k, v]) => was[k] !== v);
+
 /** Below this many GraphQL points left, no more pull requests are read in this run. */
 const LOW = 200;
 /** How old the read of an open pull request may be before it is read again: `updatedAt` does not move when a check run ends. */
 const FRESH_MS = 15 * 60000;
 
-/** Whether the cached entry stands for the pull request now: a merged one always; an open one when its `updatedAt` is still `updatedAt` (null: not known),
+/** Whether the kept timeline stands for the pull request now: a merged one always; any other when its `updatedAt` is still `updatedAt` (null: not known),
  * it was read in the last 15 minutes, and its head has no run still going (a run that ends moves no `updatedAt`, so the replay would stay `checking`). */
-function usable(kept: CacheEntry | undefined, updatedAt: string | null, now: Date): kept is CacheEntry {
+function usable(kept: KeptTimeline | undefined, updatedAt: string | null, now: Date): kept is KeptTimeline {
   if (!kept) return false;
-  if (kept.final) return true;
-  const tl = kept.timeline;
-  if (!tl || (updatedAt !== null && kept.updatedAt !== updatedAt)) return false;
+  if (isMerged(kept)) return true;
+  if (updatedAt !== null && kept.updatedAt !== updatedAt) return false;
   // A pull request whose last close or reopen is a close, and whose `updatedAt` has not moved, is as it was: nothing runs on it.
-  if (updatedAt !== null && ([...tl.items].reverse().find((i) => i.kind === "close" || i.kind === "reopen")?.kind === "close")) return true;
-  if (now.getTime() - Date.parse(tl.readAt) > FRESH_MS) return false;
-  const head = [...tl.items].reverse().find((i) => i.kind === "push") as Extract<TimelineItem, { kind: "push" }> | undefined;
+  if (updatedAt !== null && ([...kept.items].reverse().find((i) => i.kind === "close" || i.kind === "reopen")?.kind === "close")) return true;
+  if (now.getTime() - Date.parse(kept.readAt) > FRESH_MS) return false;
+  const head = [...kept.items].reverse().find((i) => i.kind === "push") as Extract<TimelineItem, { kind: "push" }> | undefined;
   return !head?.runs.some((r) => !r.completedAt);
 }
 
 /** What a read left out, as lines naming the pull request. */
-const notesOf = (repo: string, n: number, tl: PrTimeline) =>
+const notesOf = (repo: string, n: number, tl: KeptTimeline) =>
   tl.items.some((i) => i.kind === "push" && i.dropped) ? [`${safe(repo)}#${n}: a commit's check suites or runs filled the query's page: its ci, gate and Codex checks are unknown for it`] : [];
 
-/** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds them). `head`, when known,
- * is the head the pull request has now: an entry read at another head is dropped. */
-async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string, pts?: Points) {
-  let kept: CacheEntry | undefined = cache.prs[String(n)];
+/** How many commits of a timeline lack runs for a reason that may not hold the next time (`retry`: a follow-up read failed or the points were few; a page cap is no such reason). */
+const lacking = (tl: KeptTimeline) => tl.items.filter((i) => i.kind === "push" && i.retry).length;
+/** How long a timeline that lacks runs for a reason that may pass is kept before it is read once more (an open one is read again sooner, by its own rule). */
+const RETRY_MS = 86400000;
+const retryDue = (kept: KeptTimeline, now: Date) => lacking(kept) > 0 && now.getTime() - Date.parse(kept.readAt) > RETRY_MS;
+
+const keptOf = (tl: PrTimeline): KeptTimeline => {
+  const { checks: _checks, leadMerges: _leadMerges, ...kept } = tl;
+  return kept;
+};
+
+/** The events of a kept timeline as `repo` and `n` ask for them under `flow`, to `now`: the repository and number are the caller's, not the file's. A merged timeline is replayed at least to its merge,
+ * which a run that began before it may have read; nothing after a merge changes the events (merged is the first state of the machine and its only guard is that it is). */
+function replayOf(kept: KeptTimeline, repo: string, n: number, flow: DevFlow, now: Date) {
+  const to = isMerged(kept) ? Math.max(now.getTime(), ...kept.items.filter((i) => i.kind === "merge").map((i) => Date.parse(i.at))) : now.getTime();
+  return prReplay({ ...kept, repo, n, ...rulesOf(repo, flow) }, prMachine(), { readAt: new Date(to).toISOString() }) as PrEvent[];
+}
+
+/** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds its timeline). `head`, when known,
+ * is the head the pull request has now: a timeline read at another head is dropped. A kept timeline is replayed under `flow` to `now` (`replayOf`);
+ * a replay that throws throws here, and the timeline stays: it is no reason to read again. A timeline that stands and lacks runs for a reason that may pass is read once more
+ * a day later, when `again` (the budget lets it); a read that fails, or lacks as many, leaves the timeline as it was, marked read now. */
+async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string, pts?: Points, again = true) {
+  let kept: KeptTimeline | undefined = cache.prs[String(n)];
   if (kept && head && (!kept.head || !(kept.head.startsWith(head) || head.startsWith(kept.head)))) kept = undefined;
   if (usable(kept, updatedAt, now)) {
-    return { events: kept.final ? kept.events : (prReplay(kept.timeline!, prMachine(), { readAt: now.toISOString() }) as PrEvent[]), notes: kept.notes ?? [], remaining: Infinity, cached: true };
+    if (!(again && retryDue(kept, now))) {
+      return { events: replayOf(kept, repo, n, flow, now), notes: notesOf(repo, n, kept), remaining: Infinity, cached: true };
+    }
+    const r = await readTimeline(repo, n, flow, now, gh, pts).catch(() => null);
+    const next = r && lacking(keptOf(r.timeline)) < lacking(kept) ? keptOf(r.timeline) : { ...kept, readAt: now.toISOString() };
+    cache.prs[String(n)] = next;
+    return { events: replayOf(next, repo, n, flow, now), notes: notesOf(repo, n, next), remaining: r?.remaining ?? Infinity, cached: false };
   }
   const r = await readTimeline(repo, n, flow, now, gh, pts);
-  const final = r.timeline.items.some((i) => i.kind === "merge");
-  const events = prReplay(r.timeline, prMachine()) as PrEvent[];
-  const notes = notesOf(repo, n, r.timeline);
-  cache.prs[String(n)] = { updatedAt: r.timeline.updatedAt, head: r.timeline.head, final, ...(final ? {} : { timeline: r.timeline }), events, ...(notes.length ? { notes } : {}) };
-  return { events, notes, remaining: r.remaining, cached: false };
+  const timeline = keptOf(r.timeline);
+  cache.prs[String(n)] = timeline;
+  return { events: replayOf(timeline, repo, n, flow, now), notes: notesOf(repo, n, timeline), remaining: r.remaining, cached: false };
 }
 
 /** The events of one pull request as it stands at `now`, all of its history, through the cache `prEvents` keeps. `live` is what the caller
  * has just read of the pull request (`updatedAt`, `headRefOid`): a cached read of another `updatedAt` or head is not used. */
 export async function prHistory(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = ghOr, live: { updatedAt?: string; head?: string } = {}): Promise<PrEvent[]> {
   const file = cacheFile(repo);
-  const cache = readCache(file, hashOf(repo, flow));
-  const r = await loadPr(cache, repo, n, live.updatedAt ?? null, flow, now, gh, live.head);
-  writeCache(file, cache);
-  return r.events;
+  const cache = readCache(file, now);
+  const was = { ...cache.prs };
+  try {
+    return (await loadPr(cache, repo, n, live.updatedAt ?? null, flow, now, gh, live.head)).events;
+  } finally {
+    if (changed(cache, was)) writeCache(file, cache, now);
+  }
 }
 
 /** GraphQL points left and the hourly limit, or Infinity (and none) when GitHub does not say. */
@@ -456,12 +543,14 @@ export async function prEvents(
   const limitHit = prs.length >= limit;
   if (limitHit) notes.push(`gh pr list ${safe(repo)}: ${prs.length} pull requests, the list's limit: older ones in the window are left out`);
   const file = cacheFile(repo);
-  const cache = readCache(file, hashOf(repo, flow));
+  const cache = readCache(file, now);
+  const was = { ...cache.prs };
   const events: PrEvent[] = [];
   const pts: Points = { remaining: Infinity };
   let ceiling: number | null = null;
   let start = Infinity;
-  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now))) {
+  // The rate limit is asked too when a retry is due, so a retry keeps to the same floor as a read.
+  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now) || retryDue(cache.prs[String(p.number)], now))) {
     const left = await pointsLeft(gh);
     pts.remaining = left.remaining;
     ceiling = left.limit;
@@ -471,6 +560,11 @@ export async function prEvents(
   const spentNow = () => {
     const from = Number.isFinite(start) ? start : pts.first;
     return from !== undefined && Number.isFinite(pts.remaining) ? from - pts.remaining : 0;
+  };
+  // `maxPoints` is the run's: with a shared `cost` the points every repository spent count, else this call's. Up to 3 reads already in flight when it is reached still finish (the pool is 4 wide), so it can be passed by that many pull requests.
+  const overBudget = () => {
+    const spent = opts.cost ? opts.cost.spent : spentNow();
+    return pts.remaining < LOW || (opts.maxPoints !== undefined && spent >= opts.maxPoints) || (ceiling !== null && pts.remaining < ceiling / 2);
   };
   const account = (github: boolean) => {
     if (!opts.cost) return;
@@ -495,10 +589,7 @@ export async function prEvents(
             refused++;
             continue;
           }
-          // `maxPoints` is the run's: with a shared `cost` the points every repository spent count, else this call's. Up to 3 reads already in flight when it is reached still finish (the pool is 4 wide), so it can be passed by that many pull requests.
-          const spent = opts.cost ? opts.cost.spent : spentNow();
-          const over = pts.remaining < LOW || (opts.maxPoints !== undefined && spent >= opts.maxPoints) || (ceiling !== null && pts.remaining < ceiling / 2);
-          if (over) {
+          if (overBudget()) {
             budgetSkipped++;
             continue;
           }
@@ -506,7 +597,7 @@ export async function prEvents(
         let github = true;
         let r;
         try {
-          r = await loadPr(cache, repo, p.number, p.updatedAt, flow, now, gh, undefined, pts);
+          r = await loadPr(cache, repo, p.number, p.updatedAt, flow, now, gh, undefined, pts, !overBudget());
           github = !r.cached;
         } finally {
           // A read that failed spent its points too.
@@ -521,7 +612,7 @@ export async function prEvents(
     }
   };
   await Promise.all(Array.from({ length: Math.min(4, prs.length) }, worker));
-  writeCache(file, cache);
+  if (changed(cache, was)) writeCache(file, cache, now);
   if (budgetSkipped) notes.push(`${safe(repo)}: ${budgetSkipped} of ${prs.length} PRs not read (GraphQL budget: ${pts.remaining} points left)`);
   const kept = opts.full ? events : events.filter((e) => Date.parse(e.at) >= sinceMs);
   // A pull request a `wanted` refused is not read either, so what rests on all of them is partial.

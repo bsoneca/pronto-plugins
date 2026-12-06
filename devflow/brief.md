@@ -22,9 +22,8 @@ Every rule quotes its source: a file, or the owner's dated words.
 - Nobody has it without a checkout of pronto-plugins. The plugin installed on the owner's Mac is 0.4.0, which has no `pronto-devflow`, and `mcp-flow` is in no repository's `.mcp.json`.
 - A what-if's figures are not the snapshot's: the two count different issues and pull requests (FLOW-14).
 - A headline can rest on a partial read without saying so (FLOW-10).
-- A change of PR rules, or a checkout on other rules, drops the pull request cache, so reads are slow, costly and often partial.
 
-**Surfaces:** the terminal verb comes first, and its snapshot feeds the page and MCP, so nothing is built twice. Every screen opens with a verdict. Times are in BRT.
+**Surface rule:** the terminal verb comes first, and the page and MCP reuse its data, so nothing is built twice. Every screen should open with a verdict (MCP's `why` and `whatif` do not yet), and times shown to people are in BRT.
 
 **Data rule:** the event log is derived and disposable, never a new source of truth, with CUE as its schema. It stores fact values and ids only, never comment bodies or titles. History that can't be recovered is shown as unknown, never guessed.
 
@@ -33,7 +32,7 @@ Every rule quotes its source: a file, or the owner's dated words.
 The owner approved this order on 2026-12-06. One change is one pull request.
 
 1. **Ship it (PRONTO-3130).** The plugin's version is raised, and the sprint-plan skill starts from `now` and `why`. Done when a session in pronto gets both answers without a checkout of pronto-plugins. Updating the plugin on the owner's Mac is the owner's call.
-2. **A cache that lasts (PRONTO-3131).** Pull request timelines are kept apart from the rules and replayed on each run. Done when a change of rules reads nothing again from GitHub.
+2. **A cache that lasts (PRONTO-3131).** Pull request timelines are kept apart from the rules and replayed on each run. Done: a change of rules reads nothing again from GitHub.
 3. **The same pull requests everywhere (PRONTO-3132).** The what-ifs and the snapshot count the pull requests finished in the window. Unread is never shown as empty, and a headline on partial data says so. Done when FLOW-10 holds, and FLOW-14 for pull requests.
 4. **One lead time (PRONTO-3133).** The snapshot, the bottlenecks and the what-ifs use one set of issues and one rule: an issue still waiting for a release counts at its wait so far. Done when FLOW-14 holds.
 
