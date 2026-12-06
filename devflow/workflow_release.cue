@@ -14,7 +14,7 @@ import "list"
 #LocalFile: "release-cron/README.md" | "release-notes/README.md" | "release-cron/cron.js" | "release-cron/release-cron.ts"
 
 #PSource: #Source | {
-	file!:  "pronto:AGENTS.md" | "pronto:docs/release-cron.md" | #LocalFile
+	file!:  "pronto:AGENTS.md" | "pronto:docs/history/agent-rules.md" | "pronto:docs/release-cron.md" | #LocalFile
 	quote!: string & =~"^.{10,240}$"
 }
 
@@ -109,7 +109,7 @@ workflow: release: {
 		releasing: {
 			says: "release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it"
 			next: ["released", "failed"]
-			src: {file: "pronto:AGENTS.md", quote: "main and its run releases it."}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "main and its run releases it."}
 		}
 		released: {
 			says: "production serves the commit: the release's record is made, and the gap starts"
@@ -119,7 +119,7 @@ workflow: release: {
 		failed: {
 			says: "the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
 			next: ["waiting-gap", "fetching"]
-			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A failed release's fix is the first work of"}
 		}
 		paused: {
 			says: "the owner paused release-cron (the file `paused`): a run that starts skips, and says so"
@@ -147,7 +147,7 @@ workflow: release: {
 	driver: {
 		says:  "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself"
 		short: "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow; a stale lease hands them back"
-		src: #PSource & {file: "pronto:AGENTS.md", quote: "fresh `driver` lease in its state dir (touched within 30 min)"}
+		src: #PSource & {file: "pronto:docs/history/agent-rules.md", quote: "fresh `driver` lease in its state dir (touched within 30 min)"}
 	}
 
 	// Who drives, as an ordered guard table over the flag facts: the first row whose `when` holds names the driver.
@@ -168,15 +168,15 @@ workflow: release: {
 	rules: [...#PRule] & [
 		{
 			says: "only the loop releases an app that has a release_cron.cue"
-			src: {file: "pronto:AGENTS.md", quote: "An app with a `release_cron.cue` is released only by its release-cron run"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "An app with a `release_cron.cue` is released only by its release-cron run"}
 		},
 		{
 			says: "an agent never runs release@gcp or release@k8s for such an app"
-			src: {file: "pronto:AGENTS.md", quote: "it never runs `release@gcp` or `release@k8s` for that app"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "it never runs `release@gcp` or `release@k8s` for that app"}
 		},
 		{
 			says: "nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it"
-			src: {file: "pronto:AGENTS.md", quote: "never `--rc`, `--preview=rc` or a rollback by hand"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "never `--rc`, `--preview=rc` or a rollback by hand"}
 		},
 		{
 			says: "a release is only of main, as the run fetches it"
@@ -190,7 +190,7 @@ workflow: release: {
 		{
 			says:  "one release per app at a time; apps release in parallel"
 			short: "one release per app at a time, apps in parallel"
-			src: {file: "pronto:AGENTS.md", quote: "Releases of different apps run in parallel"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "Releases of different apps run in parallel"}
 		},
 		{
 			says: "the rehearsal's exit status gates the release: a failed rehearsal never releases"
@@ -199,21 +199,21 @@ workflow: release: {
 		{
 			says:  "a failed release's fix is the first work of the agent that fixes it"
 			short: "a failed release's fix is its fixer's first work"
-			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A failed release's fix is the first work of"}
 		},
 		{
 			says:  "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue"
 			short: "a failed release's fix is filed as a P1 bug for the release engineer, which jumps the queue"
-			src: {file: "pronto:AGENTS.md", quote: "Fixes from production deploy must be high priority for"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "Fixes from production deploy must be high priority for"}
 		},
 		{
 			says:  "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it"
 			short: "a release that must not wait or must not happen is the owner's call: the owner pauses release-cron, never races it"
-			src: {file: "pronto:AGENTS.md", quote: "A release that must not wait, or must not happen, is the user's"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A release that must not wait, or must not happen, is the user's"}
 		},
 		{
 			says: "a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix"
-			src: {file: "pronto:AGENTS.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
 		},
 		{
 			says:  "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again"
@@ -234,11 +234,11 @@ workflow: release: {
 	forbid: [...#PRule] & [
 		{
 			says: "release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases"
-			src: {file: "pronto:AGENTS.md", quote: "never `--rc`, `--preview=rc` or a rollback by hand"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "never `--rc`, `--preview=rc` or a rollback by hand"}
 		},
 		{
 			says: "racing the loop to release sooner"
-			src: {file: "pronto:AGENTS.md", quote: "A release that must not wait, or must not happen, is the user's"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A release that must not wait, or must not happen, is the user's"}
 		},
 		{
 			says: "releasing a commit that is not main's as fetched"
@@ -246,12 +246,12 @@ workflow: release: {
 		},
 		{
 			says: "two releases of one app at once"
-			src: {file: "pronto:AGENTS.md", quote: "A brief to another agent says \"one release per app\", never \"one release at a time\"."}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A brief to another agent says \"one release per app\", never \"one release at a time\"."}
 		},
 		{
 			says:  "a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario"
 			short: "a retry, a longer timeout or a fixed sleep as a flaky scenario's fix"
-			src: {file: "pronto:AGENTS.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
+			src: {file: "pronto:docs/history/agent-rules.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
 		},
 	]
 
