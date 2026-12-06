@@ -1456,7 +1456,8 @@
                 "codex-fix",
                 "red"
             ]
-        }
+        },
+        "roundCap": null
     },
     "queue": {
         "rules": [

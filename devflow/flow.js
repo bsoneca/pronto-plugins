@@ -645,7 +645,7 @@ export function staysOf(events) {
   return Object.fromEntries([...byId(events)].map(([id, es]) => [id, es.map((e, n) => ({ state: e.to, at: e.at, end: es[n + 1]?.at ?? null, unknown: (e.unknown ?? []).filter((u) => !ALWAYS_UNKNOWN.includes(u)) }))]));
 }
 
-const pctOf = (xs) => ({ p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), count: xs.length });
+export const pctOf = (xs) => ({ p50: percentile(xs, 0.5), p85: percentile(xs, 0.85), count: xs.length });
 
 /** Per-state figures from samples `{state, ms, unk}` (unk: ms of the sample whose entering event was unknown): for each state with time, p50 and p85 over the samples with time in it,
  * its share of all the time (sharesOf), and `unknownShare`, the part of the state's time that is unknown. */
@@ -754,6 +754,17 @@ function releaseStats(events, inWin) {
     }
   }
   const tried = outcomes.released + outcomes.failed;
+  const restores = [];
+  let open = 0;
+  // Time to restore: from a failed run's end to the end of the next released run of its app, counted for the first failure of a streak (the one after a release, or none) that ended in the window; one with no release yet is open.
+  for (const rows of byId(events.filter((e) => e.src?.kind === "end" && ["released", "failed"].includes(e.facts?.outcome))).values()) {
+    rows.forEach((e, n) => {
+      if (e.facts.outcome !== "failed" || rows[n - 1]?.facts.outcome === "failed" || !inWin(Date.parse(e.at))) return;
+      const next = rows.slice(n + 1).find((x) => x.facts.outcome === "released");
+      if (next) restores.push(Date.parse(next.at) - Date.parse(e.at));
+      else open++;
+    });
+  }
   return {
     runs: ends.length,
     outcomes,
@@ -762,6 +773,7 @@ function releaseStats(events, inWin) {
     run: pctOf(runs),
     steps: Object.fromEntries([...steps].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, xs]) => [name, pctOf(xs)])),
     states: stateStats(samples),
+    restore: { ...pctOf(restores), open },
   };
 }
 
@@ -785,6 +797,17 @@ function reachedOf(es) {
   let i = es.length - 1;
   while (i >= 0 && doneish.includes(es[i].to)) i--;
   return i < es.length - 1 ? Date.parse(es[i + 1].at) : null;
+}
+
+/** The ids of the pull requests whose life ended (merged or closed) in `win`: the cohort of `machineStats(events, "pr", win)`, which a what-if pins by `opts.ids`. */
+export function reachedPrIds(prEvents, win) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  return [...byId(prEvents)].filter(([, es]) => {
+    const last = es[es.length - 1];
+    const t = Date.parse(last.at);
+    return TERMINAL_PR.includes(last.to) && t >= from && t < to;
+  }).map(([id]) => id);
 }
 
 /** The keys of the issues that reached Merged, Live or Done in `win`, for reading only the pull requests that matter to a window. */

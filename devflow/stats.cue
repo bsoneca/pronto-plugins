@@ -45,6 +45,9 @@ package devflow
 	steps: {[#ReleaseStep]: #Pct}
 	// Each stay is one sample; `failed`'s unknownShare is the part that is an upper bound (the loop had not handled the run yet).
 	states: {[#ReleaseStateName]: #StateStat}
+	// Time to restore: from the end of the first failed run after a release (or none) to the end of the next released run, over those that ended in the window; `open` are those with no release yet.
+	// Absent in a snapshot saved before it was built.
+	restore?: {#Pct, open: int & >=0}
 }
 
 #Lane: "engineer" | "SRE" | "architect" | "none"
@@ -123,6 +126,48 @@ package devflow
 
 #Machines: {pr?: #PrStats, release?: #ReleaseStats, issue?: #IssueStats}
 
+// What a what-if changes (change 4b, devflow/whatif.js): one parameter of the policy, moved on its own against today's, the lead's figures recomputed from the moved events
+// by the same functions. `gap` is the release loop's gap in minutes, `slots` a lane's slots, `rounds` the cap on Codex rounds, `fixFirst` whether a failed release's fix goes first
+// (the retry that does not wait the gap, and the fix-first issue that jumps the queue).
+#WhatIfParam: "gap" | "slots" | "rounds" | "fixFirst"
+
+// What the replay cannot know and keeps as observed, each counted (never free text): `tickLag` runs that started a poll after due keep their lag; `heldAnchor` runs that waited for something new or a
+// late machine keep their time unless the new gap is later; `earlyKept` early retries kept at their time; `earlyUnknown` early retries the new gap would have started earlier, kept; `delayedNoLag` early retries
+// moved to the gap's end with no lag known (up to one poll); `lockBound` runs the lock moved to the previous run's end; `durationsKept` runs that take as long and end as they did whenever they start;
+// `pinnedStart` issues that started when the rule alone would not have started them, kept at their time; `latencyKept` issues the rule started after the latency observed; `attributesNow` issues
+// simulated with the labels and priority they have now; `unread` issues the read left out; `unknownRound` pull requests whose Codex round is unknown, left whole; `recheckCut` rechecks taken
+// out with an extra round; `pushedOut` runs or issues the change moved past now; `couplingIgnored` retries whose wait for a later fix is not modelled.
+#WhatIfAssumption: "tickLag" | "heldAnchor" | "earlyKept" | "earlyUnknown" | "delayedNoLag" | "lockBound" | "durationsKept" | "pinnedStart" | "latencyKept" | "attributesNow" | "unread" | "unknownRound" | "recheckCut" | "pushedOut" | "couplingIgnored"
+
+// The figures a what-if compares, one name each.
+#WhatIfFigure: "readyToRelease" | "readyToMerge" | "gapStage" | "readyStage" | "prStage" | "prToMerge" | "released" | "releaseRuns" | "releaseRun" | "waitingGap" | "restore" | "restoreOpen" | "fixFirstReady" | "waitingAt"
+
+// The ranges `--whatif` accepts, and the lanes: the one place the CLI and the MCP tool read them from (whatif.js whatIfParams is held equal to this).
+whatifParams: {
+	params: ["gap", "slots", "rounds", "fixFirst"]
+	lanes: ["engineer", "SRE", "architect"]
+	ranges: {gap: {min: 10, max: 1440}, slots: {min: 0, max: 50}, rounds: {min: 0, max: 20}}
+}
+
+#WhatIf: {
+	param: #WhatIfParam
+	// `slots` only.
+	lane?: "engineer" | "SRE" | "architect"
+	// Today's value: the release gap (minutes), the lane's slots, null (no cap on Codex rounds), true (the fix goes first).
+	today: int | bool | null
+	// The lines of runs.jsonl do not all carry the gap in `today`.
+	todayVaries?: bool
+	value:        int | bool | null
+	// Today's policy replayed gives the observed figures exactly (JSON equal): when not, the values are withheld (null) and `differs` names the figures.
+	exact: bool
+	differs?: [...#WhatIfFigure]
+	// The read left issues or pull requests out: the figures rest on part of the data.
+	partial: bool
+	// `observed` and `whatif` are a p50 in ms or a count; `n` the samples behind each; `delta` is null when either side has fewer than the sample floor, or no value.
+	figures: [...{name: #WhatIfFigure, observed: number | null, whatif: number | null, n: [int & >=0, int & >=0], delta: number | null, say: string}]
+	bounds: {[#WhatIfAssumption]: int & >=0}
+}
+
 // `flow --json`: the snapshot the terminal and the page are both made from.
 #FlowSnapshot: {
 	at:      #Instant
@@ -150,8 +195,10 @@ package devflow
 	lead: #LeadStats | null
 	// The current window only, and absent in a snapshot saved before it was built.
 	bottlenecks?: #Bottlenecks | null
-	compare:      #Compare
-	verdict:      string
+	// Only when `--whatif` asked, one entry for each, each against today's policy alone.
+	whatif?: [...#WhatIf]
+	compare: #Compare
+	verdict: string
 	unavailable: [...string]
 	// What the read left out on purpose or for its budget: never an error, never in the verdict.
 	notes?: [...string]

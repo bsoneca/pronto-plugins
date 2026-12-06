@@ -13,6 +13,7 @@ import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay 
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
+import { whatIfOf } from '../../devflow/whatif.js';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
@@ -767,6 +768,11 @@ export function releaseReplayOf(runs, app, opts = {}) {
   return { events: r.events.filter((e) => Date.parse(e.at) >= since), notes: r.notes.map((n) => n.text) };
 }
 
+/** Whether two values are the same JSON. */
+export function sameJson(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** `releaseReplay` twice: whether the two runs are the same, and how many events. */
 export function releaseReplayTwice(runs, app) {
   const a = releaseReplay(runs, app, {});
@@ -955,6 +961,21 @@ export function flowFromSnapshot(snapshot, flags = []) {
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** The FlowReads a what-if reads, from a fixture: `runs` `{app: reduced lines}` (replayed to the release events as `events.ts` does; `dropKind` leaves out the events of a source kind, so the observed events are not what today's policy replays to), the issue and PR events, `links`, and `queue` `{facts, events, today, unread}` or none. */
+export function whatIfReads(fix) {
+  const now = new Date(fix.now);
+  const readAt = now.toISOString();
+  const runs = fix.runs ?? {};
+  const dropKind = fix.dropKind;
+  const releaseEvents = Object.entries(runs).flatMap(([app, lines]) => releaseReplay(lines, app, { readAt }).events).filter((e) => e.src.kind !== dropKind).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: true, prPartial: false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
+}
+
+/** `whatIfOf` on a fixture (`whatIfReads`). */
+export function whatIfFrom(fix, spec) {
+  return whatIfOf(whatIfReads(fix), spec);
 }
 
 /** `snapshotOf` on fixed reads (`now` an ISO time). */
