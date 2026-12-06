@@ -1142,3 +1142,106 @@ export function wantedRuns(events, now, days, probes) {
   const wanted = wantedOf(events, new Date(now), days);
   return probes.map((p) => wanted({ updatedAt: p.updatedAt, link: { keys: p.keys } }));
 }
+
+// --- The flow's MCP server (change 4c, devflow/mcp_flow.ts, tests/unit/devflow_mcp.cue) ---
+
+const MCP_REPOS = ['acme/app', 'acme/web'];
+const MCP_SECRET = 'tok-secret-0123456789';
+
+/** A gh that answers the reads the server makes from `opts` (`prs` the open pull requests of each repository, `ghErr` an error text every call fails with) and records each call. */
+function mcpGh(opts, calls) {
+  // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
+  return async (args) => {
+    calls.push(args);
+    if (opts.ghErr) return { ok: false, out: '', err: `${opts.ghErr}\nsecond line\n` };
+    if (args[0] === 'pr' && args[1] === 'list') return { ok: true, err: '', out: JSON.stringify(((opts.prs ?? {})[args[args.indexOf('--repo') + 1]] ?? []).map((number) => ({ number }))) };
+    if (args[0] === 'pr' && args[1] === 'view') {
+      const hex = 'a'.repeat(40);
+      return { ok: true, err: '', out: JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }], autoMergeRequest: { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...(opts.view ?? {}) }) };
+    }
+    if (args[0] === 'api' && args.includes('--paginate')) return { ok: true, err: '', out: '' };
+    return { ok: false, out: '', err: 'gh: no network\n' };
+  };
+}
+
+/** Whether a gh call writes: anything but `pr list|view` and an `api` that is a GET or a GraphQL query. */
+const ghWrites = (a) => !(a[0] === 'pr' && ['list', 'view'].includes(a[1])) && !(a[0] === 'api' && !a.some((x) => ['-X', '--method', '--input', '-F', '--field', '--raw-field'].includes(x)) && !a.some((x) => String(x).includes('mutation')));
+
+/** The server's tools called on the seed's board and a fake gh. `steps`: `{tool, args}` (run in order), `{parallel: [steps]}` (started together) or `{advance: ms}` (the clock). `opts`: `fix` (a whatIfReads fixture the read answers
+ * with, else the real `flowReadsOf` on the seed's board with no repository), `prs`, `view`, `ghErr`, `boardErr` (the board cannot be reached, with this message), `noBoard`, `links` `{issue id: [urls]}`, `readsFail` (the first that many reads reject with this message), `cacheMs`.
+ * Returns each call's text, whether it was an error and its data, what gh and the board were asked and every write. */
+export async function mcpRun(seed, steps, opts = {}) {
+  const { server } = await import('../../devflow/mcp_flow.ts');
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  if (opts.links) f.board.links = (_p, iid) => Promise.resolve((opts.links[iid] ?? []).map((url) => ({ url })));
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
+  const ghCalls = [];
+  const reads = [];
+  let clock = Date.parse(seed.now);
+  let failing = opts.readsFail?.times ?? 0;
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  const readsOf = async (c, o) => {
+    reads.push({ repos: c.flow.prs.repos, days: o.days, queue: o.queue === true, board: c.board !== null });
+    if (failing-- > 0) throw new Error(opts.readsFail.message);
+    if (opts.fix) return { ...whatIfReads({ ...opts.fix, ...(opts.fixDays ? { days: o.days } : {}) }) };
+    return await flowReadsOf({ ...c, flow: { ...c.flow, prs: { ...c.flow.prs, repos: [] } } }, { ...o, runs: dir });
+  };
+  const board = () => (opts.boardErr ? Promise.reject(new Error(opts.boardErr)) : Promise.resolve(opts.noBoard ? null : { board: f.board, project: 'p-acme' }));
+  const s = server({ flow, repo: '/work/acme', board, gh: mcpGh(opts, ghCalls), readsOf, now: () => new Date(clock), secrets: () => [MCP_SECRET], cacheMs: opts.cacheMs, git: () => Promise.resolve({ ok: false, out: '', err: '' }) });
+  const results = [];
+  let id = 0;
+  const call = async (st) => {
+    const r = await s.handle({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: st.tool, arguments: st.args } });
+    if (r.error) return { rpcError: r.error };
+    const text = r.result.content[0].text;
+    let data = null;
+    if (!r.result.isError) data = JSON.parse(text);
+    return { isError: r.result.isError, text, data };
+  };
+  try {
+    for (const st of steps) {
+      if (st.advance !== undefined) clock += st.advance;
+      else if (st.parallel) results.push(await Promise.all(st.parallel.map(call)));
+      else results.push(await call(st));
+    }
+  } finally {
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
+    const files = [...Deno.readDirSync(dir)].map((e) => e.name);
+    Deno.removeSync(dir, { recursive: true });
+    results.files = files;
+  }
+  return { results, writes: f.take(), ghCalls: ghCalls.map((a) => a.join(' ')), ghWrites: ghCalls.filter(ghWrites).map((a) => a.join(' ')), reads, files: results.files };
+}
+
+/** The server over its protocol: `lines` (strings or objects, one message each) fed to `serve` on a fake board, the answers parsed in the order they were written. */
+export async function mcpRpc(lines) {
+  const { serve } = await import('../../devflow/mcp_flow.ts');
+  const flow = { ...flowOf({}), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } } };
+  const out = [];
+  const text = lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n';
+  const input = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } });
+  await serve({ flow, repo: '/work/acme', board: () => Promise.resolve(null), gh: mcpGh({}, []) }, input, (l) => out.push(JSON.parse(l)));
+  return out;
+}
+
+/** What the server's source and the reads' caps hold: the words it must not have (a write, a command, its own read of GitHub), and the caps `flow` keeps in flowread.ts and events.ts. */
+export function mcpSource() {
+  const src = (p) => Deno.readTextFileSync(new URL(`../../devflow/${p}`, import.meta.url));
+  const me = src('mcp_flow.ts').split('\n').filter((l) => !l.trim().startsWith('//') && !l.trim().startsWith('*') && !l.trim().startsWith('/**')).join('\n');
+  const has = (w) => me.includes(w);
+  return {
+    writes: ['writeTextFile', 'writeFile', 'Deno.remove', 'Deno.mkdir', 'Deno.rename', 'Deno.open', 'Deno.run', 'moveIssue', 'createIssue', 'setLabels', 'addToModule', 'createLabel', 'pr", "merge', '--method', '--admin'].filter(has),
+    ownGitHubRead: ['prEvents(', 'prTimeline(', 'releaseEvents(', 'issueEvents(', 'maxPoints', 'graphql'].filter(has),
+    readsWith: has('flowReadsOf'),
+    caps: { maxPoints: src('flowread.ts').includes('maxPoints: 1000'), floor: src('events.ts').includes('const LOW = 200;') },
+  };
+}
+
+/** The sorted keys of an object. */
+export const keysOf = (o) => Object.keys(o).sort();
+
+/** How many of `lines` hold `needle`. */
+export const countWith = (lines, needle) => lines.filter((l) => l.includes(needle)).length;
