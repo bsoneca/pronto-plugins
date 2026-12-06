@@ -85,6 +85,15 @@ cases: {
 		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 main's change could not be read\n", "291a52a9", "0b2206c3"], expect: null, why: "PRONTO-905: and a failed diff"},
 		{call: "cron.memoHit", args: ["", "291a52a9", "0b2206c3"], expect: null, why: "no memo yet"},
 	]}
+	"each app's run fetches main into a ref of its own, so no two apps' fetches write one ref": {suite: "cron", steps: [
+		{call: "cron.mainRefOf", args: ["studio"], expect: "refs/release-cron/studio/main", why: "PRONTO-962: 2026-11-20 07:00 BRT, Studio and Bonk Chess fetched origin/main at once and one failed on its ref lock"},
+		{call: "cron.mainRefOf", args: ["brawl-chess"], expect: "refs/release-cron/brawl-chess/main", why: "another app's ref is another ref"},
+		{call: "cron.mainRefOf", args: ["studio", true], expect: "refs/release-cron/studio/trial"},
+		{call: "cron.runRef", args: ["studio"], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "the fetch's arguments hold the refspec"},
+		{call: "cron.runRef", args: ["studio", "origin/fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}, why: "RELEASE_CRON_REF: a branch to try the script on, fetched into the app's trial ref"},
+		{call: "cron.runRef", args: ["studio", "fix/x"], expect: {ref: "refs/release-cron/studio/trial", spec: "+refs/heads/fix/x:refs/release-cron/studio/trial", args: ["--refmap=", "+refs/heads/fix/x:refs/release-cron/studio/trial"]}},
+		{call: "cron.runRef", args: ["studio", ""], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "an empty override is none"},
+	]}
 	"a change is the app's when the path is a watched one or lies beneath it": {suite: "cron", steps: [
 		{call: "cron.changed", args: [["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess", "README.md"], ["apps/brawl-chess"]], expect: ["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess"]},
 		{call: "cron.changed", args: [["apps/brawl-chess-x/a.js", "apps/brawl-chess2"], ["apps/brawl-chess"]], expect: [], why: "a sibling that only shares the prefix is another folder"},

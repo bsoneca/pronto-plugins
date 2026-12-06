@@ -87,7 +87,7 @@ existed, so an app that names none of them runs as it did.
 ## A run
 
 1. **prepare**: main is fetched into the run's own worktree (`~/.cache/pronto/release-cron/<app>/wt`,
-   never a checkout a person or session works in), reset to `origin/main` and cleaned. Main
+   never a checkout a person or session works in), reset to `refs/release-cron/<app>/main` (the app's own ref of the shared repository, so no two apps' fetches write one ref: PRONTO-962) and cleaned. Main
    is compared with the commit of the newest run that **released** (`runs.jsonl`), while the
    revision it confirmed still takes 100% of the traffic. When nothing under the app's `watch`
    paths (the app's folder by default) changed since that commit, the run **skips**. A failed

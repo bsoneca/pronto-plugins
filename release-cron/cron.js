@@ -57,6 +57,17 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
+// The ref an app's run fetches main into, and the refspec that does it (PRONTO-962): every app's own, under refs/release-cron/<app>/,
+// so two apps' runs, and a person's own fetch, never write the same ref of the shared repository. `override` is RELEASE_CRON_REF (a
+// branch to try a change to the script on: `origin/<branch>` or `<branch>`), fetched into the app's `trial` ref instead.
+export const mainRefOf = (app, trial = false) => `refs/release-cron/${app}/${trial ? "trial" : "main"}`;
+export const runRef = (app, override) => {
+  const branch = override ? override.replace(/^origin\//, "") : "main", ref = mainRefOf(app, !!override);
+  const spec = `+refs/heads/${branch}:${ref}`;
+  // `--refmap=` keeps git from also updating refs/remotes/origin/* (the configured remote.origin.fetch) on the side: that is the ref this is to stay off.
+  return { ref, spec, args: ["--refmap=", spec] };
+};
+
 // The checks a failed rehearsal's summary marks failed: its `  ✗ <check>` lines (integrate@local,
 // premium, `scenarios, pass 1: …`), not a scenario's own `✗ <name> (12s) at step`.
 export const failedRehearsal = (text) =>
