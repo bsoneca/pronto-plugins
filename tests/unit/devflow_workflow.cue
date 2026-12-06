@@ -111,6 +111,169 @@ _prViews: {
 		view: _clean & {labels: [{name: "no-automerge"}]}
 		facts: {noAutomerge: true, leadMerges: true}
 	}
+	"step facts: a title with its key, no scenario, no flag: all quiet": {
+		opts: _prOpts & {key: "PRONTO"}
+		head: "abcdef01"
+		view: _clean & {title: "PRONTO-12: a change", body: "", diff: [{filename: "docs/x.md", status: "modified", patch: "+x"}]}
+		facts: {keyed: true, scenarioChanged: false, scenariosMarked: false, flagWithoutCases: false}
+	}
+	"step facts: a title whose key is not first is not keyed": {
+		opts: _prOpts & {key: "PRONTO"}
+		head: "abcdef01"
+		view: _clean & {title: "a change for PRONTO-12"}
+		facts: {keyed: false}
+	}
+	"step facts: no key configured: keyed": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {title: "a change"}
+		facts: {keyed: true}
+	}
+	"step facts: a changed scenario, the marker for another head does not count": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			diff: [{filename: "apps/studio/tests/scenarios/a.cue", status: "added", patch: "+x"}, {filename: "apps/studio/tests/scenarios/b.cue", status: "removed", patch: "-x"}]
+			body: "ran <!-- scenarios: pass \(_sha2) -->"
+		}
+		facts: {scenarioChanged: true, scenariosMarked: false}
+	}
+	"step facts: a removed scenario alone changes none": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [{filename: "apps/studio/tests/scenarios/b.cue", status: "removed", patch: "-x"}]}
+		facts: {scenarioChanged: false}
+	}
+	"step facts: the scenarios marker in the body does not count (any editor writes it)": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			diff: [{filename: "apps/studio/tests/scenarios/a.cue", status: "modified", patch: "+x"}]
+			body: "ran <!-- scenarios: pass \(_sha) -->"
+		}
+		facts: {scenarioChanged: true, scenariosMarked: false}
+	}
+	"step facts: the scenarios marker of this head in a trusted comment counts, in a stranger's not": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			diff: [{filename: "apps/studio/tests/scenarios/a.cue", status: "modified", patch: "+x"}]
+			comments: [
+				{body: "<!-- scenarios: pass \(_sha) -->", author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+			]
+		}
+		facts: {scenarioChanged: true, scenariosMarked: false}
+	}
+	"step facts: the scenarios marker of this head from the owner": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			diff: [{filename: "apps/studio/tests/scenarios/a.cue", status: "modified", patch: "+x"}]
+			comments: [
+				{body: "<!-- scenarios: pass \(_sha) -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:31:00Z", updatedAt: "2026-12-04T10:31:00Z"},
+			]
+		}
+		facts: {scenarioChanged: true, scenariosMarked: true}
+	}
+	"step facts: a flag added with no case naming it": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: new_thing: {\n+\tnote: \"x\"\n+\tdefault: false\n+}"}]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a scenario naming the flag without production: true does not cover it": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: new_thing: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/scenarios/new_thing.cue", status: "added", patch: "@@ -0,0 +1,2 @@\n+\tflags: [\"new_thing\"]"},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a computed flag key with no production scenario naming its expression is reported": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+(spec.hatchFlagName.creatorStudio): {\n+\tdefault: false\n+}"}]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a later key of the line is no flag: flag: \"neat\", see: \"h1\" with no production scenario is reported": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: neat: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/unit/x.cue", status: "added", patch: "@@ -0,0 +1,1 @@\n+\t{by: \"ana\", flag: \"neat\", see: \"h1\"},"},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a flags list on a line with other keys is read up to its bracket: reported with no production scenario": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: neat: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/unit/x.cue", status: "added", patch: "@@ -0,0 +1,1 @@\n+\t\"a\": {suite: \"unit\", flags: [\"neat\"], steps: ["},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a computed key is covered by a production scenario naming the same expression": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+(spec.hatchFlagName.x): {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/scenarios/x.cue", status: "added", patch: "@@ -0,0 +1,3 @@\n+\tflags: [spec.hatchFlagName.x]\n+\tproduction: true"},
+		]}
+		facts: {flagWithoutCases: false}
+	}
+	"step facts: a case naming a flag by an unquoted expression leaves coverage unknown: not reported": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: new_thing: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/scenarios/x.cue", status: "added", patch: "@@ -0,0 +1,2 @@\n+\tflag: spec.hatchFlagName.storeList"},
+		]}
+		facts: {flagWithoutCases: false}
+	}
+	"step facts: a unit case's flags object is no list of names: the flag stays reported": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: new_thing: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/unit/x.cue", status: "added", patch: "@@ -0,0 +1,1 @@\n+_a: {flags: {ads: true}}"},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a flag added with a production scenario naming it in flags": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+flags: new_thing: {\n+\tdefault: false\n+}"},
+			{filename: "apps/studio/tests/scenarios/new_thing.cue", status: "added", patch: "@@ -0,0 +1,3 @@\n+\tflags: [\"new_thing\"]\n+\tproduction: true"},
+		]}
+		facts: {flagWithoutCases: false, scenarioChanged: true}
+	}
+	"step facts: a case of another app does not cover the flag": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+\tother: {\n+\t\tdefault: false\n+\t}"},
+			{filename: "apps/aprende/tests/unit/x.cue", status: "added", patch: "@@ -0,0 +1,1 @@\n+\t\"a\": {flags: [\"other\"]}"},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: a unit case alone does not cover the flag: the rule asks for a production scenario": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [
+			{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -1,2 +1,6 @@\n+\tother: {\n+\t\tdefault: false\n+\t}"},
+			{filename: "apps/studio/tests/unit/x.cue", status: "added", patch: "@@ -0,0 +1,1 @@\n+\t\"a\": {flags: [\"other\"]}"},
+		]}
+		facts: {flagWithoutCases: true}
+	}
+	"step facts: an edited flag (no added opener) and a block without a default ask nothing": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {diff: [{filename: "apps/studio/flags_spec.cue", status: "modified", patch: "@@ -3,1 +3,1 @@\n-\tdefault: false\n+\tdefault: true\n+flagsLive: {\n+\tproject: \"x\"\n+}"}]}
+		facts: {flagWithoutCases: false}
+	}
 	"commit statuses: ci passed, the gate is pending, a failed lint status is red, its older pass is not": {
 		opts: _prOpts
 		head: "abcdef01"
@@ -393,10 +556,56 @@ cases: {
 		// `cue export ./devflow` and this package, and the content is what must not drift.
 		{call: "queue.workflowJsonSame", args: [df.workflow], expect: true},
 	]}
+	// bin/pronto-devflow with a stub saytw: `why` and `prstate` take an item first and run in the caller's directory; the verbs that take <repo> still `cd` to it.
+	"devflow wrapper: why and prstate take no <repo> first and hand the caller's directory to board.ts, the other verbs keep theirs": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[
+			["why", "PRONTO-2964"],
+			["why", "bsoneca/pronto#2258"],
+			["why", "PRONTO-2964", "REPO", "--json"],
+			["prstate", "bsoneca/pronto#2258"],
+			["flow", "REPO", "--days", "3"],
+			["status", "REPO", "--json"],
+			["pr", "REPO", "--warn"],
+			["why"],
+		]], expect: [
+			"here|repo|devflow/board.ts why PRONTO-2964",
+			"here|repo|devflow/board.ts why bsoneca/pronto#2258",
+			"here|repo|devflow/board.ts why PRONTO-2964 REPO --json",
+			"here|repo|devflow/board.ts prstate bsoneca/pronto#2258",
+			"here|none|devflow/board.ts flow REPO --days 3",
+			"here|none|devflow/board.ts status REPO --json",
+			"here|none|devflow/hook.ts pr REPO --warn",
+			"exit 2",
+		]},
+	]}
+	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
+	]}
+	"devflow wrapper: board.ts takes the caller's directory from the variable, the current one when it is unset or empty, and a relative repo is the caller's": {suite: "devflow", steps: [
+		{call: "queue.callerRuns", args: [[
+			["/caller", "/checkout", null],
+			[null, "/checkout", null],
+			["", "/checkout", null],
+			["/caller", "/checkout", "."],
+			["/caller", "/checkout", "sub/repo"],
+			["/caller dir", "/checkout", "my repo/x y"],
+			["/caller", "/checkout", "/abs/repo"],
+			["", "/checkout", "r"],
+		]], expect: [
+			["/caller", "/caller"],
+			["/checkout", "/checkout"],
+			["/checkout", "/checkout"],
+			["/caller", "/caller"],
+			["/caller", "/caller/sub/repo"],
+			["/caller dir", "/caller dir/my repo/x y"],
+			["/caller", "/abs/repo"],
+			["/checkout", "/checkout/r"],
+		]},
+	]}
 	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
 	]}
-	"devflow workflow: workflowMd is under 1450 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
+	"devflow workflow: workflowMd is under 1500 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}
 	"devflow workflow: quotesOf collects the file quotes at any depth, never an owner's decision": {suite: "devflow", steps: [

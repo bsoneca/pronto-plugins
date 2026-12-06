@@ -57,6 +57,19 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
+// The reason of a git call that failed and is no answer (release-cron.ts GitFailed): its name, exit code and the first `fatal:` or `error:` line of its
+// stderr (else its first line), with anything from `//` to the last `@` of a word cut out, so a credential in a URL (even one holding a `/` or an
+// `@`) is never printed (PRONTO-905).
+export const gitFailedWhy = (what, code, err) => {
+  const lines = String(err).split("\n").map((l) => l.trim()).filter(Boolean);
+  const why = (lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output").replace(/\/\/[^\s']*@/g, "//");
+  return `${what} (exit ${code}): ${why}`;
+};
+
+// The arguments of the `git ls-tree` that lists the app's files at a commit: `--full-tree` makes `appRel` (from the repository's root) read from the
+// root whatever folder git runs in (with no release worktree it runs in the script's own folder, where the path would match nothing).
+export const lsTreeArgs = (head, appRel) => ["ls-tree", "-r", "--name-only", "--full-tree", head, "--", appRel];
+
 // The ref an app's run fetches main into, and the refspec that does it (PRONTO-962): every app's own, under refs/release-cron/<app>/,
 // so two apps' runs, and a person's own fetch, never write the same ref of the shared repository. `override` is RELEASE_CRON_REF (a
 // branch to try a change to the script on: `origin/<branch>` or `<branch>`), fetched into the app's `trial` ref instead.
@@ -344,17 +357,20 @@ export const noVerdictExit = (code) => code === 3 || code === 124 || code >= 128
 // Whether a run says its rehearsal gave no verdict, or was stopped because the preview failed first (preview `when: "beside"`):
 // the bisect skips it, as it does a run a signal stopped. A record with a `cause` is read by that key; an older one by its `why`.
 export const noVerdictRun = (why, cause) =>
-  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
+  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
-// (`code`) and `previewFailed` (`bad` what the preview's checks found, `stopped` whether the beside rehearsal was stopped for it).
+// (`code`), `preRelease` (`code`: the check run before the release refused: no verdict of the tree) and `previewFailed` (`bad` what the preview's checks found, `stopped` whether the beside rehearsal was stopped for it).
 // `downFailed` is a failed `down` appended to the reason. The reason is what the records on disk carry.
 export const failureOf = (kind, a) => {
   const down = a.downFailed ?? "";
   if (kind === "beforeSlot") return { why: `${a.noVerdict ? `${causes.noVerdict}: ` : ""}${a.command} ${causes.endedBeforeSlot} (exit ${a.code}): nothing released${down}`, cause: a.noVerdict ? "noVerdict" : "endedBeforeSlot" };
   if (kind === "noVerdict") return { why: `${causes.noVerdict} (exit ${a.code}): nothing released${down}`, cause: "noVerdict" };
   if (kind === "rehearsalFailed") return { why: `${causes.rehearsalFailed} (exit ${a.code}): nothing released${down}`, cause: "rehearsalFailed" };
+  if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
+  if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
+  if (kind === "preRelease") return { why: `${causes.preReleaseRefused} (exit ${a.code}): nothing released`, cause: "preReleaseRefused" };
   if (kind === "previewFailed") return { why: `${causes.previewFailed}: ${a.bad.join("; ")}${a.stopped ? `; ${causes.rehearsalStopped}` : ""}: nothing released`, cause: a.stopped ? "rehearsalStopped" : "previewFailed" };
   // The tree the run checked out moved while the rehearsal and the preview ran (`from`, `to`): an infrastructure failure, no verdict of the tree.
   if (kind === "treeMoved") return { why: `${causes.treeMoved} from ${a.from} to ${a.to} while the rehearsal and the preview ran: nothing released`, cause: "treeMoved" };

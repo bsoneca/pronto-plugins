@@ -271,6 +271,8 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     for (const [fact, from] of [["held", since.held], ["opusCode", since.opus], ["opusSecurity", since.opus], ["ownerYes", since.ownerYes], ["round", since.codexState], ["p2Unfiled", since.p2]]) if (t < from) unknown.add(fact);
     if (r.gap) ["round", "p2Unfiled"].forEach((f) => unknown.add(f));
     if (r.head !== tl.head) unknown.add("ownerOnlyGithub");
+    // The step facts read a title, a body and a diff, which the log never keeps: none is known for any instant.
+    ["keyed", "scenarioChanged", "scenariosMarked", "flagWithoutCases"].forEach((f) => unknown.add(f));
     // Runs the query did not read: no check of the head is known.
     if (r.dropped) ["ci", "gate", "codexSecurity", "codexPractices", "redOther", "greenMin"].forEach((f) => unknown.add(f));
     // A commit status keeps only its latest state: a check read from one, or a red one, is not known for an earlier instant.

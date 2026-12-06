@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -704,8 +704,8 @@ const enc = new TextEncoder();
 const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() - t0) / 1000)}s ${s}\n`; log(enc.encode(l)); Deno.stdout.writeSync(enc.encode(l)); };
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
-type Command = { release: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -820,11 +820,7 @@ const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, 
 // A git call whose failure is no answer (moved, judged): its name, exit code and the first `fatal:` or `error:` line of its
 // stderr (else its first line), with any credentials of a URL in it cut out (`//token@host` is printed `//host`).
 class GitFailed extends Error {}
-const gitFailed = (what: string, r: { code: number; err: string }) => {
-  const lines = r.err.split("\n").map((l) => l.trim()).filter(Boolean);
-  const why = (lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output").replace(/\/\/[^/@]*@/g, "//");
-  return new GitFailed(`${what} (exit ${r.code}): ${why}`);
-};
+const gitFailed = (what: string, r: { code: number; err: string }) => new GitFailed(gitFailedWhy(what, r.code, r.err));
 
 // Not due: the wake ends here, with no line (it was no run). The gap is the config of the tree last
 // run, kept beside its end; the first run has none.
@@ -888,7 +884,7 @@ function judged(failed: string, head: string): string | null {
         if (!newest) return null;
         served.push(...newest.served);
       }
-      const listed = sh("git", ["ls-tree", "-r", "--name-only", head, "--", appRel], gitHere(), {}, 60);
+      const listed = sh("git", lsTreeArgs(head, appRel), gitHere(), {}, 60);
       if (!listed.ok) throw gitFailed("git ls-tree", listed);
       const sql: Record<string, string> = {};
       for (const f of listed.out.split("\n").filter((x) => x.endsWith(".sql"))) {
@@ -1287,7 +1283,27 @@ try {
     if (now !== head) { const f = failureOf("treeMoved", { from: head.slice(0, 8), to: now.slice(0, 8) }); end(outcomes.failed, f.why, 1, f.cause); }
   }
 
-  // 3. The release, on the tree the rehearsal passed.
+  // 3. The release, on the tree the rehearsal passed. A target's `preRelease` check runs first, as its own step: a non-zero exit, whatever
+  // it is, means nothing is released and says nothing of the tree, so the bisect never takes the run up (noVerdictRun). The release
+  // command's own exit 3 is not read this way: the node engine exits 3 after a release that landed.
+  if (target?.preRelease) {
+    // The tree as the check found it: HEAD, what `git status` lists and what `git diff HEAD` shows (a file already modified that the check edits again).
+    // Files git ignores are not covered. A tree that cannot be read is refused, never a throw that ends the run with no cause.
+    const tree = () => {
+      const parts = [["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"]].map((a) => sh("git", a, wt, {}, 120));
+      return parts.every((r) => r.ok) ? parts.map((r) => r.out).join("\n--\n") : null;
+    };
+    const refuse = (a: { code: number; changed?: boolean; unreadable?: boolean }) => { const f = failureOf("preRelease", a); end(outcomes.failed, f.why, 1, f.cause); };
+    const treeBefore = tree();
+    if (treeBefore === null) refuse({ code: 0, unreadable: true });
+    const pre = await child(target.preRelease[0], target.preRelease.slice(1), dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" });
+    step(cron.steps.preRelease);
+    if (pre.code !== 0) refuse({ code: pre.code });
+    // A check reads the tree; one that changed it (HEAD, or any file) released a tree nobody rehearsed.
+    const treeAfter = tree();
+    if (treeAfter === null) refuse({ code: 0, unreadable: true });
+    if (treeAfter !== treeBefore) refuse({ code: 0, changed: true });
+  }
   active("release");
   const rel = await child(target ? target.release[0] : "./saytw", target ? target.release.slice(1) : ["release@gcp"], dir, { ...Deno.env.toObject(), STACK_PRIORITY: "release" }, (l) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; });
   step(cron.steps.release);
