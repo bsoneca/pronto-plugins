@@ -16,7 +16,10 @@ import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { observedWorld, queueWhatIf, releaseCohort, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
-import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay, writeCache } from '../../devflow/events.ts';
+import { prEvents, prHistory, prTimeline, QUERY, reduceRuns, releaseEvents, retryDelay, TIMELINE, writeCache } from '../../devflow/events.ts';
+import { ASK_KINDS, OWNER_ASK_RE, OWNER_YES_RE, ownLines } from '../../devflow/notify.js';
+import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE } from '../../devflow/flow.js';
+import { marksOf } from '../../devflow/replay.js';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
@@ -633,17 +636,52 @@ function shapeOther(e, bad) {
 export const absentFacts = (events, names) => events.map((e) => names.filter((n) => !(n in e.facts)));
 
 /** `prEvents` on a fake gh and a cache of its own: for each of `steps` (`{now, updatedAt}`), the reads of the pull request so far, the states and what was unavailable.
- * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends), `http5xx` (the first that many reads answer HTTP 502). */
+ * `opts`: `numbers` (pull requests listed, all answered with `pr` and `nodes`), `limit`, `listFails`, `forever` (the timeline never ends), `http5xx` (the first that many reads answer HTTP 502), `legacy`
+ * (`{name, text}`: a file of the events directory before the first step, which must still be there, byte for byte, at the end: `legacyIntact`).
+ * A step may also say `flow` (the flow it runs under, else `flow`), `says` (the first state of the PR machine worded so during the step), `damage` (before the step, every kept timeline is made `items` of a kind
+ * none has, or `files` that replay cannot read), `pad` (`{count, from}`: before the step, `count` more timelines are kept, each read a second after the last from `from`) and `watch` (pull request numbers whose entry in the cache is then reported).
+ * Besides, for each step: `files` (the events directory), `rewritten` (the cache file is a new one since the step before), `entries` (how many the cache holds and, for each of `watch`, whether it holds it) and `keys` (those of its first entry). */
 export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const dir = Deno.makeTempDirSync();
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
-  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [], cost: null };
+  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [], cost: null, files: [], rewritten: [], entries: [], keys: [], legacyIntact: null };
   // `opts.sharedCost`: one cost kept across the steps, as `flow` keeps one across its repositories.
   const cost = opts.sharedCost ? { spent: 0, reads: 0, cached: 0 } : undefined;
+  const events = `${dir}/pronto-devflow/events`;
+  const names = () => {
+    try {
+      return [...Deno.readDirSync(events)].map((e) => e.name).filter((n) => !n.endsWith('.tmp')).sort();
+    } catch {
+      return [];
+    }
+  };
+  const mine = () => names().find((n) => n !== opts.legacy?.name);
+  const machine = prMachine();
+  const said = machine.states[0].says;
+  let stamp = null;
   try {
+    if (opts.legacy) {
+      Deno.mkdirSync(events, { recursive: true });
+      Deno.writeTextFileSync(`${events}/${opts.legacy.name}`, opts.legacy.text);
+    }
     for (const step of steps) {
+      const rewrite = (change) => {
+        const file = `${events}/${mine()}`;
+        const c = JSON.parse(Deno.readTextFileSync(file));
+        change(c);
+        Deno.writeTextFileSync(file, JSON.stringify(c));
+        stamp = Deno.statSync(file).ino;
+      };
+      if (step.damage) rewrite((c) => Object.values(c.prs).forEach((e) => (step.damage === 'items' ? (e.items = [{ at: '2026-12-04T10:00:00Z', kind: 'teleport' }]) : (e.files = {}))));
+      if (step.pad) {
+        rewrite((c) => {
+          const [one] = Object.values(c.prs);
+          for (let i = 0; i < step.pad.count; i++) c.prs[String(1000 + i)] = { ...one, n: 1000 + i, readAt: new Date(Date.parse(step.pad.from) + i * 1000).toISOString() };
+        });
+      }
+      machine.states[0].says = step.says ?? said;
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
         if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((step.numbers ?? opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
@@ -653,19 +691,29 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
         return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: (step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
-      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
+      const r = await prEvents('bsoneca/pronto', 3, step.flow ?? flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);
       out.states.push(r.events.map((e) => e.to));
       out.unavailable.push([...r.unavailable, ...r.notes]);
       out.links.push(r.links);
       out.coverage.push(r.coverage);
       out.cost = cost ? { ...cost } : null;
+      out.files.push(names());
+      const file = mine();
+      const now = file ? Deno.statSync(`${events}/${file}`).ino : null;
+      out.rewritten.push(now !== stamp);
+      stamp = now;
+      const held = file ? JSON.parse(Deno.readTextFileSync(`${events}/${file}`)).prs : {};
+      out.entries.push({ count: Object.keys(held).length, has: Object.fromEntries((step.watch ?? []).map((n) => [String(n), String(n) in held])) });
+      out.keys.push(Object.keys(Object.values(held)[0] ?? {}).sort());
       // `opts.leak`: strings (a title, a branch, a path) that must be nowhere in what was returned, nor in the cache kept on disk.
       const kept = [...Deno.readDirSync(dir)].flatMap((d) => (d.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}`)].flatMap((e) => (e.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}/${e.name}`)].map((g) => `${dir}/${d.name}/${e.name}/${g.name}`) : [`${dir}/${d.name}/${e.name}`])) : [`${dir}/${d.name}`]));
       const text = JSON.stringify(r.events) + JSON.stringify(r.unavailable) + JSON.stringify(r.links) + kept.map((f) => Deno.readTextFileSync(f)).join('');
       if ((opts.leak ?? []).some((l) => text.includes(l))) out.leaked = true;
     }
+    if (opts.legacy) out.legacyIntact = names().includes(opts.legacy.name) && Deno.readTextFileSync(`${events}/${opts.legacy.name}`) === opts.legacy.text;
   } finally {
+    machine.states[0].says = said;
     was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
     Deno.removeSync(dir, { recursive: true });
   }
@@ -1397,24 +1445,33 @@ export async function memoBoardDropRuns() {
   return out;
 }
 
-/** `writeCache` of two callers that read the cache before either wrote: the pull requests the file holds after both, the tmp files left, and the entry of #1 (the final one wins over a stale open one). */
+/** `writeCache` of two callers that read the cache before either wrote: the pull requests the file holds after both, the tmp files left, and which of the two entries of each rule it kept
+ * (#1: the merged one over a stale open one; #4: the later `updatedAt` though read earlier; #5: the same `updatedAt`, the later `readAt`), and what a file that is no JSON leaves after a write. */
 export function cacheMergeRuns() {
   const dir = Deno.makeTempDirSync();
-  const file = `${dir}/sub/pr-x.json`;
+  const file = `${dir}/sub/timeline-v1-x.json`;
   try {
-    const entry = (updatedAt, final) => ({ updatedAt, final, events: [], timeline: { items: [] } });
-    const a = { machine: 'm1', prs: { '1': entry('2026-12-01T00:00:00Z', false), a: entry('2026-12-01T00:00:00Z', true) } };
-    const b = { machine: 'm1', prs: { '1': entry('2026-12-02T00:00:00Z', true), b: entry('2026-12-01T00:00:00Z', true) } };
+    const entry = (n, updatedAt, readAt, merged) => ({ repo: 'o/x', n, readAt, updatedAt, createdAt: '2026-11-30T00:00:00Z', author: 'a', crossRepo: false, head: 'h', isDraft: false, base: 'main', labels: [], armed: false, files: { hashes: [], under: [], total: 0 }, items: merged ? [{ at: updatedAt, kind: 'merge' }] : [] });
+    const a = { prs: { '1': entry(1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', false), '2': entry(2, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', false) } };
+    const b = { prs: { '1': entry(1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', true), '3': entry(3, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', false) } };
     writeCache(file, b);
     writeCache(file, a);
     const disk = JSON.parse(Deno.readTextFileSync(file));
-    const other = { machine: 'm2', prs: { z: entry('2026-12-01T00:00:00Z', true) } };
-    writeCache(file, other);
+    Deno.writeTextFileSync(file, 'not json');
+    writeCache(file, { prs: { '6': entry(6, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true) } });
     const after = JSON.parse(Deno.readTextFileSync(file));
-    return { keys: Object.keys(disk.prs).sort(), one: disk.prs['1'].final, tmp: [...Deno.readDirSync(`${dir}/sub`)].map((e) => e.name).filter((n) => n.endsWith('.tmp')), otherMachine: Object.keys(after.prs) };
+    return { keys: Object.keys(disk.prs).sort(), one: disk.prs['1'].items.some((i) => i.kind === 'merge'), four: disk.prs['4'].updatedAt, five: disk.prs['5'].readAt, tmp: [...Deno.readDirSync(`${dir}/sub`)].map((e) => e.name).filter((n) => n.endsWith('.tmp')), garbled: Object.keys(after.prs) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** What a kept timeline's replay needs of the reduction, as one digest (the version pin of `TIMELINE`): the marker patterns, the kinds the owner may be asked, `marksOf`, `ownLines` and the query. A change to any of them
+ * changes what a timeline kept before holds, so the digest fails until `TIMELINE` is bumped (every timeline is read again) or, when what is kept is still enough, the digest is pinned anew. */
+export async function timelinePin() {
+  const text = JSON.stringify([[CODEX_STATE_RE, CODEX_REVIEW_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE, OPUS_RE, HELD_RE, OWNER_ASK_RE, OWNER_YES_RE].map(String), ASK_KINDS, String(marksOf), String(ownLines), QUERY]);
+  const sum = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return { version: TIMELINE, digest: [...sum].map((x) => x.toString(16).padStart(2, '0')).join('') };
 }
 
 /** One `stats` call through the server with the real reads (`flowReadsOf` and `prEvents`) on the seed's board and a `gh` that is a script on PATH answering the list with no pull request and the rate limit: the result, and every call gh got. */

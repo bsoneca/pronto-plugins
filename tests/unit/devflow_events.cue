@@ -298,6 +298,12 @@ cases: {
 	}}]
 }
 
+// A merged and a closed pull request as GitHub gives them, and the flow of a checkout whose ci check is named `build`.
+_ciPr: (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr
+_mergedNodes: [for n in (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes {n}, {"__typename": "MergedEvent", createdAt: "2026-12-04T10:30:00Z"}]
+_closedNodes: [for n in (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes {n}, {"__typename": "ClosedEvent", createdAt: "2026-12-04T10:40:00Z"}]
+_flowBuild: {board: {project: {identifier: "PRONTO"}}, prs: {leadMerges: [], checks: {ci: "build", gate: "gate", codex: ["review (security)", "review (practices)"]}}}
+
 // A read of a comment's earlier versions that failed, a commit status, a gate that ends after ci, and a page of runs that was full.
 _unread: _tl & {head: _h1, items: [
 	{at: "2026-12-04T10:00:05Z", kind: "push", sha: _h1, runs: _pending},
@@ -382,6 +388,48 @@ cases: {
 		{get: "unavailable.0.0", matches: "filled the query's page"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {remaining: 50}]},
 		{get: "unavailable.0.0", matches: "1 of 1 PRs not read \\(GraphQL budget: 50 points left\\)"},
+	]}
+	"events: a merged pull request read once is not read again when the flow's ci check is renamed: it is replayed under the new name": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", flow: _flowBuild}]], holds: {reads: [1, 1], states: [["checking", "green", "merged"], ["checking", "merged"]]}},
+	]}
+	"events: a merged pull request read once is not read again when only the wording of a state changes": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", says: "reworded"}]], holds: {reads: [1, 1], states: [["checking", "green", "merged"], ["checking", "green", "merged"]]}},
+	]}
+	"events: a closed pull request whose updatedAt has not moved is not read again when the flow's rules change": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _closedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T13:00:00Z", updatedAt: "2026-12-04T10:40:00Z", flow: _flowBuild}]], holds: {reads: [1, 1]}},
+	]}
+	"events: rules A, then B, then A read a pull request once": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", flow: _flowBuild}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 1, 1], states: [["checking", "green", "merged"], ["checking", "merged"], ["checking", "green", "merged"]]}},
+	]}
+	"events: the cache of another checkout (a pr-*.json of another hash) is left as it is, and unused": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {legacy: {name: "pr-bsoneca%2Fpronto.json", text: "{\"machine\":\"another-checkout\",\"prs\":{}}"}}], holds: {legacyIntact: true, reads: [1], files: [["pr-bsoneca%2Fpronto.json", "timeline-v1-bsoneca%2Fpronto.json"]]}},
+	]}
+	"events: a run that reads nothing leaves the cache file as it was, and one whose reads all fail writes none": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 1], rewritten: [true, false]}},
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {http5xx: 2}], holds: {reads: [2], files: [[]]}},
+	]}
+	"events: a kept timeline has the shape a replay needs, else it is dropped and read again once": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", damage: "items"}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 2, 2], states: [["checking", "green", "merged"], ["checking", "green", "merged"], ["checking", "green", "merged"]]}},
+	]}
+	"events: a kept timeline whose replay throws is unavailable, and is never the reason for a read": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", damage: "files"}, {now: "2026-12-04T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z"}]]},
+		{keep: "r"},
+		{get: "reads", expect: [1, 1, 1]},
+		{use: "r"},
+		{get: "states", expect: [["checking", "green", "merged"], [], []]},
+		{use: "r"},
+		{get: "unavailable.1.length", expect: 1},
+		{use: "r"},
+		{get: "unavailable.2.length", expect: 1},
+	]}
+	"events: the cache keeps the 1000 pull requests read last": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _mergedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8], pad: {count: 999, from: "2026-12-01T00:00:00Z"}, watch: [7, 8, 1000, 1001, 1998]}]], holds: {entries: [{count: 1}, {count: 1000, has: {"7": true, "8": true, "1000": false, "1001": true, "1998": true}}]}},
+	]}
+	"events: the file of a merged pull request holds its timeline, not the flow's rules, and no comment prose or title": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, [for n in _ghNodes {n}, {"__typename": "MergedEvent", createdAt: "2026-12-04T10:50:00Z"}], [{now: "2026-12-04T10:55:00Z", updatedAt: "2026-12-04T10:50:00Z"}], {extra: {title: "PRONTO-12 a secret title"}, leak: ["secret title", "prose the bot wrote"]}], holds: {leaked: false, files: [["timeline-v1-bsoneca%2Fpronto.json"]], keys: [["armed", "author", "base", "createdAt", "crossRepo", "files", "head", "isDraft", "items", "labels", "n", "readAt", "repo", "updatedAt"]]}},
+	]}
+	"events: the kept timeline is read with the marker patterns and the query it was reduced with: a change to either needs TIMELINE bumped, or the digest pinned anew": {suite: "devflow", steps: [
+		{call: "queue.timelinePin", expect: {version: 1, digest: "d86952fe53d877a6e89df86d555cddf0d4c90f0a341fa26f94e317497b084d82"}, why: "bump TIMELINE in events.ts when a timeline kept before lacks something the replay now needs (every timeline is then read again); pin the digest anew when what is kept still suffices"},
 	]}
 	"events: the reduction marks a commit whose page of runs was full": {suite: "devflow", steps: [
 		{call: "events.reduceTimeline", args: ["bsoneca/pronto", 7, _flowStub, (#Open & {ciEnd: null, pages: true}).pr, (#Open & {ciEnd: null, pages: true}).nodes, "2026-12-05T00:00:00Z"]},
