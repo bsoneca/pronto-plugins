@@ -336,6 +336,11 @@ export async function moveOverloads(pg, old) {
   return (await pg.query("SELECT count(*)::int AS n, bool_and(pg_get_function_arguments(p.oid) LIKE '%attempt text%') AS has FROM pg_proc p WHERE p.proname = 'lesson_move' AND p.pronamespace = 'public'::regnamespace")).rows[0];
 }
 
+/** How many attempt ids the row of the toy course's chapter holds at its ply. */
+export async function attemptIds(pg) {
+  return (await pg.query('SELECT coalesce(max(cardinality(step_attempts)), 0)::int AS n FROM public.lesson_progress')).rows[0].n;
+}
+
 /** The budget hook's spends so far, as it recorded them: "<life|hint> <account>". */
 export async function spends(pg) {
   return (await pg.query('SELECT kind, account FROM test.spends ORDER BY n')).rows.map((r) => `${r.kind} ${nameOf(r.account)}`);
