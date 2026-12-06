@@ -476,7 +476,7 @@ cases: {
 			["waitingGap", 7200000, 10800000],
 		]},
 		{use: "r"},
-		{get: "bounds", holds: {tickLag: 2, earlyKept: 1, lockBound: 1, durationsKept: 4, startDrift: 3}},
+		{get: "bounds", expect: {tickLag: 2, durationsKept: 4, lockBound: 1, startDrift: 3, earlyKept: 1}},
 		{use: "r"},
 		{get: "drift", expect: {median: 3600000, max: 5400000}, why: "E moves 30 minutes (the lock), F 1h, G 1h30"},
 		{use: "r"},
@@ -650,13 +650,13 @@ cases: {
 			"what if slots=engineer:7 (today 6)", "replays today: no, values withheld (held back in Ready) · partial data", "withheld",
 		]], expect: {missing: [], script: false}},
 		{call: "queue.flowHtmlChecks", args: [_snap, {}, ["What if"]], holds: {missing: ["What if"]}, why: "a snapshot with no what-if has no section"},
-		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: "<v>", today: "<t>", exact: false, differs: ["<d>"], partial: false, figures: [{name: "<f>", observed: 1, whatif: 2, n: [1, 1], delta: 1, say: "<s>"}], bounds: {"<b>": 5, tickLag: 1}}]}, {}, ["what if &lt;p&gt;=&lt;v&gt; (today &lt;t&gt;)", "replays today: no, values withheld (&lt;d&gt;)", "&lt;f&gt;"]], expect: {missing: [], script: false}, why: "every string is escaped, an assumption id the flow does not name is dropped"},
+		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: "<v>", today: "<t>", exact: false, differs: ["<d>"], figures: [{name: "<f>", observed: 1, whatif: 2, n: [1, 1], delta: 1, say: "<s>"}], bounds: {"<b>": 5, tickLag: 1}, partial: true, missing: ["<m>"]}]}, {}, ["(&lt;m&gt; not read)", "what if &lt;p&gt;=&lt;v&gt; (today &lt;t&gt;)", "replays today: no, values withheld (&lt;d&gt;)", "&lt;f&gt;"]], expect: {missing: [], script: false}, why: "every string is escaped, an assumption id the flow does not name is dropped"},
 	]}
 	"whatif: the terminal prints the what-ifs after the comparison, one line of figures and one of assumptions, and the withheld ones say so": {suite: "devflow", steps: [
 		{call: "queue.textLines", args: [_wiSnap]},
 		{call: "queue.linesFrom", args: ["$", "what if gap=60 (today 120; replays today: yes):", 3], expect: [
 			"what if gap=60 (today 120; replays today: yes):",
-			"  Ready to release p50 3.3h → 2.8h (-0.5h, n 9); released 9 → 10",
+			"  Ready to release p50 3.3h → 2.8h (-0.5h, n 9); released, of the window's issues 9 → 10",
 			"  assumed: 3 runs keep the lag they had after the gap ended (each start is right to one poll, 10 minutes); 1 run that waited for something new, or for a late machine, keeps its time unless the new gap ends later; 2 runs moved past now and are left out",
 		]},
 		{call: "queue.textLines", args: [_wiSnap]},
@@ -777,9 +777,9 @@ cases: {
 	"whatif: fixFirst=off cannot shorten a restore: every failure observed in the window keeps its own, the one whose release moves past now is censored and counted, and the p50 says at least": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wRestoreFix, {param: "fixFirst", value: false}]},
 		{keep: "r"},
-		{get: "figures.0", holds: {name: "restore", observed: 18000000, whatif: 23400000}},
+		{get: "figures.0", holds: {name: "restore", observed: 18000000, whatif: 28800000}, why: "measured from each failure's observed end: 4.5h, 8h and the censored one at 11h"},
 		{use: "r"},
-		{get: "figures.0.say", matches: "^p50 5\\.0h → ≥ 6\\.5h"},
+		{get: "figures.0.say", matches: "^p50 5\\.0h → ≥ 8\\.0h"},
 		{use: "r"},
 		{get: "figures.1", holds: {name: "restoreOpen", observed: 0, whatif: 1}},
 	]}
@@ -794,6 +794,85 @@ cases: {
 	]}
 	"whatif: the assumption sentences agree in number, give the real poll and the drift of the runs": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, poll: 5, drift: {median: 3600000, max: 7200000}, figures: [], bounds: {tickLag: 1, heldAnchor: 2, startDrift: 1, issuesPushedOut: 1, reentryNoSlot: 2}}]},
-		{get: "2", matches: "assumed: 1 run keeps the lag it had after the gap ended \\(each start is right to one poll, 5 minutes\\); 2 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 1 run starts earlier or later than it did, by a median of 1\\.0h and at most 2\\.0h: the lock stacks moved runs behind each other; 1 issue is no longer in the cohort by now and is left out; 2 later stays in Implementing of an issue that went back hold no slot in the simulation"},
+		{get: "2", matches: "assumed: 1 run keeps the lag it had after the gap ended \\(each start is right to one poll, 5 minutes\\); 2 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 1 run starts earlier or later than it did, by a median of 1\\.0h and at most 2\\.0h; 1 issue is no longer in the cohort by now and is left out; 2 later stays in Implementing of an issue that went back hold no slot in the simulation"},
+	]}
+}
+
+// --- Censoring, and the oracle on what is shown. ---
+_wFixEarly: {
+	now: "2026-12-01T12:00:00Z", days: 7
+	runs: "brawl-chess": [_wFix.runs["brawl-chess"][0], _wFix.runs["brawl-chess"][1], _wFix.runs["brawl-chess"][2]]
+	issueEvents: _wFix.issueEvents, prEvents: _wFix.prEvents, links: _wFix.links
+}
+// The same, with the second retry's release failing to land: F3 ends 18:00 and its retry E3 releases at 20:00; now is 20:30.
+_wDropFix: {
+	now: "2026-12-04T20:30:00Z", days: 7
+	runs: "brawl-chess": [
+		_wRestoreFix.runs["brawl-chess"][0], _wRestoreFix.runs["brawl-chess"][1], _wRestoreFix.runs["brawl-chess"][2], _wRestoreFix.runs["brawl-chess"][3], _wRestoreFix.runs["brawl-chess"][4], _wRestoreFix.runs["brawl-chess"][5],
+		_wRel & {started: "2026-12-04T18:30:00.000Z", ended: "2026-12-04T20:00:00.000Z", commit: "eeeeeeee"},
+	]
+}
+// P fails and is retried early (a 6-hour run), which delays everything after it by 1.5h when early retries are off; F, a tick, fails at 14:00 and R, held (two skips for nothing new), releases at 18:30: held, so R keeps its time and
+// the moved failure ends 1.5h later than it did.
+_wAbsorbFix: {
+	now: "2026-12-05T00:00:00Z", days: 7
+	runs: "brawl-chess": [
+		_wRel & {started: "2026-12-04T00:00:00.000Z", ended: "2026-12-04T01:00:00.000Z", commit: "aaaaaaaa"},
+		_wFail & {started: "2026-12-04T03:04:00.000Z", ended: "2026-12-04T04:00:00.000Z", commit: "bbbbbbb1"},
+		_wRel & {started: "2026-12-04T04:30:00.000Z", ended: "2026-12-04T10:30:00.000Z", commit: "cccccccc"},
+		_wFail & {started: "2026-12-04T12:34:00.000Z", ended: "2026-12-04T14:00:00.000Z", commit: "bbbbbbb2"},
+		_wNothing & {started: "2026-12-04T16:00:00.000Z", ended: "2026-12-04T16:00:03.000Z"},
+		_wNothing & {started: "2026-12-04T16:30:00.000Z", ended: "2026-12-04T16:30:03.000Z"},
+		_wRel & {started: "2026-12-04T17:34:00.000Z", ended: "2026-12-04T18:30:00.000Z", commit: "dddddddd"},
+	]
+}
+
+cases: {
+	"whatif: an issue whose release the policy moves past now is censored at what it has waited, not dropped: Ready to release and the gap say at least, the count of released falls and the issue is counted": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wFixEarly, {param: "gap", value: 300}]},
+		{keep: "r"},
+		{get: "figures.0", holds: {name: "readyToRelease", observed: 11700000, whatif: 14400000}, why: "08:00 to now, 12:00"},
+		{use: "r"},
+		{get: "figures.0.say", matches: "^p50 3\\.3h → ≥ 4\\.0h"},
+		{use: "r"},
+		{get: "figures.1", holds: {name: "gapStage", observed: 1200000, whatif: 6600000}, why: "10:10 to now"},
+		{use: "r"},
+		{get: "figures.2", holds: {name: "released", observed: 1, whatif: 0}},
+		{use: "r"},
+		{get: "bounds", holds: {issuesPushedOut: 1, runsPushedOut: 2}},
+	]}
+	"whatif: a gap still going at now is a waiting-gap sample censored at what it has lasted, and says at least": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wFixEarly, {param: "gap", value: 120}]},
+		{keep: "r"},
+		{get: "figures.4", holds: {name: "waitingGap", observed: 2700000, whatif: 2700000}, why: "E ended at 11:15, now is 12:00; the gap before it lasted 2h"},
+		{use: "r"},
+		{get: "figures.4.say", matches: "^p50 ≥ 45m → ≥ 45m"},
+		{use: "r"},
+		{pick: ["exact"], expect: [true]},
+	]}
+	"whatif: with today's policy what is printed is what was observed, the release figures and the lead's both, and the restore of fixFirst=on is the observed one": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wRestoreFix, {param: "fixFirst", value: true}]},
+		{get: "figures.0", holds: {name: "restore", observed: 18000000, whatif: 18000000}},
+		{call: "queue.whatIfFrom", args: [_wFixEarly, {param: "gap", value: 120}]},
+		{get: "figures"},
+		{map: {pick: ["observed", "whatif"]}, expect: [[11700000, 11700000], [1200000, 1200000], [1, 1], [3360000, 3360000], [2700000, 2700000]]},
+	]}
+	"whatif: a failure that itself moves past now has no restore to measure: it counts as open and is left out of the samples, not taken as zero": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wDropFix, {param: "fixFirst", value: false}]},
+		{keep: "r"},
+		{get: "figures.0", holds: {name: "restore", observed: 10800000, whatif: 16200000, n: [3, 2]}},
+		{use: "r"},
+		{get: "figures.1", holds: {name: "restoreOpen", observed: 0, whatif: 1}},
+	]}
+	"whatif: a restore is measured from the failure's observed end, so a retry held where it was while the failure moves later does not shorten it": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wAbsorbFix, {param: "fixFirst", value: false}]},
+		{keep: "r"},
+		{get: "figures.0", holds: {name: "restore", observed: 16200000, whatif: 16200000}, why: "F ends 14:00, R ends 18:30: 4.5h both ways (from the moved end, 15:30, it would be 3h)"},
+		{use: "r"},
+		{get: "drift.max", expect: 5400000},
+	]}
+	"whatif: the terminal prints a name from a snapshot as one printable line": {suite: "devflow", steps: [
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: false, differs: ["a\u001bb"], partial: true, missing: ["c\u001bd"], figures: [], bounds: {}}]},
+		{get: "0", expect: "what if gap=60 (today 120; replays today: no, differs in a?b) partial data (c?d not read):"},
 	]}
 }

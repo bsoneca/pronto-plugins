@@ -420,7 +420,7 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
     const shown = (name, x) => (num(x) === null ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
     const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
     const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n, w))}</li>`).join("");
-    return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? ` · partial data${Array.isArray(w.missing) && w.missing.length ? ` (${w.missing.map(String).join(", ")} not read)` : ""}` : ""}</p>
+    return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? ` · partial data${Array.isArray(w.missing) && w.missing.length ? ` (${w.missing.map((x) => esc(x)).join(", ")} not read)` : ""}` : ""}</p>
 <table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
   }).join("");
 
