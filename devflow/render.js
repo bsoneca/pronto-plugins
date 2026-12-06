@@ -180,11 +180,17 @@ const names = (states) => (Array.isArray(states) ? states.map((s) => s.name) : O
 /** The Never lines of a machine as bullets, each its rule alone: no source quote, no parenthetical. */
 const neverLines = (forbid, ...ruled) => never(forbid, ...ruled).filter((l) => l.startsWith("- ")).map((l) => l.replace(/ \((?:owner, [^()]*|[^()]*): ".*"\)$/, ""));
 
+/** A rules list as bullets of each rule's text alone: no source quote, no parenthetical. */
+const ruleLines = (title, list) => [title, ...(list ?? []).map((r) => `- ${r.says}`), ""];
+
 /** The compact section of bsoneca/pronto's AGENTS.md: between MD_BEGIN and MD_END, where the rest lives, then
  * each machine's heading, its state names and its Never lines, without their sources. `workflowFull` has the rest. */
 export function workflowMd(w) {
   const r = w.release;
-  const machine = (title, states, forbid, ...ruled) => [`### ${title}`, `States: ${names(states)}.`, ...(forbid?.length ? ["Never:", ...neverLines(forbid, ...ruled)] : []), ""];
+  const machine = (title, states, forbid, ...ruled) => {
+    const extra = typeof ruled.at(-1) === "string" ? [ruled.pop()] : [];
+    return [`### ${title}`, `States: ${names(states)}.`, ...extra, ...(forbid?.length ? ["Never:", ...neverLines(forbid, ...ruled)] : []), ""];
+  };
   const lines = [
     MD_BEGIN,
     GENERATED,
@@ -200,10 +206,10 @@ export function workflowMd(w) {
     `States, in order: ${w.issue.roles.join(" -> ")}. Ends: ${w.issue.dones.join(", ")}.`,
     "",
     "### Queue",
-    "Rules only; see `--full`.",
+    ...ruleLines("Rules:", w.queue.rules),
     "",
     ...machine("Lane (one session's turn)", w.lane.states, w.lane.forbid),
-    ...machine("Pull request", w.pr.states, w.pr.forbid),
+    ...machine("Pull request", w.pr.states, w.pr.forbid, [], `Checks before it merges (reported by \`pronto-devflow prstate\`): ${w.pr.before.map((b) => b.name).join(", ")}.`),
     ...machine("Release", r.states, r.forbid, r.rules),
     ...machine("Bisect of a failed release", r.bisect.states, r.bisect.forbid, r.bisect.toldOnce, r.bisect.noVerdict),
     "### Notify routes",

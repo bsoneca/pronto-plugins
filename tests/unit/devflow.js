@@ -332,11 +332,13 @@ export function workflowMdCompact() {
   const ruled = [...w.release.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict].map((r) => r.says);
   const missingStates = [...w.issue.roles, ...machines.flatMap((m) => states(m.states))].filter((n) => !md.includes(n));
   const missingNever = machines.flatMap((m) => (m.forbid ?? []).map((f) => f.says)).filter((s) => !ruled.includes(s) && !md.includes(`- ${s}\n`));
+  const missingQueue = w.queue.rules.map((r) => r.says).filter((t) => !md.includes(`- ${t}\n`));
+  const missingChecks = w.pr.before.map((b) => b.name).filter((n) => !md.includes(n));
   const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
   const cites = /\(pronto-plugins:|\(owner, |: "/.test(md);
   return {
     under: md.split(/\s+/).filter(Boolean).length < 1000,
-    missingStates, missingNever, missingNeedles: needles.filter((n) => !md.includes(n)), cites,
+    missingStates, missingNever, missingQueue, missingChecks, missingNeedles: needles.filter((n) => !md.includes(n)), cites,
     accepted: blockOf(`before\n${md}after\n`) === md,
     fullLonger: workflowFull(w).split(/\s+/).filter(Boolean).length > 4000,
   };
