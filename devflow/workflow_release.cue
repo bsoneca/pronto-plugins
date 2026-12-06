@@ -54,6 +54,29 @@ _releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFai
 	ok: len(_missEq)+len(_missNe) == 0
 }
 
+// The facts the flags and the driver are decided on (flow.js flagFactsOf derives the same, held by the cases): the top state, whether the last
+// run gave no verdict (bisect.noVerdictCauses), whether the lead's lease is fresh (touched less than driverLeaseMin ago).
+#ReleaseFlagFacts: {
+	top: or([for k, _ in workflow.release.states {k}])
+	noVerdict:  bool
+	leaseFresh: bool
+}
+#ReleaseFlagGuard: {
+	eq?: {for k, v in #ReleaseFlagFacts {(k)?: v}}
+	ne?: {for k, v in #ReleaseFlagFacts {(k)?: v}}
+}
+
+// Whether a guard holds on the flag facts.
+#RFHolds: {
+	g: #ReleaseFlagGuard
+	F: #ReleaseFlagFacts
+	_eq: [if g.eq != _|_ {g.eq}, {}][0]
+	_ne: [if g.ne != _|_ {g.ne}, {}][0]
+	_missEq: [for k, v in _eq if F[k] != v {k}]
+	_missNe: [for k, v in _ne if F[k] == v {k}]
+	ok: len(_missEq)+len(_missNe) == 0
+}
+
 workflow: release: {
 	// 2 h after a run ends, released or failed (`gap: 120`); the lead's lease is fresh for 30 min.
 	gapMin:         120
@@ -123,6 +146,21 @@ workflow: release: {
 	driver: {
 		says: "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself"
 		src: #PSource & {file: "pronto:AGENTS.md", quote: "fresh `driver` lease in its state dir (touched within 30 min)"}
+	}
+
+	// Who drives, as an ordered guard table over the flag facts: the first row whose `when` holds names the driver.
+	drivers: [...{name!: "lead" | "cd", when!: [_, ...] & [...#ReleaseFlagGuard]}] & [
+		{name: "lead", when: [{eq: {leaseFresh: true}}]},
+		{name: "cd", when: [{}]},
+	]
+
+	// What a run's state sets going, each a table of guards on the flag facts (a flag is true when some guard of its table holds;
+	// flow.js releaseState reads these, held equal to the CUE by the cases). A failed release is bisected unless it said nothing of a
+	// commit, and its fix is the first work of the agent that fixes it; a released one has its record to make.
+	flags: {
+		bisects: [...#ReleaseFlagGuard] & [{eq: {top: "failed", noVerdict: false}}]
+		fixFirst: [...#ReleaseFlagGuard] & [{eq: {top: "failed"}}]
+		record: [...#ReleaseFlagGuard] & [{eq: {top: "released"}}]
 	}
 
 	rules: [...#PRule] & [
@@ -389,16 +427,19 @@ workflow: release: {
 	_topHit: [for r in workflow.release.top if len([for g in r.when if (#RHolds & {"g": g, F: facts}).ok {g}]) > 0 {r}]
 	top: _topHit[0].name
 
-	// The lead while its lease is fresh (touched strictly less than 30 min ago: cd's `find -mmin -30`), else cd.
-	driver: [
-		if in.driverTouched != null if in.now-in.driverTouched < workflow.release.driverLeaseMin*60000 {"lead"},
-		"cd",
-	][0]
+	// Whether the lead's lease is fresh: touched strictly less than driverLeaseMin ago (cd's `find -mmin -30`).
+	_leaseFresh: [if in.driverTouched != null if in.now-in.driverTouched < workflow.release.driverLeaseMin*60000 {true}, false][0]
 
-	// A failed release always files its fix-first issue and is bisected unless it says nothing of a commit
-	// (cron.js noVerdictRun); a released one has its record to make. A run stopped by a signal, skipped or dry is none of these.
+	// A run that gave no verdict is never bisected (cron.js noVerdictRun); a run skipped, stopped by a signal or dry is none of the states the flags name.
 	_noVerdict: [if in.lastRun != null if list.Contains(workflow.release.bisect.noVerdictCauses, in.lastRun.cause) {true}, false][0]
-	bisects:  top == "failed" && !_noVerdict
-	fixFirst: top == "failed"
-	record:   top == "released"
+
+	_flagFacts: #ReleaseFlagFacts & {"top": top, noVerdict: _noVerdict, leaseFresh: _leaseFresh}
+	_flag: {for f, tbl in workflow.release.flags {(f): len([for g in tbl if (#RFHolds & {"g": g, F: _flagFacts}).ok {g}]) > 0}}
+	_driverHit: [for r in workflow.release.drivers if len([for g in r.when if (#RFHolds & {"g": g, F: _flagFacts}).ok {g}]) > 0 {r}]
+
+	// Who drives: the first row of workflow.release.drivers that holds. The flags: some guard of each table holds.
+	driver:   _driverHit[0].name
+	bisects:  _flag.bisects
+	fixFirst: _flag.fixFirst
+	record:   _flag.record
 }

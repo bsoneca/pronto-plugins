@@ -1431,12 +1431,36 @@ export function releaseFactsOf(input) {
   };
 }
 
-/** `{state, guard, facts}` of the release machine for `input` (#ReleaseIn): the first row of `machine.top` (workflow.json's `release`)
- * whose `when` holds on `releaseFactsOf(input)`, `guard` the index of the guard of that row that held first. */
+/** The facts the release flags and the driver are decided on (#ReleaseFlagFacts): `top` the top state, `noVerdict` the last run's cause is one the
+ * bisect never judges (`machine.bisect.noVerdictCauses`), `leaseFresh` the lead's lease was touched strictly less than `machine.driverLeaseMin`
+ * minutes ago. Derives facts only: who drives and what is set going are the machine's `drivers` and `flags`. */
+export function flagFactsOf(input, top, machine = workflowJson().release) {
+  const last = input.lastRun ?? null;
+  const touched = input.driverTouched ?? null;
+  return {
+    top,
+    noVerdict: last !== null && machine.bisect.noVerdictCauses.includes(last.cause ?? ""),
+    leaseFresh: touched !== null && input.now - touched < machine.driverLeaseMin * 60000,
+  };
+}
+
+/** `{state, guard, facts, driver, bisects, fixFirst, record}` of the release machine for `input` (#ReleaseIn): the first row of `machine.top`
+ * (workflow.json's `release`) whose `when` holds on `releaseFactsOf(input)`, `guard` the index of the guard of that row that held first; `driver`
+ * the first row of `machine.drivers` that holds on `flagFactsOf`, and each flag true when some guard of its table in `machine.flags` holds. */
 export function releaseState(input, machine = workflowJson().release) {
   const facts = releaseFactsOf({ ...input, gapMin: input.gapMin ?? machine.gapMin });
   const row = machine.top.find((r) => anyHolds(r.when, facts));
-  return { state: row.name, guard: row.when.findIndex((g) => guardHolds(g, facts)), facts };
+  const flagFacts = flagFactsOf(input, row.name, machine);
+  const flag = (table) => table.some((g) => guardHolds(g, flagFacts));
+  return {
+    state: row.name,
+    guard: row.when.findIndex((g) => guardHolds(g, facts)),
+    facts,
+    driver: machine.drivers.find((r) => anyHolds(r.when, flagFacts)).name,
+    bisects: flag(machine.flags.bisects),
+    fixFirst: flag(machine.flags.fixFirst),
+    record: flag(machine.flags.record),
+  };
 }
 
 /** A guard as a line: `ci=pending, gate!=failure, round>=3`, `{}` (holds on any facts) as `always`. */
