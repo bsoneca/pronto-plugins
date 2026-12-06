@@ -23,8 +23,9 @@ package devflow
 }
 
 #ARule: {
-	says!: string
-	src!:  #ASource
+	says!:  string
+	short?: string
+	src!:   #ASource
 }
 
 #AState: {
@@ -83,6 +84,13 @@ workflow: alerts: {
 			}
 		}
 		states: [string]: next: [...("unavailable" | "none" | "open" | "noise" | "bug" | "filed" | "fixed" | "closed")]
+
+		rules: [...#ARule] & [
+			{
+				says: "an incident closing does not close its issue (owner question 7, open: nothing closes it on its own)"
+				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
+			},
+		]
 
 		forbid: [...#ARule] & [
 			{

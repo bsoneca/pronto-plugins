@@ -241,7 +241,8 @@ unstartedAborts: strings.Contains(_k.collector.transforms.ended.source, "if .sta
 // A moment's tens of milliseconds read as a number: finer buckets below 50 ms.
 finerBuckets: _j.collector.sinks.metrics.buckets[0:4] & [0.005, 0.01, 0.025, 0.05]
 
-// A journey's burnFloor gates its burn alerts on the long window's run count: a
+// A journey's burnFloor gates its burn alerts on the long window's count of what
+// each ratio reads (runs for availability, timed moments for latency): a
 // journey with 1-3 runs a day must not page on one slow or refused run
 // (PRONTO-2961), and one with runs enough still pages. The default (1) leaves
 // every expression as it was (fastPages above holds it exactly).
@@ -249,7 +250,10 @@ _floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.
 _flooredAlert: {for a in _floored.alerts {"\(a.alert)": a.expr}}
 flooredFast: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnFast"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[1h])) >= 20") & true
 flooredSlow: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnSlow"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[3d])) >= 20") & true
-flooredLatency: strings.HasSuffix(_flooredAlert["JourneyLatencyBurnMedium"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[6h])) >= 20") & true
+flooredLatency: strings.HasSuffix(_flooredAlert["JourneyLatencyBurnMedium"], " and sum(increase(journey_moment_seconds_count{journey=\"first\"}[6h])) >= 20") & true
+// The availability floor still counts good and bad runs, while the latency
+// floor (flooredLatency above) counts the timed moments (PRONTO-2974).
+flooredAvailabilityRuns: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnMedium"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[6h])) >= 20") & true
 unflooredPlain: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast"].expr, ">=") & false
 // The gate's arithmetic as the operators read it: the ratio over its limit
 // pages only with the floor's runs in the window.

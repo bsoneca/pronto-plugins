@@ -393,8 +393,11 @@ cases: {
 		// `cue export ./devflow` and this package, and the content is what must not drift.
 		{call: "queue.workflowJsonSame", args: [df.workflow], expect: true},
 	]}
-	"devflow workflow: workflow.md is what workflowMd renders from workflow.json": {suite: "devflow", steps: [
+	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
+	]}
+	"devflow workflow: workflowMd is under 1450 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
+		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}
 	"devflow workflow: quotesOf collects the file quotes at any depth, never an owner's decision": {suite: "devflow", steps: [
 		{call: "render.quotesOf", args: [{a: {src: {file: "x.md", quote: "q one"}}, b: [{c: {src: {owner: "2026-12-04", says: "s"}}}, {d: {x: {src: {file: "pronto:y.md", quote: "q two"}}}}]}], expect: [{file: "x.md", quote: "q one"}, {file: "pronto:y.md", quote: "q two"}]},

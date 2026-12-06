@@ -19,8 +19,9 @@ import "list"
 }
 
 #PRule: {
-	says!: string
-	src!:  #PSource
+	says!:  string
+	short?: string
+	src!:   #PSource
 }
 
 // The causes release-cron records for a run (release-cron/schema.cue causes); a run with none has "".
@@ -144,7 +145,8 @@ workflow: release: {
 	// Who starts the runs: the lead's Claude Code session while its lease (`<state>/driver`) was touched
 	// in the last driverLeaseMin minutes, else the `cd` workflow.
 	driver: {
-		says: "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself"
+		says:  "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself"
+		short: "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow; a stale lease hands them back"
 		src: #PSource & {file: "pronto:AGENTS.md", quote: "fresh `driver` lease in its state dir (touched within 30 min)"}
 	}
 
@@ -181,11 +183,13 @@ workflow: release: {
 			src: {file: "pronto:docs/release-cron.md", quote: "which releases main as it fetches it (never an older commit)"}
 		},
 		{
-			says: "a run starts 2 h after the last one ended, released or failed (gap: 120)"
+			says:  "a run starts 2 h after the last one ended, released or failed (gap: 120)"
+			short: "a run starts 2 h after the last one ended, released or failed"
 			src: {file: "pronto:docs/release-cron.md", quote: "the next, for ever (`gap: 120`"}
 		},
 		{
-			says: "one release per app at a time; apps release in parallel"
+			says:  "one release per app at a time; apps release in parallel"
+			short: "one release per app at a time, apps in parallel"
 			src: {file: "pronto:AGENTS.md", quote: "Releases of different apps run in parallel"}
 		},
 		{
@@ -193,15 +197,18 @@ workflow: release: {
 			src: {file: "pronto:docs/release-cron.md", quote: "Its exit status gates the production release"}
 		},
 		{
-			says: "a failed release's fix is the first work of the agent that fixes it"
+			says:  "a failed release's fix is the first work of the agent that fixes it"
+			short: "a failed release's fix is its fixer's first work"
 			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
 		},
 		{
-			says: "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue"
+			says:  "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue"
+			short: "a failed release's fix is filed as a P1 bug for the release engineer, which jumps the queue"
 			src: {file: "pronto:AGENTS.md", quote: "Fixes from production deploy must be high priority for"}
 		},
 		{
-			says: "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it"
+			says:  "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it"
+			short: "a release that must not wait or must not happen is the owner's call: the owner pauses release-cron, never races it"
 			src: {file: "pronto:AGENTS.md", quote: "A release that must not wait, or must not happen, is the user's"}
 		},
 		{
@@ -209,8 +216,18 @@ workflow: release: {
 			src: {file: "pronto:AGENTS.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
 		},
 		{
-			says: "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again"
+			says:  "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again"
+			short: "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser reruns"
 			src: {file: "pronto:docs/release-cron.md", quote: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"}
+		},
+		{
+			says:  "after a failed release, at or after the release or confirm phase the new revision may already be serving: check which revision is serving before saying what is live"
+			short: "after a failed release, check which revision is serving before saying what is live"
+			src: {file: "pronto:docs/release-cron.md", quote: "What is serving is that ref, and empty when there is none"}
+		},
+		{
+			says: "a failed run's next run starts at once, without the gap, when main moves past the failed commit with a change that concerns the failure"
+			src: {file: "pronto:docs/release-cron.md", quote: "retried without the gap only when main's change since its commit touches what the failed checks read"}
 		},
 	]
 
@@ -232,7 +249,8 @@ workflow: release: {
 			src: {file: "pronto:AGENTS.md", quote: "A brief to another agent says \"one release per app\", never \"one release at a time\"."}
 		},
 		{
-			says: "a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario"
+			says:  "a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario"
+			short: "a retry, a longer timeout or a fixed sleep as a flaky scenario's fix"
 			src: {file: "pronto:AGENTS.md", quote: "A flaky scenario is a bug in the app or the harness, fixed at its cause"}
 		},
 	]
@@ -289,7 +307,8 @@ workflow: release: {
 		// that gave no verdict, one stopped because the preview failed first, a signal, a tree that moved.
 		noVerdictCauses: ["noVerdict", "rehearsalStopped", "signal", "treeMoved"]
 		noVerdict: #PRule & {
-			says: "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected"
+			says:  "a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected"
+			short: "a rehearsal with no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected"
 			src: {file: "release-cron/README.md", quote: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as"}
 		}
 		forbid: [...#PRule] & [
@@ -344,7 +363,8 @@ workflow: release: {
 		}
 		rules: [...#PRule] & [
 			{
-				says: "no record step changes the release's outcome: a board that cannot be reached, notes or maps that fail leave it released"
+				says:  "no record step changes the release's outcome: a board that cannot be reached, notes or maps that fail leave it released"
+				short: "no record step changes the release's outcome: an unreachable board or failing notes or maps leave it released"
 				src: {file: "pronto:docs/release-cron.md", quote: "a board that cannot be reached never changes the run's outcome"}
 			},
 			{
@@ -352,7 +372,8 @@ workflow: release: {
 				src: {file: "release-notes/README.md", quote: "A tag or a Release is never deleted or moved."}
 			},
 			{
-				says: "a failed record is repaired by hand: re-running publish is safe, and an existing Release is edited, not remade"
+				says:  "a failed record is repaired by hand: re-running publish is safe, and an existing Release is edited, not remade"
+				short: "a failed record is repaired by hand: re-running publish is safe; an existing Release is edited, not remade"
 				src: {file: "release-notes/README.md", quote: "A re-run is safe: a"}
 			},
 		]
