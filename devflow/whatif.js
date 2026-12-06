@@ -8,8 +8,8 @@
 // pass takes the same decisions at the same instants, so what it returns is its input: that identity is the oracle, held by the unit suite and by every `whatIfOf`
 // (the figures of the observed events and of the events replayed at today's value are compared as JSON, tolerance zero). What the replay cannot know is kept as observed
 // and counted, under fixed ids (devflow/stats.cue #WhatIfAssumption).
-import { leadRows, leadStages, machineStats, nextReady, pctOf, prMachine, reachedKeys, reachedPrIds, releaseState, SAMPLE_FLOOR, workflowJson } from "./flow.js";
-import { cmp, releaseInAt, releasePrep, releaseReplay } from "./replay.js";
+import { leadRows, machineStats, nextReady, pctOf, prMachine, releaseState, SAMPLE_FLOOR, staysOf, workflowJson } from "./flow.js";
+import { cmp, isRunLine, isSpaced, releaseInAt, releasePrep, releaseReplay } from "./replay.js";
 
 const DAY_MS = 86400000;
 const MIN = 60000;
@@ -37,10 +37,12 @@ export function parseWhatIf(text) {
   if (typeof text !== "string" || text.trim() === "" || text === "true") return { error: "--whatif needs a value: gap=<min>, slots=[<lane>:]<n>, rounds=<n>|none or fixFirst=off|on, separated by commas" };
   const specs = [];
   const whole = (v, r) => (/^\d{1,4}$/.test(v) && Number(v) >= r.min && Number(v) <= r.max ? Number(v) : null);
-  for (const part of text.split(",")) {
+  for (const raw of text.split(",")) {
+    const part = raw.trim();
     const m = /^([A-Za-z]+)=(.*)$/.exec(part);
     if (!m) return { error: `--whatif ${clean(part)}: not <parameter>=<value> (parameters: ${p.params.join(", ")})` };
-    const [, param, v] = m;
+    const param = m[1];
+    const v = m[2].trim();
     if (!p.params.includes(param)) return { error: `--whatif ${clean(param)}: not a parameter (${p.params.join(", ")})` };
     if (specs.some((s) => s.param === param)) return { error: `--whatif ${param} is given twice: each parameter is moved on its own` };
     if (param === "gap") {
@@ -67,8 +69,6 @@ export function parseWhatIf(text) {
 
 // --- gap and fixFirst=off (release) ---
 
-const isRunLine = (r) => ["released", "failed", "stopped"].includes(r.outcome) && Number.isFinite(Date.parse(r.started)) && r.ended !== null && r.ended !== undefined && Number.isFinite(Date.parse(r.ended));
-const isSpaced = (r) => r.outcome === "released" || r.outcome === "failed";
 /** A skip the loop wrote because nothing was new: whether it is written at all depends on the loop being due, so it is the one kept or dropped by the new policy. */
 const isUnchanged = (r) => r.outcome === "skipped" && r.skip === "unchanged";
 
@@ -97,7 +97,7 @@ const dueAt = (prep, t) => releaseState({ ...releaseInAt(prep, t).base, unhandle
 /** The app's run lines moved as if each spaced run had the gap `policy.gapMin` (minutes; undefined: each line's own, today's) and early retries were on (`policy.early`, default true: today),
  * `runs` being `reduceRuns`' lines oldest first. Lines before `opts.from` (ISO) are kept as they are; `opts.readAt` (ISO) is now, `opts.pollMin` fixes the poll. Returns `{runs, kinds, bounds}`: the lines
  * (same order and fields, `started` and `ended` moved, `gapMin` replaced on the spaced ones that differ), what each run was under today's policy (`kinds`, counted: `first`, `tick`, `held`, `early`, `forced`,
- * `pinned`) and the counts of what was assumed (`bounds`: `tickLag`, `lockBound`, `earlyUnknown`, `delayedNoLag`, `pushedOut`). With policy `{}` the lines returned are `runs`.
+ * `pinned`), the counts of what was assumed (`bounds`: `tickLag`, `lockBound`, `earlyUnknown`, `delayedNoLag`, `pushedOut`), `moves` (one `{i, s, e, s2, e2, inScope, dropped}` for each run, in start order, `i` its place in `runs`: where it was and where it went, so a figure can be taken on the runs observed whatever the policy does to them) and `pollMin`. With policy `{}` the lines returned are `runs`.
  *
  * Calibration. A run's decision instant `t*` is the first instant at or after the previous run's end at which the machine says `fetching` (firstFetching). Each run is then one of: `first` (no released or
  * failed run before it), `pinned` (it starts before the previous run's end), `early` (before `t*`, after a failed run: main moved past the failure), `forced` (before `t*`, after a release: a CD job's
@@ -111,7 +111,9 @@ export function releaseWhatIf(runs, app, policy = {}, opts = {}) {
   const g = policy.gapMin;
   const from = opts.from === undefined ? -Infinity : toMs(opts.from);
   const readAt = toMs(opts.readAt ?? Date.now());
-  const pollMs = releasePrep(runs, app, { pollMin: opts.pollMin }).pollMs;
+  const whole = releasePrep(runs, app, { pollMin: opts.pollMin });
+  const pollMs = whole.pollMs;
+  const tickWindow = whole.cfg.assumed.tickWindow;
   const prepOf = (lines) => releasePrep(lines, app, { pollMin: pollMs / MIN });
   const sOf = (r) => Date.parse(r.started);
   const eOf = (r) => Date.parse(r.ended);
@@ -135,7 +137,7 @@ export function releaseWhatIf(runs, app, policy = {}, opts = {}) {
       const ts = firstFetching(prepOf([...seen, ...fixed]), prevEnd);
       if (ts === null) kind = "held";
       else if (s < ts) kind = lastSpaced.outcome === "failed" ? "early" : "forced";
-      else if (s <= ts + 1.5 * pollMs && !skipsBetween(ts, s)) {
+      else if (s <= ts + tickWindow * pollMs && !skipsBetween(ts, s)) {
         kind = "tick";
         lag = s - ts;
       } else kind = "held";
@@ -150,6 +152,7 @@ export function releaseWhatIf(runs, app, policy = {}, opts = {}) {
   const kinds = { first: 0, tick: 0, held: 0, early: 0, forced: 0, pinned: 0 };
   const bounds = { tickLag: 0, lockBound: 0, earlyUnknown: 0, delayedNoLag: 0, pushedOut: 0 };
   const moved = new Map();
+  const moves = [];
   const movedRuns = [];
   let prevEnd2 = -Infinity;
   order.forEach((i, k) => {
@@ -182,6 +185,7 @@ export function releaseWhatIf(runs, app, policy = {}, opts = {}) {
     }
     const e2 = s2 + (e - s);
     prevEnd2 = e2;
+    moves.push({ i, s, e, s2, e2, inScope, dropped: e2 > readAt });
     if (e2 > readAt) {
       bounds.pushedOut++;
       moved.set(i, null);
@@ -205,7 +209,7 @@ export function releaseWhatIf(runs, app, policy = {}, opts = {}) {
       if (!dueAt(obsPrep, x) || dueAt(simPrep, x)) out.push(r);
     } else out.push(r);
   });
-  return { runs: out, kinds, bounds };
+  return { runs: out, kinds, bounds, moves, pollMin: pollMs / MIN };
 }
 
 // --- slots (queue) ---
@@ -237,7 +241,7 @@ function jobsOf(byKey, facts, lane, from) {
 /** The Ready queue and the lane's slots over time, run on `jobs` (the same engine to calibrate and to simulate). Time goes by arrivals into Ready, starts and releases; after the releases and arrivals of an
  * instant the rule is asked (`nextReady`) which issue may start, again and again, and each is claimed at that instant: it holds its slot from the claim. `mode` "calibrate": the starts are the observed
  * ones, an issue that starts when it was not claimed is pinned (and stays out of the queue in `sim`), one that was claimed gets its latency `lat` (start less claim). `mode` "sim": a pinned issue starts as it
- * did, a claimed one `lat` after its claim, and every slot is released `S` after its start. Returns the instants the jobs started at (`s2`), and how many issues the rule held back at `readAt` (`waiting`). */
+ * did, a claimed one `lat` after its claim, and every slot is released `S` after its start. Sets the instant each job started at (`s2`). */
 function runEngine(jobs, n, cfg, mode) {
   const evs = [];
   let seq = 0;
@@ -262,7 +266,6 @@ function runEngine(jobs, n, cfg, mode) {
   // The rule is asked from `from` on, from `from` itself first: what it would have let start by then is claimed then, not at the next event.
   if (Number.isFinite(cfg.from)) push(cfg.from, 1, null);
   const held = new Set();
-  let waiting = null;
   const queued = () => jobs.filter((j) => j.status === "queued");
   const claim = (t) => {
     for (;;) {
@@ -282,7 +285,6 @@ function runEngine(jobs, n, cfg, mode) {
   };
   while (evs.length) {
     const t = evs[0].t;
-    if (waiting === null && t > cfg.readAt) waiting = queued().length;
     for (;;) {
       while (evs.length && evs[0].t === t && evs[0].k < 2) {
         const { k, job } = evs.shift();
@@ -304,7 +306,17 @@ function runEngine(jobs, n, cfg, mode) {
       if (!(evs.length && evs[0].t === t)) break;
     }
   }
-  return { waiting: waiting ?? queued().length };
+}
+
+/** How many of the lane's issues are in Ready at `readAt` on `events`: each issue's last event at or before it is an entry into `ready`. Counted from the events, observed and moved alike, never from the model. */
+function waitingAt(events, lane, readAt) {
+  const last = new Map();
+  for (const e of events) {
+    if (toMs(e.at) > readAt) continue;
+    const l = last.get(e.id);
+    if (!l || toMs(e.at) >= toMs(l.at)) last.set(e.id, e);
+  }
+  return [...last.values()].filter((e) => e.to === "ready" && e.facts?.lane === lane).length;
 }
 
 /** One lane's issue starts moved as if it had `policy.slots` slots (undefined: today's) and, with `policy.fixFirst === false`, no jump for a fix-first issue (it queues in its turn). `issueEvents` are the
@@ -312,7 +324,7 @@ function runEngine(jobs, n, cfg, mode) {
  * reserved, order, jump}`, `opts` `{from, readAt, links}`: the issues that started before `from`, came from no Ready, or have no facts are pinned (kept as they started), and a claim is asked of the rule
  * only from `from` on. Returns `{issueEvents, prShift, starts, waiting, observedWaiting, bounds}`: the events with each simulated issue's events from its start on shifted by the same delta (an issue that
  * never starts is held back: its events from its start on are left out), the delta of each pull request `opts.links` (`owner/repo#n` to `{keys}`) names, each start observed and simulated, the issues
- * the rule holds back at `readAt` and `bounds` `{pinned, latencyKept, unread, blocked}`. With policy `{}` the events returned are `issueEvents`. */
+ * the lane's issues in Ready at `readAt`, observed and moved (`observedWaiting`, `waiting`: counted from the events) and `bounds` `{pinned, latencyKept, attributesNow, reentry, unread, blocked}`. With policy `{}` the events returned are `issueEvents`. */
 export function queueWhatIf(issueEvents, facts, lane, policy, today, opts = {}) {
   const from = opts.from === undefined ? -Infinity : toMs(opts.from);
   const readAt = toMs(opts.readAt ?? Date.now());
@@ -328,12 +340,12 @@ export function queueWhatIf(issueEvents, facts, lane, policy, today, opts = {}) 
     readAt,
     order: today.order ?? "ready",
     jump: today.jump ?? ["P0", "P1"],
-    reserved: lane === "engineer" ? today.reserved ?? 0 : 0,
+    reserved: today.reserved ?? 0,
     queued: (j) => ({ key: j.key, sequence: j.f.sequence, bug: !!j.f.bug && (fixFirstJumps || !j.f.fixFirst), feature: !!j.f.feature, priority: j.f.priority, readyAt: iso(j.a), filedAt: j.f.filedAt, ...(j.f.umbrella !== undefined ? { umbrella: j.f.umbrella } : {}) }),
   });
   const slots = today.slots[lane];
-  const cal = runEngine(jobs, slots, make(true), "calibrate");
-  const sim = runEngine(jobs, policy.slots ?? slots, make(policy.fixFirst !== false), "sim");
+  runEngine(jobs, slots, make(true), "calibrate");
+  runEngine(jobs, policy.slots ?? slots, make(policy.fixFirst !== false), "sim");
   const delta = new Map();
   const starts = {};
   let blocked = 0;
@@ -365,8 +377,9 @@ export function queueWhatIf(issueEvents, facts, lane, policy, today, opts = {}) 
       if (d !== undefined && d !== Infinity && prShift[id] === undefined) prShift[id] = d;
     }
   }
-  const pinned = jobs.filter((j) => j.pinned && j.s !== null).length + ignored;
-  return { issueEvents: out, prShift, starts, waiting: sim.waiting, observedWaiting: cal.waiting, bounds: { pinned, latencyKept, unread, blocked } };
+  const pinned = jobs.filter((j) => j.pinned && j.s !== null).length;
+  const attributesNow = jobs.filter((j) => !j.pinned && j.f).length;
+  return { issueEvents: out, prShift, starts, waiting: waitingAt(out, lane, readAt), observedWaiting: waitingAt(issueEvents, lane, readAt), bounds: { pinned, latencyKept, attributesNow, reentry: ignored, unread, blocked } };
 }
 
 /** The events of the ids `shifts` (`{id: ms}`) moved by their delta: a pull request's whole life moves with its issue's start. Those of no id in it are as given. */
@@ -430,111 +443,274 @@ export function roundsWhatIf(prEvents, n) {
 // --- figures, the oracle and the what-if ---
 
 const rawFigures = {
-  readyToRelease: (w) => w.lead?.toRelease ?? null,
-  readyToMerge: (w) => w.lead?.toMerge ?? null,
-  gapStage: (w) => w.lead?.stages.gap ?? null,
-  readyStage: (w) => w.lead?.stages.ready ?? null,
-  prStage: (w) => (w.lead ? { stage: w.lead.stages.pr, states: w.machines.pr?.states ?? null } : null),
+  readyToRelease: (w) => w.issue?.figs.readyToRelease ?? null,
+  readyToMerge: (w) => w.issue?.figs.readyToMerge ?? null,
+  gapStage: (w) => w.issue?.figs.gapStage ?? null,
+  readyStage: (w) => w.issue?.figs.readyStage ?? null,
+  prStage: (w) => (w.issue ? { stage: w.issue.figs.prStage, states: w.machines.pr?.states ?? null } : null),
   prToMerge: (w) => w.machines.pr?.toMerge ?? null,
-  released: (w) => w.lead?.released ?? null,
+  released: (w) => w.issue?.released ?? null,
   releaseRuns: (w) => (w.machines.release ? { runs: w.machines.release.runs, outcomes: w.machines.release.outcomes } : null),
   releaseRun: (w) => w.machines.release?.run ?? null,
   waitingGap: (w) => w.machines.release?.states["waiting-gap"] ?? null,
   restore: (w) => w.machines.release?.restore ?? null,
   restoreOpen: (w) => w.machines.release?.restore?.open ?? null,
-  fixFirstReady: (w) => w.extra?.fixFirstReady ?? null,
+  fixFirstReady: (w) => (w.issue && w.hasFix ? w.issue.figs.fixFirstReady : null),
   waitingAt: (w) => w.extra?.waitingAt ?? null,
 };
 
-/** The figures each parameter compares, by name (devflow/stats.cue #WhatIfFigure). */
+/** The figures each parameter shows, by name (devflow/stats.cue #WhatIfFigure). */
 const FIGURES = {
-  gap: ["readyToRelease", "gapStage", "released", "releaseRuns", "releaseRun", "waitingGap"],
+  gap: ["readyToRelease", "gapStage", "released", "releaseRun", "waitingGap", "restore"],
   slots: ["readyStage", "readyToMerge", "readyToRelease", "waitingAt"],
   rounds: ["prToMerge", "prStage", "readyToMerge", "readyToRelease"],
-  fixFirst: ["restore", "restoreOpen", "releaseRuns", "readyToRelease", "fixFirstReady"],
+  fixFirst: ["restore", "restoreOpen", "readyToRelease", "fixFirstReady"],
 };
 
+/** What else the oracle compares, though it is not shown: the runs that ended in the window and their outcomes. A count of runs ending in a window is no change for a policy that moves runs, only the ones that cross its edges. */
+const ORACLE_ONLY = { gap: ["releaseRuns"], slots: [], rounds: [], fixFirst: ["releaseRuns"] };
+
 /** The figures of one what-if parameter from `w` = `{machines: {pr, release}, lead, extra}` of one window (machineStats and leadStages over the same cohort): `{name: value}`, the whole objects, so that two sets
- * are equal when their JSON is. */
+ * are equal when their JSON is. These are the figures the oracle compares, those shown and those only compared. */
 export function figuresOf(param, w) {
-  return Object.fromEntries(FIGURES[param].map((name) => [name, rawFigures[name](w)]));
+  return Object.fromEntries([...FIGURES[param], ...ORACLE_ONLY[param]].map((name) => [name, rawFigures[name](w)]));
 }
 
-/** What a figure is as one number and the samples behind it: a p50 in ms (`#Pct`, or a stage's), a count, or null. */
+/** What a figure is as one number, the samples behind it and whether it is only a lower bound (a restore with a failure not yet restored): a p50 in ms (`#Pct`, or a stage's), a count, or null. */
 function shownOf(v) {
-  if (v === null || v === undefined) return { x: null, n: 0 };
-  if (typeof v === "number") return { x: v, n: v };
-  if (v.stage) return { x: v.stage.p50, n: v.stage.count };
-  if (v.runs !== undefined) return { x: v.runs, n: v.runs };
-  return { x: v.p50 ?? null, n: v.count ?? 0 };
+  if (v === null || v === undefined) return { x: null, n: 0, atLeast: false };
+  if (typeof v === "number") return { x: v, n: v, atLeast: false };
+  if (v.stage) return { x: v.stage.p50, n: v.stage.count, atLeast: v.stage.atLeast === true };
+  if (v.runs !== undefined) return { x: v.runs, n: v.runs, atLeast: false };
+  return { x: v.p50 ?? null, n: v.count ?? 0, atLeast: v.atLeast === true };
 }
 
 /** The figures that are counts, not times (a time is a p50 in ms). */
-export const COUNT_FIGURES = ["released", "releaseRuns", "restoreOpen", "waitingAt"];
+export const COUNT_FIGURES = ["released", "restoreOpen", "waitingAt"];
 
 const dur = (ms) => (ms >= DAY_MS ? `${(ms / DAY_MS).toFixed(1)}d` : ms >= 3600000 ? `${(ms / 3600000).toFixed(1)}h` : `${Math.round(ms / MIN)}m`);
 const sign = (ms) => `${ms < 0 ? "-" : "+"}${dur(Math.abs(ms))}`;
 
-/** The line of a figure's change: `p50 3.1d → 2.6d (-0.5d, n 9)` for a time, `9 → 10` for a count, and `too few to compare (n 5, floor 7)` below the sample floor. */
+/** The line of a figure's change: `p50 3.1d → 2.6d (-0.5d, n 9)` for a time, `9 → 10` for a count, `≥` before a lower bound, and `too few to compare (n 5, floor 7)` below the sample floor. */
 function sayOf(name, obs, wh, floor) {
   const isCount = COUNT_FIGURES.includes(name);
   if (obs.x === null || wh.x === null) return "n/a";
   if (isCount) return `${obs.x} → ${wh.x}`;
   const n = Math.min(obs.n, wh.n);
-  return n < floor ? `p50 ${dur(obs.x)} → ${dur(wh.x)} (too few to compare (n ${n}, floor ${floor}))` : `p50 ${dur(obs.x)} → ${dur(wh.x)} (${sign(wh.x - obs.x)}, n ${n})`;
+  const at = (o) => `${o.atLeast ? "≥ " : ""}${dur(o.x)}`;
+  const bound = obs.atLeast || wh.atLeast;
+  return n < floor ? `p50 ${at(obs)} → ${at(wh)} (too few to compare (n ${n}, floor ${floor}))` : `p50 ${at(obs)} → ${at(wh)} (${bound ? "at least " : ""}${sign(wh.x - obs.x)}, n ${n})`;
 }
 
 /** The figures of `reads`' events, or of `evs` in place of them, over the current window and the cohort pinned to the observed one. */
 function windowOf(reads, evs, cohort, extra = {}) {
   const win = { from: iso(reads.now.getTime() - reads.days * DAY_MS), to: iso(reads.now.getTime()) };
-  const issueEvents = evs.issueEvents;
+  // The issue figures are all over the one cohort (issueCohort), whichever side's events they are taken on; the rows are those of every issue the read holds, so one moved past the window still has its row.
+  const rows = reads.issue ? leadRows(evs.issueEvents, evs.prEvents, evs.releaseEvents ?? [], reads.links, win, { cohort: cohort.allKeys }) : [];
   return {
     machines: {
       ...(reads.prRead ? { pr: machineStats(evs.prEvents, "pr", win, { ids: cohort.ids }) } : {}),
       ...(evs.releaseEvents ? { release: machineStats(evs.releaseEvents, "release", win) } : {}),
     },
-    lead: reads.issue ? leadStages(issueEvents, evs.prEvents, evs.releaseEvents ?? [], reads.links, win, { cohort: cohort.keys }) : null,
+    issue: reads.issue ? leadCohort(cohort.keys, cohort.obsRows, rows, reads.now.getTime(), cohort.fixSet, evs.issueEvents) : null,
+    hasFix: !!reads.queue,
     extra,
     win,
-    rows: reads.issue ? leadRows(issueEvents, evs.prEvents, evs.releaseEvents ?? [], reads.links, win, { cohort: cohort.keys }) : [],
   };
 }
 
 const sortEvents = (events) => events.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id));
 
-/** The release events of every app's lines moved by `policy` (releaseWhatIf), replayed (releaseReplay), and what was assumed, summed over the apps. */
+/** The release events of every app's lines moved by `policy` (releaseWhatIf), replayed (releaseReplay), what was assumed, summed over the apps, and for each app its lines, where each run went (`moves`) and its events. */
 function releaseWorld(reads, policy) {
   const events = [];
   const kinds = { first: 0, tick: 0, held: 0, early: 0, forced: 0, pinned: 0 };
   const bounds = { tickLag: 0, lockBound: 0, earlyUnknown: 0, delayedNoLag: 0, pushedOut: 0 };
+  const apps = {};
+  let pollMin = 0;
   const from = iso(reads.now.getTime() - 2 * reads.days * DAY_MS);
   for (const [app, runs] of Object.entries(reads.releaseRuns)) {
     const r = releaseWhatIf(runs, app, policy, { from, readAt: iso(reads.now.getTime()) });
-    events.push(...releaseReplay(r.runs, app, { readAt: iso(reads.now.getTime()) }).events);
+    const ev = releaseReplay(r.runs, app, { readAt: iso(reads.now.getTime()) }).events;
+    events.push(...ev);
+    apps[app] = { runs, moves: r.moves, events: ev };
+    pollMin = Math.max(pollMin, r.pollMin);
     for (const k of Object.keys(kinds)) kinds[k] += r.kinds[k];
     for (const k of Object.keys(bounds)) bounds[k] += r.bounds[k];
   }
-  return { events: sortEvents(events), kinds, bounds };
+  return { events: sortEvents(events), kinds, bounds, apps, pollMin };
+}
+
+/** How far the runs that moved went from where they were: the number, and the median and the largest shift in ms. */
+function driftOf(world) {
+  const shifts = Object.values(world.apps).flatMap((a) => a.moves.filter((m) => m.inScope && !m.dropped && m.s2 !== m.s).map((m) => Math.abs(m.s2 - m.s))).sort((a, b) => a - b);
+  return { n: shifts.length, median: shifts.length ? shifts[(shifts.length - 1) >> 1] : 0, max: shifts.length ? shifts[shifts.length - 1] : 0 };
+}
+
+/** The runs as they were observed, as a world that moved nothing (each run's `s2` and `e2` its own): what today's replay is compared with, so the oracle never compares a world with itself. */
+export function observedWorld(reads) {
+  const apps = {};
+  for (const [app, runs] of Object.entries(reads.releaseRuns ?? {})) {
+    const moves = runs.map((r, i) => ({ i, r })).filter((x) => isRunLine(x.r)).sort((a, b) => Date.parse(a.r.started) - Date.parse(b.r.started) || a.i - b.i)
+      .map(({ i, r }) => ({ i, s: Date.parse(r.started), e: Date.parse(r.ended), s2: Date.parse(r.started), e2: Date.parse(r.ended), inScope: true, dropped: false }));
+    apps[app] = { runs, moves, events: [] };
+  }
+  return { apps };
+}
+
+/** The release figures taken on the runs OBSERVED to end in the window, each followed to wherever its policy put it (`world.apps[app].moves`, matched by the line's place): the run-length, the wait for the
+ * gap that followed each, and the time to restore of each failure that began a streak, to the end of the next released run on the same moved lines. A failure whose release ends after now, or never, is censored:
+ * it counts (in `open`) and enters the percentiles at the time it has waited so far, so `atLeast` says the figure is a lower bound, never dropped. `eventsOf(app)` are the events the waiting-gap stays are read from. */
+export function releaseCohort(reads, world, eventsOf, win, origin = "observed") {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  const readAt = reads.now.getTime();
+  const lengths = [];
+  const gaps = [];
+  const restores = [];
+  let open = 0;
+  let gapsOpen = 0;
+  for (const [app, a] of Object.entries(world.apps)) {
+    const stays = staysOf(eventsOf(app))[app] ?? [];
+    const order = a.moves;
+    let prev = null;
+    order.forEach((m, k) => {
+      const run = a.runs[m.i];
+      const inWin = m.e >= from && m.e < to;
+      if (inWin) {
+        lengths.push(m.e - m.s);
+        if (isSpaced(run) && !m.dropped) {
+          const stay = stays.find((st) => st.state === "waiting-gap" && Date.parse(st.at) === m.e2);
+          // A gap still going at now is censored at what it has lasted.
+          if (stay) {
+            gaps.push((stay.end === null ? readAt : Date.parse(stay.end)) - Date.parse(stay.at));
+            if (stay.end === null) gapsOpen++;
+          }
+        }
+        if (run.outcome === "failed" && prev !== "failed") {
+          const next = order.slice(k + 1).find((n) => a.runs[n.i].outcome === "released" && !n.dropped);
+          // The restore is measured on one timeline. `origin` "observed" (a policy that only delays runs, fixFirst): from the failure's end as observed, so it cannot shorten. "moved" (gap, which moves a failure earlier too): from its moved end,
+          // and the lock keeps the next release after it. A failure that itself moves past now has no restore to measure: it counts as open and is left out of the samples.
+          const from0 = origin === "moved" ? m.e2 : m.e;
+          if (m.dropped) open++;
+          else if (next) restores.push(next.e2 - from0);
+          else {
+            open++;
+            restores.push(Math.max(0, readAt - from0));
+          }
+        }
+      }
+      if (isSpaced(run)) prev = run.outcome;
+    });
+  }
+  return { releaseRun: pctOf(lengths), waitingGap: { ...pctOf(gaps), atLeast: gapsOpen > 0 }, restore: { ...pctOf(restores), open, atLeast: open > 0 }, restoreOpen: open };
+}
+
+/** The pull requests of the cohort: those the links tie to a key of it, whenever they ended, so a pull request merged before the window of an issue released in it is in. */
+function idsOf(reads, keys) {
+  const set = new Set(keys);
+  return Object.entries(reads.links ?? {}).filter(([, l]) => (l?.keys ?? []).some((k) => set.has(k))).map(([id]) => id).sort();
+}
+
+/** The issue cohort, defined once for every figure, side (observed, today's, the what-if's) and parameter: the issues observed released in the window, taken from the observed rows (`leadRows`, UNPINNED: every issue the read holds, over its whole
+ * lookback, so one merged before the window and released in it is in) whose `tEnd` is in `[from, to]`, as leadRows' own bound is. Sorted keys. */
+export function issueCohort(obsRows, win) {
+  const from = Date.parse(win.from);
+  const to = Date.parse(win.to);
+  return obsRows.filter((o) => o.tEnd !== null && o.tEnd >= from && o.tEnd <= to).map((o) => o.key).sort();
+}
+
+/** The issue figures over exactly `keys` (issueCohort), followed into `rows` (leadRows of the observed or the moved events): each figure has a start and an end event (readyStage: Ready to Implementing; readyToMerge: Ready to Merged; prStage:
+ * the pull request to Merged; gapStage: Merged to the run's start; readyToRelease: Ready to the run's end). A cohort issue that has reached the end by now is a sample; one that has not (its row has no release: `pushed`) is censored at what it has
+ * waited since the figure's start, and one with no row at all (`absent`) from its observed start, each with `atLeast`; nothing is dropped. `figs` holds each figure, `sampled` the keys each was taken over (always the cohort, the fix-first ones
+ * for fixFirstReady), `released` counts the cohort's issues with a release. An issue observed never released that the policy releases (`onlyByPolicy`) is in no figure. */
+export function leadCohort(keys, obsRows, rows, readAt, fixKeys = [], events = []) {
+  const fixSet = new Set(fixKeys);
+  const obs = new Map(obsRows.map((o) => [o.key, o]));
+  const by = new Map(rows.map((r) => [r.key, r]));
+  const cohort = new Set(keys);
+  const ended = (r) => r.tEnd !== null;
+  // Where an issue with no row stands: its first entry into Implementing at or after its Ready, on this side's events, if it has happened by now (readyStage and fixFirstReady end there, not at the merge).
+  const implemented = (key) => {
+    const o = obs.get(key);
+    const at = events.filter((e) => e.id === key && e.to === "implementing").map((e) => toMs(e.at)).filter((t) => t >= o.tReady && t <= readAt).sort((a, b) => a - b)[0];
+    return at === undefined ? null : at;
+  };
+  const spec = {
+    readyStage: { start: (x) => x.tReady, value: (r) => r.stages.ready, noRowEnd: implemented },
+    readyToMerge: { start: (x) => x.tReady, value: (r) => r.tMerge - r.tReady },
+    prStage: { start: (x) => x.tPr, value: (r) => r.stages.pr },
+    gapStage: { start: (x) => x.tMerge, value: (r) => r.stages.gap, ended },
+    readyToRelease: { start: (x) => x.tReady, value: (r) => r.tEnd - r.tReady, ended },
+    fixFirstReady: { start: (x) => x.tReady, value: (r) => r.stages.ready, only: fixSet, noRowEnd: implemented },
+  };
+  const figs = {};
+  const sampled = {};
+  for (const [name, f] of Object.entries(spec)) {
+    const over = keys.filter((k) => !f.only || f.only.has(k));
+    const xs = [];
+    // The keys the figure was really taken over, appended where each sample or censored value is: never copied from the input.
+    const seen = [];
+    let censored = 0;
+    for (const key of over) {
+      const r = by.get(key);
+      let x;
+      if (r) {
+        if (!f.ended || f.ended(r)) x = f.value(r);
+      } else if (f.noRowEnd) {
+        const t = f.noRowEnd(key);
+        if (t !== null) x = t - f.start(obs.get(key));
+      }
+      if (x === undefined) {
+        censored++;
+        x = Math.max(0, readAt - f.start(r ?? obs.get(key)));
+      }
+      xs.push(x);
+      seen.push(key);
+    }
+    if (xs.length !== over.length) throw new Error(`${name}: ${xs.length} values for ${over.length} issues`);
+    figs[name] = { ...pctOf(xs), atLeast: censored > 0 };
+    sampled[name] = seen;
+  }
+  const released = keys.filter((k) => by.get(k) && ended(by.get(k))).length;
+  figs.released = released;
+  const pushed = keys.filter((k) => by.get(k) && !ended(by.get(k))).length;
+  const absent = keys.filter((k) => !by.has(k)).length;
+  const onlyByPolicy = rows.filter((r) => ended(r) && !cohort.has(r.key) && obs.has(r.key) && obs.get(r.key).tEnd === null).length;
+  return { figs, sampled, readyToRelease: figs.readyToRelease, gapStage: figs.gapStage, released, pushed, absent, onlyByPolicy, keys: [...keys] };
 }
 
 /** One what-if: `spec` `{param, lane?, value}` (parseWhatIf) on `reads` (flowsnap.ts FlowReads), pure and reading nothing. `value` is moved on its own; the figures are those of the observed events, of the
- * events replayed with today's policy and of the events replayed with `value`, all over the same cohort. `exact` says the first two are equal as JSON; when they are not, the values are withheld (`null`) and
- * `differs` names the figures. Throws when `reads` lacks what the parameter moves (no release lines, no board). */
-export function whatIfOf(reads, spec) {
+ * events replayed with today's policy and of the events replayed with `value`, all over the same cohort (the issues and pull requests, and for the release figures the runs, observed in the window, each followed
+ * to where the policy puts it). `exact` says the first two are equal as JSON (printed "replays today: yes"); when they are not, the values are withheld (`null`) and `differs` names the figures. `missing` names
+ * what was not read that a figure needs, and `partial` follows from it. Throws when `reads` lacks what the parameter moves (no release lines, no queue for slots). */
+export function whatIfOf(reads, spec, probe = null) {
   const { param } = spec;
   const win = { from: iso(reads.now.getTime() - reads.days * DAY_MS), to: iso(reads.now.getTime()) };
   const issueEvents = reads.issue?.issueEvents ?? [];
-  const cohort = { keys: reachedKeys(issueEvents, win), ids: reachedPrIds(reads.prEvents, win) };
   const observed = { issueEvents, prEvents: reads.prEvents, releaseEvents: reads.releaseEvents };
+  // The one issue cohort, first: the issues observed released in the window, from the observed rows of every issue the read holds. Every issue figure, on every side, is over it.
+  const allKeys = [...new Set(issueEvents.map((e) => e.id))];
+  const obsRows = reads.issue ? leadRows(issueEvents, reads.prEvents, reads.releaseEvents, reads.links, win, { cohort: allKeys }) : [];
+  const keys = issueCohort(obsRows, win);
+  const cohort = { keys, allKeys, obsRows, ids: idsOf(reads, keys), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
   const bounds = {};
   const add = (k, n) => {
     if (n > 0) bounds[k] = (bounds[k] ?? 0) + n;
   };
-  let partial = false;
+  const missing = new Set();
+  if (!reads.issue) missing.add("board");
   let today;
   let todayVaries;
-  // What the observed window adds to its figures beside the events: the issues the rule holds back, the fix-first issues' Ready time.
+  // What the observed window adds to its figures beside the events, and the release figures taken on the runs observed in it.
   let obsExtra = {};
+  let obsPinned = null;
+  let todayPinned = null;
+  let valPinned = null;
+  let todayW;
+  let valW;
+  let drift = null;
+  let poll = null;
   /** @type {Record<string, any>} */
   let todayFigs;
   let valueFigs;
@@ -554,9 +730,23 @@ export function whatIfOf(reads, spec) {
     const r = queueWhatIf(q.events, q.facts, lane, policy, q.today, { from: iso(reads.now.getTime() - 2 * reads.days * DAY_MS), readAt: iso(reads.now.getTime()), links: reads.links });
     return { r, evs: { issueEvents: r.issueEvents, prEvents: shiftEvents(reads.prEvents, r.prShift), releaseEvents: reads.releaseEvents } };
   };
-  const fixKeys = () => cohort.keys.filter((k) => reads.queue.facts[k]?.fixFirst);
-  const fixFirstReady = (evs) => pctOf(leadRows(evs.issueEvents, evs.prEvents, evs.releaseEvents, reads.links, win, { cohort: fixKeys() }).map((r) => r.stages.ready).filter((x) => x > 0));
-  const pushedOut = (w) => Math.max(0, cohort.keys.length - w.rows.length);
+  const releaseBounds = (val) => {
+    add("tickLag", val.bounds.tickLag);
+    add("heldAnchor", val.kinds.held);
+    add("durationsKept", val.kinds.first + val.kinds.tick + val.kinds.held + val.kinds.early + val.kinds.forced + val.kinds.pinned - val.bounds.pushedOut);
+    add("lockBound", val.bounds.lockBound);
+    add("runsPushedOut", val.bounds.pushedOut);
+    drift = driftOf(val);
+    add("startDrift", drift.n);
+    poll = Math.round(val.pollMin);
+  };
+  const queueBounds = (r) => {
+    add("pinnedStart", r.bounds.pinned);
+    add("latencyKept", r.bounds.latencyKept);
+    add("attributesNow", r.bounds.attributesNow);
+    add("reentryNoSlot", r.bounds.reentry);
+    add("unread", r.bounds.unread + (reads.queue.unread ?? 0));
+  };
 
   if (param === "gap") {
     needRuns();
@@ -565,17 +755,17 @@ export function whatIfOf(reads, spec) {
     const gaps = gapsOf();
     today = workflowJson().release.gapMin;
     todayVaries = gaps.size > 1 || (gaps.size === 1 && !gaps.has(today));
-    todayFigs = figuresOf(param, windowOf(reads, { ...observed, releaseEvents: base.events }, cohort));
-    const vw = windowOf(reads, { ...observed, releaseEvents: val.events }, cohort);
-    valueFigs = figuresOf(param, vw);
+    todayW = windowOf(reads, { ...observed, releaseEvents: base.events }, cohort);
+    valW = windowOf(reads, { ...observed, releaseEvents: val.events }, cohort);
+    todayFigs = figuresOf(param, todayW);
+    valueFigs = figuresOf(param, valW);
     valueVal = spec.value;
-    add("tickLag", val.bounds.tickLag);
-    add("heldAnchor", val.kinds.held);
+    obsPinned = releaseCohort(reads, observedWorld(reads), (app) => reads.releaseEvents.filter((e) => e.id === app), win, "moved");
+    todayPinned = releaseCohort(reads, base, (app) => base.apps[app].events, win, "moved");
+    valPinned = releaseCohort(reads, val, (app) => val.apps[app].events, win, "moved");
+    releaseBounds(val);
     add("earlyKept", val.kinds.early);
     add("earlyUnknown", val.bounds.earlyUnknown);
-    add("lockBound", val.bounds.lockBound);
-    add("durationsKept", val.kinds.first + val.kinds.tick + val.kinds.held + val.kinds.early + val.kinds.forced + val.kinds.pinned - val.bounds.pushedOut);
-    add("pushedOut", val.bounds.pushedOut + pushedOut(vw));
   } else if (param === "slots") {
     needQueue();
     const lane = spec.lane ?? "engineer";
@@ -583,68 +773,82 @@ export function whatIfOf(reads, spec) {
     const val = queueWorld(lane, { slots: spec.value });
     today = reads.queue.today.slots[lane];
     obsExtra = { waitingAt: base.r.observedWaiting };
-    todayFigs = figuresOf(param, windowOf(reads, base.evs, cohort, { waitingAt: base.r.waiting }));
-    const vw = windowOf(reads, val.evs, cohort, { waitingAt: val.r.waiting });
-    valueFigs = figuresOf(param, vw);
+    todayW = windowOf(reads, base.evs, cohort, { waitingAt: base.r.waiting });
+    valW = windowOf(reads, val.evs, cohort, { waitingAt: val.r.waiting });
+    todayFigs = figuresOf(param, todayW);
+    valueFigs = figuresOf(param, valW);
     valueVal = spec.value;
-    partial = reads.queue.unread > 0;
-    add("pinnedStart", val.r.bounds.pinned);
-    add("latencyKept", val.r.bounds.latencyKept);
-    add("attributesNow", val.r.bounds.latencyKept);
-    add("unread", val.r.bounds.unread + (reads.queue.unread ?? 0));
-    add("pushedOut", val.r.bounds.blocked + pushedOut(vw));
+    if (reads.queue.unread > 0) missing.add("queue");
+    queueBounds(val.r);
   } else if (param === "rounds") {
     today = prMachine().roundCap ?? null;
     const base = roundsWhatIf(reads.prEvents, today);
     const val = roundsWhatIf(reads.prEvents, spec.value);
-    todayFigs = figuresOf(param, windowOf(reads, { ...observed, prEvents: base.prEvents }, cohort));
-    const vw = windowOf(reads, { ...observed, prEvents: val.prEvents }, cohort);
-    valueFigs = figuresOf(param, vw);
+    todayW = windowOf(reads, { ...observed, prEvents: base.prEvents }, cohort);
+    valW = windowOf(reads, { ...observed, prEvents: val.prEvents }, cohort);
+    todayFigs = figuresOf(param, todayW);
+    valueFigs = figuresOf(param, valW);
     valueVal = spec.value;
-    partial = reads.prPartial === true;
+    if (!reads.prRead || reads.prPartial === true) missing.add("pullRequests");
     add("unknownRound", val.bounds.unknownRound);
     add("recheckCut", val.bounds.recheckCut);
-    add("pushedOut", pushedOut(vw));
   } else if (param === "fixFirst") {
     needRuns();
     today = true;
     const relBase = releaseWorld(reads, {});
     const relVal = releaseWorld(reads, { early: spec.value });
     const haveQueue = !!reads.queue;
+    if (!haveQueue) missing.add("queue");
+    else if (reads.queue.unread > 0) missing.add("queue");
     const baseQ = haveQueue ? queueWorld("engineer", {}) : null;
     const valQ = haveQueue ? queueWorld("engineer", { fixFirst: spec.value }) : null;
-    obsExtra = haveQueue ? { fixFirstReady: fixFirstReady(observed) } : {};
-    todayFigs = { ...figuresOf(param, windowOf(reads, { ...observed, releaseEvents: relBase.events }, cohort, haveQueue ? { fixFirstReady: fixFirstReady(baseQ.evs) } : {})) };
-    const vwRel = windowOf(reads, { ...observed, releaseEvents: relVal.events }, cohort, haveQueue ? { fixFirstReady: fixFirstReady(valQ.evs) } : {});
-    valueFigs = figuresOf(param, vwRel);
+    // One window for each side: the release lines and, with the queue read, the issues' starts both as the side moves them, so every issue figure is over the one cohort on the one set of events.
+    todayW = windowOf(reads, { ...(baseQ ? baseQ.evs : observed), releaseEvents: relBase.events }, cohort);
+    valW = windowOf(reads, { ...(valQ ? valQ.evs : observed), releaseEvents: relVal.events }, cohort);
+    todayFigs = figuresOf(param, todayW);
+    valueFigs = figuresOf(param, valW);
     valueVal = spec.value;
-    partial = !haveQueue || reads.queue.unread > 0;
-    add("couplingIgnored", relVal.kinds.early);
-    add("earlyKept", spec.value ? relVal.kinds.early : 0);
+    obsPinned = releaseCohort(reads, observedWorld(reads), (app) => reads.releaseEvents.filter((e) => e.id === app), win);
+    todayPinned = releaseCohort(reads, relBase, (app) => relBase.apps[app].events, win);
+    valPinned = releaseCohort(reads, relVal, (app) => relVal.apps[app].events, win);
+    releaseBounds(relVal);
+    // The retry moved alone, whose wait for a later fix is not modelled, is a retry that was early and is not now.
+    if (!spec.value) add("couplingIgnored", relVal.kinds.early);
+    else add("earlyKept", relVal.kinds.early);
     add("delayedNoLag", relVal.bounds.delayedNoLag);
-    add("lockBound", relVal.bounds.lockBound);
-    add("tickLag", relVal.bounds.tickLag);
-    add("heldAnchor", relVal.kinds.held);
-    add("durationsKept", relVal.kinds.first + relVal.kinds.tick + relVal.kinds.held + relVal.kinds.early + relVal.kinds.forced + relVal.kinds.pinned - relVal.bounds.pushedOut);
     if (haveQueue) {
-      add("pinnedStart", valQ.r.bounds.pinned);
-      add("latencyKept", valQ.r.bounds.latencyKept);
-      add("attributesNow", valQ.r.bounds.latencyKept);
-      add("unread", valQ.r.bounds.unread + (reads.queue.unread ?? 0));
+      queueBounds(valQ.r);
     }
-    add("pushedOut", relVal.bounds.pushedOut + (haveQueue ? valQ.r.bounds.blocked : 0));
   } else throw new Error(`no what-if named ${String(param)}`);
 
-  const observedFigs = figuresOf(param, windowOf(reads, observed, cohort, obsExtra));
-  const differs = FIGURES[param].filter((name) => JSON.stringify(observedFigs[name]) !== JSON.stringify(todayFigs[name]));
+  const obsW = windowOf(reads, observed, cohort, obsExtra);
+  const observedFigs = figuresOf(param, obsW);
+  const leadVal = valW.issue;
+  // What a test can look at: for each side, each issue figure and the keys it was taken over.
+  if (probe) probe.issues = { observed: obsW.issue?.sampled ?? {}, today: todayW.issue?.sampled ?? {}, whatif: leadVal?.sampled ?? {}, cohort: [...keys] };
+  if (leadVal) {
+    add("issuesCensored", leadVal.pushed);
+    add("issuesPushedOut", leadVal.absent);
+  }
+  // What is shown is the oracle's figure, but for the release figures that follow the runs observed in the window, each to where the policy puts it (a policy that moves runs moves some across the window's edges). The oracle compares those too:
+  // today's policy must print what was observed.
+  const pinnedObs = obsPinned ?? {};
+  const pinnedToday = todayPinned ?? {};
+  const pinnedVal = valPinned ?? {};
+  const differs = [...new Set([
+    ...Object.keys(observedFigs).filter((name) => JSON.stringify(observedFigs[name]) !== JSON.stringify(todayFigs[name])),
+    ...FIGURES[param].filter((name) => Object.hasOwn(pinnedObs, name) && JSON.stringify(pinnedObs[name]) !== JSON.stringify(pinnedToday[name])),
+  ])];
   const exact = differs.length === 0;
+  const shownFrom = (figs, pinned, name) => (pinned && Object.hasOwn(pinned, name) ? pinned[name] : figs[name]);
   const figures = FIGURES[param].map((name) => {
-    const o = shownOf(observedFigs[name]);
-    if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: `not exact: values withheld` };
-    const v = shownOf(valueFigs[name]);
+    const o = shownOf(shownFrom(observedFigs, pinnedObs, name));
+    if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
+    const v = shownOf(shownFrom(valueFigs, pinnedVal, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };
   });
+  // A figure that is null because its source was not read says which source: the board for the lead's, the queue for the fix-first issues', the pull requests' for the rounds'.
   return {
     param,
     ...(param === "slots" ? { lane: spec.lane ?? "engineer" } : {}),
@@ -653,9 +857,13 @@ export function whatIfOf(reads, spec) {
     value: valueVal,
     exact,
     ...(exact ? {} : { differs }),
-    partial,
+    partial: missing.size > 0,
+    ...(missing.size ? { missing: [...missing].sort() } : {}),
     figures,
+    ...(exact && leadVal && leadVal.onlyByPolicy > 0 ? { releasedOnlyByPolicy: leadVal.onlyByPolicy } : {}),
     bounds: exact ? bounds : {},
+    ...(exact && drift && drift.n > 0 ? { drift: { median: drift.median, max: drift.max } } : {}),
+    ...(exact && poll ? { poll } : {}),
   };
 }
 
@@ -669,7 +877,7 @@ export const FIGURE_LABELS = {
   readyStage: "Ready stage",
   prStage: "PR stage",
   prToMerge: "PR to merge",
-  released: "released",
+  released: "released, of the window's issues",
   releaseRuns: "runs",
   releaseRun: "run",
   waitingGap: "waiting-gap",
@@ -679,23 +887,29 @@ export const FIGURE_LABELS = {
   waitingAt: "held back in Ready",
 };
 
-/** What each assumption means, by its id (stats.cue #WhatIfAssumption), for `n` of them: fixed sentences, never free text. */
+const pl = (n, one, many) => (n === 1 ? one : many);
+
+/** What each assumption means, by its id (stats.cue #WhatIfAssumption), for `n` of them and the what-if `w` (its `poll` in minutes and `drift`): fixed sentences, never free text. */
 export const ASSUMPTION_SAYS = {
-  tickLag: (n) => `${n} runs keep the lag they had after the gap ended (each start is right to one poll, 10 minutes)`,
-  heldAnchor: (n) => `${n} runs that waited for something new, or for a late machine, keep their time unless the new gap ends later`,
-  earlyKept: (n) => `${n} retries after a failure keep their time`,
-  earlyUnknown: (n) => `${n} retries the new gap would have started earlier keep their time (what an earlier run would have found is unknown)`,
-  delayedNoLag: (n) => `${n} retries wait for the end of the gap with no lag known (up to one poll)`,
-  lockBound: (n) => `${n} runs start when the run before them ends (the lock: one run at a time)`,
-  durationsKept: (n) => `${n} runs take as long and end as they did, whenever they start`,
-  pinnedStart: (n) => `${n} issues start as they did: the rule alone would not have started them then`,
-  latencyKept: (n) => `${n} issues start as long after the rule lets them as they did`,
-  attributesNow: (n) => `${n} issues are simulated with the labels and priority they have now`,
-  unread: (n) => `${n} issues were not read, so the lane is incomplete`,
-  unknownRound: (n) => `${n} pull requests have a Codex round the log cannot say and are left whole`,
-  recheckCut: (n) => `${n} rechecks are taken out with the extra round that caused them`,
-  pushedOut: (n) => `${n} moved past now and are left out`,
-  couplingIgnored: (n) => `${n} retries are moved alone: the fix they waited for is not modelled`,
+  tickLag: (n, w) => `${n} ${pl(n, "run keeps", "runs keep")} the lag ${pl(n, "it", "they")} had after the gap ended (each start is right to one poll, ${Number.isFinite(w?.poll) ? w.poll : 10} minutes)`,
+  heldAnchor: (n) => `${n} ${pl(n, "run that waited for something new, or for a late machine, keeps its time", "runs that waited for something new, or for a late machine, keep their time")} unless the new gap ends later`,
+  earlyKept: (n) => `${n} ${pl(n, "retry after a failure keeps its time", "retries after a failure keep their time")}`,
+  earlyUnknown: (n) => `${n} ${pl(n, "retry the new gap would have started earlier keeps its time", "retries the new gap would have started earlier keep their time")} (what an earlier run would have found is unknown)`,
+  delayedNoLag: (n) => `${n} ${pl(n, "retry waits", "retries wait")} for the end of the gap with no lag known (up to one poll)`,
+  lockBound: (n) => `${n} ${pl(n, "run starts", "runs start")} when the run before ${pl(n, "it ends", "them ends")} (the lock: one run at a time)`,
+  durationsKept: (n) => `${n} ${pl(n, "run takes", "runs take")} as long and ${pl(n, "ends", "end")} as ${pl(n, "it", "they")} did, whenever ${pl(n, "it starts", "they start")}`,
+  startDrift: (n, w) => `${n} ${pl(n, "run starts", "runs start")} earlier or later than ${pl(n, "it", "they")} did, by a median of ${w?.drift ? dur(w.drift.median) : "n/a"} and at most ${w?.drift ? dur(w.drift.max) : "n/a"}`,
+  pinnedStart: (n) => `${n} ${pl(n, "issue starts", "issues start")} as ${pl(n, "it", "they")} did: the rule alone would not have started ${pl(n, "it", "them")} then`,
+  latencyKept: (n) => `${n} ${pl(n, "issue starts", "issues start")} as long after the rule lets ${pl(n, "it", "them")} as ${pl(n, "it", "they")} did`,
+  attributesNow: (n) => `${n} ${pl(n, "issue is", "issues are")} simulated with the labels and priority ${pl(n, "it has", "they have")} now`,
+  reentryNoSlot: (n) => `${n} later ${pl(n, "stay", "stays")} in Implementing of an issue that went back ${pl(n, "holds", "hold")} no slot in the simulation`,
+  unread: (n) => `${n} ${pl(n, "issue was", "issues were")} not read, so the lane is incomplete`,
+  unknownRound: (n) => `${n} ${pl(n, "pull request has a Codex round the log cannot say and is", "pull requests have a Codex round the log cannot say and are")} left whole`,
+  recheckCut: (n) => `${n} ${pl(n, "recheck is", "rechecks are")} taken out with the extra round that caused ${pl(n, "it", "them")}`,
+  runsPushedOut: (n) => `${n} ${pl(n, "run moved", "runs moved")} past now and ${pl(n, "is", "are")} left out`,
+  issuesCensored: (n) => `${n} ${pl(n, "issue", "issues")} observed released ${pl(n, "has", "have")} no release by now: counted at what ${pl(n, "it has", "they have")} waited so far`,
+  issuesPushedOut: (n) => `${n} ${pl(n, "issue no longer merges", "issues no longer merge")} by now and ${pl(n, "is", "are")} censored at what ${pl(n, "it has", "they have")} waited`,
+  couplingIgnored: (n) => `${n} ${pl(n, "retry is", "retries are")} moved alone: the fix ${pl(n, "it", "they")} waited for is not modelled`,
 };
 
 /** `gap=60`, `slots=engineer:5`, `rounds=2` (`none`), `fixFirst=off`: a what-if as it was asked. */
@@ -709,13 +923,23 @@ function todayName(w) {
   return w.param === "fixFirst" ? (w.today ? "on" : "off") : w.today === null ? "no cap" : String(w.today);
 }
 
+/** A name from a saved snapshot as one printable line: control characters and anything but ASCII are `?`. */
+const plain = (x, n = 400) => [...String(x)].map((c) => {
+  const k = c.codePointAt(0);
+  // Control characters, and the ones that reorder or break a line (bidi marks and isolates, the line and paragraph separators).
+  return k < 32 || (k >= 127 && k < 160) || (k >= 0x202a && k <= 0x202e) || (k >= 0x2066 && k <= 0x2069) || k === 0x2028 || k === 0x2029 ? "?" : c;
+}).join("").slice(0, n);
+const printable = (x, n = 40) => String(x).replace(/[^\x20-\x7e]/g, "?").slice(0, n);
+
 /** The lines the terminal prints for a what-if (`#WhatIf`): `what if gap=60 (today 120; exact):`, one line of the figures, and the assumptions. */
 export function whatIfLines(w) {
-  const head = `what if ${whatIfName(w)} (today ${todayName(w)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "exact" : `not exact: ${(w.differs ?? []).join(", ")}`})${w.partial ? " partial data" : ""}:`;
+  const head = plain(`what if ${printable(whatIfName(w), 80)} (today ${printable(todayName(w), 40)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "replays today: yes" : `replays today: no, differs in ${(w.differs ?? []).map((x) => printable(x)).join(", ")}`})${w.partial ? ` partial data${w.missing?.length ? ` (${w.missing.map((x) => printable(x)).join(", ")} not read)` : ""}` : ""}:`);
   if (!w.exact) return [head, "  values withheld: today's policy replayed does not give the observed figures"];
-  const out = [head, `  ${w.figures.map((f) => `${FIGURE_LABELS[f.name]} ${f.say}`).join("; ")}`];
-  const said = Object.entries(w.bounds ?? {}).filter(([id, n]) => n > 0 && ASSUMPTION_SAYS[id]).map(([id, n]) => ASSUMPTION_SAYS[id](n));
-  if (said.length) out.push(`  assumed: ${said.join("; ")}`);
+  const only = Number.isInteger(w.releasedOnlyByPolicy) && w.releasedOnlyByPolicy > 0 ? [plain(`  releasedOnlyByPolicy: ${w.releasedOnlyByPolicy} ${w.releasedOnlyByPolicy === 1 ? "issue the policy would also release" : "issues the policy would also release"} (not in the figures)`)] : [];
+  const out = [head, plain(`  ${w.figures.map((f) => `${Object.hasOwn(FIGURE_LABELS, f.name) ? FIGURE_LABELS[f.name] : printable(f.name)} ${plain(f.say, 200)}`).join("; ")}`, 2000)];
+  const said = Object.entries(w.bounds ?? {}).filter(([id, n]) => n > 0 && Object.hasOwn(ASSUMPTION_SAYS, id)).map(([id, n]) => ASSUMPTION_SAYS[id](n, w));
+  out.push(...only);
+  if (said.length) out.push(plain(`  assumed: ${said.join("; ")}`, 2000));
   return out;
 }
 
@@ -730,7 +954,7 @@ export function whatIfsOf(reads, specs) {
     try {
       const w = whatIfOf(reads, spec);
       whatif.push(w);
-      if (!w.exact) unavailable.push(`what if ${name}: not exact, today's policy replayed differs from the observed in ${(w.differs ?? []).join(", ")}: values withheld`);
+      if (!w.exact) unavailable.push(`what if ${name}: does not replay today's policy: it differs from the observed in ${(w.differs ?? []).join(", ")}: values withheld`);
     } catch (e) {
       unavailable.push(`what if ${name}: ${String(/** @type {Error} */ (e)?.message ?? e).replace(/[^\x20-\x7e]/g, "?").slice(0, 160)}`);
     }

@@ -136,8 +136,8 @@ package devflow
 // moved to the gap's end with no lag known (up to one poll); `lockBound` runs the lock moved to the previous run's end; `durationsKept` runs that take as long and end as they did whenever they start;
 // `pinnedStart` issues that started when the rule alone would not have started them, kept at their time; `latencyKept` issues the rule started after the latency observed; `attributesNow` issues
 // simulated with the labels and priority they have now; `unread` issues the read left out; `unknownRound` pull requests whose Codex round is unknown, left whole; `recheckCut` rechecks taken
-// out with an extra round; `pushedOut` runs or issues the change moved past now; `couplingIgnored` retries whose wait for a later fix is not modelled.
-#WhatIfAssumption: "tickLag" | "heldAnchor" | "earlyKept" | "earlyUnknown" | "delayedNoLag" | "lockBound" | "durationsKept" | "pinnedStart" | "latencyKept" | "attributesNow" | "unread" | "unknownRound" | "recheckCut" | "pushedOut" | "couplingIgnored"
+// out with an extra round; `runsPushedOut` runs the change moved past now; `issuesPushedOut` issues of the cohort that no longer reach the end by now; `issuesCensored` issues observed released that have no release by now, counted at what they have waited; `startDrift` runs that start earlier or later than they did (the median and largest shift in `drift`: the lock stacks moved runs behind each other); `reentryNoSlot` later stays in Implementing of an issue that went back, which hold no slot in the simulation; `couplingIgnored` retries whose wait for a later fix is not modelled.
+#WhatIfAssumption: "tickLag" | "heldAnchor" | "earlyKept" | "earlyUnknown" | "delayedNoLag" | "lockBound" | "durationsKept" | "pinnedStart" | "latencyKept" | "attributesNow" | "reentryNoSlot" | "unread" | "unknownRound" | "recheckCut" | "runsPushedOut" | "issuesPushedOut" | "issuesCensored" | "startDrift" | "couplingIgnored"
 
 // The figures a what-if compares, one name each.
 #WhatIfFigure: "readyToRelease" | "readyToMerge" | "gapStage" | "readyStage" | "prStage" | "prToMerge" | "released" | "releaseRuns" | "releaseRun" | "waitingGap" | "restore" | "restoreOpen" | "fixFirstReady" | "waitingAt"
@@ -163,7 +163,14 @@ whatifParams: {
 	differs?: [...#WhatIfFigure]
 	// The read left issues or pull requests out: the figures rest on part of the data.
 	partial: bool
+	// What was not read that a figure needs, when `partial`: the board (the lead's figures), the queue (every issue of two windows, for the fix-first issues and the lane), the pull requests (the rounds'), the release lines.
+	missing?: [...("board" | "queue" | "pullRequests" | "releaseLines")]
+	// How far runs moved (ms) and the poll in minutes the tick lags are right to.
+	drift?: {median: int & >=0, max: int & >=0}
+	poll?: int & >0
 	// `observed` and `whatif` are a p50 in ms or a count; `n` the samples behind each; `delta` is null when either side has fewer than the sample floor, or no value.
+	// Issues the policy releases that were not observed released in the window: in no figure, counted here.
+	releasedOnlyByPolicy?: int & >0
 	figures: [...{name: #WhatIfFigure, observed: number | null, whatif: number | null, n: [int & >=0, int & >=0], delta: number | null, say: string}]
 	bounds: {[#WhatIfAssumption]: int & >=0}
 }

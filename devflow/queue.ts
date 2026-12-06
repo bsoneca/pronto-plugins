@@ -6,11 +6,12 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
+import { featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
 import { safe } from "./now.ts";
 import { cmp, issueReplay } from "./replay.js";
+import { FIX_FIRST_PREFIX } from "./fixfirst.js";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
 
 const DAY = 86400000;
@@ -110,6 +111,9 @@ export interface Queued {
   starving: boolean;
 }
 
+/** Whether issue `i` is in `lane`: the lane the modules give it, or, for the lane "feature", an engineer's feature issue (the session of a slot reserved for them). */
+export const inLane = (ctx: Ctx, i: Issue, lane: string) => (lane === "feature" ? ctx.laneOf(i) === "engineer" && featureOf(i.labels, ctx.featureLabel) : ctx.laneOf(i) === lane);
+
 /** The Ready issues in the order they are pulled (`queue.order`): a jumping bug (P0's first), then the oldest in Ready, or the oldest filed.
  * `lane` keeps one lane's alone, before any activity is read. A Ready issue the board cannot date (no
  * move into Ready and no creation time) is an error, never a silent place in the queue. */
@@ -117,7 +121,7 @@ export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date
   if (!ctx.lanes) throw new Error("readyQueue needs a context read with its lanes (contextOf(..., true))");
   // The lane "feature" is the engineer lane's feature issues alone (the session of a slot reserved for them).
   // An on-hold issue is skipped (the owner, 2026-12-04); it keeps its place for when the label is lifted.
-  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || (lane === "feature" ? ctx.laneOf(i) === "engineer" && featureOf(i.labels, ctx.featureLabel) : ctx.laneOf(i) === lane)));
+  const ready = all.filter((i) => ctx.roleAt(i.state) === "ready" && !heldOf(i.labels, ctx.holdLabel) && (!lane || inLane(ctx, i, lane)));
   const readyId = ctx.roleId("ready");
   const q = ctx.flow.queue;
   const urgent = (q.jump ?? ["P0", "P1"]).map((p) => ctx.priorities[p]);
@@ -148,7 +152,7 @@ export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date
 /** What the slots what-if (whatif.js queueWhatIf) knows of an issue, reduced at read time from the board list `flow` already holds: no title, no label id, no module. The attributes are as they are now, not as they were. */
 export type QueueFacts = { key: string; sequence: number; lane: string; bug: boolean; priority: "P0" | "P1" | "P2" | "P3" | "none"; feature: boolean; filedAt: string | null; umbrella?: number; fixFirst: boolean };
 
-/** `QueueFacts` of each of `all`, by key. The title is read only to see whether the issue is a failed release's fix-first issue (its name starts `fix-first: `, fixfirst.js) and is dropped at once. */
+/** `QueueFacts` of each of `all`, by key. The title is read only to see whether the issue is a failed release's fix-first issue (its name starts with fixfirst.js FIX_FIRST_PREFIX) and is dropped at once. */
 export function queueFactsOf(ctx: Ctx, all: Issue[]): Record<string, QueueFacts> {
   const q = ctx.flow.queue;
   const pName = (word: string) => (Object.entries(ctx.priorities).find(([, w]) => w === word)?.[0] ?? "none") as QueueFacts["priority"];
@@ -164,7 +168,7 @@ export function queueFactsOf(ctx: Ctx, all: Issue[]): Record<string, QueueFacts>
       feature: featureOf(i.labels, ctx.featureLabel),
       filedAt: place.filedAt ?? null,
       ...(place.umbrella !== undefined ? { umbrella: place.umbrella } : {}),
-      fixFirst: String(i.name ?? "").startsWith("fix-first: "),
+      fixFirst: String(i.name ?? "").startsWith(FIX_FIRST_PREFIX),
     } as QueueFacts];
   }));
 }
@@ -195,7 +199,7 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   const l = ctx.laneOf(issue);
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;
   const featureBusy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l && featureOf(i.labels, ctx.featureLabel)).length;
-  const split = l === "engineer" ? { reserved: ctx.reserved, featureBusy, feature: featureOf(issue.labels, ctx.featureLabel) } : null;
+  const split = laneSplit(l, { reserved: ctx.reserved, featureBusy }, featureOf(issue.labels, ctx.featureLabel));
   const may = mayStart(busy, ctx.slots[l], issue.priority, l, ctx.priorities.P0, split);
   if (!may.ok) return { outcome: "waits", message: `${k} waits: ${may.why}`, reserved: !!may.reserved };
   const from = ctx.stateName(issue.state);

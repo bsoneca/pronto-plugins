@@ -345,6 +345,11 @@ export function issueReplay(issue, roleOf) {
   return { events: dedupeEvents(out), notes };
 }
 
+/** Whether a reduced line is a run that began and ended (released, failed or stopped, with both times): what the loop spaces and what a what-if moves. */
+export const isRunLine = (r) => ["released", "failed", "stopped"].includes(r.outcome) && Number.isFinite(Date.parse(r.started)) && r.ended !== null && r.ended !== undefined && Number.isFinite(Date.parse(r.ended));
+/** Whether a line starts the gap: a run that released or failed. */
+export const isSpaced = (r) => r.outcome === "released" || r.outcome === "failed";
+
 const RELEASE_TAGS = ["end", "start", "step", "skip", "deadline"];
 
 /** The last item of `sorted` (ascending by `key`) whose key is at or before `t`, or undefined. */

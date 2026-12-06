@@ -23,8 +23,9 @@ package devflow
 }
 
 #ARule: {
-	says!: string
-	src!:  #ASource
+	says!:  string
+	short?: string
+	src!:   #ASource
 }
 
 #AState: {
@@ -84,6 +85,13 @@ workflow: alerts: {
 		}
 		states: [string]: next: [...("unavailable" | "none" | "open" | "noise" | "bug" | "filed" | "fixed" | "closed")]
 
+		rules: [...#ARule] & [
+			{
+				says: "an incident closing does not close its issue (owner question 7, open: nothing closes it on its own)"
+				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
+			},
+		]
+
 		forbid: [...#ARule] & [
 			{
 				says: "reading a 401 or a 403 as none"
@@ -107,7 +115,7 @@ workflow: alerts: {
 			},
 			{
 				says: "the watcher fixing what it finds"
-				src: {file: "pronto:AGENTS.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
 			},
 		]
 	}
@@ -157,7 +165,7 @@ workflow: alerts: {
 		forbid: [...#ARule] & [
 			{
 				says: "the watcher fixing what it finds"
-				src: {file: "pronto:AGENTS.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
+				src: {file: "pronto:docs/history/agent-rules.md", quote: "A watcher never fixes what it finds: it reports it, and the fix goes"}
 			},
 			{
 				says: "a noise mark without its reason"

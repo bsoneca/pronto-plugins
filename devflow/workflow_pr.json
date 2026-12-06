@@ -4,7 +4,7 @@
             "name": "merged",
             "says": "merged: nothing left to do",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "requests are never reverted on their own."
             },
             "when": [
@@ -21,7 +21,7 @@
             "name": "closed",
             "says": "closed without merging",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "automerge, or closes the pull request with the reason"
             },
             "when": [
@@ -39,7 +39,7 @@
             "name": "draft",
             "says": "a draft holds it: automerge never takes it",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "A draft or a `no-automerge` label"
             },
             "when": [
@@ -55,7 +55,7 @@
                     "name": "ready",
                     "says": "mark it ready for review",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "A draft or a `no-automerge` label"
                     }
                 }
@@ -81,7 +81,7 @@
                     "name": "disarm",
                     "says": "an armed native auto-merge is disarmed (gh pr merge <n> --disable-auto); the sweep does it too",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "A draft or a `no-automerge` label"
                     },
                     "when": [
@@ -194,7 +194,7 @@
                     "name": "merge-main",
                     "says": "it conflicts with main: merge main in and push, the lead merges it once ci passes",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "merges main in, generates and pushes"
                     },
                     "when": [
@@ -210,7 +210,7 @@
                     "name": "retarget",
                     "says": "its base is not main: wait for its base to merge, then retarget it to main with a new head",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
                     },
                     "when": [
@@ -227,7 +227,7 @@
                     "name": "remove-label",
                     "says": "remove the no-automerge label once its reason is gone",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "A draft or a `no-automerge` label"
                     },
                     "when": [
@@ -242,7 +242,7 @@
                     "name": "wait",
                     "says": "wait while the label stays",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "A draft or a `no-automerge` label"
                     },
                     "when": [
@@ -259,7 +259,7 @@
             "name": "stacked",
             "says": "its base is not main: stacked pull requests merge base first",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
             },
             "when": [
@@ -275,7 +275,7 @@
                     "name": "wait-base",
                     "says": "wait for its base to merge",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
                     }
                 },
@@ -283,7 +283,7 @@
                     "name": "retarget",
                     "says": "retarget it to main once its base merged",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
                     }
                 },
@@ -291,7 +291,7 @@
                     "name": "new-head",
                     "says": "give it a new head, main merged in or an empty commit when main is already in it: retargeting runs neither ci nor gate",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"
                     }
                 }
@@ -301,7 +301,7 @@
             "name": "conflict",
             "says": "it conflicts with main",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "merges main in, generates and pushes"
             },
             "when": [
@@ -317,7 +317,7 @@
                     "name": "merge-main",
                     "says": "merge main in and push, and the next pass merges it",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "merges main in, generates and pushes"
                     }
                 },
@@ -325,7 +325,7 @@
                     "name": "regenerate",
                     "says": "a conflict only in generated files: the regenerate workflow, or ./saytw generate through tests/slot.ts",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "merges main in, generates and pushes"
                     }
                 }
@@ -335,7 +335,7 @@
             "name": "checking",
             "says": "ci or gate has not finished on this head",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "both to pass the head, saying on the pull request what it waits for"
             },
             "when": [
@@ -372,7 +372,7 @@
                     "name": "wait",
                     "says": "wait for both to pass the head, saying on the pull request what it waits for",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "both to pass the head, saying on the pull request what it waits for"
                     }
                 }
@@ -382,7 +382,7 @@
             "name": "codex-fix",
             "says": "a Codex review failed this head: a P1 to fix",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
             },
             "when": [
@@ -403,7 +403,7 @@
                     "name": "push-fix",
                     "says": "fix each P1 and push: the next run reviews again",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
                     }
                 },
@@ -411,7 +411,7 @@
                     "name": "file-p2",
                     "says": "file each P2 as an issue and reply on its review comment with the key",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "review comment with its key"
                     }
                 },
@@ -419,7 +419,7 @@
                     "name": "link-followup",
                     "says": "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
                     },
                     "when": [
@@ -436,7 +436,7 @@
             "name": "red",
             "says": "a check failed on this head",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "and fixes what fails: a conflict"
             },
             "when": [
@@ -462,7 +462,7 @@
                     "name": "push-fix",
                     "says": "fix what fails and push",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "and fixes what fails: a conflict"
                     }
                 },
@@ -470,7 +470,7 @@
                     "name": "allowlist-with-reason",
                     "says": "a finding that is false is answered where it lives: an allowlist or ignore with its reason",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "is answered where it lives (an allowlist or ignore with its reason)"
                     }
                 }
@@ -480,7 +480,7 @@
             "name": "held",
             "says": "automerge holds it for this head: the workflow gate changed",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "is held by automerge, except one that only moves"
             },
             "when": [
@@ -496,7 +496,7 @@
                     "name": "admin-merge",
                     "says": "merge with --squash --admin --match-head-commit <head>: the owner's own pull request held only for .github/, ci and gate passed, base main, Opus code and security passes ran",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"
                     },
                     "actor": "agent",
@@ -517,7 +517,7 @@
                     "name": "admin-merge-yes",
                     "says": "merge with --squash --admin --match-head-commit <head>: a pull request held for another file, the owner said yes for this head in chat and an owner-yes held-file marker records it, ci and gate passed, base main, Opus code and security passes ran",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                     },
                     "actor": "agent",
@@ -538,7 +538,7 @@
                     "name": "review-first",
                     "says": "the owner's yes is recorded for this head, or the pull request is the owner's own touching only .github/, but the Opus code and security passes are not: run them and post their marker, then admin-merge-yes or admin-merge",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"
                     },
                     "actor": "agent",
@@ -573,7 +573,7 @@
                     "name": "ask-owner",
                     "says": "any other held file still needs the owner's yes for that head: ask in chat, naming the pull request, its head SHA and its workflow diff",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "any other held file still needs a yes for that head"
                     },
                     "actor": "owner",
@@ -634,7 +634,7 @@
                     "name": "fix-automerge",
                     "says": "automerge failed on a head that passed: fix automerge",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "If automerge fails on a head that passed, the agent fixes"
                     }
                 },
@@ -642,7 +642,7 @@
                     "name": "close-with-reason",
                     "says": "or close the pull request with the reason",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "automerge, or closes the pull request with the reason"
                     }
                 }
@@ -652,7 +652,7 @@
             "name": "green",
             "says": "ci and gate passed the head: automerge merges it",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "both to pass the head, saying on the pull request what it waits for"
             },
             "when": [
@@ -664,7 +664,7 @@
                     "name": "wait",
                     "says": "wait for automerge to merge it",
                     "src": {
-                        "file": "pronto:AGENTS.md",
+                        "file": "pronto:docs/history/agent-rules.md",
                         "quote": "both to pass the head, saying on the pull request what it waits for"
                     }
                 }
@@ -675,6 +675,7 @@
         {
             "name": "opus-review",
             "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
+            "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "the Opus marker is reported by status, not enforced by automerge"
@@ -697,8 +698,9 @@
         {
             "name": "p2-unfiled",
             "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it",
+            "short": "a Codex P2 has no `p2: PRONTO-n <reviewer>: <file>:<line>` reply; a P2 never fails ci: file it as an issue and reply with its key",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"
             },
             "when": [
@@ -715,6 +717,7 @@
         {
             "name": "auto-merge-unarmed",
             "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base",
+            "short": "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on one held for that label, a fork or the gate's files",
             "src": {
                 "owner": "2026-12-05",
                 "says": "agents can trigger auto merge"
@@ -734,6 +737,7 @@
         {
             "name": "armed-off-main",
             "says": "auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main",
+            "short": "armed on a PR into a branch other than main (a stacked one): disarm it (`gh pr merge <n> --disable-auto`), arm only once it is retargeted to main",
             "src": {
                 "owner": "2026-12-05",
                 "says": "agents can trigger auto merge"
@@ -751,6 +755,7 @@
         {
             "name": "round-warn",
             "says": "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge",
+            "short": "Codex round 5 or more: status warns, nothing blocks the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "no Codex round cap; status warns from round 5"
@@ -770,20 +775,22 @@
     "forbid": [
         {
             "says": "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
+            "short": "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "An agent never merges by hand with `--admin`, not even while"
             }
         },
         {
             "says": "reverting a merged pull request: it is fixed forward",
             "src": {
-                "file": "pronto:AGENTS.md",
+                "file": "pronto:docs/history/agent-rules.md",
                 "quote": "requests are never reverted on their own."
             }
         },
         {
             "says": "adding the no-automerge label to a pull request whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label",
+            "short": "adding the no-automerge label to a PR whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label",
             "src": {
                 "owner": "2026-12-05",
                 "says": "agents can trigger auto merge"

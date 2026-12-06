@@ -3,7 +3,7 @@
 // below whose guard holds, and each state lists the steps it may take next. The runtime is a generic
 // interpreter (flow.js prState) of devflow/workflow_pr.json, this file exported; it holds no rule. Every
 // state and step says where it comes from (#Source of workflow.cue): the line of bsoneca/pronto's
-// AGENTS.md it encodes (`pronto:AGENTS.md`, a repository this one does not hold, so its quotes are not
+// AGENTS.md it encodes, now quoted from its archive (`pronto:docs/history/agent-rules.md`, a repository this one does not hold, so its quotes are not
 // checked here: slice 7 does) or the owner's decision with its date. A mismatch between this file and
 // the answer of #Derive for a case of workflow_pr_cases.cue fails `cue vet -c=false ./devflow`.
 package devflow
@@ -101,7 +101,7 @@ measureRefusals: {
 	states!: [...#PrState]
 	// What `pronto-devflow prstate` reports beside the state before a merge, and no state itself: the agent's duty,
 	// not a gate automerge enforces (automerge.sh checks none of it).
-	before!: [...{name!: string, says!: string, src!: #Source, when!: #When}]
+	before!: [...{name!: string, says!: string, short?: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
 	// Where a pull request's time goes, for the bottleneck ranking (flow.js bottlenecks): `work` is someone or a machine acting on the head,
@@ -155,25 +155,25 @@ measureRefusals: {
 
 // The lines of bsoneca/pronto's AGENTS.md the machine encodes, and the owner's decisions of 2026-12-04.
 _pr: {
-	draft: {file: "pronto:AGENTS.md", quote: "A draft or a `no-automerge` label"}
+	draft: {file: "pronto:docs/history/agent-rules.md", quote: "A draft or a `no-automerge` label"}
 	ciHold: {file: "pronto:.github/workflows/ci.yml", quote: "ci, which main requires, fails while the pull request carries the label"}
-	stack: {file: "pronto:AGENTS.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
-	merge: {file: "pronto:AGENTS.md", quote: "merges main in, generates and pushes"}
-	wait: {file: "pronto:AGENTS.md", quote: "both to pass the head, saying on the pull request what it waits for"}
-	codex: {file: "pronto:AGENTS.md", quote: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"}
-	p2: {file: "pronto:AGENTS.md", quote: "review comment with its key"}
-	round2: {file: "pronto:AGENTS.md", quote: "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"}
-	fix: {file: "pronto:AGENTS.md", quote: "and fixes what fails: a conflict"}
-	false: {file: "pronto:AGENTS.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
-	held: {file: "pronto:AGENTS.md", quote: "is held by automerge, except one that only moves"}
-	admin: {file: "pronto:AGENTS.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
-	adminYes: {file: "pronto:AGENTS.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
-	p2never: {file: "pronto:AGENTS.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
-	yes: {file: "pronto:AGENTS.md", quote: "any other held file still needs a yes for that head"}
-	stuck: {file: "pronto:AGENTS.md", quote: "If automerge fails on a head that passed, the agent fixes"}
-	close: {file: "pronto:AGENTS.md", quote: "automerge, or closes the pull request with the reason"}
-	never: {file: "pronto:AGENTS.md", quote: "An agent never merges by hand with `--admin`, not even while"}
-	revert: {file: "pronto:AGENTS.md", quote: "requests are never reverted on their own."}
+	stack: {file: "pronto:docs/history/agent-rules.md", quote: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head"}
+	merge: {file: "pronto:docs/history/agent-rules.md", quote: "merges main in, generates and pushes"}
+	wait: {file: "pronto:docs/history/agent-rules.md", quote: "both to pass the head, saying on the pull request what it waits for"}
+	codex: {file: "pronto:docs/history/agent-rules.md", quote: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"}
+	p2: {file: "pronto:docs/history/agent-rules.md", quote: "review comment with its key"}
+	round2: {file: "pronto:docs/history/agent-rules.md", quote: "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"}
+	fix: {file: "pronto:docs/history/agent-rules.md", quote: "and fixes what fails: a conflict"}
+	false: {file: "pronto:docs/history/agent-rules.md", quote: "is answered where it lives (an allowlist or ignore with its reason)"}
+	held: {file: "pronto:docs/history/agent-rules.md", quote: "is held by automerge, except one that only moves"}
+	admin: {file: "pronto:docs/history/agent-rules.md", quote: "`gh pr merge <n> --squash --admin --match-head-commit <sha>`, `<sha>` being the head that `ci` and `gate`"}
+	adminYes: {file: "pronto:docs/history/agent-rules.md", quote: "merges it with `gh pr merge <n> --squash --admin --match-head-commit <that sha>` only on the owner's"}
+	p2never: {file: "pronto:docs/history/agent-rules.md", quote: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the"}
+	yes: {file: "pronto:docs/history/agent-rules.md", quote: "any other held file still needs a yes for that head"}
+	stuck: {file: "pronto:docs/history/agent-rules.md", quote: "If automerge fails on a head that passed, the agent fixes"}
+	close: {file: "pronto:docs/history/agent-rules.md", quote: "automerge, or closes the pull request with the reason"}
+	never: {file: "pronto:docs/history/agent-rules.md", quote: "An agent never merges by hand with `--admin`, not even while"}
+	revert: {file: "pronto:docs/history/agent-rules.md", quote: "requests are never reverted on their own."}
 	leadMerge: {owner: "2026-12-05", says: "in pronto-plugins the no-automerge label is permanent policy: the lead merges those pull requests by sha through the API once ci passes and an Opus marker is posted"}
 	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
@@ -338,16 +338,16 @@ workflow: pr: #Machine & {
 	}
 
 	before: [
-		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
-		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
-		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false, baseMain: true}}]},
-		{name: "armed-off-main", says: "auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main", src: _pr.armOwner, when: [{eq: {open: true, armed: true, baseMain: false}}]},
-		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
+		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", short: "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
+		{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", short: "a Codex P2 has no `p2: PRONTO-n <reviewer>: <file>:<line>` reply; a P2 never fails ci: file it as an issue and reply with its key", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
+		{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base", short: "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on one held for that label, a fork or the gate's files", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false, baseMain: true}}]},
+		{name: "armed-off-main", says: "auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main", short: "armed on a PR into a branch other than main (a stacked one): disarm it (`gh pr merge <n> --disable-auto`), arm only once it is retargeted to main", src: _pr.armOwner, when: [{eq: {open: true, armed: true, baseMain: false}}]},
+		{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", short: "Codex round 5 or more: status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
 	]
 
 	forbid: [
-		{says: "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes", src: _pr.never},
+		{says: "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes", short: "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes", src: _pr.never},
 		{says: "reverting a merged pull request: it is fixed forward", src: _pr.revert},
-		{says: "adding the no-automerge label to a pull request whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label", src: _pr.armOwner},
+		{says: "adding the no-automerge label to a pull request whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label", short: "adding the no-automerge label to a PR whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label", src: _pr.armOwner},
 	]
 }

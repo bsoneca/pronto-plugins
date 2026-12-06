@@ -14,13 +14,13 @@ import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay 
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
-import { queueWhatIf, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
+import { observedWorld, queueWhatIf, releaseCohort, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay, writeCache } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -329,11 +329,69 @@ export function workflowJsonSame(exported) {
   return JSON.stringify(canon(exported)) === JSON.stringify(canon(workflowJson()));
 }
 
-/** Whether devflow/workflow.md is what `workflowMd` renders from workflow.json, and whether workflow.json is
- * the one `cue export ./devflow -e workflow --out json` gives (that one is the `devflow.workflowJson` case). */
+/** Whether devflow/workflow.md is what `workflowFull` renders from workflow.json. */
 export function workflowMdDrift() {
   const file = Deno.readTextFileSync(new URL('../../devflow/workflow.md', import.meta.url));
-  return { same: file === workflowMd(workflowJson()) };
+  return { same: file === workflowFull(workflowJson()) };
+}
+
+/** The compact section against the machines: its words; the exact `States:` line of each machine; and, inside each
+ * machine's own `### ` section only, every rule, prohibition and PR check it lacks (its `short`, else its whole text
+ * without parentheticals); the Owner ask line's marker, settle, kinds and never-asked list; the intro's commands; a
+ * source quote; every `short` not shorter than its text; and whether `blockOf` accepts it inside a text. */
+export function workflowMdCompact() {
+  const w = workflowJson();
+  const md = workflowMd(w);
+  const lines = md.split('\n');
+  const section = (title) => {
+    const at = lines.findIndex((l) => l === `### ${title}`);
+    const end = lines.findIndex((l, n) => n > at && /^### |<!-- devflow:workflow end -->/.test(l));
+    return lines.slice(at, end).join('\n');
+  };
+  const names = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
+  const r = w.release;
+  const a = w.notify.ownerAsk;
+  const machines = [
+    ['Issue', w.issue, w.issue.rules, []],
+    ['Queue', w.queue, w.queue.rules, []],
+    ["Lane (one session's turn)", w.lane, w.lane.rules, w.lane.forbid],
+    ['Pull request', w.pr, w.pr.before, w.pr.forbid],
+    ['Release', r, [...r.rules, r.driver, ...r.record.rules], r.forbid],
+    ['Bisect of a failed release', r.bisect, [r.bisect.toldOnce, r.bisect.noVerdict], r.bisect.forbid],
+    ['Owner asks (notify)', w.notify, [...w.notify.rules, ...a.rules], []],
+    ['Incident (Cloud Monitoring)', w.alerts.incident, w.alerts.incident.rules, w.alerts.incident.forbid],
+    ['Fingerprint (production error logs)', w.alerts.fingerprint, [], w.alerts.fingerprint.forbid],
+  ];
+  const stateLines = [`States, in order: ${w.issue.roles.join(' -> ')}. Ends: ${w.issue.dones.join(', ')}.`, ...machines.filter(([, m]) => m.states).map(([, m]) => `States: ${names(m.states).join(', ')}.`)];
+  const missing = [];
+  const all = [];
+  for (const [title, , rules, never] of machines) {
+    const body = section(title);
+    for (const x of [...rules, ...never]) {
+      all.push(x);
+      if (!body.includes(x.short ?? x.says)) missing.push(`${title}: ${x.says}`);
+    }
+  }
+  const ask = section('Owner asks (notify)');
+  const askMissing = [a.marker, a.settle, ...a.kinds, ...a.never].filter((x) => !ask.includes(x));
+  const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
+  const needed = [
+    ['Pull request', 'automerge enforces none of them'], ['Pull request', 'before it arms the merge'], ['Pull request', 'recorded for this head'],
+    ['Release', 'once it is on main and its run releases it'], ['Release', 'the owner pauses release-cron'], ['Release', 'filed as a P1 bug'], ['Release', '(no RETRY_FAILED)'], ['Release', 'check which revision is serving'],
+    ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'],
+  ];
+  return {
+    under: md.split(/\s+/).filter(Boolean).length < 1450,
+    missingStateLines: stateLines.filter((l) => !lines.includes(l)),
+    missing,
+    askMissing,
+    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !section('Pull request').includes(`- ${n}: `)),
+    longShorts: all.filter((x) => x.short && x.short.split(/\s+/).length >= x.says.split(/\s+/).length).map((x) => x.says),
+    missingNeedles: [...needles.filter((n) => !md.includes(n)), ...needed.filter(([s, n]) => !section(s).includes(n)).map(([s, n]) => `${s}: ${n}`)],
+    cites: /\(pronto-plugins:|\(owner, |: "/.test(md),
+    accepted: blockOf(`before\n${md}after\n`) === md,
+    fullHeader: workflowFull(w).split('\n')[1].includes('workflow --full'),
+  };
 }
 
 /** The first two and last lines of the rendered section. */
@@ -342,13 +400,13 @@ export function workflowMdShape() {
   return { first: lines[0], second: lines[1], last: lines[lines.length - 1] };
 }
 
-/** The `pronto:AGENTS.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
+/** The `pronto:docs/history/agent-rules.md` quotes of workflow.json checked against an AGENTS.md that holds nothing but the generated
  * block (which quotes them all), plus `extra`: how many there are, how many are missing, and the block's own checks. */
 export function quotesInOwnBlock(extra) {
-  const block = workflowMd(workflowJson());
-  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:AGENTS.md');
+  const block = workflowFull(workflowJson());
+  const mine = quotesOf(workflowJson()).filter((s) => s.file === 'pronto:docs/history/agent-rules.md');
   const missing = renderQuotesMissing(mine, () => block);
-  const withExtra = renderQuotesMissing([{ file: 'pronto:AGENTS.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
+  const withExtra = renderQuotesMissing([{ file: 'pronto:docs/history/agent-rules.md', quote: extra }], () => `before\n${block}after ${extra}\n`);
   return { quotes: mine.length > 0, allMissing: missing.length === mine.length, extraFound: withExtra.length === 0, blockHolds: block.includes(mine[0].quote) };
 }
 
@@ -1067,7 +1125,7 @@ export function flowFromSnapshot(snapshot, flags = []) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
-    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '', CUE: '', CUE_BUDGET_REAL: '' };
     const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', ...(flags.includes('--no-repo') ? [] : ['.']), ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html' && f !== '--no-repo')];
     const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
@@ -1100,6 +1158,34 @@ export function whatIfsFrom(fix, specs) {
 /** Whether a what-if is the same whatever the order the lines and events are read in. */
 export function whatIfSameReversed(fix, spec) {
   return JSON.stringify(whatIfFrom(fix, spec)) === JSON.stringify(whatIfFrom({ ...fix, reverse: true }, spec));
+}
+
+/** What `whatIfOf`'s probe says of the issues behind each issue figure on each side (observed, today's, the what-if's): the cohort, the figures, whether every figure has the same set on the three sides (`same`) and whether that set is the cohort
+ * (`equalCohort`; the fix-first figure's is the cohort's fix-first issues, so it is left out of that comparison). */
+export function issueSetCheck(fix, spec) {
+  const probe = {};
+  whatIfOf(whatIfReads(fix), spec, probe);
+  const i = probe.issues;
+  const figures = Object.keys(i.observed);
+  const j = (x) => JSON.stringify(x);
+  return {
+    cohort: i.cohort,
+    figures,
+    same: figures.every((f) => j(i.observed[f]) === j(i.today[f]) && j(i.observed[f]) === j(i.whatif[f])),
+    equalCohort: ['observed', 'today', 'whatif'].every((side) => figures.filter((f) => f !== 'fixFirstReady').every((f) => j(i[side][f]) === j(i.cohort))),
+  };
+}
+
+/** The restore (p50, ms) of a fixture's failures on the lines as written (`observedWorld`), and on the same world with every run after the first failure's retry moved 90 minutes later: what the oracle compares today's replay with. */
+export function restoreAgainstObserved(fix) {
+  const reads = whatIfReads(fix);
+  const win = { from: new Date(reads.now.getTime() - reads.days * 86400000).toISOString(), to: reads.now.toISOString() };
+  const evs = (app) => reads.releaseEvents.filter((e) => e.id === app);
+  const world = observedWorld(reads);
+  const observed = releaseCohort(reads, world, evs, win, 'moved').restore.p50;
+  const moved = structuredClone(world);
+  for (const a of Object.values(moved.apps)) for (const m of a.moves) if (m.s >= Date.parse('2026-12-01T10:00:00Z')) { m.e2 += 5400000; m.s2 += 5400000; }
+  return { observed, moved: releaseCohort(reads, moved, evs, win, 'moved').restore.p50 };
 }
 
 /** `whatIfOf` on a fixture (`whatIfReads`). */

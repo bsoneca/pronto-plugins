@@ -1,7 +1,10 @@
 // The flow's schema (schema.cue) held to what a repository may write: `cue vet -c=false ./devflow`.
 // A check that fails is a conflict, so the vet fails; a refusal is a value the schema must make
-// an error (`== _|_`).
+// an error (`== _|_`). Bind a unification to a field before reading a field off it
+// (`_x: #D & {...}`, then `_x.f == _|_`): read inline, cue v0.18 does not terminate.
 package devflow
+
+import "encoding/json"
 
 // A repository whose board exists already: no cluster, so `connect plane` installs nothing.
 _existing: #DevFlow & {
@@ -29,12 +32,17 @@ _envNamed: #DevFlow & {
 	board: {host: "plane.example.com", workspace: "acme", project: {name: "acme", identifier: "ACME"}}
 	token: {kind: "env", name: "ACME_PLANE_TOKEN"}
 }
+// Bound to a name first: a missing field read off a disjunction unified inline and compared to _|_
+// (`(#DevFlow & {...}).x == _|_`) does not terminate on cue v0.18.
+_needsProject: #DevFlow & {token: kind: "secret-manager"}
 envToken: {
 	default: _env.token & {kind: "env", name: "PLANE_TOKEN"}
 	named: _envNamed.token & {kind: "env", name: "ACME_PLANE_TOKEN"}
 	// An env token has no Secret Manager project, and a Secret Manager token needs one.
 	noProject: (_env.token.project == _|_) & true
-	needsProject: ((#DevFlow & {token: kind: "secret-manager"}).token.project == _|_) & true
+	// The token cannot be exported without it: reading the absent field would be _|_ even if it
+	// were optional.
+	needsProject: (json.Marshal(_needsProject.token) == _|_) & true
 	// Another kind of token is refused.
 	refused: ((#DevFlow & {token: kind: "vault"}).token == _|_) & true
 }
@@ -97,7 +105,9 @@ boardKinds: {
 	ghElsewhere: ((#DevFlow & {board: {kind: "github-projects", host: "ghe.example.com", workspace: "a", repository: "a/b", project: {name: "b", identifier: "AB"}}}).board == _|_) & true
 	ghBadRepo: ((#DevFlow & {board: {kind: "github-projects", workspace: "a", repository: "no-slash", project: {name: "b", identifier: "AB"}}}).board == _|_) & true
 	planeLower: ((#DevFlow & {board: {host: "p.example.com", workspace: "Acme", project: {name: "n", identifier: "AB"}}}).board == _|_) & true
-	refused: ((#DevFlow & {board: kind: "jira"}).board == _|_) & true
+	// Read off the definition: a conflicting kind in a unified #DevFlow raises an error the comparison
+	// does not catch on cue v0.18 (the board's `if kind == ...` conditions read it).
+	refused: ((#DevFlow.board.kind & "jira") == _|_) & true
 }
 
 // Priorities: the flow's, and a repository's words for any of them.

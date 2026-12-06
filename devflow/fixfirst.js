@@ -2,6 +2,9 @@
 // the owner decided it is filed as a P1 bug that jumps the queue (2026-12-04). Pure rules; fixfirst_cli.ts
 // files what they say, on the board, once.
 
+/** How the name of a failed release's fix-first issue begins; queue.ts reads the same prefix to know one. */
+export const FIX_FIRST_PREFIX = "fix-first: ";
+
 /** The key of the issue a failed release files: one for each app and release, the commit's first 8 characters. */
 export const fixFirstKey = (app, revision) => `release-failed:${app}:${String(revision).slice(0, 8)}`;
 
@@ -21,7 +24,7 @@ export const fixFirstIssue = (run) => {
     "Its fix is the first work of the agent that takes it, through the same gate as any pull request.",
     `Dedup key: ${dedupKey}`,
   ].filter(Boolean).join("\n");
-  return { name: `fix-first: ${run.app} release ${rev} failed at ${run.phase}`, priority: "high", type: "bug", dedupKey, body };
+  return { name: `${FIX_FIRST_PREFIX}${run.app} release ${rev} failed at ${run.phase}`, priority: "high", type: "bug", dedupKey, body };
 };
 
 /** Whether an open issue already carries `key`: `issues` are `{name?, description_html?, open}`. A key is a whole word

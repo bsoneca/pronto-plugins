@@ -1,5 +1,5 @@
 <!-- devflow:workflow begin -->
-<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->
+<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --full`: the whole text, every state, step, actor, guard and source. Not edited by hand. -->
 
 ## The dev flow's rules
 
@@ -57,6 +57,9 @@ Rules:
 - **blocked**: the key waits on the owner: it goes back to the Backlog with the question, and the session pulls again. Next: idle. (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
 - **stuck**: a key holding a slot that no work moves: no pull request and no recent commit, or a red or unarmed pull request. Next: implementing | prRed. (pronto-plugins:devflow/flow.js: "Why an issue holding a slot (Implementing or Review) is stuck")
 
+Rules:
+- a red check sends the session back to that pull request until it is green (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+
 Never:
 - starting a newer key while an older one waits at the head of the queue (pronto-plugins:devflow/dev-flow.md: "pulls the oldest filed")
 - two keys Implementing at once for one person (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
@@ -66,29 +69,29 @@ Never:
 
 ### Pull request
 States, in the order their guards are tried:
-- **merged**: merged: nothing left to do (AGENTS.md: "requests are never reverted on their own.")
-- **closed**: closed without merging (AGENTS.md: "automerge, or closes the pull request with the reason")
-- **draft**: a draft holds it: automerge never takes it. Next: ready. Default actor: agent. (AGENTS.md: "A draft or a `no-automerge` label")
+- **merged**: merged: nothing left to do (docs/history/agent-rules.md: "requests are never reverted on their own.")
+- **closed**: closed without merging (docs/history/agent-rules.md: "automerge, or closes the pull request with the reason")
+- **draft**: a draft holds it: automerge never takes it. Next: ready. Default actor: agent. (docs/history/agent-rules.md: "A draft or a `no-automerge` label")
 - **labelled**: the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold). Next: disarm | lead-merge (lead) | wait-ci (lead) | fix-ci | merge-main | retarget | remove-label | wait. Default actor: agent. (.github/workflows/ci.yml: "ci, which main requires, fails while the pull request carries the label")
-- **stacked**: its base is not main: stacked pull requests merge base first. Next: wait-base | retarget | new-head. Default actor: agent. (AGENTS.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
-- **conflict**: it conflicts with main. Next: merge-main | regenerate. Default actor: agent. (AGENTS.md: "merges main in, generates and pushes")
-- **checking**: ci or gate has not finished on this head. Next: wait. Default actor: automerge. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
-- **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup. Default actor: agent. (AGENTS.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
-- **red**: a check failed on this head. Next: push-fix | allowlist-with-reason. Default actor: agent. (AGENTS.md: "and fixes what fails: a conflict")
-- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge (agent) | admin-merge-yes (agent) | review-first (agent) | ask-owner (owner). Default actor: owner. (AGENTS.md: "is held by automerge, except one that only moves")
+- **stacked**: its base is not main: stacked pull requests merge base first. Next: wait-base | retarget | new-head. Default actor: agent. (docs/history/agent-rules.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
+- **conflict**: it conflicts with main. Next: merge-main | regenerate. Default actor: agent. (docs/history/agent-rules.md: "merges main in, generates and pushes")
+- **checking**: ci or gate has not finished on this head. Next: wait. Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
+- **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup. Default actor: agent. (docs/history/agent-rules.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
+- **red**: a check failed on this head. Next: push-fix | allowlist-with-reason. Default actor: agent. (docs/history/agent-rules.md: "and fixes what fails: a conflict")
+- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge (agent) | admin-merge-yes (agent) | review-first (agent) | ask-owner (owner). Default actor: owner. (docs/history/agent-rules.md: "is held by automerge, except one that only moves")
 - **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason. Default actor: agent. (owner, 2026-12-04: "automerge-stuck after 60 minutes of green")
-- **green**: ci and gate passed the head: automerge merges it. Next: wait. Default actor: automerge. (AGENTS.md: "both to pass the head, saying on the pull request what it waits for")
+- **green**: ci and gate passed the head: automerge merges it. Next: wait. Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
 
 Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:
 - **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it (owner, 2026-12-04: "the Opus marker is reported by status, not enforced by automerge")
-- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
+- **p2-unfiled**: a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it (docs/history/agent-rules.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
 - **auto-merge-unarmed**: auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base (owner, 2026-12-05: "agents can trigger auto merge")
 - **armed-off-main**: auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main (owner, 2026-12-05: "agents can trigger auto merge")
 - **round-warn**: Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge (owner, 2026-12-04: "no Codex round cap; status warns from round 5")
 
 Never:
-- admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes (AGENTS.md: "An agent never merges by hand with `--admin`, not even while")
-- reverting a merged pull request: it is fixed forward (AGENTS.md: "requests are never reverted on their own.")
+- admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes (docs/history/agent-rules.md: "An agent never merges by hand with `--admin`, not even while")
+- reverting a merged pull request: it is fixed forward (docs/history/agent-rules.md: "requests are never reverted on their own.")
 - adding the no-automerge label to a pull request whose native auto-merge is armed: disarm it first (gh pr merge <n> --disable-auto), then add the label (owner, 2026-12-05: "agents can trigger auto merge")
 
 ### Release
@@ -96,33 +99,35 @@ gap: 120 min · driver lease: 30 min
 - **waiting-gap**: 2 h after the last run ended, released or failed, and no run is due: nothing starts. Next: fetching | paused. (docs/release-cron.md: "the next, for ever (`gap: 120`")
 - **fetching**: a run is due: it releases main as it fetches it, never an older commit. Next: rehearsing | failed | waiting-gap | fetching. (docs/release-cron.md: "which releases main as it fetches it (never an older commit)")
 - **rehearsing**: the rehearsal runs on a slot of the pool (and the preview beside it); its exit status gates the release. Next: releasing | failed. (docs/release-cron.md: "Its exit status gates the production release")
-- **releasing**: release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it. Next: released | failed. (AGENTS.md: "main and its run releases it.")
+- **releasing**: release, then confirm: the app's release command is run by the loop alone, and a change reaches production when its run releases it. Next: released | failed. (docs/history/agent-rules.md: "main and its run releases it.")
 - **released**: production serves the commit: the release's record is made, and the gap starts. Next: waiting-gap. (pronto-plugins:release-cron/README.md: "its GitHub Release is made (`release-notes/release-notes.ts <app> publish <revision>`)")
-- **failed**: the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure. Next: waiting-gap | fetching. (AGENTS.md: "A failed release's fix is the first work of")
+- **failed**: the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure. Next: waiting-gap | fetching. (docs/history/agent-rules.md: "A failed release's fix is the first work of")
 - **paused**: the owner paused release-cron (the file `paused`): a run that starts skips, and says so. Next: waiting-gap | fetching. (docs/release-cron.md: "a paused run started by `cd` skips, and says so in the job's summary.")
 
-- Driver: the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself (AGENTS.md: "fresh `driver` lease in its state dir (touched within 30 min)")
+- Driver: the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself (docs/history/agent-rules.md: "fresh `driver` lease in its state dir (touched within 30 min)")
 
 Rules:
-- only the loop releases an app that has a release_cron.cue (AGENTS.md: "An app with a `release_cron.cue` is released only by its release-cron run")
-- an agent never runs release@gcp or release@k8s for such an app (AGENTS.md: "it never runs `release@gcp` or `release@k8s` for that app")
-- nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it (AGENTS.md: "never `--rc`, `--preview=rc` or a rollback by hand")
+- only the loop releases an app that has a release_cron.cue (docs/history/agent-rules.md: "An app with a `release_cron.cue` is released only by its release-cron run")
+- an agent never runs release@gcp or release@k8s for such an app (docs/history/agent-rules.md: "it never runs `release@gcp` or `release@k8s` for that app")
+- nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it (docs/history/agent-rules.md: "never `--rc`, `--preview=rc` or a rollback by hand")
 - a release is only of main, as the run fetches it (docs/release-cron.md: "which releases main as it fetches it (never an older commit)")
 - a run starts 2 h after the last one ended, released or failed (gap: 120) (docs/release-cron.md: "the next, for ever (`gap: 120`")
-- one release per app at a time; apps release in parallel (AGENTS.md: "Releases of different apps run in parallel")
+- one release per app at a time; apps release in parallel (docs/history/agent-rules.md: "Releases of different apps run in parallel")
 - the rehearsal's exit status gates the release: a failed rehearsal never releases (docs/release-cron.md: "Its exit status gates the production release")
-- a failed release's fix is the first work of the agent that fixes it (AGENTS.md: "A failed release's fix is the first work of")
-- a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue (AGENTS.md: "Fixes from production deploy must be high priority for")
-- a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it (AGENTS.md: "A release that must not wait, or must not happen, is the user's")
-- a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix (AGENTS.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
+- a failed release's fix is the first work of the agent that fixes it (docs/history/agent-rules.md: "A failed release's fix is the first work of")
+- a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue (docs/history/agent-rules.md: "Fixes from production deploy must be high priority for")
+- a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it (docs/history/agent-rules.md: "A release that must not wait, or must not happen, is the user's")
+- a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix (docs/history/agent-rules.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
 - an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again (docs/release-cron.md: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run")
+- after a failed release, at or after the release or confirm phase the new revision may already be serving: check which revision is serving before saying what is live (docs/release-cron.md: "What is serving is that ref, and empty when there is none")
+- a failed run's next run starts at once, without the gap, when main moves past the failed commit with a change that concerns the failure (docs/release-cron.md: "retried without the gap only when main's change since its commit touches what the failed checks read")
 
 Never:
-- release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases (AGENTS.md: "never `--rc`, `--preview=rc` or a rollback by hand")
-- racing the loop to release sooner (AGENTS.md: "A release that must not wait, or must not happen, is the user's")
+- release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases (docs/history/agent-rules.md: "never `--rc`, `--preview=rc` or a rollback by hand")
+- racing the loop to release sooner (docs/history/agent-rules.md: "A release that must not wait, or must not happen, is the user's")
 - releasing a commit that is not main's as fetched (docs/release-cron.md: "which releases main as it fetches it (never an older commit)")
-- two releases of one app at once (AGENTS.md: "A brief to another agent says "one release per app", never "one release at a time".")
-- a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario (AGENTS.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
+- two releases of one app at once (docs/history/agent-rules.md: "A brief to another agent says "one release per app", never "one release at a time".")
+- a retry, a longer timeout or a fixed sleep as the fix of a flaky scenario (docs/history/agent-rules.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
 
 Bisect of a failed release:
 - **skipped**: flags, time or the machine's load decide the failure: no commit is named, and why is recorded before the first check (docs/release-cron.md: "It records why in `bisects.jsonl` and stops, before its first check.")
@@ -154,21 +159,24 @@ Rules:
 
 ### Notify routes
 - **automerge**: event: automerge holds, conflicts or retargets a pull request · told: the PR's agent · via: PR comment `<!-- automerge: key-sha8 -->` · once per: once per head · closed by: a new head or the merge (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
-- **codex**: event: Codex finds a P1 or a P2 on a pull request · told: the PR's agent · via: the one Codex comment · once per: edited each push · closed by: P1 fixed; P2 replied with its key (AGENTS.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
+- **codex**: event: Codex finds a P1 or a P2 on a pull request · told: the PR's agent · via: the one Codex comment · once per: edited each push · closed by: P1 fixed; P2 replied with its key (docs/history/agent-rules.md: "Codex P2 never fails `ci`: the pull request's agent files it as an issue and replies on the")
 - **releaseCulprit**: event: a release fails on a culprit, a flake or a new feature · told: the author's session, else the lead · via: PR comment and notes file, with a toast · once per: once per culprit · closed by: the fix PR merged (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - **releaseFailed**: event: a release fails with no culprit · told: the lead · via: notes file · once per: once per run · closed by: the fix-first issue (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - **criticalAlert**: event: a CRITICAL alert opens or closes · told: the owner's phone · via: ntfy, `<display name>: <state>` only · once per: once per id:state · closed by: none (pronto-plugins:alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
 - **alertBug**: event: an alert is classified as a bug · told: the lanes · via: board bug · once per: once per policy and class · closed by: the issue is Done (pronto-plugins:devflow/README.md: "each is filed once as a bug")
 - **stuck**: event: an idle session, a forgotten PR or a stuck issue · told: that session, else a new session · via: SendMessage · once per: once per status pass · closed by: a pull, a push or a move (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - **loopReport**: event: a loop pass reports · told: the owner · via: chat, "Do not wait for an answer." · once per: once per pass · closed by: none (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
-- **ownerAsk**: event: the owner must say yes · told: the owner · via: chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->` · once per: once per ask and head · closed by: a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+- **ownerAsk**: event: the owner must say yes · told: the owner · via: chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->` · once per: once per ask and head · closed by: a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+
+Rules:
+- a loop report is told in chat and never waits for an answer (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 
 Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->` · settled by `<!-- owner-yes: <kind> <sha40> -->` · kinds: collaborator-merge, delete-secret, framework-pin, held-file, live-waived, node-first-apply, pause-release, unpark-app · never asked: flips, starting work, held flags
 Rules:
 - the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
-- a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
-- a push after the yes needs a new one (AGENTS.md: "a push after the yes needs a new one.")
-- the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head (AGENTS.md: "yes is standing for the owner's own pull requests held only because they change files under .github/")
+- a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+- a push after the yes needs a new one (docs/history/agent-rules.md: "a push after the yes needs a new one.")
+- the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head (docs/history/agent-rules.md: "yes is standing for the owner's own pull requests held only because they change files under .github/")
 
 ### Alerts and errors
 Incident (Cloud Monitoring):
@@ -181,13 +189,16 @@ Incident (Cloud Monitoring):
 - **fixed**: the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts). Next: open | bug. (pronto-plugins:devflow/README.md: "each is filed once as a bug")
 - **closed**: the incident closed before anything was filed for it: only a fact (pronto-plugins:alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
 
+Rules:
+- an incident closing does not close its issue (owner question 7, open: nothing closes it on its own) (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
+
 Never:
 - reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")
 - filing without a board check first (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
 - filing an incident's bug twice (pronto-plugins:devflow/README.md: "each is filed once as a bug")
 - telling the phone more than the display name and the state (pronto-plugins:alerts/README.md: "The phone is told only `<display name>: <state>`, for the severities in `push` (CRITICAL by default).")
 - counting a redelivered line twice (pronto-plugins:alerts/README.md: "the readers keep one per `id:state`")
-- the watcher fixing what it finds (AGENTS.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
+- the watcher fixing what it finds (docs/history/agent-rules.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
 
 Fingerprint (production error logs):
 - **seen**: prod-watch's report holds it, new, regressed or rising, and nobody has judged it. Next: noise | filed. (pronto-plugins:prod-watch/README.md: "or **rising** (open, 5 times or more this run and over twice its rate so far)")
@@ -199,7 +210,7 @@ Fingerprint (production error logs):
 - **regressed**: seen again after the release, on the running revisions: still there, the fix goes again through its case (prod-watch's own `regressed` is a fingerprint marked fixed and seen after the mark; here it also names one a release did not fix). Next: testFirst. (pronto-plugins:prod-watch/README.md: "A fingerprint whose **last** is after that time and whose revisions are the running ones")
 
 Never:
-- the watcher fixing what it finds (AGENTS.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
+- the watcher fixing what it finds (docs/history/agent-rules.md: "A watcher never fixes what it finds: it reports it, and the fix goes")
 - a noise mark without its reason (pronto-plugins:prod-watch/README.md: "is marked in the ledger with its reason.")
 - a noise rule without a case that proves it (pronto-plugins:prod-watch/README.md: "A noise rule says, in CUE, a line that is not a bug and why; a case proves it on the line it was")
 - a fix before the case that reproduces it (pronto-plugins:skills/pronto-prod-watch/SKILL.md: "reproduce it as a test case (tests are data: a case in the app's `tests/unit/*.cue`)")
