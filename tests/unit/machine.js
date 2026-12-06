@@ -669,6 +669,31 @@ export async function hardLinkKept() {
     return { kept: left.size, original: orig.size, mode: (left.mode & 0o777).toString(8), files: (await sh(`ls '${tmp}/run'`)).split("\n").length };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// A failed gate's kept folders where one trim throws (a log in a folder that cannot take a new file): no temporary file is left, the later folders are trimmed all the same, and the failure is reported at the end.
+export async function trimThrows() {
+  const { keepFailed } = await import("../../harness/files/tests/slot.ts");
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/run/a-locked' '${tmp}/run/z-open' && for d in a-locked z-open; do head -c 3145728 /dev/zero | tr '\\0' 'a' > '${tmp}/run/'$d'/proc.log'; done && chmod 555 '${tmp}/run/a-locked'`);
+    let error = "";
+    try { await keepFailed(`${tmp}/run`); } catch (e) { error = e.message; }
+    return { reported: error.includes("a-locked/proc.log"), later: (await Deno.stat(`${tmp}/run/z-open/proc.log`)).size, leftovers: await sh(`find '${tmp}/run' -name '.keep-*' | wc -l`), locked: (await Deno.stat(`${tmp}/run/a-locked/proc.log`)).size };
+  } finally { await sh(`chmod -R u+w '${tmp}'; rm -rf '${tmp}'`); }
+}
+// A claim's reap where a stale dead folder cannot be removed (a file in a folder without write access) and is bigger than the cap: its bytes
+// are fixed, it is never counted as freed, so the oldest of the other dead runs still goes, and the newest 3 stay.
+export async function stuckStaleReaped() {
+  const tmp = await sh("mktemp -d");
+  try {
+    const dead = 999990, stuck = `slot.${dead}.aaaaaaaaaaaa`, fresh = [1, 2, 3, 4].map((i) => `gate.${dead + i}.bbbbbbbbbbbb`);
+    await sh(`mkdir -p '${tmp}/pool' '${tmp}/runs/${stuck}/locked' && head -c 1572864 /dev/zero > '${tmp}/runs/${stuck}/locked/big' && chmod 555 '${tmp}/runs/${stuck}/locked' && cd '${tmp}/runs' && touch -t 202001010000 '${stuck}' && for n in ${fresh.join(" ")}; do mkdir $n && head -c 102400 /dev/zero > $n/log; done`);
+    const now = Date.now();
+    for (const [i, n] of fresh.entries()) await Deno.utime(`${tmp}/runs/${n}`, new Date(now - (10 - i) * 60_000), new Date(now - (10 - i) * 60_000));
+    await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "reap", "--", "true"], env: { STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, STACK_RUNS_CAP_GB: "0.001" }, stdout: "null", stderr: "null", signal: AbortSignal.timeout(60_000) }).output().catch(() => undefined);
+    const left = (await sh(`ls '${tmp}/runs'`)).split("\n");
+    return Object.fromEntries([stuck, ...fresh].map((n, i) => [i === 0 ? "stuck" : `fresh${i}`, left.includes(n) ? "kept" : "reaped"]));
+  } finally { await sh(`chmod -R u+w '${tmp}'; rm -rf '${tmp}'`); }
+}
 // The size cap on run folders: the oldest dead ones go first, a live pid's never, and none once the total fits.
 export async function runsOverCap() {
   const { overCap } = await import("../../harness/files/tests/slot.ts");

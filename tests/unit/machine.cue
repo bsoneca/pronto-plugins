@@ -780,6 +780,36 @@ cases: "a kept log that is a hard link to a file outside the run folder is trimm
 		{get: "files", expect: 1, why: "no temporary file is left beside it"},
 	]
 }
+cases: "a trim that throws leaves no temporary file, reports the failure and still trims the later folders": {
+	suite: "machine"
+	steps: [
+		{call: "machine.trimThrows"},
+		{keep: "r"},
+		{get: "reported", expect: true},
+		{use: "r"},
+		{get: "later", expect: 2097152, why: "the walk went on past the folder that failed"},
+		{use: "r"},
+		{get: "leftovers", expect: "0", why: "no .keep-* file is left"},
+		{use: "r"},
+		{get: "locked", expect: 3145728, why: "the file that could not be trimmed is whole"},
+	]
+}
+cases: "a stale dead folder that cannot be removed counts as fixed bytes under the cap, never as freed, and the newest 3 dead runs stay": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stuckStaleReaped"},
+		{keep: "r"},
+		{get: "stuck", expect: "kept"},
+		{use: "r"},
+		{get: "fresh1", expect: "reaped", why: "the stuck folder's bytes alone pass the cap, so the oldest other dead run goes"},
+		{use: "r"},
+		{get: "fresh2", expect: "kept"},
+		{use: "r"},
+		{get: "fresh3", expect: "kept"},
+		{use: "r"},
+		{get: "fresh4", expect: "kept", why: "the newest 3 dead runs are kept whatever the cap"},
+	]
+}
 cases: "past the size cap the oldest dead run folders go first and a live pid's never": {
 	suite: "machine"
 	steps: [
