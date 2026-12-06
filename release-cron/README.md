@@ -336,7 +336,7 @@ stops once it knows whether it would rehearse.
 ## Started by CD instead of launchd
 
 A CI/CD job can start the run itself, for the commit its push carried, in place of the launchd job:
-`RELEASE_CRON_REF=<commit> RELEASE_CRON_NOW=1 deno run -A release-cron/release-cron.ts <app> run`.
+`RELEASE_CRON_REF=<commit> RELEASE_CRON_NOW=1 deno run -A release-cron/release-cron.ts <app> run`, `<commit>` being the full 40-character id of a commit on main (a commit that is not on main, or a 7 to 39 character id that is no branch of origin, is refused with exit 1 and nothing written).
 `RELEASE_CRON_NOW` skips the gap (the push is the schedule). Everything else is the same run:
 the pause, the lock, the skip when nothing watched changed, the release, confirm and the measured
 record. A run never goes backwards: a ref that is a strict ancestor of the commit the last run

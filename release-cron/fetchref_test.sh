@@ -59,6 +59,15 @@ grep -q "would rehearse and release ${head:0:8}" "$T/out" || { cat "$T/out" >&2;
 grep -q '"outcome":"dry"' "$state/runs.jsonl" || fail "RELEASE_CRON_REF=<commit>: the run is dry"
 runref aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 [ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "an unreachable commit must exit 1, not $code"; }
-grep -q "is not on main" "$T/out" || { cat "$T/out" >&2; fail "the refusal says so"; }
+grep -q "RELEASE_CRON_REF aaaaaaaa .*nothing run" "$T/out" || { cat "$T/out" >&2; fail "the refusal names the commit and git's reason"; }
 [ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "an unreachable commit leaves no last and no record"
-echo "fetchref_test.sh: 3 passed"
+# a commit this repository has that main does not (a side branch's): git answers 1, and the refusal says it is not on main
+git checkout -q -b side; git -c user.email=t@t -c user.name=t commit -q --allow-empty -m side; side=$(git rev-parse HEAD); git checkout -q main
+runref "$side"
+[ "$code" -eq 1 ] && grep -q "is not on main" "$T/out" || { cat "$T/out" >&2; fail "a commit off main is refused as not on main"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a commit off main leaves no last and no record"
+runref abc1234
+[ "$code" -eq 1 ] || { cat "$T/out" >&2; fail "a short id that is no branch must exit 1, not $code"; }
+grep -q "full 40-character id" "$T/out" || { cat "$T/out" >&2; fail "the refusal asks for the full id"; }
+[ ! -e "$state/last" ] && [ ! -e "$state/runs.jsonl" ] || fail "a short id leaves no last and no record"
+echo "fetchref_test.sh: 5 passed"

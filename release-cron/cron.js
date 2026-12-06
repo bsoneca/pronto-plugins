@@ -62,18 +62,13 @@ export const memoHit = (text, failed, head) => {
 // `@`) is never printed (PRONTO-905).
 export const gitFailedWhy = (what, code, err) => {
   const lines = String(err).split("\n").map((l) => l.trim()).filter(Boolean);
+  // One line only: the first fatal: or error: line, else the first.
   const why = redactUrls(lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output");
   return `${what} (exit ${code}): ${why}`;
 };
-// A URL's credentials cut out. The authority (what follows `//` up to the first `/`, quotes and spaces included: a secret may hold them) ends at its last `@`;
-// with no `@` there, a later one cuts only when what precedes it holds a `:` (`user:secret/with/slashes@host`), so a path's `@v1` leaves the host alone. Where
-// the two cannot both hold, the secret is hidden.
-const redactUrls = (text) => text.replace(/\/\/([^/\n]*)(\S*)/g, (m, authority, rest) => {
-  const at = authority.lastIndexOf("@");
-  if (at >= 0) return `//${authority.slice(at + 1)}${rest}`;
-  const all = authority + rest, last = all.lastIndexOf("@");
-  return last >= 0 && all.slice(0, last).includes(":") ? `//${all.slice(last + 1)}` : m;
-});
+// A URL's credentials cut out: on the one line this is given, everything from the first `//` to the last `@` goes, whatever the secret holds (a quote, a space, a `/`, an
+// `@`). The host may go with it: hiding the secret always wins.
+const redactUrls = (text) => text.replace(/\/\/.*@/, "//");
 
 // The arguments of the `git ls-tree` that lists the app's files at a commit: `--full-tree` makes `appRel` (from the repository's root) read from the
 // root whatever folder git runs in (with no release worktree it runs in the script's own folder, where the path would match nothing).

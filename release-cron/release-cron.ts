@@ -8,7 +8,7 @@
 //   deno run -A release-cron/release-cron.ts <app> report      every release measured, the newest's phases against those before
 //   deno run -A release-cron/release-cron.ts <app> bisect [--dry|--no-notify]  the commit that broke the last failed run (a failed run starts it as it ends)
 // RELEASE_CRON_REF names the branch a run takes in place of main (to try a change to
-// this script): fetched into refs/release-cron/<app>/trial, as main is into refs/release-cron/<app>/main (PRONTO-962); RELEASE_CRON_DRY=1 ends a run once it knows whether it would rehearse (RELEASE_CRON_DRY=android runs only the android step, ending dry with its exit code);
+// this script), or the full 40-character id of a commit on main (CD's run for the commit its push carried): a branch is fetched into refs/release-cron/<app>/trial, as main is into refs/release-cron/<app>/main (PRONTO-962); RELEASE_CRON_DRY=1 ends a run once it knows whether it would rehearse (RELEASE_CRON_DRY=android runs only the android step, ending dry with its exit code);
 // RELEASE_CRON_NOW=1 starts the run without waiting the gap (a CD job's run for the commit it was pushed for).
 // An app whose releaseCron has a `target` (aprende, on Cloudflare Pages, with no release.cue) runs
 // its own release and serving commands in place of `./saytw release@gcp` and gcloud, and its probes ask the target's origin.
@@ -625,11 +625,19 @@ function worktree() {
     else throw new Error(`git rev-parse in ${wt}: ${found.err || found.out}`);
   } else if (exists(wt)) { console.error(`release-cron: ${wt} is no checkout (no .git): made again`); retireWorktree(wt); }
   if (!repo) repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], here);
+  // A RELEASE_CRON_REF that names no run: nothing runs, the lock goes and the state stays as it was (a failed run would write `last` with no commit).
+  const refuseRef = (why: string) => { console.error(`${local(Date.now())} ${app}: RELEASE_CRON_REF ${why}: nothing run, the state as it was`); dropLock(); Deno.exit(1); };
+  // A 7 to 39 character hex id is no commit for this run: it is a branch of origin of that name or it is refused.
+  if (!pinned && /^[0-9a-f]{7,39}$/i.test((Deno.env.get("RELEASE_CRON_REF") ?? "").replace(/^origin\//, ""))) {
+    const short = (Deno.env.get("RELEASE_CRON_REF") ?? "").replace(/^origin\//, "");
+    const br = sh("git", remote(["--git-dir", repo, "ls-remote", "--heads", "origin", `refs/heads/${short}`]), undefined, {}, 60);
+    if (!br.ok || !br.out) refuseRef(`${short} ${br.ok ? "is no branch of origin: give the full 40-character id of a commit on main" : gitFailedWhy("git ls-remote", br.code, br.err)}`);
+  }
   { const f = fetchOrigin(repo, refArgs); if (!f.ok) throw new Error(gitFailedWhy("git fetch origin", f.code, f.err || f.out)); }
   // A commit named by RELEASE_CRON_REF must be on the main just fetched: else nothing runs, and `last` is never written (a failed run would write it with no commit).
   if (pinned) {
     const on = sh("git", ["--git-dir", repo, "merge-base", "--is-ancestor", pinned, mainRefOf(app)], undefined, {}, 60);
-    if (!on.ok) { console.error(`${local(Date.now())} ${app}: RELEASE_CRON_REF ${pinned.slice(0, 8)} is not on main (git merge-base --is-ancestor: exit ${on.code}): nothing run, the state as it was`); dropLock(); Deno.exit(1); }
+    if (!on.ok) { refuseRef(`${pinned.slice(0, 8)} ${on.code === 1 ? "is not on main" : gitFailedWhy("git merge-base --is-ancestor", on.code, on.err)}`); }
   }
   for (const old of oldWts) retireWorktree(old);
   // -f: the registration of a checkout that was removed (git still lists it as missing) is taken over, not refused.
