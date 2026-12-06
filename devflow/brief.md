@@ -2,111 +2,46 @@
 
 ## What devflow is today
 
-devflow is the team's working flow, written as CUE state machines and run by one CLI:
+devflow is the team's working flow, written as CUE state machines and run by one CLI, `bin/pronto-devflow`:
 - `workflow.cue` covers issues, the Ready queue and lanes.
-- `workflow_pr.cue` covers pull requests: their states, next steps and what must be settled before merge.
+- `workflow_pr.cue` covers pull requests: their states, next steps, who acts next and what must be settled before merge.
 - `workflow_release.cue` covers release-cron runs.
 - `workflow_notify.cue` and `workflow_alerts.cue` cover owner asks, alerts and prod-watch fingerprints.
 
-Every rule quotes its source: a file, or the owner's dated words. `flow.js` runs the machines, and `board.ts` is the CLI. Its verbs are `status`, `start`, `pull`, `move`, `file`, `wait`, `approve`, `suggestion`, `flow`, `prs`, `prstate`, `flags` and `alerts`. `flow --html` draws the stage dashboard.
+Every rule quotes its source: a file, or the owner's dated words.
 
-**What the machines don't do yet:**
-- They judge each item only as it stands now. They keep no history.
-- No screen says *whose move it is*.
-- Metrics exist for issues only. For pull requests, nothing records how long one sat in each state. For release runs, nothing reads `runs.jsonl` against the machine.
+**What it answers** (sprint 1, 2026-12-05 and 06; the results are in [journal.md](journal.md)):
+- `now`: what blocks merges, and whose move it is.
+- `why <owner/repo#n | KEY>`: why a pull request is held or an issue stuck, with its history.
+- `events`: every move between states, for pull requests, issues and release runs.
+- `flow`: how long each state takes, the lead time in stages, the bottlenecks, and this window against the last, on the terminal, as JSON or as a page.
+- `flow --whatif`: what one change of policy would have done.
+- `mcp-flow`: `now`, `why`, `stats` and `whatif` as a read-only MCP server.
 
-The owner asks "status of the merge queue" many times a day, and "why is X stuck" when something stalls. Today each answer is assembled by hand from `gh`, the board and comments.
+**What is not true yet:**
+- Nobody has it without a checkout of pronto-plugins. The plugin installed on the owner's Mac is 0.4.0, which has no `pronto-devflow`, and `mcp-flow` is in no repository's `.mcp.json`.
+- A what-if's figures are not the snapshot's: the two count different issues and pull requests (FLOW-14).
+- A headline can rest on a partial read without saying so (FLOW-10).
+- A change of PR rules, or a checkout on other rules, drops the pull request cache, so reads are slow, costly and often partial.
 
-**Adoption:**
-- bsoneca/pronto#2229 puts the generated rules into pronto's AGENTS.md and checks them in ci.
-- Sessions get the verbs only after a pronto-plugins release that ships `devflow/`. The installed plugins today are pronto 1.20.0 and pronto-studio 0.4.0, and neither ships it.
+**Surfaces:** the terminal verb comes first, and its snapshot feeds the page and MCP, so nothing is built twice. Every screen opens with a verdict. Times are in BRT.
 
-## The sprint: metrics, debug and optimize the flow
+**Data rule:** the event log is derived and disposable, never a new source of truth, with CUE as its schema. It stores fact values and ids only, never comment bodies or titles. History that can't be recovered is shown as unknown, never guessed.
 
-**Goal (the owner, 2026-12-05):** "build the interface to have metrics, debug and optimize the development flow."
+## Sprint 2: figures to trust, in every session
 
-**Primary surface:** the terminal verb the lead runs. `--json` from that verb feeds the other two surfaces, the `flow --html` page and an MCP tool, so nothing is built twice. Every screen opens with a verdict and a name, not a table. Times are shown in BRT.
+The owner approved this order on 2026-12-06. One change is one pull request.
 
-**Data rule:**
-- A derived, disposable event log keyed by `machine|id|at|to`, with CUE as its schema. It is never a new source of truth.
-- It stores fact values and ids only, never comment bodies or titles.
-- History that can't be recovered (`conflict`, holds from before their markers existed) is shown as unknown, never guessed.
+1. **Ship it (PRONTO-3130).** The plugin's version is raised, and the sprint-plan skill starts from `now` and `why`. Done when a session in pronto gets both answers without a checkout of pronto-plugins. Updating the plugin on the owner's Mac is the owner's call.
+2. **A cache that lasts (PRONTO-3131).** Pull request timelines are kept apart from the rules and replayed on each run. Done when a change of rules reads nothing again from GitHub.
+3. **The same pull requests everywhere (PRONTO-3132).** The what-ifs and the snapshot count the pull requests finished in the window. Unread is never shown as empty, and a headline on partial data says so. Done when FLOW-10 holds, and FLOW-14 for pull requests.
+4. **One lead time (PRONTO-3133).** The snapshot, the bottlenecks and the what-ifs use one set of issues and one rule: an issue still waiting for a release counts at its wait so far. Done when FLOW-14 holds.
 
-### Change 1: `now` and `why` (useful on its own)
+Two bugs are fixed between changes: `flow --from` fails without a repository or with a relative path (PRONTO-3129, FLOW-15), and a run counts other sessions' GraphQL points as its own (PRONTO-3156).
 
-`board.ts now <repo>` answers "what's blocking merges, whose move is it":
-- It covers the open pull requests of pronto and pronto-plugins, grouped by PR-machine state.
-- It opens with one verdict line: "N merging by themselves, M need someone; idle: …".
-- Then it shows one row per PR that needs someone: `repo#n`, state, time in that state, actor, and the first `next:` step.
-
-`board.ts why <owner/repo#n | KEY>` answers "why is X held or stuck":
-- For a pull request: its facts, its state, the guard that matched, its steps, and what blocks each before-merge item.
-- For an issue: its state and age, which `stuckOf` cause applies, and its moves with BRT times, followed by `why` for each of its open PRs.
-
-**Machine changes:**
-- Every PR **step** names its **actor**: agent, lead, owner, automerge or Codex. A state may carry a default actor, which a step without one falls back to, and which applies to a state with no steps.
-- `prState` returns the actor of the first step that matches, else the state's default. For example, a `held` PR's `admin-merge`, `admin-merge-yes` and `review-first` belong to the agent, and only `ask-owner` belongs to the owner.
-- `prState` and `#Derive` return `guard`, the index of the matched `when`, and `blockedBy`.
-
-**Oracle:** `prCases` gains `actor` and `guard` in `want`, checked by `cue vet`. They cover a held PR with the owner's yes (agent) and one without it (owner). The unit suite runs the same cases through `prState`.
-
-**Done when:** acceptance lines FLOW-1 to FLOW-7, FLOW-10 and FLOW-11 hold against live data.
-
-### Change 2a: the event schema and PR replay
-
-- `events.cue` defines `#Event: {machine, id, at, from, to, guard?, facts?, src}`. For a PR, `facts` reuses `#Facts`.
-- A pure `prReplay(timeline)` rebuilds a pull request at each point in its timeline (commits, check runs, comments, labels, auto-merge events), runs `prFactsOf` and `prState` on it, and emits an event on each state change.
-- `board.ts events <repo> [--days] --machine pr` prints the log, and `why` gains each pull request's history.
-
-**Oracle:** CUE cases built from fixed timeline fixtures, including a Codex round 2, then red, then green. A replay must end in `merged`, and replaying twice must give the same events.
-
-### Change 2b: issue and release events
-
-- Issue events come from Plane's `stateMoves`, and release events come from `runs.jsonl`.
-- Each source's `facts` has a closed CUE schema. A case with free text, such as a `why` shell line or a title, must fail to vet.
-
-**Oracle:** fixture cases for both sources, plus the rejecting case.
-
-**Cost bounds:**
-- Pull request replays are cached by number and `updatedAt`, and a merged one is replayed once.
-- Plane reads stay within its retry budget, and `--days` bounds the backfill.
-
-### Change 3: metrics for every machine
-
-- `machineStats(events, machine)` generalizes `flowStats`. It reports:
-  - p50 and p85 time in each PR state;
-  - Codex rounds per pull request;
-  - the share of pull requests that go red, and how long they take to fix;
-  - throughput and WIP per lane;
-  - release outcomes by cause, and time per release step.
-- `flow --html` gains a verdict-first header, PR and release panels, and a lead time broken into stages: Ready wait, then work, then PR states, then the release gap, then the release run. These are read beside pronto's DORA numbers (`tools/metrics/dashboard.ts --json`), never copied from them.
-- A comparison of this window with the last one says "too few to compare" below a sample floor.
-
-**Oracle:** unit cases on fixed event fixtures, plus `flowHtmlChecks` extended to cover the new panels (no script tag, no external asset).
-
-**Done when:** FLOW-8, FLOW-9 and FLOW-12 hold.
-
-### Change 4a: bottlenecks
-
-Bottlenecks are ranked by their share of lead time across all three machines, with queue wait kept apart from work.
-
-**Done when:** FLOW-13 holds.
-
-### Change 4b: what-ifs
-
-- `flow --whatif gap=<min>` replays `runs.jsonl` through `releaseState`. That function reads the exported JSON of `#Release` (as `prState` reads `workflow_pr.json`), never a copy of its rules, and passes every case in `workflow_release_cases.cue`.
-- `slots=<n>` replays Ready arrivals through `pullOrder` and `mayStart` (as `nextReady`).
-- `fixFirst=off` is the first what-if, because 142 of 250 brawl-chess starts were early retries after a failure: the retry waits for the gap, and the fix-first issue does not jump the queue.
-- `rounds=<n>` takes out the time spent in rounds beyond N.
-
-**Oracle:** with today's policy, each replay must reproduce the observed figures exactly. The what-if's issue figures are over one cohort (the issues observed released in the window); a stage's zero wait is a sample, not dropped.
-
-**Done when:** FLOW-14 and FLOW-15 hold.
-
-### Change 4c: MCP
-
-- `mcp_flow.ts` offers read-only `now`, `why`, `stats` and `whatif` tools. `mcp.ts` stays the Plane proxy.
-- It takes credentials as the CLI does: `gh`'s own login, and the board token from `PLANE_TOKEN` or Secret Manager. It never echoes a token in a tool result or an error.
+**Then, coarse:**
+- One read budget for every process on the machine, and one `why` for issues (PRONTO-3135). `mcp-flow` goes into pronto's `.mcp.json` only after this: each server may spend about 3000 GraphQL points an hour on `stats` and `whatif`, `now` and `why` are not counted, and the account has 5000.
+- One vocabulary on the terminal, the page and MCP (PRONTO-3134).
 
 ## Acceptance (walked against live data)
 

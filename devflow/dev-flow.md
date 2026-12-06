@@ -16,7 +16,7 @@ sets the board up and says what waits on a person.
 | pull requests → the board | `.github/workflows/devflow-board.yml` here, called by the repository's own short `plane.yml` |
 | releases and flips → the board | release-cron's run and `pronto-flags push`, through `pronto-devflow` |
 | the skills | `pronto-sprint-plan` (the lead's queue loop), `pronto-issue`, `pronto-bug`, `pronto-design`, `pronto-architect` |
-| Claude Code reading the board | the repository's `.mcp.json`: the Plane MCP server, started by `pronto-devflow mcp .`, and the flow's read-only tools (`now`, `why`, `stats`, `whatif`), started by `pronto-devflow mcp-flow .` as an entry of their own |
+| Claude Code reading the board | the repository's `.mcp.json`: the Plane MCP server, started by `pronto-devflow mcp .`, and the flow's read-only tools (`now`, `why`, `stats`, `whatif`), started by `pronto-devflow mcp-flow .` as an entry of their own (not in pronto yet: it waits for PRONTO-3135) |
 
 Without a flow, work is pull requests and nothing else. Hundreds merge, the issue tracker holds a
 single issue, and nobody can say what the current goal is, what is waiting, or which merged change is
