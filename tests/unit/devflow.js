@@ -855,7 +855,7 @@ export async function tokenRuns(configs, project, envSet = null) {
   Deno.env.delete('PLANE_TOKEN');
   envSet === null ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', envSet);
   const calls = [];
-  const run = (c, args, opts = {}) => {
+  const run = (_c, args, opts = {}) => {
     calls.push([args[0] === 'config' ? 'list' : 'access', opts.env?.CLOUDSDK_ACTIVE_CONFIG_NAME ?? null]);
     return Promise.resolve(args[0] === 'config' ? { ok: true, out: JSON.stringify(configs.map((c) => ({ name: c.name, properties: { core: { project: c.project, account: 'someone' } } }))), err: '' } : { ok: true, out: 'secret-value\n', err: '' });
   };
