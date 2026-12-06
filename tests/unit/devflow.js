@@ -986,7 +986,7 @@ export function flowFromSnapshot(snapshot, flags = []) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
-    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '', CUE: '', CUE_BUDGET_REAL: '' };
     const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', ...(flags.includes('--no-repo') ? [] : ['.']), ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html' && f !== '--no-repo')];
     const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');

@@ -11,6 +11,35 @@ import { called, holds, imports, key, lockArgs, needed, reach, sha, slotOf } fro
 import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
+// Every cue call below, and every child process, runs the cue this repo pins (.mise.toml), never a
+// bare `cue` on PATH: on 2026-12-06 a devflow case under Homebrew's cue 0.18 grew to 31 GB and
+// nearly took the machine down. CI and callers that set CUE keep control; unset, resolve the pin
+// (mise's install, else `mise which cue` reporting that version), through the machine's memory
+// budget wrapper when it exists. Self-contained: every app's copy of this file is the same.
+if (!Deno.env.get("CUE")) {
+  const home = Deno.env.get("HOME") ?? "";
+  const appRoot = decodeURIComponent(new URL("../", import.meta.url).pathname);
+  const pin = /cue-lang\/cue['"]\s*=\s*(?:\{[^}]*?version\s*=\s*)?['"]([^'"]+)/.exec(Deno.readTextFileSync(appRoot + ".mise.toml"))?.[1];
+  if (!pin) throw new Error("no cue-lang/cue pin in .mise.toml: set CUE");
+  const runs = (bin: string) => { try { return ((Deno.statSync(bin).mode ?? 0) & 0o111) !== 0; } catch { return false; } };
+  const text = (args: string[], cmd: string, cwd?: string) => {
+    try { const o = new Deno.Command(cmd, { args, cwd, stdout: "piped", stderr: "null" }).outputSync(); return o.success ? new TextDecoder().decode(o.stdout).trim() : ""; } catch { return ""; }
+  };
+  const data = Deno.env.get("MISE_DATA_DIR") ?? `${Deno.env.get("XDG_DATA_HOME") ?? `${home}/.local/share`}/mise`;
+  let real = `${data}/installs/github-cue-lang-cue/${pin}/cue`;
+  if (!runs(real)) {
+    real = text(["which", "cue"], "mise", appRoot);
+    if (!real || /\bv?(\d+\.\d+\.\d+\S*)/.exec(text(["version"], real))?.[1] !== pin) {
+      throw new Error(`cue ${pin} (the .mise.toml pin) is not installed: run \`mise install\` or set CUE`);
+    }
+  }
+  const wrapper = `${home}/.local/share/pronto/cue-budget/cue`;
+  if (runs(wrapper)) {
+    Deno.env.set("CUE", wrapper);
+    Deno.env.set("CUE_BUDGET_REAL", real);
+  } else Deno.env.set("CUE", real);
+}
+
 const all = Deno.args.includes("--all") || !!Deno.env.get("UNIT_ALL");
 const [suite, share] = Deno.args.filter((a) => a !== "--all");
 if (!suite) throw new Error("name the suite (tests/unit/suites.cue)");
@@ -96,6 +125,7 @@ function fixed(): string[] | null {
     `args ${JSON.stringify(Deno.args.filter((a) => a !== "--all"))}`,
     `allow ${perms.join(" ")}`,
     `env CUE ${sha(Deno.env.get("CUE") ?? "")}`,
+    `env CUE_BUDGET_REAL ${sha(Deno.env.get("CUE_BUDGET_REAL") ?? "")}`,
     ...graph,
   ];
 }
