@@ -112,7 +112,7 @@ function issueMd(w) {
 
 const queueMd = (w) => ["### Queue", ...rules("Rules:", w.queue.rules)];
 
-const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...never(w.lane.forbid)];
+const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...rules("Rules:", w.lane.rules), ...never(w.lane.forbid)];
 
 const prMd = (w) => [
   "### Pull request",
@@ -158,6 +158,7 @@ function notifyMd(w) {
     "### Notify routes",
     ...Object.entries(n.routes).map(([name, r]) => `- **${name}**: event: ${r.event} · told: ${r.audience} · via: ${r.channel} · once per: ${r.dedup} · closed by: ${r.closedBy}${cite(r.src)}`),
     "",
+    ...rules("Rules:", n.rules),
     `Owner ask: marker \`${a.marker}\` · settled by \`${a.settle}\` · kinds: ${[...a.kinds].sort().join(", ")} · never asked: ${a.never.join(", ")}`,
     ...rules("Rules:", a.rules),
   ];
@@ -168,6 +169,7 @@ const alertsMd = (w) => [
   "Incident (Cloud Monitoring):",
   ...statesMd(w.alerts.incident.states),
   "",
+  ...rules("Rules:", w.alerts.incident.rules),
   ...never(w.alerts.incident.forbid),
   "Fingerprint (production error logs):",
   ...statesMd(w.alerts.fingerprint.states),
@@ -175,12 +177,71 @@ const alertsMd = (w) => [
   ...never(w.alerts.fingerprint.forbid),
 ];
 
-/** The section of bsoneca/pronto's AGENTS.md the workflow generates: between MD_BEGIN and MD_END, a first
- * line saying where it comes from, then each machine's states and rules, every rule citing its source. */
+const wrap = (lines) => lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n\n(<!-- devflow:workflow end -->)/, "\n$1") + "\n";
+const GENERATED = "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->";
+const names = (states) => (Array.isArray(states) ? states.map((s) => s.name) : Object.keys(states)).join(", ");
+
+/** A rule's wording in the compact block: its `short` when the machine has one, else its text. */
+const said = (r) => r.short ?? r.says;
+
+/** One machine of the compact section: its heading and, when it has them, a `States:` line, `lines` of its own,
+ * `rules` (each rule's text alone) and `never` (each prohibition's text alone). Never a source quote. */
+const machine = (title, { states, lines = [], rules = [], never = [] }) => [
+  `### ${title}`,
+  ...(states ? [`States: ${names(states)}.`] : []),
+  ...lines,
+  ...(rules.length ? ["Rules:", ...rules.map((r) => `- ${said(r)}`)] : []),
+  ...(never.length ? ["Never:", ...never.map((f) => `- ${said(f)}`)] : []),
+  "",
+];
+
+/** The compact section of bsoneca/pronto's AGENTS.md: between MD_BEGIN and MD_END, where the rest lives, then
+ * each machine's heading, state names, rules and Never lines, without their sources. `workflowFull` has the rest:
+ * the issue's moves table, every state's description, steps and actor, the PR's guards and check texts, the
+ * notify routes' columns and every source quote. */
 export function workflowMd(w) {
+  const r = w.release;
+  const i = w.issue;
+  const a = w.notify.ownerAsk;
   const lines = [
     MD_BEGIN,
-    "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --md`. Not edited by hand. -->",
+    GENERATED,
+    "",
+    "## The dev flow's rules",
+    "",
+    "States, rules and prohibitions of each machine; the rest is in `devflow/workflow*.cue` (pronto-plugins):",
+    "- `pronto-devflow workflow --full`: every state, step, actor, guard and source.",
+    "- `pronto-devflow why <repo#n | KEY>`: an item's state, whose move it is, the next step.",
+    "- `pronto-devflow flow`: the metrics.",
+    "",
+    ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules }),
+    ...machine("Queue", { rules: w.queue.rules }),
+    ...machine("Lane (one session's turn)", { states: w.lane.states, rules: w.lane.rules, never: w.lane.forbid }),
+    ...machine("Pull request", {
+      states: w.pr.states,
+      lines: ["Checks before it merges: the agent's duty; automerge enforces none of them (`pronto-devflow prstate`):", ...w.pr.before.map((b) => `- ${b.name}: ${said(b)}`)],
+      never: w.pr.forbid,
+    }),
+    ...machine("Release", { states: r.states, lines: [`Driver: ${said(r.driver)}.`], rules: [...r.rules, ...r.record.rules], never: r.forbid }),
+    ...machine("Bisect of a failed release", { states: r.bisect.states, rules: [r.bisect.toldOnce, r.bisect.noVerdict], never: r.bisect.forbid }),
+    ...machine("Owner asks (notify)", {
+      lines: [`Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`; kinds: ${[...a.kinds].sort().join(", ")}; never asked: ${a.never.join(", ")}.`],
+      rules: [...w.notify.rules, ...a.rules],
+    }),
+    ...machine("Incident (Cloud Monitoring)", { states: w.alerts.incident.states, rules: w.alerts.incident.rules, never: w.alerts.incident.forbid }),
+    ...machine("Fingerprint (production error logs)", { states: w.alerts.fingerprint.states, never: w.alerts.fingerprint.forbid }),
+    MD_END,
+  ];
+  return wrap(lines);
+}
+
+const GENERATED_FULL = "<!-- Generated from pronto-plugins devflow/workflow*.cue by `pronto-devflow workflow --full`: the whole text, every state, step, actor, guard and source. Not edited by hand. -->";
+
+/** The whole section, every machine's states, steps, actors and rules, each citing its source (`--full`; devflow/workflow.md). */
+export function workflowFull(w) {
+  const lines = [
+    MD_BEGIN,
+    GENERATED_FULL,
     "",
     "## The dev flow's rules",
     "",
@@ -194,7 +255,7 @@ export function workflowMd(w) {
     ...alertsMd(w),
     MD_END,
   ];
-  return lines.join("\n").replace(/\n{3,}/g, "\n\n").replace(/\n\n(<!-- devflow:workflow end -->)/, "\n$1") + "\n";
+  return wrap(lines);
 }
 
 /** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */
