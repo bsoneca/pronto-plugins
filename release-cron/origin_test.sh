@@ -4,6 +4,7 @@
 # cd's job and the session driver read none, and wait), the lock released, `last` and `retry` byte for byte as they were. Run as an app's copy is, in a scratch repository, with a fresh
 # mktemp HOME and RELEASE_CRON_DRY=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron).
 set -euo pipefail
+unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN   # nothing ambient: a real publisher, ref, account or token must never reach a case
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 export HOME=$T/home; mkdir -p "$HOME"; export RELEASE_CRON_DRY=1; unset GH_TOKEN GITHUB_TOKEN RELEASE_CRON_NOW

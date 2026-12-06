@@ -235,6 +235,7 @@ own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>
 
 A bisect started by a cd run reads no GitHub login: the job's token is not handed on (it ends with the job) and the login Keychain is locked with the screen, so git's osxkeychain helper fails with -25308
 (PRONTO-888). Its opening fetch then says so and goes on with the commits the failed run fetched into the same repository (`keychainLocked` in `cron.js`); any other fetch failure still stops it.
+A squash's trailing `(#N)` is read before the merge form: a squash of a branch titled `Merge pull request #12 …` is its own pull request's, not #12's.
 
 1. The range is the first-parent merges of `main` between the newest run that released and the
    failed run's commit. The failure's signature is its kind (`release`: release@gcp or its confirm;
@@ -261,7 +262,7 @@ A bisect started by a cd run reads no GitHub login: the job's token is not hande
      bisect, twice; the third inconclusive check records the bisect as stopped, no commit named.
    - A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as `the rehearsal gave no verdict`: it is never
      bisected.
-4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`, read first: a squash of a branch titled `Merge pull request #12 …` is its own pull request's). The pull request gets a
+4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`). The pull request gets a
    comment; a notes file goes to the author session when the PR body names one (`local_<uuid>`) and
    its notes folder exists, else to `notify.lead`'s
    (`~/Library/Application Support/Claude/side-session-notes/<session>/`); a macOS notification is
@@ -329,12 +330,16 @@ deno run -A release-cron/release-cron.ts brawl-chess uninstall  # the launchd jo
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.
-The owner can also pause with a latch, where the app sets `releaseCron.pauseLatch` (pronto's Bonk Chess and Studio: `/Library/pronto-cd/pause`): a folder only root writes, in which any entry named for the app pauses it. A run
-reads it locally, no token, right after the `paused` file and before anything else (the lock, the fetch); the two are independent, each enough alone, and `pause`, `resume` and the run never write or remove the latch (its
-maker and remover are the owner's, outside this script). Unset (the default), the latch is not consulted and the config is not read for it. Set, every doubt is a pause (`cron.js` `latched`): a folder or its parent that cannot
-be looked at; a folder that is not a real directory (a link is not) of uid 0 with mode 750 (the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Nothing at the
-folder or its parent: no latch yet, not paused. A config that cannot be read fails the run. Where the app has a `cd.cue`, every verb also refuses an app name other than the one its `releaseCron: "<name>"` names
-(a CLI name that is another's would take that app's state, lock and pause), before anything reads or writes state; an app with no `cd.cue` is not checked.
+The owner can also pause with a latch, where the app sets `releaseCron.pauseLatch` (pronto's Bonk Chess and Studio: `/Library/pronto-cd/pause`): a folder only root writes, in which any entry named for
+the app pauses it. The run reads it once it has read main's config, in its own checkout of main (after the lock, the gap check and the fetch), and before any rehearsal, preview, pre-release check or release; the
+config is read nowhere earlier, so a config on main that cannot be read is a failed run on the record, and the next wake after a fix goes on. The latch stops the run as the private file does, a skipped run whose reason
+is exactly `paused` (the cd job, the session driver and the board match it), with its detail on a line of its own, its lock given back and no `last` written, so it starts no gap. The private `paused` file is still
+read first, before the lock. The two are independent, each enough alone, and `pause`, `resume` and the run never write or remove the latch (its maker and remover are the owner's, outside this script). Unset (the
+default), the latch is not consulted. Set, every doubt is a pause (`cron.js` `latched`): a folder or its parent that cannot be looked at; a folder that is not a real directory (a link is not) of uid 0 with mode 750
+(the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Nothing at the folder or its parent: no latch yet, not paused. With a latch set and no `cd.cue` the
+run is refused. `pauseLatch` is optional, so an app that does not set it is unchanged; an app that does should guard the value in its own repository (pronto: both apps set `/Library/pronto-cd/pause`, and a unit case fails on any
+other value), because a refresh that lost it would silently drop the pause. Where the app has a `cd.cue`, every verb also refuses an app name other than the one its `releaseCron: "<name>"` names (a CLI name that is
+another's would take that app's state, lock and pause), before anything reads or writes state; with no latch set, an app with no `cd.cue` is not checked.
 `launchctl bootout gui/$(id -u)/dev.pronto.release-cron.brawl-chess` stops the job until the
 next `install`. A run whose script changed on the main it just fetched hands over to main's, so a
 merged change to the plugin's files applies from the next run.

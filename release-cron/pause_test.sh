@@ -2,6 +2,7 @@
 # Checks release-cron's pause and resume verbs against a publisher (PRONTO-2540, PRONTO-2575): bash release-cron/pause_test.sh (deno; no network). The script is run as an app's copy is, from a
 # scratch git repository with stand-ins for what an app provides (the scenarios' select.ts and verdict.ts) and a `.github/cd/publish-driver.sh` that succeeds or fails.
 set -euo pipefail
+unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN   # nothing ambient: a real publisher, ref, account or token must never reach a case
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q .; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios .github/cd

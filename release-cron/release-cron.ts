@@ -43,11 +43,13 @@ const [app, verb = "run"] = Deno.args;
 if (!app) throw new Error("name the app: release-cron.ts <app> [run|install|uninstall|pause|resume|status]");
 // This script's own app is the one its cd.cue names (`releaseCron:`), where it has a cd.cue: a CLI name that is another's would take that app's state, lock and pause for this app's release (a session could
 // pass `studio` to a Bonk Chess script, or the reverse), so a name that differs is refused before anything reads or writes state.
+let hasCdCue = false;
 {
   let text: string | null = null;
   try { text = decode(Deno.readFileSync(`${top}/${appRel}/cd.cue`)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
   const why = ownRefusal(text, app);
   if (why) throw new Error(why);
+  hasCdCue = text !== null;
 }
 const home = Deno.env.get("HOME")!;
 const state = `${home}/.cache/pronto/release-cron/${app}`;
@@ -827,14 +829,9 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   Deno.exit(code);
 };
 
-// Two pauses, each enough alone and neither clearing the other: the private `paused` file (pause and resume write it), and the owner's latch (releaseCron.pauseLatch, read locally: unset, not consulted;
-// set, every doubt about it a pause, cron.js latched). The latch is never written or removed here.
-{
-  const look = (p: string) => { try { const s = Deno.lstatSync(p); return { isDirectory: s.isDirectory, uid: s.uid, mode: s.mode }; } catch (e) { return e instanceof Deno.errors.NotFound ? "notfound" as const : "error" as const; } };
-  if (exists(`${state}/paused`)) end(outcomes.skipped, "paused");
-  const latch = config(top).cron.pauseLatch;
-  if (latch && latched(look, latch, app)) end(outcomes.skipped, "paused (the owner's latch)");
-}
+// Two pauses, each enough alone and neither clearing the other: the private `paused` file (pause and resume write it), read here before anything else, and the owner's latch (releaseCron.pauseLatch), read
+// once main's config is (the run's checkout of main), before any step that rehearses, previews or releases. The latch is never written or removed here.
+if (exists(`${state}/paused`)) end(outcomes.skipped, "paused");
 
 // The lock (takeLock): a directory holding the run's pid. A lock whose run is gone is
 // taken over; one whose run lives means this run skips: launchd never overlaps its own job, and
@@ -1100,6 +1097,14 @@ try {
   }
   ({ gcp, cron } = config(wt));
   run.gap = cron.gap;
+  // The owner's latch (releaseCron.pauseLatch of main's config; unset: not consulted). Set, every doubt about it is a pause (cron.js latched), and an app with no cd.cue is refused (its name cannot be
+  // checked, and the latch is for an app whose name is). The reason stays `paused`, as for the private file (the cd job, the session driver and the board match it); the detail has a line of its own. The run
+  // ends as a skipped one does: its lock given back, no `last`, so no gap.
+  if (cron.pauseLatch) {
+    if (!hasCdCue) throw new Error(`releaseCron.pauseLatch is set and ${appRel} has no cd.cue: the app's own name cannot be checked, so the run is refused`);
+    const look = (p: string) => { try { const s = Deno.lstatSync(p); return { isDirectory: s.isDirectory, uid: s.uid, mode: s.mode }; } catch (e) { return e instanceof Deno.errors.NotFound ? "notfound" as const : "error" as const; } };
+    if (latched(look, cron.pauseLatch, app)) { say(`the owner's latch holds this app: ${cron.pauseLatch}/${app}, or a doubt about the folder (releaseCron.pauseLatch)`); end(outcomes.skipped, "paused"); }
+  }
   // What production serves: the commit the target's serving command prints, else Cloud Run's traffic.
   const target = cron.target.kind === "command" ? cron.target : undefined;
   // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758, 07:05 BRT) is tried twice more, 20 s apart, before
