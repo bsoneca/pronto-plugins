@@ -408,9 +408,17 @@ export async function keepFailed(dir: string, maxBytes = 2 * 1024 * 1024): Promi
   };
   await walk(dir);
 }
+// A folder's size in bytes, summed in-process (a spawned `du` is a binary the studio image would have to hold): links are not followed.
 const sizeOf = async (path: string): Promise<number> => {
-  const out = await new Deno.Command("du", { args: ["-sk", path], stdout: "piped", stderr: "null" }).output().catch(() => null);
-  return out?.success ? Number(new TextDecoder().decode(out.stdout).split(/\s/)[0]) * 1024 || 0 : 0;
+  let total = 0;
+  try {
+    for await (const e of Deno.readDir(path)) {
+      const st = await Deno.lstat(`${path}/${e.name}`).catch(() => null);
+      if (!st) continue;
+      total += st.isDirectory ? await sizeOf(`${path}/${e.name}`) : st.size;
+    }
+  } catch { /* gone or unreadable: counted as what was read */ }
+  return total;
 };
 // Removes them; cheap, and never throws.
 async function reapRuns(): Promise<void> {
