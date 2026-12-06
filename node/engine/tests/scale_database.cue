@@ -209,6 +209,7 @@ cases: {
 			sync:      _c.spec.postgresql.synchronous != _|_
 			smart:     _c.spec.smartShutdownTimeout != _|_
 			stop:      _c.spec.stopDelay != _|_
+			delay:     _c.spec.switchoverDelay != _|_
 			pdb:       _c.spec.enablePDB != _|_
 			slots:     _c.spec.replicationSlots != _|_
 			update:    _c.spec.primaryUpdateStrategy != _|_
@@ -221,6 +222,7 @@ cases: {
 			sync:      false
 			smart:     false
 			stop:      false
+			delay:     false
 			pdb:       false
 			slots:     false
 			update:    false
@@ -237,6 +239,7 @@ cases: {
 			sync:      _c.spec.postgresql.synchronous
 			smart:     _c.spec.smartShutdownTimeout
 			update:    [_c.spec.primaryUpdateStrategy, _c.spec.primaryUpdateMethod]
+			delay:     _c.spec.switchoverDelay
 			slots:     _c.spec.replicationSlots
 			pdb:       _c.spec.enablePDB
 		}
@@ -248,9 +251,20 @@ cases: {
 			sync:      {method: "any", number: 1, dataDurability: "preferred"}
 			smart:     0
 			update:    ["unsupervised", "switchover"]
+			delay:     120
 			slots: highAvailability: enabled: true
 			pdb: true
 		}
+	}
+	"PRONTO-2918: an input Cluster that names switchoverDelay (3600) renders 120 where there are several instances, and keeps its own value with one": {
+		_in: [for o in (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects if o.kind == "Cluster" {o}][0]
+		_with: _in & {spec: switchoverDelay: 3600}
+		_out: {
+			three: (schema.#TuneCluster & {in: _with, release: schema.#Release & _base & {database: instances: 3}}).out.spec.switchoverDelay
+			one:   (schema.#TuneCluster & {in: _with, release: schema.#Release & _base & {database: {}}}).out.spec.switchoverDelay
+		}
+		_got:  _out
+		_want: {three: 120, one: 3600}
 	}
 	"a database's synchronous settings, PDB, slots and shutdown are the app's to change": {
 		_c:    (_tuned & {release: database: {instances: 2, enablePDB: false, haSlots: false, smartShutdown: 30, synchronous: {number: 1, dataDurability: "required"}}}).cluster

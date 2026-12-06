@@ -190,7 +190,7 @@ import (
 // serviceAccountTemplate, plugins, env, envFrom, bootstrap.initdb's postInit*SQL*, import, recovery and externalClusters are all refused, and so is any key not listed.
 #TenantClusterSpec: {
 	// The first line is what upstream renders and the second what the engine's own #Tune patches in (multi-instance databases, enablePDB).
-	keys: ["instances", "postgresql", "imageName", "postgresUID", "postgresGID", "enableSuperuserAccess", "managed", "bootstrap", "storage", "resources", "replicationSlots", "stopDelay", "smartShutdownTimeout",
+	keys: ["instances", "postgresql", "imageName", "postgresUID", "postgresGID", "enableSuperuserAccess", "managed", "bootstrap", "storage", "resources", "replicationSlots", "stopDelay", "smartShutdownTimeout", "switchoverDelay",
 		"primaryUpdateStrategy", "primaryUpdateMethod", "enablePDB"]
 	// The uid and gid of mecha's database image (upstream's own, whose postgres user is 999, not CloudNativePG's 26): the approved base is the one image a tenant's Cluster runs.
 	uid: 999
@@ -303,6 +303,12 @@ import (
 
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
+// PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
+// brawl-chess-db sat 61 min on it (2026-12-05). A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
+// The cap on a tenant's switchoverDelay is CloudNativePG's own default, which the API server fills into every stored Cluster (#TenantClusterDefaults), so it cannot be lower.
+#TenantMaxSwitchoverSeconds:  3600
+#SwitchoverDelaySeconds:      120
+#SwitchoverDelayGuardSeconds: 300
 
 // The only keys of a tenant Cluster's `storage`: its size and class, never a pvcTemplate or a resize policy of its own. The one other key a stored Cluster carries is the
 // CRD default `resizeInUseVolumes: true` (#TenantClusterDefaults.storage), allowed at that value only: do not narrow the rule back, an update of a stored Cluster would be refused.
@@ -648,6 +654,7 @@ import (
 					{expression: "!has(variables.spec.storage) || variables.spec.storage.all(k, k in [\(_quoted.storage)])", message: "a tenant's Cluster sets only the size and class of its storage (#TenantStorageKeys), besides the CRD default resizeInUseVolumes (#TenantClusterDefaults)"},
 					{expression: "!has(variables.spec.storage) || !has(variables.spec.storage.resizeInUseVolumes) || variables.spec.storage.resizeInUseVolumes == true", message: "a tenant's Cluster leaves storage.resizeInUseVolumes at the CRD default, true"},
 					{expression: "(!has(variables.spec.stopDelay) || (variables.spec.stopDelay >= 0 && variables.spec.stopDelay <= \(#TenantMaxStopSeconds))) && (!has(variables.spec.smartShutdownTimeout) || (variables.spec.smartShutdownTimeout >= 0 && variables.spec.smartShutdownTimeout <= \(#TenantMaxStopSeconds)))", message: "a tenant's Cluster waits at most \(#TenantMaxStopSeconds) seconds to stop (#TenantMaxStopSeconds)"},
+					{expression: "!has(variables.spec.switchoverDelay) || (variables.spec.switchoverDelay >= 0 && variables.spec.switchoverDelay <= \(#TenantMaxSwitchoverSeconds))", message: "a tenant's Cluster waits at most \(#TenantMaxSwitchoverSeconds) seconds to switch over (#TenantMaxSwitchoverSeconds)"},
 					{expression: "!has(variables.spec.managed) || !has(variables.spec.managed.services) || !has(variables.spec.managed.services.additional) || variables.spec.managed.services.additional.all(a, !has(a.serviceTemplate) || !has(a.serviceTemplate.spec) || ((!has(a.serviceTemplate.spec.type) || a.serviceTemplate.spec.type == 'ClusterIP') && (!has(a.serviceTemplate.spec.externalIPs) || size(a.serviceTemplate.spec.externalIPs) == 0)))", message: "a tenant's Cluster publishes its Services inside the cluster alone"},
 					{expression: "variables.params.all(k, k in [\(_quoted.parameters)])", message: "a tenant's Cluster sets only the Postgres parameters #TenantParameters lists"},
 				], [for p, b in _bound {
@@ -1074,6 +1081,13 @@ import (
 	// once, as the part's own.
 	manager: "pronto-\(_app)"
 	objects: [_, ...] & [...#ClusterPartObject & {metadata: labels: (label.key): label.value}]
+	// Requests the part's policies must judge as `expect` once they are enforced (PRONTO-735), asked after the bindings and before any right is granted. An app writes
+	// each probe's object from the same facts as the policy it proves, so the two cannot drift.
+	probes: *[] | [...#ClusterProbe]
+	// PRONTO-737: the guards (policies and bindings) are named by the hash of their spec and swapped in stages, so a failed apply never leaves a mix of old and new rules
+	// (cluster.nu's header). Off, they are applied in place under the names the app gave.
+	staged: *false | bool
+	_probeNames: list.UniqueItems() & [for p in probes {p.name}]
 	// one object of a kind and name (in its namespace) once
 	_keys: list.UniqueItems() & [for o in objects {"\(o.kind)/\(o.metadata.namespace | *"") \(o.metadata.name)"}]
 	// A token Secret names a ServiceAccount of the part in its own namespace, and a ClusterRoleBinding a ClusterRole of the part: a reference that leaves the part would
@@ -1084,6 +1098,24 @@ import (
 	_bindingRoles: [for o in objects if o.kind == "ClusterRoleBinding" {_roles[o.roleRef.name]}]
 	// Removing the part from the Node, or an object from it, retires nothing but the labelled policies, bindings, ClusterRoleBindings and ClusterRoles: a Namespace, a
 	// ServiceAccount or a token Secret it made stays until someone deletes it by hand, and so do its rights if the whole part is dropped (no part, no step 4b).
+}
+
+// A probe: the engine asks the API server, as `as`, for a server dry run of creating `object`, and waits (retrying while the verdict is the opposite) until it is
+// `expect`: a policy's type check can pass while an API server's watch has not yet made its binding enforce. A `denied` probe that names a `message` is only met by a
+// refusal carrying it, and one that names its `policy` only by that policy's. A denied probe names a message or a policy. RBAC runs before admission, so a user whose rights this part
+// writes is refused as forbidden on a first grant: that probe is asked again after the rights. Anything else (a CRD that is missing, an impersonation refused, a name that exists) fails the release at once. The object is never written.
+#ClusterProbe: {
+	name:   =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$"
+	policy?: =~"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
+	as:     string & !=""
+	object: {apiVersion: string, kind: string, metadata: {name: string, namespace?: string, ...}, ...}
+	expect:   "denied" | "admitted"
+	message?: string & !=""
+	if expect == "admitted" {
+		message?: _|_
+	}
+	// a refusal for any other reason (an older policy, a typo) would otherwise meet it: a denied probe names what must have refused it
+	_deniedNamed: true & (expect != "denied" || message != _|_ || policy != _|_)
 }
 
 #ClusterPartObject: {
@@ -1141,6 +1173,36 @@ import (
 
 	let production = release.preview == ""
 	let publisher = release._publisher
+
+	// From upstream 1.29 the App's namespace is its name, whatever the release's: upstream's objects come out in `app.name`, and a preview
+	// (`<name>-rc`) or a tenant (its provisioner's namespace) is released into `release.namespace`, keeping every object's name (the rc's
+	// Secrets, a tenant's databases). So the objects in the App's namespace are moved to the release's, and the Namespace named after it
+	// is renamed; an object in any other namespace is left where it is, and refused below. An App that names its namespace as the release's
+	// (upstream before 1.29: `namespace: Node.namespace`) is not rewritten: its objects already are there.
+	let rehome = [if app.name != _|_ if app.namespace != _|_ if app.namespace == app.name if app.namespace != release.namespace {true}, false][0]
+	let _up = [for o in upstream {
+		[
+			if rehome if o.kind == "Namespace" if o.metadata.name == app.namespace {
+				{
+					for k, v in o if k != "metadata" {(k): v}
+					metadata: {
+						for k, v in o.metadata if k != "name" {(k): v}
+						name: release.namespace
+					}
+				}
+			},
+			if rehome if o.kind != "Namespace" if o.metadata.namespace != _|_ if o.metadata.namespace == app.namespace {
+				{
+					for k, v in o if k != "metadata" {(k): v}
+					metadata: {
+						for k, v in o.metadata if k != "namespace" {(k): v}
+						namespace: release.namespace
+					}
+				}
+			},
+			o,
+		][0]
+	}]
 	// A tenant's release writes no backups (the operator's): its refusal is in `violations`.
 	let withBackups = release.backups != _|_ && production && !publisher
 	let backupName = "\(release.name)-backup"
@@ -1155,7 +1217,7 @@ import (
 	let sharedConfig = "\(release.name)-dapr-config"
 
 	// Only when upstream's shared Configuration exists to copy: the door is retargeted exactly when its own is emitted.
-	let retarget = len([for o in upstream if o.kind == "Configuration" && o.metadata.name == sharedConfig {o}]) > 0
+	let retarget = len([for o in _up if o.kind == "Configuration" && o.metadata.name == sharedConfig {o}]) > 0
 
 	// The database's base image, where the release pushed one (render.nu's database-base): the primary runs it, and the
 	// schema Jobs keep upstream's full image, which carries the app's SQL. So a change to the SQL, or to anything else the
@@ -1179,7 +1241,7 @@ import (
 		"PodDisruptionBudget/\(release.name)-\(n)":     true
 		"NetworkPolicy/\(release.name)-\(n)":           true
 	}}
-	_patched: [for o in upstream if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
+	_patched: [for o in _up if !(publisher && (o.kind == "Namespace" || o.kind == "NetworkPolicy")) if replaced["\(o.kind)/\(o.metadata.name)"] == _|_ {
 		if !(o.kind == "Deployment" && o.metadata.name == caddyName) {
 			[
 				if o.kind == "Cluster" if len(dbBase) > 0 {
@@ -1215,7 +1277,7 @@ import (
 
 	// What it adds.
 	_added: list.Concat([
-		[for o in upstream if o.kind == "Configuration" && o.metadata.name == sharedConfig {
+		[for o in _up if o.kind == "Configuration" && o.metadata.name == sharedConfig {
 			apiVersion: o.apiVersion
 			kind:       "Configuration"
 			metadata: {
@@ -1375,7 +1437,8 @@ import (
 	// Why a render is refused: every entry says which object and what.
 	violations: list.Concat([
 		[if app.name != _|_ if app.name != release.name {"the app is named \(app.name), the release \(release.name)"}],
-		[if app.namespace != _|_ if app.namespace != release.namespace {"the app's namespace is \(app.namespace), the release's \(release.namespace)"}],
+		// (the App's namespace is the release's, or, from upstream 1.29, its name, which `rehome` moved to the release's)
+		[if app.namespace != _|_ if app.namespace != release.namespace if app.namespace != app.name {"the app's namespace is \(app.namespace), the release's \(release.namespace)"}],
 		[for o in _all if o.kind != "Namespace" if o.metadata.namespace == _|_ {"\(o.kind)/\(o.metadata.name) has no namespace"}],
 		[for o in _all if o.kind != "Namespace" if o.metadata.namespace != _|_ if o.metadata.namespace != release.namespace {
 			"\(o.kind)/\(o.metadata.name) is in namespace \(o.metadata.namespace), not \(release.namespace)"
@@ -2543,7 +2606,8 @@ import (
 	out: {
 		for k, v in in if k != "spec" {(k): v}
 		spec: {
-			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) {(k): v}
+			// switchoverDelay is the render's where there is more than one instance (set below): an input that names it (3600, CloudNativePG's default, say) is not copied, or it could not unify with 120.
+			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) if k != "switchoverDelay" || db.instances == 1 {(k): v}
 			instances: db.instances
 			storage: {
 				for k, v in in.spec.storage if k != "size" {(k): v}
@@ -2584,6 +2648,8 @@ import (
 				smartShutdownTimeout: smart[0]
 				stopDelay:            120
 			}
+			// PRONTO-2918: an image switchover waits up to switchoverDelay for the old primary to stop (CloudNativePG's default is 3600 s).
+			if db.instances > 1 {switchoverDelay: #SwitchoverDelaySeconds}
 			if release.containerResources["postgres"] != _|_ {resources: release.containerResources["postgres"]}
 		}
 	}

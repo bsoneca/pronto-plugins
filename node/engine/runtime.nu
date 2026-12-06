@@ -53,7 +53,11 @@ const exports = {
 # 1.28.0 to 1.28.3 moved the release: the deployment (config.json, PRONTO_DEPLOYMENT) names the auth service's providers, so `auth-provider-environment` takes the deployment's record
 # where it took the providers' names, answers `providers` and `broker` beside the settings, `register-clients` takes the broker, and the release data carries `auth.deployment` (and `auth.env`,
 # `auth.secrets`). The engine follows both shapes (`has-deployments` below); the contract test holds each against its upstream (CONTRACT_PIN).
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3"]
+# 1.29.0 to 1.31.2: only v1.29.0 changed k8s/ (release.nu and release-schema.nu are byte for byte v1.29.0's from there to 1.31.2). Upstream's release is told the deployment's name (`--name`, which
+# `#ReleaseSpec.namespace` is then always: a preview's or a tenant's namespace can no longer be the App's), and the release data carries `App.name`. The engine follows it (`has-named-release`
+# below): it sends `App.name` and moves upstream's objects from the App's namespace to the release's (node.cue's #Manifests), never calling upstream's `named-as`. Module v1.29.0 names tool 1.28.2,
+# whose k8s/release.nu is the old one: never pin module v1.29.0 (the contract test's module/runtime check fails it). Module v1.31.2 names tool 1.31.1.
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
@@ -132,6 +136,13 @@ export def has-deployments []: nothing -> bool {
 	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
 	if ($v | is-empty) { return true }
 	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1028
+}
+
+# Whether the runtime is 1.29 or later: from there upstream's release is told its deployment's name (`--name`), `App.name` is in the release data, and `App.namespace` is always the name.
+export def has-named-release []: nothing -> bool {
+	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
+	if ($v | is-empty) { return true }
+	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1029
 }
 
 # The deployment a release on k8s runs as (1.28 on), as upstream's release-deployment reads it from the app's config.json: the one PRONTO_DEPLOYMENT names. Where it names none and

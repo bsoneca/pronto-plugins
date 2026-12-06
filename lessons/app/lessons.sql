@@ -71,6 +71,18 @@ BEGIN
   END IF;
 END $hints$;
 
+-- The attempt (PRONTO-2950): `lesson_progress.last_attempt` is the id the page sent with the last move judged at the row, so a move sent again (the
+-- answer was lost) is told apart from a new guess. Added here like `hints`, raw and idempotent, never in the pgroll migration.
+DO $attempt$
+BEGIN
+  IF pg_catalog.to_regclass('public.lesson_progress') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute a
+    WHERE a.attrelid = 'public.lesson_progress'::pg_catalog.regclass AND a.attname = 'last_attempt' AND NOT a.attisdropped
+  ) THEN
+    ALTER TABLE public.lesson_progress ADD COLUMN last_attempt text;
+  END IF;
+END $attempt$;
+
 -- The budget's two hooks, made only where the app has none (an app's own is never replaced). The `budget` stub limits nothing; the `spend`
 -- stub refuses (0A000, as the price, pay and reward stubs do), so a budget course never runs unspent on stubs alone:
 --   budget(who, course) -> jsonb   what is left, e.g. {"lives": 3, "hints": 2, ...}; a key absent or null is unlimited, `{}` all
@@ -144,13 +156,38 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION lessons.settle(uuid, text, text, int) FROM PUBLIC;
 
+-- What the app's budget hook says is left, as an object: SQL NULL or anything but a json object is the hook's bug and is refused loudly (22000), never read
+-- as unlimited; only an explicit `{}` is. Called under the row's lock (after any spend), so the answer is the one this call's own state gives.
+DROP FUNCTION IF EXISTS lessons.budget_of(uuid, text);
+CREATE FUNCTION lessons.budget_of(p_who uuid, p_course text) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+DECLARE v jsonb := lessons_app.budget(p_who, p_course);
+BEGIN
+  IF v IS NULL OR jsonb_typeof(v) <> 'object' THEN
+    RAISE EXCEPTION 'lessons: the budget hook must answer a json object (use {} for unlimited), not %', coalesce(jsonb_typeof(v), 'NULL') USING ERRCODE = 'data_exception';
+  END IF;
+  RETURN v;
+END $f$;
+REVOKE ALL ON FUNCTION lessons.budget_of(uuid, text) FROM PUBLIC;
+
+-- A budget whose `lives` is a number at or below 0 refuses: 'lessons: no lives'.
+DROP FUNCTION IF EXISTS lessons.need_lives(jsonb);
+CREATE FUNCTION lessons.need_lives(p_budget jsonb) RETURNS void
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $f$
+BEGIN
+  IF jsonb_typeof(p_budget -> 'lives') = 'number' AND (p_budget ->> 'lives')::numeric <= 0 THEN
+    RAISE EXCEPTION 'lessons: no lives' USING ERRCODE = 'check_violation';
+  END IF;
+END $f$;
+REVOKE ALL ON FUNCTION lessons.need_lives(jsonb) FROM PUBLIC;
+
 -- The read-only gates, in their order, for the three functions: who, which chapter, whether it is on for them, and
 -- whether their plan may open lessons. Returns {who, course, pi, ci, price} (the part's and the chapter's place,
--- from 0), and for a budget course `budget`, the app's hook's answer. Nothing is charged here. `p_lives` (lesson_start and lesson_move, not
--- lesson_hint) refuses a budget course whose `lives` is 0: 'lessons: no lives'.
+-- from 0). Nothing is charged here, and the budget is not read: a budget course's is read by each function under its row's lock
+-- (lessons.budget_of), since a read before the lock is stale by the time the lock is had.
 DROP FUNCTION IF EXISTS lessons.gate(text, text);
 DROP FUNCTION IF EXISTS lessons.gate(text, text, boolean);
-CREATE FUNCTION lessons.gate(p_course text, p_chapter text, p_lives boolean) RETURNS jsonb
+CREATE FUNCTION lessons.gate(p_course text, p_chapter text) RETURNS jsonb
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
 DECLARE
   v_who uuid := public.auth_uid();
@@ -160,7 +197,6 @@ DECLARE
   v_price int;
   v_pi int;
   v_ci int;
-  v_budget jsonb;
 BEGIN
   IF v_who IS NULL THEN
     RAISE EXCEPTION 'lessons: a guest has no lessons' USING ERRCODE = 'insufficient_privilege';
@@ -193,16 +229,9 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'lessons: no such chapter' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  IF coalesce((v_course ->> 'budget')::boolean, false) THEN
-    v_budget := coalesce(lessons_app.budget(v_who, p_course), '{}'::jsonb);
-    IF p_lives AND jsonb_typeof(v_budget -> 'lives') = 'number' AND (v_budget ->> 'lives')::numeric <= 0 THEN
-      RAISE EXCEPTION 'lessons: no lives' USING ERRCODE = 'check_violation';
-    END IF;
-  END IF;
-  RETURN jsonb_build_object('who', v_who, 'course', v_course, 'pi', v_pi, 'ci', v_ci, 'price', v_price)
-    || CASE WHEN v_budget IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('budget', v_budget) END;
+  RETURN jsonb_build_object('who', v_who, 'course', v_course, 'pi', v_pi, 'ci', v_ci, 'price', v_price);
 END $f$;
-REVOKE ALL ON FUNCTION lessons.gate(text, text, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION lessons.gate(text, text) FROM PUBLIC;
 
 -- Open a chapter: a new row at the first ply the player moves, or a finished chapter played again (the counters and the
 -- hint and the hints taken reset, `done` kept), or the row of one in progress as it is. A chapter after another's end is locked until
@@ -212,7 +241,7 @@ CREATE FUNCTION public.lesson_start(course text, chapter text) RETURNS json
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter, true);
+  g jsonb := lessons.gate(course, chapter);
   v_who uuid := (g ->> 'who')::uuid;
   v_pi int := (g ->> 'pi')::int;
   v_ci int := (g ->> 'ci')::int;
@@ -224,8 +253,14 @@ DECLARE
   v_need jsonb;
   v_first int;
   v_new boolean;
+  v_budget jsonb;
   r public.lesson_progress;
 BEGIN
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
+  END IF;
   -- Locked: the chapter before it in its part, or, for a part's first, every chapter of the part before.
   IF v_ci > 0 THEN
     v_need := jsonb_build_array(v_part -> 'chapters' -> (v_ci - 1));
@@ -247,14 +282,19 @@ BEGIN
     ON CONFLICT (id) DO NOTHING;
   v_new := FOUND;
   SELECT * INTO r FROM public.lesson_progress lp WHERE lp.id = v_id AND lp.owner_id = v_who FOR UPDATE;
+  -- A budget course: the lives are read under the row's lock, so a move that spent the last one is seen (a raise undoes the row made above).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    v_budget := lessons.budget_of(v_who, course);
+    PERFORM lessons.need_lives(v_budget);
+  END IF;
   IF NOT v_new AND r.step >= v_n THEN
     UPDATE public.lesson_progress lp
-      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, hints = 0, updated = now()
+      SET step = v_first, wrongs = 0, step_wrongs = 0, pool_said = 0, hinted = -1, hints = 0, last_attempt = NULL, updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
   PERFORM lessons.settle(v_who, 'lesson/' || course || '/' || chapter || '/open', 'open', (g ->> 'price')::int);
-  RETURN lessons.view(r, v_ch -> 'moves', g -> 'budget')::json;
+  RETURN lessons.view(r, v_ch -> 'moves', v_budget)::json;
 END $f$;
 REVOKE ALL ON FUNCTION public.lesson_start(text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
@@ -262,12 +302,16 @@ GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
 -- A move at `step`: judged by the token's equality with the script's (or a step's `also`); the row carries `verdict`, 'right', 'wrong' or 'stale', which is the
 -- page's only grade. A move at any other step, after the end, or past a
 -- script since shortened, is a retry or a stale page and changes nothing: the row is returned for the page to adopt.
+-- `attempt` (PRONTO-2950) is the page's id for the move it plays: the row keeps the last one, and the same id again at the same step (the answer was
+-- lost and the page sent it again) returns the row as it stands, verdict 'wrong', without judging or spending again; a new id is a new guess. No id
+-- (NULL) is no such protection. A budget course's lives and hints are read under the row's lock; a refusal for no lives comes before 'stale'.
 DROP FUNCTION IF EXISTS public.lesson_move(text, text, int, text);
-CREATE FUNCTION public.lesson_move(course text, chapter text, step int, token text) RETURNS json
+DROP FUNCTION IF EXISTS public.lesson_move(text, text, int, text, text);
+CREATE FUNCTION public.lesson_move(course text, chapter text, step int, token text, attempt text DEFAULT NULL) RETURNS json
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter, true);
+  g jsonb := lessons.gate(course, chapter);
   v_who uuid := (g ->> 'who')::uuid;
   v_part jsonb := g -> 'course' -> 'parts' -> (g ->> 'pi')::int;
   v_ch jsonb := v_part -> 'chapters' -> (g ->> 'ci')::int;
@@ -280,11 +324,16 @@ DECLARE
   v_was_done boolean;
   v_own int;
   v_verdict text := 'wrong';
-  v_budget jsonb := g -> 'budget';
+  v_budget jsonb;
   r public.lesson_progress;
 BEGIN
-  IF token IS NULL OR char_length(token) > 64 OR v_step IS NULL OR v_step < 0 THEN
+  IF token IS NULL OR char_length(token) > 64 OR char_length(attempt) > 64 OR v_step IS NULL OR v_step < 0 THEN
     RAISE EXCEPTION 'lessons: bad move' USING ERRCODE = 'invalid_parameter_value';
+  END IF;
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
   END IF;
   -- The part's rows of the account, in id order, before this one: two moves finishing the part's last two chapters at
   -- once meet here, and the second sees the first's chapter done (so the bonus is paid by one of them, and no two
@@ -294,6 +343,16 @@ BEGIN
   SELECT * INTO r FROM public.lesson_progress lp WHERE lp.id = v_id AND lp.owner_id = v_who FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'lessons: not started' USING ERRCODE = 'check_violation';
+  END IF;
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    v_budget := lessons.budget_of(v_who, course);
+  END IF;
+  -- The same attempt again: a wrong move already judged (a right one moved the step), told back as it was.
+  IF attempt IS NOT NULL AND r.last_attempt = attempt AND v_step = r.step AND r.step < v_n THEN
+    RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', 'wrong'))::json;
+  END IF;
+  IF v_budget IS NOT NULL THEN
+    PERFORM lessons.need_lives(v_budget);
   END IF;
   IF v_step <> r.step OR r.step >= v_n THEN
     RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', 'stale'))::json;
@@ -305,7 +364,7 @@ BEGIN
     v_next := lessons.advance(v_step + 1, v_n, v_player);
     v_was_done := r.done;
     UPDATE public.lesson_progress lp
-      SET step = v_next, step_wrongs = 0, done = lp.done OR v_next >= v_n, updated = now()
+      SET step = v_next, step_wrongs = 0, done = lp.done OR v_next >= v_n, last_attempt = attempt, updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
     IF v_next >= v_n AND NOT v_was_done THEN
@@ -325,19 +384,19 @@ BEGIN
     -- A budget course: the app spends a life first, and a raise (no lives left) takes the move with it. What is left is read again after.
     IF v_budget IS NOT NULL THEN
       PERFORM lessons_app.spend(v_who, course, 'life');
-      v_budget := coalesce(lessons_app.budget(v_who, course), '{}'::jsonb);
+      v_budget := lessons.budget_of(v_who, course);
     END IF;
     v_own := coalesce((v_ch -> 'own' ->> v_step::text)::int, 0);
     UPDATE public.lesson_progress lp
       SET wrongs = lp.wrongs + 1, step_wrongs = lp.step_wrongs + 1,
-          pool_said = lp.pool_said + CASE WHEN lp.step_wrongs + 1 > v_own THEN 1 ELSE 0 END, updated = now()
+          pool_said = lp.pool_said + CASE WHEN lp.step_wrongs + 1 > v_own THEN 1 ELSE 0 END, last_attempt = attempt, updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;
   END IF;
   RETURN (lessons.view(r, v_moves, v_budget) || jsonb_build_object('verdict', v_verdict))::json;
 END $f$;
-REVOKE ALL ON FUNCTION public.lesson_move(text, text, int, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.lesson_move(text, text, int, text) TO app_user;
+REVOKE ALL ON FUNCTION public.lesson_move(text, text, int, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.lesson_move(text, text, int, text, text) TO app_user;
 
 -- A hint at the step the lesson is at: its token, charged once an entry (a hint bought stays bought, a replay
 -- included; a budget course's is spent and counted once a move, a repeat at the move free). A stale step or a finished chapter changes nothing and costs nothing.
@@ -346,22 +405,31 @@ CREATE FUNCTION public.lesson_hint(course text, chapter text, step int) RETURNS 
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 #variable_conflict use_variable
 DECLARE
-  g jsonb := lessons.gate(course, chapter, false);
+  g jsonb := lessons.gate(course, chapter);
   v_who uuid := (g ->> 'who')::uuid;
   v_moves jsonb := g -> 'course' -> 'parts' -> (g ->> 'pi')::int -> 'chapters' -> (g ->> 'ci')::int -> 'moves';
   v_n int := jsonb_array_length(v_moves);
   v_id text := v_who::text || '/' || course || '/' || chapter;
   v_step int := step;
-  v_budget jsonb := g -> 'budget';
+  v_budget jsonb;
   v_new boolean := false;
   r public.lesson_progress;
 BEGIN
   IF v_step IS NULL OR v_step < 0 THEN
     RAISE EXCEPTION 'lessons: bad step' USING ERRCODE = 'invalid_parameter_value';
   END IF;
+  -- A budget course: the account's budget is one across its parts and courses, so its reads and spends are serialized by one advisory lock, taken
+  -- before the first progress-row lock in lesson_start, lesson_move and lesson_hint alike (one order, no deadlock).
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('lessons/budget/' || v_who::text, 0));
+  END IF;
   SELECT * INTO r FROM public.lesson_progress lp WHERE lp.id = v_id AND lp.owner_id = v_who FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'lessons: not started' USING ERRCODE = 'check_violation';
+  END IF;
+  -- Read under the row's lock, so a request that waited for another's spend answers what is left after it, a repeat at the move included.
+  IF coalesce((g -> 'course' ->> 'budget')::boolean, false) THEN
+    v_budget := lessons.budget_of(v_who, course);
   END IF;
   IF v_step <> r.step OR r.step >= v_n THEN
     RETURN lessons.view(r, v_moves, v_budget)::json;
@@ -369,7 +437,7 @@ BEGIN
   -- A budget course: a hint at a move not yet hinted this attempt is spent and counted once; the same move again is free.
   IF v_budget IS NOT NULL AND r.hinted <> v_step THEN
     PERFORM lessons_app.spend(v_who, course, 'hint');
-    v_budget := coalesce(lessons_app.budget(v_who, course), '{}'::jsonb);
+    v_budget := lessons.budget_of(v_who, course);
     v_new := true;
   END IF;
   PERFORM lessons.settle(v_who, 'lesson/' || course || '/' || chapter || '/' || v_step, 'hint', (g -> 'course' -> 'hint' ->> 'price')::int);

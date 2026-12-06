@@ -879,6 +879,9 @@ export def check-objects [objects: list, node: record, kinds: list<string>, live
 				let v = ($cspec | get -o $key | default null)
 				if $v != null and (($v | describe) != "int" or $v > $max_stop or $v < 0) { $why = ($why | append $"($id) sets ($key) to ($v), past the ($max_stop) seconds a tenant's database may wait") }
 			}
+			let max_switchover = (schema-export '#TenantMaxSwitchoverSeconds')
+			let delay = ($cspec | get -o switchoverDelay | default null)
+			if $delay != null and (($delay | describe) != "int" or $delay > $max_switchover or $delay < 0) { $why = ($why | append $"($id) sets switchoverDelay to ($delay), past the ($max_switchover) seconds a tenant's database may wait to switch over") }
 			for role in ($cspec.managed?.roles? | default []) {
 				if (do $reserved_role ($role.name? | default "")) { $why = ($why | append $"($id) manages the role ($role.name? | default '?'), a name a tenant's database never has") }
 				if ($role.superuser? | default false) == true { $why = ($why | append $"($id) manages the role ($role.name? | default '?') as a superuser") }

@@ -11,8 +11,15 @@
 #   retire    the objects that carry the label and left the spec: bindings, policies, ClusterRoleBindings, ClusterRoles, each delete carrying the uid and the
 #             resourceVersion that were read, so one that changed since is refused
 #
-# `--check` reads the same and replaces every write by a server dry run. What PRONTO-735 (probes: a request the part must deny is denied before the rights apply)
-# and PRONTO-737 (hashed policy names, the staged swap) add goes where `apply-part` marks it: after the bindings, before the rights.
+# `--check` reads the same and replaces every write by a server dry run. PRONTO-735's probes (a request the part must deny is denied, and one it must admit is admitted,
+# before the rights apply) run after the bindings.
+#
+# `staged: true` (PRONTO-737) makes the guards a swap, so a failed apply never leaves a mix of old and new rules. Each policy and binding is renamed `<name>-<h10>`, h10 being the
+# first ten hex digits of the sha256 of its spec (a binding's after its `policyName` is renamed), so a changed rule is a new object beside the old one, never an overwrite:
+#   a  the new policies, unbound and so inert; their type check (a warning fails with the old set still whole)
+#   b  the new bindings: old and new both enforce, the stricter of the two; a failure here, or in a probe, deletes the bindings this run created
+#   c  the probes, then the swap: the old guards retire, bindings before policies (those of the fixed names an earlier hand made under the manager too)
+#   d  the rights, as before
 
 use build.nu [stamp]
 
@@ -30,6 +37,10 @@ export const kinds = {
 # The order the part is written in, by kind: policies and bindings first, the rights after the type check.
 const guard_kinds = [ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding]
 const rights_kinds = [Namespace ClusterRole ServiceAccount Secret ClusterRoleBinding]
+
+# The objects a staged part renames by content, and the annotation that keeps the name the app gave.
+const staged_kinds = [ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding]
+const base_annotation = "pronto.dev/cluster-part-base"
 
 # The order a leftover is retired in: bindings, policies, ClusterRoleBindings, ClusterRoles.
 const retire_kinds = [ValidatingAdmissionPolicyBinding ValidatingAdmissionPolicy ClusterRoleBinding ClusterRole]
@@ -151,8 +162,111 @@ export def check-part [part: record, app: string] {
 	for o in ($part.objects | where kind == ClusterRole) {
 		if ($o.aggregationRule? | default null) != null or ($o.metadata.labels? | default {} | columns | any {|c| $c | str starts-with "rbac.authorization.k8s.io/aggregate-to-" }) { error make {msg: $"cluster part: (name-of $o) aggregates into another ClusterRole, by an aggregationRule or an aggregate-to label"} }
 	}
+	let probes = ($part.probes? | default [])
+	for p in $probes {
+		if ($p.as? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): `as` is empty"} }
+		if ($p.expect? | default "") not-in [denied admitted] { error make {msg: $"cluster part: probe ($p.name? | default ''): expect is denied or admitted, not ($p.expect? | default '')"} }
+		if ($p.object?.kind? | default "" | is-empty) or ($p.object?.metadata?.name? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name? | default ''): its object has no kind or name"} }
+		if ($p.expect == "denied") and ($p.message? | default "" | is-empty) and ($p.policy? | default "" | is-empty) { error make {msg: $"cluster part: probe ($p.name): a denied probe names its message or its policy"} }
+		if ($p.expect == "admitted") and ($p.message? | default null) != null { error make {msg: $"cluster part: probe ($p.name): an admitted probe has no message"} }
+	}
+	let pn = ($probes | each {|p| $p.name? | default "" })
+	if ($pn | uniq | length) != ($pn | length) { error make {msg: "cluster part: a probe is named twice"} }
 	let names = ($part.objects | each {|o| name-of $o })
 	if ($names | uniq | length) != ($names | length) { error make {msg: "cluster part: an object is named twice"} }
+}
+
+# --- staging (PRONTO-737) ---
+
+# A value with every record's keys sorted, so the hash of a spec does not depend on the order cue or kubectl wrote it in.
+def canonical [v: any]: nothing -> any {
+	match ($v | describe | str replace -r '<.*' '') {
+		"record" => ($v | columns | sort | reduce -f {} {|k, acc| $acc | insert $k (canonical ($v | get $k)) })
+		"list" | "table" => ($v | each {|x| canonical $x })
+		_ => $v
+	}
+}
+
+# `<name>-<h10>`: the first ten hex digits of the sha256 of the spec.
+export def content-name [name: string, spec: any]: nothing -> string {
+	$"($name)-(canonical $spec | to json --raw | hash sha256 | str substring 0..<10)"
+}
+
+# The part with its policies and bindings named by content: a binding names its policy's new name, and is hashed after that, so a changed policy renames its binding. A probe's
+# `policy` stays the app's name (probe-met matches it as that name followed by `-` or `'`), since during the overlap either generation may be the one that refuses.
+export def stage-names [part: record]: nothing -> record {
+	let policies = ($part.objects | where kind == ValidatingAdmissionPolicy | reduce -f {} {|o, acc| $acc | insert $o.metadata.name (content-name $o.metadata.name ($o.spec? | default {})) })
+	let objects = ($part.objects | each {|o|
+		match $o.kind {
+			"ValidatingAdmissionPolicy" => ($o | update metadata.name ($policies | get $o.metadata.name) | upsert metadata.annotations {|x| ($x.metadata.annotations? | default {}) | upsert $base_annotation $o.metadata.name })
+			"ValidatingAdmissionPolicyBinding" => {
+				let base = ($o.spec? | default {})
+				let target = ($base.policyName? | default "")
+				let spec = if $target in ($policies | columns) { $base | update policyName ($policies | get $target) } else { $base }
+				$o | upsert spec $spec | update metadata.name (content-name $o.metadata.name $spec) | upsert metadata.annotations {|x| ($x.metadata.annotations? | default {}) | upsert $base_annotation $o.metadata.name }
+			}
+			_ => $o
+		}
+	})
+	$part | update objects $objects | upsert probes (($part.probes? | default []) | each {|p| $p | upsert staged true | upsert new_policy ($policies | get -o ($p.policy? | default "") | default "") })
+}
+
+# What a failed staged apply takes back: the bindings this run created (absent when it read), so the old ones alone enforce. A policy no binding names enforces nothing and stays.
+# Every binding is tried; the failures are reported together.
+def unstage [created: list]: nothing -> list<string> {
+	mut gone = []
+	mut failed = []
+	for b in $created {
+		let r = (try {
+			let live = (read-one $b)
+			if $live != null {
+				print $"node: (stamp) cluster part: taking back (name-of $b)"
+				delete-options $live false | kubectl-ok delete --raw $"(path-of $b.kind)/($b.metadata.name)" -f -
+				"taken"
+			} else { "" }
+		} catch {|e| $"(name-of $b): ($e.msg)" })
+		if $r == "taken" { $gone = ($gone | append (name-of $b)) } else if ($r | is-not-empty) { $failed = ($failed | append $r) }
+	}
+	if ($failed | is-not-empty) { error make {msg: $"taking back failed: ($failed | str join '; ')"} }
+	$gone
+}
+
+# A binding as it was read, as `create` takes it back: nothing the cluster set.
+def restorable [live: record]: nothing -> record {
+	$live | reject -o status
+	| update metadata {|o| $o.metadata | reject -o uid resourceVersion generation creationTimestamp managedFields selfLink }
+}
+
+# The swap of a staged part, in its two halves. The old bindings go first and the probes run again, so that only the new generation can refuse (a probe met by the old guard in the
+# overlap proved nothing of the new); if they fail, or a delete does, the old bindings are created again from what step 1 read (their policies still exist) and the new ones taken back.
+# The rerun has its own deadline. A probe that names no `policy` cannot tell the generations apart, so a staged part's denied probes name theirs. The old policies are retired by the caller, once this returns. Returns the first-grant probes still deferred, and the old bindings retired.
+def swap-bindings [part: record, old: list, created: list, deadline: duration, poll: duration]: nothing -> record {
+	let end = ((date now) + $deadline)
+	mut deleted = []
+	mut failure = ""
+	for b in $old {
+		if $failure == "" {
+			let r = (try { retire-leftovers $part [$b] false | ignore; "" } catch {|e| $e.msg })
+			if ($r | is-empty) { $deleted = ($deleted | append $b) } else { $failure = $r }
+		}
+	}
+	let strict = ($part.probes? | default [] | each {|p| $p | upsert only_new true })
+	let asked = if $failure == "" { try { {msg: "", deferred: (run-probes $strict $end $poll --first)} } catch {|e| {msg: $e.msg, deferred: []} } } else { {msg: "", deferred: []} }
+	if ($asked.msg | is-not-empty) { $failure = $asked.msg }
+	let deferred = $asked.deferred
+	if $failure != "" {
+		mut notes = []
+		for b in $deleted {
+			let r = (try { print $"node: (stamp) cluster part: putting back (name-of $b)"; as-list [(restorable $b)] | kubectl-ok apply --server-side $"--field-manager=($part.manager)" -f -; "" } catch {|e| $"(name-of $b): ($e.msg)" })
+			if ($r | is-not-empty) { $notes = ($notes | append $r) }
+		}
+		# the new bindings are taken back only once every old one is, so the guards that still enforce are never both gone
+		let undone = if ($notes | is-empty) { try { {msg: "", back: (unstage $created | str join ', ')} } catch {|u| {msg: $u.msg, back: ""} } } else { {msg: "", back: ""} }
+		if ($undone.msg | is-not-empty) { $notes = ($notes | append $undone.msg) }
+		let tail = if ($notes | is-empty) { $"the old bindings were put back, the bindings this run created taken back: ($undone.back)" } else { $"and putting the old guards back failed: ($notes | str join '; '); the new bindings were kept" }
+		error make {msg: $"($failure) \(($tail)\)"}
+	}
+	{deferred: $deferred, retired: ($deleted | each {|b| name-of $b })}
 }
 
 # --- the type check ---
@@ -180,6 +294,68 @@ export def wait-type-check [policies: list, label: record, --deadline: duration 
 			}
 		}
 	}
+}
+
+# --- probes ---
+
+# One probe: a server dry run of creating its object, as `as`. The verdict is `admitted`; `denied` (an admission policy's refusal, `denied request`); `forbidden` (RBAC refused
+# the user before admission ran, which a first grant of its rights does until they are written); `transient` (the API server was busy or unreachable for a moment: 429, a
+# timeout, a reset connection); or `error`, anything else.
+def ask-probe [p: record]: nothing -> record {
+	let r = ($p.object | to json | ^kubectl create --dry-run=server $"--as=($p.as)" -f - | complete)
+	if $r.exit_code == 0 { return {verdict: "admitted", said: ""} }
+	let said = ($r.stderr | str trim)
+	let verdict = if ($said | str contains "denied request") { "denied"
+	} else if ($said =~ '(?i)\(Forbidden\)|is forbidden:') { "forbidden"
+	} else if ($said =~ '(?i)too many requests|TooManyRequests|timeout|timed out|connection reset|connection refused|ServiceUnavailable|EOF|unexpected end') { "transient"
+	} else { "error" }
+	{verdict: $verdict, said: $said}
+}
+
+# Whether an answer is the one the probe expects: a denial carries its message and, when the probe names its policy, that policy's.
+def probe-met [p: record, got: record]: nothing -> bool {
+	if $got.verdict != $p.expect { return false }
+	if $p.expect == "admitted" { return true }
+	let msg = ($p.message? | default "")
+	let pol = ($p.policy? | default "")
+	let by_policy = if ($pol | is-empty) { true } else if ($p.staged? | default false) {
+		let named = if ($p.only_new? | default false) { $p.new_policy } else { $pol }
+		let tail = if ($p.only_new? | default false) { "'" } else { "(-[0-9a-f]{10})?'" }
+		let re = ("ValidatingAdmissionPolicy '" + ($named | str replace -a '.' '\.') + $tail)
+		$got.said =~ $re
+	} else { $got.said | str contains $"ValidatingAdmissionPolicy '($pol)'" }
+	(($msg | is-empty) or ($got.said | str contains $msg)) and $by_policy
+}
+
+# Each probe, retried every `poll` until `end` while its verdict is the opposite of what it expects (a binding is enforcing only once every API server's watch has seen it) or
+# the API server is briefly failing. An error that is no verdict (a missing CRD, a refused impersonation) fails at once, never a skip. The expected verdict is the probe's,
+# never read from a policy. RBAC runs before admission, so with `--first` a probe whose user is forbidden is not failed but returned: it is the probe of a first grant, asked again
+# once the rights are written (without `--first`, forbidden is retried like the rest). Returns the probes deferred.
+export def run-probes [probes: list, end: datetime, poll: duration, --first]: nothing -> list {
+	if ($probes | is-empty) { return [] }
+	print $"node: (stamp) cluster part: probing ($probes | get name | str join ', ')"
+	mut deferred = []
+	for p in $probes {
+		let label = $"probe ($p.name) \(($p.expect), as ($p.as)\)"
+		mut met = false
+		while not $met {
+			let got = (ask-probe $p)
+			if $got.verdict == "error" { error make {msg: $"cluster part: ($label) failed: ($got.said)"} }
+			if $got.verdict == "forbidden" and $first {
+				print $"node: (stamp) cluster part: ($p.name): ($p.as) has no right yet, asked again after the rights"
+				$deferred = ($deferred | append $p)
+				$met = true
+			} else if (probe-met $p $got) {
+				$met = true
+			} else if (date now) > $end {
+				let was = if $got.verdict == $p.expect { $"denied, but not by its message ($p.message? | default '' | to nuon) and policy ($p.policy? | default '' | to nuon): ($got.said)" } else { $"still ($got.verdict) at the deadline: ($got.said)" }
+				error make {msg: $"cluster part: ($label) is ($was)"}
+			} else {
+				sleep $poll
+			}
+		}
+	}
+	$deferred
 }
 
 # --- apply ---
@@ -217,18 +393,40 @@ def create-only [part: record, secrets: list, states: record, check: bool] {
 	}
 }
 
-# What step 4b writes, in its order. PRONTO-735's probes and PRONTO-737's staged swap go between the bindings and the rights.
-def apply-part [part: record, states: record, check: bool, deadline: duration, poll: duration] {
+# What step 4b writes, in its order. A staged part (PRONTO-737) swaps its guards between the probes and the rights: `swap` is the old guards (bindings first), retired there and returned.
+def apply-part [part: record, states: record, swap: list, check: bool, deadline: duration, poll: duration]: nothing -> list<string> {
+	let staged = ($part.staged? | default false)
 	# A policy enforces nothing until a binding names it, so a policy whose type check warns fails the release before any binding is written
 	apply-kinds $part [ValidatingAdmissionPolicy] $check "applying policies"
 	if not $check {
 		wait-type-check ($part.objects | where kind == ValidatingAdmissionPolicy) $part.label --deadline $deadline --poll $poll
 	}
-	apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
-	# <- probes (PRONTO-735) and the staged swap (PRONTO-737)
+	# the bindings this run creates: a staged failure from here to the swap takes them back, so the old guards alone enforce
+	let created = ($part.objects | where kind == ValidatingAdmissionPolicyBinding | where {|o| ($states | get (name-of $o)) == "absent" })
+	# a server dry run enforces nothing of what is only dry-run, so a check asks no probe; a probe whose user has no right yet waits for the rights
+	let end = ((date now) + $deadline)
+	let deferred = try {
+		apply-kinds $part [ValidatingAdmissionPolicyBinding] $check "applying bindings"
+		if $check { [] } else { run-probes ($part.probes? | default []) $end $poll --first }
+	} catch {|e|
+		if $staged and not $check {
+			let back = (try { unstage $created } catch {|u| error make {msg: $"($e.msg); and taking back the new bindings failed: ($u.msg)"} })
+			error make {msg: $"($e.msg) \(the bindings this run created were taken back: ($back | str join ', ')\)"}
+		}
+		error make {msg: $e.msg}
+	}
+	# staged: the old bindings go, the probes run again for the new generation alone, then the old policies go; all before the first right
+	let old_bindings = ($swap | where kind == ValidatingAdmissionPolicyBinding)
+	let old_policies = ($swap | where kind == ValidatingAdmissionPolicy)
+	let halves = if $staged and not $check { swap-bindings $part $old_bindings $created $deadline $poll } else { {deferred: $deferred, retired: []} }
+	let deferred = $halves.deferred
+	let swapped = if $staged { $halves.retired | append (retire-leftovers $part (if $check { $swap } else { $old_policies }) $check) } else { [] }
 	apply-kinds $part [Namespace ClusterRole ServiceAccount] $check "applying rights"
 	create-only $part ($part.objects | where kind == Secret) $states $check
 	apply-kinds $part [ClusterRoleBinding] $check "applying rights bindings"
+	# the probes of a first grant: their users had no right to ask before
+	run-probes $deferred $end $poll | ignore
+	$swapped
 }
 
 # Retires what carries the label and is not in the spec, in the order of `retire_kinds`; each delete carries the uid and resourceVersion that were read before any write.
@@ -246,19 +444,34 @@ def retire-leftovers [part: record, leftovers: list, check: bool]: nothing -> li
 # Step 4b. Returns what it adopted, applied and retired. Nothing is written when a read fails, or an object is foreign.
 export def apply-cluster-part [part: record, app: string, --check, --deadline: duration = 60sec, --poll: duration = 1sec]: nothing -> record {
 	check-part $part $app
+	let staged = ($part.staged? | default false)
+	if $staged {
+		# a base name a hashed name still fits in: <name>-<10 hex>, within 253
+		for o in ($part.objects | where kind in $staged_kinds) {
+			if ($o.metadata.name | str length) > 242 { error make {msg: $"cluster part: (name-of $o) is too long to carry a content hash \(at most 242 characters\)"} }
+		}
+	}
+	# the fixed names an earlier hand or release made: read as they are, and retired by the swap when they are the part's
+	let legacy = if $staged { $part.objects | where kind in $staged_kinds } else { [] }
+	let part = if $staged { stage-names $part } else { $part }
 	# 1. all the reads, before any write
 	let states = ($part.objects | reduce -f {} {|o, acc| let live = (read-one $o); $acc | insert (name-of $o) (classify $live $part) })
-	let foreign = ($states | transpose name state | where state == "foreign" | get name)
+	let legacy_live = ($legacy | each {|o| {object: $o, live: (read-one $o)} } | where live != null | each {|x| $x | insert state (classify $x.live $part) })
+	let foreign = ($states | transpose name state | where state == "foreign" | get name) | append ($legacy_live | where state == "foreign" | each {|x| name-of $x.object })
 	if ($foreign | is-not-empty) {
 		error make {msg: $"cluster part: ($foreign | str join ', ') exist\(s\) in the cluster and are not this part's \(no ($part.label.key)=($part.label.value), and none was applied by ($part.manager)\): nothing was written, the release stops here. Remove them or give the part other names."}
 	}
 	let spec_names = ($part.objects | each {|o| name-of $o })
-	let leftovers = ($retire_kinds | each {|k| read-labelled $k $part.label | where {|l| (label-of $l $part.label.key) == $part.label.value and (name-of ($l | upsert kind $k)) not-in $spec_names } | each {|l| $l | upsert kind $k } } | flatten)
+	let labelled = ($retire_kinds | each {|k| read-labelled $k $part.label | where {|l| (label-of $l $part.label.key) == $part.label.value and (name-of ($l | upsert kind $k)) not-in $spec_names } | each {|l| $l | upsert kind $k } } | flatten)
+	# the fixed-name guards come before the hashed ones that left the spec, bindings before policies, like the rest
+	let from_legacy = ($legacy_live | each {|x| $x.live | upsert kind $x.object.kind } | where {|l| (name-of $l) not-in ($labelled | each {|x| name-of $x }) })
+	let leftovers = ($retire_kinds | each {|k| $labelled | append $from_legacy | where kind == $k } | flatten)
 	let adopted = ($states | transpose name state | where state == "adopted" | get name)
 	if ($adopted | is-not-empty) { print $"node: (stamp) cluster part: adopting ($adopted | str join ', ') \(made by ($part.manager)\)" }
 	# 2. the writes
-	apply-part $part $states $check $deadline $poll
-	let retired = (retire-leftovers $part $leftovers $check)
+	let swap = ($leftovers | where kind in $staged_kinds)
+	let swapped = (apply-part $part $states $swap $check $deadline $poll)
+	let retired = ($swapped | append (retire-leftovers $part ($leftovers | where {|l| (name-of $l) not-in $swapped }) $check))
 	print $"node: (stamp) cluster part: (if $check { 'checked' } else { 'applied' }) ($part.objects | length) objects, retired ($retired | length)"
 	{adopted: $adopted, applied: $spec_names, retired: $retired}
 }

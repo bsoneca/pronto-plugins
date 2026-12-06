@@ -1015,4 +1015,88 @@ cases: {
 			asked: [0, 0]
 		}},
 	]}
+
+	// ---- PRONTO-2949: the budget is read under the row's lock, and a hook that answers no object is refused ----
+	"a budget course reads the app's budget only under its progress row's lock, in start, move (stale included) and hint (repeat and stale included)": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong"}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 4, "zz"]], holds: {state: {verdict: "stale"}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], holds: {state: {hints: 1}}, why: "the repeat answers what is left after the spend, read under the lock"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 4]], holds: {state: {step: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], holds: {state: {verdict: "right"}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 2}}},
+		{call: "lessonsdb.reads", args: ["$pg"], expect: {n: true, locked: true, advisory: true}, why: "no read before the locks: the xmax of the chapter's row is this transaction's, and the account's advisory lock is held, at every read"},
+	]])}
+	"with the last life gone under the lock a move that passed an earlier read is refused, and a retry of the move that spent it is told back": {suite: "lessons", steps: list.Concat([_lsBdb, [
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 1, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "w1"]], holds: {state: {verdict: "wrong", budget: {lives: 0, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "r1"]], expect: {refused: "23514: lessons: no lives"}, why: "the correct move after the last life was spent"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "w1"]], holds: {state: {verdict: "wrong", wrongs: 1, budget: {lives: 0, hints: 2}}}, why: "the same attempt again: the row, though no life is left"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "23514: lessons: no lives"}},
+	]])}
+	"a budget hook that answers NULL or no object is refused loudly on start, move and hint; only an explicit {} is unlimited": {suite: "lessons", steps: list.Concat([_lsBdb, [
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {shape: "null"}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not NULL"}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {shape: "array"}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not array"}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {shape: "scalar"}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not number"}},
+		{call: "lessonsdb.rows", args: ["$pg"], expect: [], why: "refused before anything is written"},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0}}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {shape: "null"}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1"]], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not NULL"}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not NULL"}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2, shape: "null_after_spend"}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not NULL"}, why: "the read after a spend is validated too, and takes the move with it"},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: [], why: "rolled back"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "hint", ["budget", "bchap", 0]], expect: {refused: "22000: lessons: the budget hook must answer a json object (use {} for unlimited), not NULL"}},
+		{call: "lessonsdb.setBudget", args: ["$pg", "FREE", {lives: 3, hints: 2}]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz"]], holds: {state: {verdict: "wrong", wrongs: 1, budget: {lives: 2, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "PAID", "start", _lsBudget], holds: {state: {budget: {}}}, why: "{} is unlimited"},
+	]])}
+	"the page drops a hint's reply that came after a reconcile moved the lesson on": {suite: "lessons", steps: [
+		{call: "toy.staleHint", expect: {
+			late: null
+			state: {step: 2, wrongs: 1, step_wrongs: 0, pool_said: 0, hints: 0, budget: {lives: 2, hints: 3}, done: false}
+			plain: "a2"
+		}},
+	]}
+
+	// ---- PRONTO-2950: the attempt id ----
+	"a move sent again with the same attempt id is told back as it was and spends once; a new id at the same step is a new guess": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "g1"]], holds: {state: {verdict: "wrong", wrongs: 1, step_wrongs: 1, budget: {lives: 2, hints: 2}}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "g1"]], holds: {state: {verdict: "wrong", wrongs: 1, step_wrongs: 1, pool_said: 1, budget: {lives: 2, hints: 2}}}, why: "the page sent it again: no second life"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "yy", "g2"]], holds: {state: {verdict: "wrong", wrongs: 2, step_wrongs: 2, budget: {lives: 1, hints: 2}}}, why: "a new id: a new guess"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "yy"]], holds: {state: {wrongs: 3, budget: {lives: 0, hints: 2}}}, why: "no id: no protection, as ever"},
+		{call: "lessonsdb.spends", args: ["$pg"], expect: ["life FREE", "life FREE", "life FREE"]},
+	]])}
+	"an attempt id does not hold back a right move, and a stale retry of it changes nothing; a replay of the chapter forgets it": {suite: "lessons", steps: list.Concat([_lsBdb, _lsBopen, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "g1"]], holds: {state: {verdict: "right", step: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "a1", "g1"]], holds: {state: {verdict: "stale", step: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "zz", "g3"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 2, "a2", "g4"]], holds: {state: {verdict: "right", step: 4}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 4, "a3", "g5"]], holds: {state: {verdict: "right", done: true, over: true}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", _lsBudget], holds: {state: {step: 0, wrongs: 0}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "g3"]], holds: {state: {verdict: "wrong", wrongs: 1}}, why: "an id of the last attempt is judged anew in the next"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["budget", "bchap", 0, "zz", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]], expect: {refused: "22023: lessons: bad move"}},
+	]])}
+	"a course without budget takes the attempt id as harmlessly: a wrong move is counted once for an id, and no id counts every time": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "k1"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "k1"]], holds: {state: {verdict: "wrong", wrongs: 1}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz"]], holds: {state: {verdict: "wrong", wrongs: 2}}},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz"]], holds: {state: {verdict: "wrong", wrongs: 3}}},
+		{call: "lessonsdb.keys", args: ["$pg", "FREE", "move", ["toy", "one", 0, "zz", "k2"]], expect: ["chapter", "course", "done", "hinted", "hints", "over", "part", "played", "pool_said", "step", "step_wrongs", "verdict", "wrongs"], why: "the id is not part of the row the page reads"},
+	]])}
+	"lesson_move has one signature, the one with the attempt id, also after a replay over a database that had the old one": {suite: "lessons", steps: list.Concat([_lsDb, [
+		{call: "lessonsdb.moveOverloads", args: ["$pg", false], expect: {n: 1, has: true}},
+		{call: "lessonsdb.moveOverloads", args: ["$pg", true], expect: {n: 1, has: true}, why: "the 4-argument one of an earlier release is dropped by the replay"},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "start", ["toy", "one"]]},
+		{call: "lessonsdb.call", args: ["$pg", "FREE", "move", ["toy", "one", 0, "a1"]], holds: {state: {verdict: "right"}}, why: "a call with 4 arguments still resolves"},
+	]])}
+	"the page sends one attempt id per move, kept while the call failed and the gesture is played again, fresh for the next": {suite: "lessons", steps: [
+		{call: "toy.attemptRun", expect: {failedRetry: true, freshAfterSuccess: true, uuids: true, n: 3}},
+	]}
 }

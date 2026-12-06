@@ -62,7 +62,8 @@ _run: {
 	releaseRule: *false | bool
 	rules: {
 		if releaseRule {
-			release: "node-engine": {platform: "k8s", priority: -1, stop: true, cmds: [{do: (_run & {#script: "node/release.nu"}).out}]}
+			// "deploy-node" sorts before upstream 1.28's "deployment-k8s" at the same priority (sayt sorts equal priorities by key: '-' < 'm'), so the engine runs first and stops.
+			release: "deploy-node": {platform: "k8s", priority: -1, stop: true, cmds: [{do: (_run & {#script: "node/release.nu"}).out}]}
 		}
 		// No verify rule: the runtime's own verify@k8s (verify/verify.ts) checks the app's public address (--target,
 		// APP_URL, or the app's meta.domain), which is what a release on the node serves.

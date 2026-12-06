@@ -20,7 +20,6 @@ Node: node.#Release & {
 
 _appFields: {
 	name:      "aprende"
-	namespace: Node.namespace
 	render: enabled: false
 	gateway: host: Node.host
 }
