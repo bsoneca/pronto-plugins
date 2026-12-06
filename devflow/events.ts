@@ -325,6 +325,8 @@ const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
 const texts = (v: unknown) => Array.isArray(v) && v.every(isText);
 /** How far ahead of the clock a time of the cache may be (the clocks of two machines). */
 const SKEW_MS = 5 * 60000;
+/** The real clock, which a test sets: a run may last long, and what another run saved meanwhile is dated by a later clock than the run's `now`. */
+export const clock = { now: () => new Date() };
 // What reduceTimeline can write, no more: a number that was NaN is null (JSON), a check run not ended has `completedAt` null, a comment version not read has `marks` null.
 // deno-lint-ignore no-explicit-any
 const shapedItem = (i: any) => {
@@ -346,19 +348,21 @@ const shapedItem = (i: any) => {
   }
 };
 // deno-lint-ignore no-explicit-any
-const shaped = (t: any, now: Date) =>
+const shaped = (t: any, ahead: number) =>
   !!t && typeof t === "object" && Number.isInteger(t.n) && isText(t.repo) && isTime(t.readAt) && isTime(t.updatedAt) && isTime(t.createdAt) &&
-  Date.parse(t.readAt) <= now.getTime() + SKEW_MS && Date.parse(t.updatedAt) <= now.getTime() + SKEW_MS &&
+  Date.parse(t.readAt) <= ahead && Date.parse(t.updatedAt) <= ahead &&
   isText(t.author) && isBool(t.crossRepo) && isBool(t.isDraft) && isBool(t.armed) && isText(t.head) && isText(t.base) && texts(t.labels) &&
   !!t.files && typeof t.files === "object" && texts(t.files.hashes) && Array.isArray(t.files.under) && t.files.under.every((u: { github?: unknown }) => !!u && isBool(u.github)) && (isNum(t.files.total) || t.files.total === null) &&
   Array.isArray(t.items) && t.items.every(shapedItem);
 
-/** The cache, with a timeline that does not have the shape written, is kept under another number than its own, or is dated after `now` dropped (it is read afresh). */
+/** The cache, with a timeline that does not have the shape written, is kept under another number than its own, or is dated more than SKEW_MS after the later of `now` (the caller's) and the real clock
+ * at this opening of the file dropped (it is read afresh). */
 export function readCache(file: string, now: Date = new Date()): CacheFile {
   try {
+    const ahead = Math.max(now.getTime(), clock.now().getTime()) + SKEW_MS;
     const c = JSON.parse(Deno.readTextFileSync(file));
     if (c && c.prs && typeof c.prs === "object" && !Array.isArray(c.prs)) {
-      for (const [k, v] of Object.entries(c.prs)) if (!shaped(v, now) || k !== String((v as KeptTimeline).n)) delete c.prs[k];
+      for (const [k, v] of Object.entries(c.prs)) if (!shaped(v, ahead) || k !== String((v as KeptTimeline).n)) delete c.prs[k];
       return c;
     }
   } catch { /* no cache yet, or an unreadable one: read afresh */ }
@@ -371,6 +375,8 @@ const KEEP = 1000;
 /** Whether the timeline `d` of the disk is the one to keep over `mine` of the caller: a merged one, else the later `updatedAt`, else the later `readAt`. */
 function beats(d: KeptTimeline, mine: KeptTimeline) {
   if (isMerged(d) !== isMerged(mine)) return isMerged(d);
+  // Of two merged ones, the one that lacks fewer runs: a retry that failed never replaces another run's complete one.
+  if (isMerged(d) && lacking(d) !== lacking(mine)) return lacking(d) < lacking(mine);
   const [du, mu] = [Date.parse(d.updatedAt), Date.parse(mine.updatedAt)];
   return du !== mu ? du > mu : Date.parse(d.readAt) > Date.parse(mine.readAt);
 }
@@ -423,8 +429,9 @@ const notesOf = (repo: string, n: number, tl: KeptTimeline) =>
 
 /** How many commits of a timeline lack runs for a reason that may not hold the next time (`retry`: a follow-up read failed or the points were few; a page cap is no such reason). */
 const lacking = (tl: KeptTimeline) => tl.items.filter((i) => i.kind === "push" && i.retry).length;
-/** How long a merged timeline that lacks runs for a reason that may pass is kept before it is read once more. */
+/** How long a timeline that lacks runs for a reason that may pass is kept before it is read once more (an open one is read again sooner, by its own rule). */
 const RETRY_MS = 86400000;
+const retryDue = (kept: KeptTimeline, now: Date) => lacking(kept) > 0 && now.getTime() - Date.parse(kept.readAt) > RETRY_MS;
 
 const keptOf = (tl: PrTimeline): KeptTimeline => {
   const { checks: _checks, leadMerges: _leadMerges, ...kept } = tl;
@@ -440,13 +447,13 @@ function replayOf(kept: KeptTimeline, repo: string, n: number, flow: DevFlow, no
 
 /** The events of pull request `n` from the cache or, when it does not stand, from GitHub (and the cache then holds its timeline). `head`, when known,
  * is the head the pull request has now: a timeline read at another head is dropped. A kept timeline is replayed under `flow` to `now` (`replayOf`);
- * a replay that throws throws here, and the timeline stays: it is no reason to read again. A merged timeline that lacks runs for a reason that may pass is read once more
+ * a replay that throws throws here, and the timeline stays: it is no reason to read again. A timeline that stands and lacks runs for a reason that may pass is read once more
  * a day later, when `again` (the budget lets it); a read that fails, or lacks as many, leaves the timeline as it was, marked read now. */
 async function loadPr(cache: CacheFile, repo: string, n: number, updatedAt: string | null, flow: DevFlow, now: Date, gh: Gh, head?: string, pts?: Points, again = true) {
   let kept: KeptTimeline | undefined = cache.prs[String(n)];
   if (kept && head && (!kept.head || !(kept.head.startsWith(head) || head.startsWith(kept.head)))) kept = undefined;
   if (usable(kept, updatedAt, now)) {
-    if (!(again && isMerged(kept) && lacking(kept) > 0 && now.getTime() - Date.parse(kept.readAt) > RETRY_MS)) {
+    if (!(again && retryDue(kept, now))) {
       return { events: replayOf(kept, repo, n, flow, now), notes: notesOf(repo, n, kept), remaining: Infinity, cached: true };
     }
     const r = await readTimeline(repo, n, flow, now, gh, pts).catch(() => null);
@@ -542,7 +549,8 @@ export async function prEvents(
   const pts: Points = { remaining: Infinity };
   let ceiling: number | null = null;
   let start = Infinity;
-  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now))) {
+  // The rate limit is asked too when a retry is due, so a retry keeps to the same floor as a read.
+  if (prs.some((p) => !usable(cache.prs[String(p.number)], p.updatedAt, now) || retryDue(cache.prs[String(p.number)], now))) {
     const left = await pointsLeft(gh);
     pts.remaining = left.remaining;
     ceiling = left.limit;

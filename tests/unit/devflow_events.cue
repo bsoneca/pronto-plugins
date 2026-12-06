@@ -305,6 +305,7 @@ _closedNodes: [for n in (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes {n}, {"_
 _flowBuild: {board: {project: {identifier: "PRONTO"}}, prs: {leadMerges: [], checks: {ci: "build", gate: "gate", codex: ["review (security)", "review (practices)"]}}}
 
 _droppedNodes: [for n in _suitePages {n}, {"__typename": "MergedEvent", createdAt: "2026-12-04T10:30:00Z"}]
+_droppedClosedNodes: [for n in _suitePages {n}, {"__typename": "ClosedEvent", createdAt: "2026-12-04T10:40:00Z"}]
 _droppedNote: "bsoneca/pronto#7: a commit's check suites or runs filled the query's page: its ci, gate and Codex checks are unknown for it"
 // A pull request with a commit status, a commit whose runs were dropped, a force push, a base change, a comment with edits and one never read, and its merge.
 _pinPr: _ghPr
@@ -495,6 +496,15 @@ cases: {
 			{kind: "comment", id: 12, login: "github-actions[bot]", assoc: "NONE", created: "2026-12-04T10:20:00Z", at: "2026-12-04T10:40:00Z", marks: ["<!-- codex-state: round=3 -->"]},
 			{at: "2026-12-04T10:50:00Z", kind: "merge"},
 		]}},
+	]}
+	"events: a long run keeps what a later run saved meanwhile: its write merges it, a run on an earlier clock does not read it again, and a time in 2099 is still damage": {suite: "devflow", steps: [
+		{call: "queue.overlapRuns", args: [_flowStub, _ciPr, _mergedNodes], expect: {afterA: ["7", "8"], rereadsOf8: 0, readsOf9: 2}},
+	]}
+	"events: a retry of a merged pull request is not run when the points left are under half the hourly limit": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _droppedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-05T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", remaining: 1000, hourly: 5000}, {now: "2026-12-06T10:47:00Z", updatedAt: "2026-12-04T10:40:00Z", remaining: 4000, hourly: 5000}]], holds: {reads: [1, 1, 2]}},
+	]}
+	"events: a closed pull request whose follow-up read failed is read again once a day at most": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, _ciPr, _droppedClosedNodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-05T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-05T12:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {reads: [1, 2, 2]}},
 	]}
 	"events: the reduction marks a commit whose page of runs was full": {suite: "devflow", steps: [
 		{call: "events.reduceTimeline", args: ["bsoneca/pronto", 7, _flowStub, (#Open & {ciEnd: null, pages: true}).pr, (#Open & {ciEnd: null, pages: true}).nodes, "2026-12-05T00:00:00Z"]},

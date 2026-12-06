@@ -478,7 +478,7 @@ cases: {
 	"mcp: the PR timeline cache is written through a tmp name of its own and merged with what is on disk just before the rename: nothing a concurrent call wrote is lost, a merged entry is kept over an open one, then the later updatedAt, then the later readAt, and a file that is no JSON is replaced": {suite: "devflow", steps: [
 		{call: "queue.cacheMergeRuns"},
 		{keep: "r"},
-		{get: "keys", expect: ["1", "2", "3", "4", "5"]},
+		{get: "keys", expect: ["1", "2", "3", "4", "5", "6"]},
 		{use: "r"},
 		{get: "one", expect: true},
 		{use: "r"},
@@ -486,9 +486,11 @@ cases: {
 		{use: "r"},
 		{get: "five", expect: "2026-12-03T00:00:00Z"},
 		{use: "r"},
+		{get: "six", expect: false},
+		{use: "r"},
 		{get: "tmp", expect: []},
 		{use: "r"},
-		{get: "garbled", expect: ["6"]},
+		{get: "garbled", expect: ["7"]},
 	]}
 	"mcp: why of an issue: one that holds no slot says so, one whose linked pull request gh cannot read is unknown, one with no pull request and an old branch commit is stuck, and no branch name is said": {suite: "devflow", steps: [
 		{call: "queue.mcpRun", args: [{issues: [

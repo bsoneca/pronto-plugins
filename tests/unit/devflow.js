@@ -16,7 +16,7 @@ import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { flowTextLines, snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { observedWorld, queueWhatIf, releaseCohort, releaseWhatIf, whatIfOf, whatIfsOf } from '../../devflow/whatif.js';
-import { commentOf, prEvents, prHistory, prTimeline, pushOf, QUERY, reduceRuns, reduceTimeline, releaseEvents, retryDelay, RUNS, SUITES, TIMELINE, writeCache } from '../../devflow/events.ts';
+import { clock, commentOf, prEvents, prHistory, prTimeline, pushOf, QUERY, reduceRuns, reduceTimeline, releaseEvents, retryDelay, RUNS, SUITES, TIMELINE, writeCache } from '../../devflow/events.ts';
 import { ASK_KINDS, OWNER_ASK_RE, OWNER_YES_RE, ownLines } from '../../devflow/notify.js';
 import { CODEX_REVIEW_RE, CODEX_STATE_RE, HELD_RE, OPUS_RE, P2_ITEM_RE, P2_LOC_RE, P2_REPLY_RE } from '../../devflow/flow.js';
 import { marksOf } from '../../devflow/replay.js';
@@ -695,7 +695,7 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
           const after = args.find((a) => a.startsWith('after=')).slice(6);
           return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { remaining: 3999 }, node: { [field]: step.follow.find((p) => p.field === field && p.after === after)?.conn } } }) };
         }
-        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: step.remaining ?? opts.remaining ?? 4000 } } }), err: '' };
+        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: step.remaining ?? opts.remaining ?? 4000, limit: step.hourly } } }), err: '' };
         counts.reads++;
         if (step.readFails) return { ok: false, out: '', err: 'boom: no read\n' };
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
@@ -1460,22 +1460,61 @@ export async function memoBoardDropRuns() {
 }
 
 /** `writeCache` of two callers that read the cache before either wrote: the pull requests the file holds after both, the tmp files left, and which of the two entries of each rule it kept
- * (#1: the merged one over a stale open one; #4: the later `updatedAt` though read earlier; #5: the same `updatedAt`, the later `readAt`), and what a file that is no JSON leaves after a write. */
+ * (#1: the merged one over a stale open one; #6: of two merged, the one with fewer commits lacking runs, though read earlier; #4: the later `updatedAt` though read earlier; #5: the same `updatedAt`, the later `readAt`), and what a file that is no JSON leaves after a write. */
 export function cacheMergeRuns() {
   const dir = Deno.makeTempDirSync();
   const file = `${dir}/sub/timeline-v1-x.json`;
   try {
-    const entry = (n, updatedAt, readAt, merged) => ({ repo: 'o/x', n, readAt, updatedAt, createdAt: '2026-11-30T00:00:00Z', author: 'a', crossRepo: false, head: 'h', isDraft: false, base: 'main', labels: [], armed: false, files: { hashes: [], under: [], total: 0 }, items: merged ? [{ at: updatedAt, kind: 'merge' }] : [] });
-    const a = { prs: { '1': entry(1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', false), '2': entry(2, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', false) } };
-    const b = { prs: { '1': entry(1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', true), '3': entry(3, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', false) } };
+    const entry = (n, updatedAt, readAt, merged, retry = false) => ({ repo: 'o/x', n, readAt, updatedAt, createdAt: '2026-11-30T00:00:00Z', author: 'a', crossRepo: false, head: 'h', isDraft: false, base: 'main', labels: [], armed: false, files: { hashes: [], under: [], total: 0 }, items: merged ? [{ at: updatedAt, kind: 'merge' }, ...(retry ? [{ at: updatedAt, kind: 'push', sha: 'x', runs: [], dropped: true, retry: true }] : [])] : [] });
+    const a = { prs: { '1': entry(1, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', false), '2': entry(2, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-02T00:00:00Z', '2026-12-01T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-03T00:00:00Z', false), '6': entry(6, '2026-12-02T00:00:00Z', '2026-12-05T00:00:00Z', true, true) } };
+    const b = { prs: { '1': entry(1, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', true), '3': entry(3, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true), '4': entry(4, '2026-12-01T00:00:00Z', '2026-12-05T00:00:00Z', false), '5': entry(5, '2026-12-02T00:00:00Z', '2026-12-02T00:00:00Z', false), '6': entry(6, '2026-12-02T00:00:00Z', '2026-12-04T00:00:00Z', true) } };
     writeCache(file, b);
     writeCache(file, a);
     const disk = JSON.parse(Deno.readTextFileSync(file));
     Deno.writeTextFileSync(file, 'not json');
-    writeCache(file, { prs: { '6': entry(6, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true) } });
+    writeCache(file, { prs: { '7': entry(7, '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', true) } });
     const after = JSON.parse(Deno.readTextFileSync(file));
-    return { keys: Object.keys(disk.prs).sort(), one: disk.prs['1'].items.some((i) => i.kind === 'merge'), four: disk.prs['4'].updatedAt, five: disk.prs['5'].readAt, tmp: [...Deno.readDirSync(`${dir}/sub`)].map((e) => e.name).filter((n) => n.endsWith('.tmp')), garbled: Object.keys(after.prs) };
+    return { keys: Object.keys(disk.prs).sort(), one: disk.prs['1'].items.some((i) => i.kind === 'merge'), four: disk.prs['4'].updatedAt, five: disk.prs['5'].readAt, six: disk.prs['6'].items.some((i) => i.retry === true), tmp: [...Deno.readDirSync(`${dir}/sub`)].map((e) => e.name).filter((n) => n.endsWith('.tmp')), garbled: Object.keys(after.prs) };
   } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Three runs on one cache file with the real clock at `clock` (2026-12-04T10:56:00Z): run A (`now` 10:45) that, while it reads #7, has run B (`now` 10:55, ten minutes later) read and save #8; then a run C (`now` 10:45 again, as a run that
+ * opened the file late) that asks for #8, and a run D that asks for #9, read in 2099. What the file holds after A, the reads C made of #8 (none: B's read stands) and the reads D made of #9 (two in all: a time in 2099 is damage). */
+export async function overlapRuns(flow, pr, nodes) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  const file = `${dir}/pronto-devflow/events/timeline-v1-bsoneca%2Fpronto.json`;
+  const counts = {};
+  const gh = (numbers, between) => async (args) => {
+    if (args[0] === 'pr') return { ok: true, out: JSON.stringify(numbers.map((number) => ({ number, updatedAt: '2026-12-04T10:40:00Z', state: 'OPEN' }))), err: '' };
+    const q = args.find((a) => a.startsWith('query='));
+    if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: 4000 } } }), err: '' };
+    const num = args.find((a) => a.startsWith('num=')).slice(4);
+    counts[num] = (counts[num] ?? 0) + 1;
+    await between?.();
+    return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: false }, nodes } } } } }) };
+  };
+  const run = (numbers, now, between) => prEvents('bsoneca/pronto', 3, flow, new Date(now), gh(numbers, between));
+  const kept = () => Object.keys(JSON.parse(Deno.readTextFileSync(file)).prs).sort();
+  clock.now = () => new Date('2026-12-04T10:56:00Z');
+  try {
+    await run([7], '2026-12-04T10:45:00Z', () => run([8], '2026-12-04T10:55:00Z'));
+    const afterA = kept();
+    const before = counts['8'];
+    await run([8], '2026-12-04T10:45:00Z');
+    const rereadsOf8 = counts['8'] - before;
+    await run([9], '2026-12-04T10:50:00Z');
+    const c = JSON.parse(Deno.readTextFileSync(file));
+    c.prs['9'].readAt = c.prs['9'].updatedAt = '2099-01-01T00:00:00Z';
+    Deno.writeTextFileSync(file, JSON.stringify(c));
+    await run([9], '2026-12-04T10:51:00Z');
+    return { afterA, rereadsOf8, readsOf9: counts['9'] };
+  } finally {
+    clock.now = () => new Date();
+    was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
     Deno.removeSync(dir, { recursive: true });
   }
 }
