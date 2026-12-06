@@ -232,6 +232,14 @@ export def refuse [app_info: record, node: record, meta: record, compose: record
 	if $meta.namespace != $node.namespace and $meta.namespace != $meta.name { error make {msg: $"App.namespace is ($meta.namespace), but Node.namespace is ($node.namespace): set it to Node.namespace, or leave it to App.name"} }
 	if $meta.type != "pronto" { error make {msg: $"Only Pronto applications are supported for k8s release: ($app_info.name)"} }
 	if ($node.preview | is-not-empty) and $node.namespace == $node.name { error make {msg: $"the preview ($node.preview) would release into the production namespace ($node.name)"} }
+	# From upstream 1.32 verify@k8s probes the k8s deployment's own `domain` (config.json), not meta.domain, so a production release serves the host that deployment names: the Node's.
+	if ($node.preview | is-empty) {
+		let domain = (runtime deployment-domain $app_info.dir)
+		let served = ($node.hosts | get -o production | default "")
+		if ($domain | is-not-empty) and ($served | is-not-empty) and $domain != $served {
+			error make {msg: $"the k8s deployment's domain in config.json is ($domain), but Node.hosts.production is ($served): verify@k8s probes the deployment's domain, so a release served at one and verified at the other proves nothing; make them equal"}
+		}
+	}
 	let refused = (render refusals $compose)
 	if ($refused | is-not-empty) { error make {msg: $"($app_info.cue_path): ($refused | str join '; ')"} }
 	# The caddy image proxies its SSR routes to `render` whenever the app builds one.

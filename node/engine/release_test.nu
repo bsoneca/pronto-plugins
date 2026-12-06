@@ -325,6 +325,7 @@ def main [] {
 	test_a_tunnel_that_dies_mid_release_is_named
 	test_a_lease_is_deleted_over_a_new_tunnel_when_the_tunnel_died
 	test_refusals
+	test_the_deployments_domain_is_the_host_the_node_serves
 	test_retire_is_deleted_as_kind_dot_group
 	test_dry_run_leaves_jobs_an_earlier_release_left_alone
 	test_check_and_delete_cannot_be_given_together
@@ -1620,6 +1621,26 @@ def test_refusals [] {
 	rm -rf $w.dir
 }
 
+# From 1.32 verify@k8s probes the k8s deployment's own `domain`: a production release whose deployment names another host than Node.hosts.production would be verified somewhere it is not served.
+def test_the_deployments_domain_is_the_host_the_node_serves [] {
+	print "test a production release refuses a k8s deployment domain that is not Node.hosts.production, and accepts none, the same, or a preview..."
+	let rt = (runtime-dir-1-28)
+	let served = "aprende.example.test"
+	let try = {|domain: any, node_edit: string|
+		let k8s = ({tier: "production", target: "k8s", identity: {providers: ["google"], broker: "https://id.example.com"}} | merge (if $domain == null { {} } else { {domain: $domain} }))
+		let w = (sandbox-1-28 --config (deployments-config --k8s $k8s))
+		let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w) let node = \($node | upsert hosts {production: '($served)'}($node_edit)\); refuse $app_info $node $meta $compose false"))
+		rm -rf $w.dir
+		$r
+	}
+	let other = (do $try "other.example.test" "")
+	assert ($other.exit_code != 0) "a different domain is refused"
+	assert (has $other.stderr "the k8s deployment's domain in config.json is other.example.test, but Node.hosts.production is aprende.example.test") $other.stderr
+	assert equal (do $try $served "").exit_code 0 "the same domain is accepted"
+	assert equal (do $try null "").exit_code 0 "no domain is accepted"
+	assert equal (do $try "other.example.test" " | upsert preview 'rc' | upsert namespace 'aprende-rc'").exit_code 0 "a preview is not verified at the deployment's domain"
+}
+
 def test_the_programs_release_refusals_stop_a_release [] {
 	print "test the facts' releaseRefusals stop the release with their reasons, and facts without the field refuse nothing..."
 	let w = (sandbox)
@@ -1745,10 +1766,24 @@ def runtime-dir-1-32 []: nothing -> string {
 def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
 	print "test on runtimes 1.31 and 1.32 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
 	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"}] {
-	let rt = $shape.rt
-	let w = (sandbox-1-28)
+		let w = (sandbox-1-28)
+		# the sandbox is removed whether the checks pass or an assert fails
+		try { named-release-checks $w $shape.rt $shape.module } catch {|e| rm -rf $w.dir; error make {msg: $e.msg} }
+		rm -rf $w.dir
+	}
+	# the 1.28 runtime's data names no release (nothing upstream's closed schema of that time lacks)
+	let old = (sandbox-1-28)
+	try {
+		let r = (in-world $old --runtime (runtime-dir-1-28) -c (script $old $"(inputs $old) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --name $node.name | get App | columns | to json --raw"))
+		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+		assert ("name" not-in ($r.stdout | from json)) "no App.name before 1.29"
+	} catch {|e| rm -rf $old.dir; error make {msg: $e.msg} }
+	rm -rf $old.dir
+}
+
+def named-release-checks [w: record, rt: string, module: string] {
 	let mod = ($w.app | path join cue.mod module.cue)
-	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' $'pronto@v1": v: "($shape.module)"' | save -f $mod
+	open $mod | str replace -r 'pronto@v1": v: "[^"]+"' $'pronto@v1": v: "($module)"' | save -f $mod
 	let render = {|preview: string|
 		let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w --preview $preview) let data = \(render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --name $node.name\); {name: $data.App.name, objects: \(render objects $app_info.cue_path $data $node.preview\)} | to json --raw"))
 		assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
@@ -1762,14 +1797,6 @@ def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
 	assert equal ($rc.objects | where kind != Namespace | get metadata.namespace | uniq) ["aprende-rc"] "the preview's objects are in its namespace"
 	assert equal ($rc.objects | where kind == Namespace | get metadata.name) ["aprende-rc"] "and its Namespace is that"
 	assert equal ($rc.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) ($prod.objects | where kind != Namespace | each {|o| $"($o.kind)/($o.metadata.name)" }) "no object is renamed"
-	rm -rf $w.dir
-	}
-	# the 1.28 runtime's data names no release (nothing upstream's closed schema of that time lacks)
-	let old = (sandbox-1-28)
-	let r = (in-world $old --runtime (runtime-dir-1-28) -c (script $old $"(inputs $old) render release-data $app_info.dir $compose $facts (pushed-json) 'https://aprende.example.test' --name $node.name | get App | columns | to json --raw"))
-	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
-	assert ("name" not-in ($r.stdout | from json)) "no App.name before 1.29"
-	rm -rf $old.dir
 }
 
 # The deployment a release runs as is the one PRONTO_DEPLOYMENT names, or the only one config.json has on k8s; none, two, or one on another target is refused, saying which.
