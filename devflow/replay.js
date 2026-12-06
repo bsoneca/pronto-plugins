@@ -359,20 +359,12 @@ function lastAtOrBefore(sorted, key, t) {
   return sorted[lo - 1];
 }
 
-/** The events of an app's release loop (events.cue #ReleaseEvent), oldest first, and what was left out (`notes`, each `{at, text}`). `runs` are the reduced
- * lines of its runs.jsonl (events.ts reduceRuns: times as ISO, no free text), oldest first; `opts.readAt` (ISO or ms, default now) is the last instant read.
- * The loop's state at each instant something happened (a run's start, each step's end, its end, the end of the gap after a released or failed one, and a
- * skipped or dry line) is flow.js `releaseState` on the #ReleaseIn the lines give for that instant: no rule is here, and one event is emitted for each change
- * of state, and for each run's end (its outcome, cause, steps and gap are facts of that event: a run that ends in the state it began in is still the end of a run).
- * Bisect lines are the bisect's own machine and a line with no end is left out. A skipped or dry line is one instant, never a run. The phase of a run is that of
- * the step that holds the instant (`events.release.stepPhase`), the last holding after the last recorded step; the whole machine's `release-active` file is not read.
- * `forceNow` and `mainMovedConcerning` are `events.release.assumed` (false). `unhandled` is known at a failed run's end (true), after a released run that made its
- * own record (false) and after any other line (false); after a failed run until the next line, and after a released run with no record, it is unknown: `to` is the state
- * with it at the first of `events.release.unknownDomains.unhandled` (false, the value that blocks least) and `unknown` lists it when the other value gives another state. */
-export function releaseReplay(runs, app, opts = {}) {
+/** The lines of `runs` (events.ts reduceRuns) prepared for a release replay: the runs and skips with an end time (a bisect line and a line with no end are left out, the latter named in
+ * `notes`), sorted by end, `spaced` the released and failed ones, and `holdMs` how long a paused line holds (1.5 polls). `opts.pollMin` fixes the poll (minutes). Shared by `releaseReplay` and the
+ * what-if (whatif.js), which asks `releaseInAt` for the loop's input at an instant of lines it moved. */
+export function releasePrep(runs, app, opts = {}) {
   const cfg = eventsData.release;
   const machine = workflowJson().release;
-  const until = toMs(opts.readAt ?? Date.now());
   const notes = [];
   const lines = [];
   for (const r of runs) {
@@ -390,12 +382,6 @@ export function releaseReplay(runs, app, opts = {}) {
   lines.sort((a, b) => a.e - b.e || Number(a.isRun) - Number(b.isRun) || a.s - b.s);
   const runLines = lines.filter((l) => l.isRun).sort((a, b) => a.s - b.s);
   const spaced = lines.filter((l) => l.outcome === "released" || l.outcome === "failed");
-  const instants = new Map();
-  const add = (t, tag, ref, line) => {
-    if (!Number.isFinite(t) || t > until) return;
-    if (!instants.has(t)) instants.set(t, []);
-    instants.get(t).push({ tag, ref, line });
-  };
   // A paused loop writes a line every poll, a second or so more than the poll apart: a paused line holds for 1.5 polls (events.release.assumed.pausedHold),
   // so a pause still on never flickers. The poll is `opts.pollMin`, else events.release.pollMin[app], else the spacing of this app's paused lines
   // (their median, from three pairs within an hour of each other), else events.release.assumed.pausedTickMin.
@@ -404,17 +390,69 @@ export function releaseReplay(runs, app, opts = {}) {
   const pollMin = opts.pollMin ?? cfg.pollMin?.[app];
   const pollMs = pollMin !== undefined ? pollMin * 60000 : spacing.length >= 3 ? spacing[spacing.length >> 1] : cfg.assumed.pausedTickMin * 60000;
   const holdMs = pollMs * cfg.assumed.pausedHold;
-  // The phase the run is in at `t`.
-  const phaseOf = (l, t) => {
-    let acc = l.s;
-    let phase = "";
-    for (const [name, secs] of l.steps) {
-      const ph = cfg.stepPhase[name];
-      if (ph !== null && ph !== undefined) phase = ph;
-      acc = Math.min(acc + secs * 1000, l.e);
-      if (t < acc) return phase;
-    }
-    return phase;
+  return { app, cfg, machine, notes, lines, runLines, spaced, pollMs, holdMs };
+}
+
+/** The phase the run `l` is in at `t`. */
+const phaseOf = (cfg, l, t) => {
+  let acc = l.s;
+  let phase = "";
+  for (const [name, secs] of l.steps) {
+    const ph = cfg.stepPhase[name];
+    if (ph !== null && ph !== undefined) phase = ph;
+    acc = Math.min(acc + secs * 1000, l.e);
+    if (t < acc) return phase;
+  }
+  return phase;
+};
+
+/** `{base, unhandled}` at instant `t` of prepared lines (`releasePrep`): `base` is the #ReleaseIn the lines give for that instant (whether `unhandled` is known is `unhandled`: true, false, or null for unknown, and
+ * `base` carries none), the last line's outcome and cause, the last released or failed run's end and gap, a run going and its phase, a pause still held; `forceNow` and `mainMovedConcerning` are `events.release.assumed`. */
+export function releaseInAt(prep, t) {
+  const { app, cfg, machine, lines, spaced, runLines, holdMs } = prep;
+  const last = lastAtOrBefore(lines, (l) => l.e, t);
+  const spacedLast = lastAtOrBefore(spaced, (l) => l.e, t);
+  const run = lastAtOrBefore(runLines, (l) => l.s, t);
+  const running = run !== undefined && t < run.e;
+  const phase = running ? phaseOf(cfg, run, t) : "";
+  let unhandled = false;
+  if (last?.outcome === "failed") unhandled = t === last.e ? true : null;
+  else if (last?.outcome === "released") unhandled = last.record ? false : null;
+  const base = {
+    app,
+    now: t,
+    running,
+    active: running && phase ? { app, phase } : null,
+    lastRun: last ? { outcome: last.outcome, cause: last.cause } : null,
+    lastEnd: spacedLast ? spacedLast.e : null,
+    gapMin: spacedLast ? spacedLast.gapMin ?? machine.gapMin : machine.gapMin,
+    // A run start proves the pause was lifted; a paused line holds for 1.5 polls.
+    paused: !running && last?.paused === true && t < last.e + holdMs,
+    forceNow: cfg.assumed.forceNow,
+    mainMovedConcerning: cfg.assumed.mainMovedConcerning,
+  };
+  return { base, unhandled };
+}
+
+/** The events of an app's release loop (events.cue #ReleaseEvent), oldest first, and what was left out (`notes`, each `{at, text}`). `runs` are the reduced
+ * lines of its runs.jsonl (events.ts reduceRuns: times as ISO, no free text), oldest first; `opts.readAt` (ISO or ms, default now) is the last instant read.
+ * The loop's state at each instant something happened (a run's start, each step's end, its end, the end of the gap after a released or failed one, and a
+ * skipped or dry line) is flow.js `releaseState` on the #ReleaseIn the lines give for that instant: no rule is here, and one event is emitted for each change
+ * of state, and for each run's end (its outcome, cause, steps and gap are facts of that event: a run that ends in the state it began in is still the end of a run).
+ * Bisect lines are the bisect's own machine and a line with no end is left out. A skipped or dry line is one instant, never a run. The phase of a run is that of
+ * the step that holds the instant (`events.release.stepPhase`), the last holding after the last recorded step; the whole machine's `release-active` file is not read.
+ * `forceNow` and `mainMovedConcerning` are `events.release.assumed` (false). `unhandled` is known at a failed run's end (true), after a released run that made its
+ * own record (false) and after any other line (false); after a failed run until the next line, and after a released run with no record, it is unknown: `to` is the state
+ * with it at the first of `events.release.unknownDomains.unhandled` (false, the value that blocks least) and `unknown` lists it when the other value gives another state. */
+export function releaseReplay(runs, app, opts = {}) {
+  const prep = releasePrep(runs, app, opts);
+  const { cfg, machine, notes, lines, spaced, holdMs } = prep;
+  const until = toMs(opts.readAt ?? Date.now());
+  const instants = new Map();
+  const add = (t, tag, ref, line) => {
+    if (!Number.isFinite(t) || t > until) return;
+    if (!instants.has(t)) instants.set(t, []);
+    instants.get(t).push({ tag, ref, line });
   };
   for (const l of lines) {
     if (!l.isRun) {
@@ -446,27 +484,7 @@ export function releaseReplay(runs, app, opts = {}) {
   const out = [];
   let prev = null;
   for (const t of [...instants.keys()].sort((a, b) => a - b)) {
-    const last = lastAtOrBefore(lines, (l) => l.e, t);
-    const spacedLast = lastAtOrBefore(spaced, (l) => l.e, t);
-    const run = lastAtOrBefore(runLines, (l) => l.s, t);
-    const running = run !== undefined && t < run.e;
-    const phase = running ? phaseOf(run, t) : "";
-    let unhandled = false;
-    if (last?.outcome === "failed") unhandled = t === last.e ? true : null;
-    else if (last?.outcome === "released") unhandled = last.record ? false : null;
-    const base = {
-      app,
-      now: t,
-      running,
-      active: running && phase ? { app, phase } : null,
-      lastRun: last ? { outcome: last.outcome, cause: last.cause } : null,
-      lastEnd: spacedLast ? spacedLast.e : null,
-      gapMin: spacedLast ? spacedLast.gapMin ?? machine.gapMin : machine.gapMin,
-      // A run start proves the pause was lifted; a paused line holds for 1.5 polls.
-      paused: !running && last?.paused === true && t < last.e + holdMs,
-      forceNow: cfg.assumed.forceNow,
-      mainMovedConcerning: cfg.assumed.mainMovedConcerning,
-    };
+    const { base, unhandled } = releaseInAt(prep, t);
     const tags = instants.get(t).sort((a, b) => RELEASE_TAGS.indexOf(a.tag) - RELEASE_TAGS.indexOf(b.tag) || cmp(String(a.ref), String(b.ref)));
     const stateOf = (b) => {
       const tried = (unhandled === null ? cfg.unknownDomains.unhandled : [unhandled]).map((u) => releaseState({ ...b, unhandled: u }, machine));

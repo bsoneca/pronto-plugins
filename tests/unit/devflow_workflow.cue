@@ -562,6 +562,12 @@ cases: {
 		]}
 	}
 
+	// #Next's `next` through the composition: the first of pullOrder that mayStart lets the lane start (flow.js nextReady).
+	for n, c in df.queueCases {
+		"devflow workflow: nextReady, \(n)": {suite: "devflow", steps: [
+			{call: "devflow.nextReady", args: [c.in.ready, c.in.lane, {order: c.in.order, jump: c.in.jump}], expect: c.want.next},
+		]}
+	}
 	for n, c in df.queueCases {
 		let pulls = [for q in c.in.ready {
 			key:      q.key
