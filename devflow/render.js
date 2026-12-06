@@ -2,7 +2,7 @@
 // bsoneca/pronto's AGENTS.md (`workflowMd`), the check that every quoted source is still in its file
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
-import { flowVerdict, plural } from "./flow.js";
+import { boardUnread, flowVerdict, plural } from "./flow.js";
 import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
@@ -436,7 +436,7 @@ export function flowHtml(data, opts = {}) {
 
   const lead = data.lead && typeof data.lead === "object" ? data.lead : null;
   const STAGES = [["ready", "Ready wait", true], ["work", "work", false], ["pr", "PR states", false], ["gap", "release gap", true], ["run", "release run", false]];
-  let leadSection = "<p>No issue reached Merged, Live or Done in the window.</p>";
+  let leadSection = boardUnread(data) ? "<p>The board was not read, so there is no lead time.</p>" : "<p>No issue reached Merged, Live or Done in the window.</p>";
   if (lead) {
     const stages = lead.stages ?? {};
     const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, dur(stages[id]?.p50), dur(stages[id]?.p85), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
@@ -477,7 +477,7 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
   const whatIfSection = wi.map((w) => {
     const said = (id) => (Object.hasOwn(FIGURE_LABELS, id) ? FIGURE_LABELS[id] : String(id));
     const differs = (Array.isArray(w.differs) ? w.differs : []).map(said).join(", ");
-    const badge = w.exact === true ? "replays today: yes: today's policy replayed gives the observed figures" : `replays today: no, values withheld (${differs || "the figures that differ are not named"})`;
+    const badge = w.empty === true ? "replays today: not checked (no samples)" : w.exact === true ? "replays today: yes: today's policy replayed gives the observed figures" : `replays today: no, values withheld (${differs || "the figures that differ are not named"})`;
     const shown = (name, x) => (num(x) === null ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
     const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
     const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n, w))}</li>`).join("");
@@ -551,7 +551,7 @@ ${relSection}
 <h2>Lanes</h2>
 ${laneSection}
 <h2>Time in each role</h2>
-<p class="sub">${esc(stats.count)} items reached Merged, Live or Done${stamp}. Times in BRT.</p>
+<p class="sub">${boardUnread(data) ? "The board was not read" : `${esc(stats.count)} items reached Merged, Live or Done`}${stamp}. Times in BRT.</p>
 <div class="kpis">${kpis}</div>
 <h3>p50 of each role</h3>
 ${bar}

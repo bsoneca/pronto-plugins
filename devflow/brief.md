@@ -20,8 +20,7 @@ Every rule quotes its source: a file, or the owner's dated words.
 
 **What is not true yet:**
 - Nobody has it without a checkout of pronto-plugins. The plugin installed on the owner's Mac is 0.4.0, which has no `pronto-devflow`, and `mcp-flow` is in no repository's `.mcp.json`.
-- A what-if's figures are not the snapshot's: the two count different issues and pull requests (FLOW-14).
-- A headline can rest on a partial read without saying so (FLOW-10).
+- A what-if's lead figures are not the snapshot's: the two count different issues (FLOW-14, the issue half; PRONTO-3133). Its pull request figure is the snapshot's.
 
 **Surface rule:** the terminal verb comes first, and the page and MCP reuse its data, so nothing is built twice. Every screen should open with a verdict (MCP's `why` and `whatif` do not yet), and times shown to people are in BRT.
 
@@ -33,7 +32,7 @@ The owner approved this order on 2026-12-06. One change is one pull request.
 
 1. **Ship it (PRONTO-3130).** The plugin's version is raised, and the sprint-plan skill starts from `now` and `why`. Done when a session in pronto gets both answers without a checkout of pronto-plugins. Updating the plugin on the owner's Mac is the owner's call.
 2. **A cache that lasts (PRONTO-3131).** Pull request timelines are kept apart from the rules and replayed on each run. Done: a change of rules reads nothing again from GitHub.
-3. **The same pull requests everywhere (PRONTO-3132).** The what-ifs and the snapshot count the pull requests finished in the window. Unread is never shown as empty, and a headline on partial data says so. Done when FLOW-10 holds, and FLOW-14 for pull requests.
+3. **The same pull requests everywhere (PRONTO-3132). Built, not yet walked live.** The what-ifs and the snapshot count the pull requests finished in the window. Unread is never shown as empty, and a headline on partial data says so. FLOW-10 and FLOW-14 for pull requests hold in the unit cases; the live walk is the owner's.
 4. **One lead time (PRONTO-3133).** The snapshot, the bottlenecks and the what-ifs use one set of issues and one rule: an issue still waiting for a release counts at its wait so far. Done when FLOW-14 holds.
 
 Two bugs are fixed between changes: `flow --from` fails without a repository or with a relative path (PRONTO-3129, FLOW-15), and a run counts other sessions' GraphQL points as its own (PRONTO-3156).
@@ -57,7 +56,7 @@ Two bugs are fixed between changes: `flow --from` fails without a repository or 
 - **FLOW-11:** all untrusted text goes through the existing escaping, on the terminal and on the page.
 - **FLOW-12:** fed one `--json` snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
 - **FLOW-13:** in `flow --json`, each stage's bottleneck rows add up to that stage's time in the lead, and the rows' shares add up to exactly 100%, as do wait, work and unknown. The terminal and the page list the same ranking, and the verdict's "biggest wait" is its first wait row. Whether a state is work or wait is read from `workflow.cue` and `workflow_pr.cue`, never decided in JS.
-- **FLOW-14:** with today's policy, every what-if says `replays today: yes` (`exact: true` in the JSON) and its figures equal the snapshot's: `flow --days 7 --whatif gap=120,slots=engineer:<today>,rounds=none,fixFirst=on --json` has `exact: true` for each and every delta 0 (or null below the sample floor).
+- **FLOW-14:** with today's policy, every what-if says `replays today: yes` (`exact: true` in the JSON), or `not checked (no samples)` (`empty: true`) when the window holds nothing to compare, and its figures equal the snapshot's. Pull requests: a what-if's PR to merge has the p50 and n of the snapshot's `machines.pr.toMerge` for the same read, with the board read or not. Issues: not yet true; the two count different issues until PRONTO-3133. `flow --days 7 --whatif gap=120,slots=engineer:<today>,rounds=none,fixFirst=on --json` has `exact: true` for each and every delta 0 (or null below the sample floor).
 - **FLOW-15:** a what-if that does not replay today's policy shows no values, names the figures that differ, and exits 1; `--whatif` with `--from`, or a value out of range, exits 2, and `--from` renders a saved snapshot's what-ifs with no read.
 
 ## Left out on purpose

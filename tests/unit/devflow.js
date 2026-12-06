@@ -1281,6 +1281,12 @@ export function snapshotRuns(reads) {
   return snapshotOf({ ...reads, now: new Date(reads.now) });
 }
 
+/** The snapshot's pull request to merge (`machines.pr.toMerge`: p50 and count) over the reads of a what-if fixture (`whatIfReads`): the figure a what-if's `prToMerge` must equal. */
+export function snapshotPrToMerge(fix) {
+  const { p50, count } = snapshotRuns(whatIfReads(fix)).machines.pr.toMerge;
+  return { p50, count };
+}
+
 /** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */
 export function vetSnapshot(snapshot) {
   const dir = Deno.makeTempDirSync();

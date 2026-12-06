@@ -2,7 +2,7 @@
 // Ready, each for this window and the last, their comparison and the verdict. Built from events only (flow.js, pure) and read by two surfaces, the terminal (`flowTextLines`) and the page
 // (render.js flowHtml), so they cannot differ; a snapshot saved with `--json` renders later with no read at all (`pageFromSnapshot`). Titles, branches, paths and comments never get here:
 // the events and links hold keys, states and times, and everything printed goes through `safe`.
-import { bottlenecks, compareWindows, plural, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
+import { boardUnread, bottlenecks, compareWindows, plural, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { whatIfLines } from "./whatif.js";
 import { safe } from "./now.ts";
@@ -92,7 +92,8 @@ const pc = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? `${(x 
 
 /** The lines `flow` prints: the verdict first, today's lines (the summary and each role), then the blocks of the lead time, the pull requests, the releases, the lanes and the comparison, then what could not be read. */
 export function flowTextLines(s: Json): string[] {
-  const out: string[] = [safe(flowVerdict(s)), ...flowLines(s.stats, s.window).map(safe)];
+  // An unread board has no lines of its own: its stats are empty, and "nothing reached Merged" would say the board was read.
+  const out: string[] = [safe(flowVerdict(s)), ...(boardUnread(s) ? [] : flowLines(s.stats, s.window).map(safe))];
   const stateLines = (states: Json, bound: string[] = []) => Object.entries(states ?? {}).map(([k, v]: [string, Json]) => `    ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of time${v.unknownShare ? `, ${pc(v.unknownShare)} unknown${bound.includes(k) ? " (an upper bound)" : ""}` : ""}`);
   const l = s.lead;
   if (l) {

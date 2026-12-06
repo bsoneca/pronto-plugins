@@ -171,6 +171,8 @@ whatifParams: {
 	// `observed` and `whatif` are a p50 in ms or a count; `n` the samples behind each; `delta` is null when either side has fewer than the sample floor, or no value.
 	// Issues the policy releases that were not observed released in the window: in no figure, counted here.
 	releasedOnlyByPolicy?: int & >0
+	// No figure has an observed sample (the window holds nothing): the replay of today's policy checked nothing, so `exact` is not evidence.
+	empty?: true
 	figures: [...{name: #WhatIfFigure, observed: number | null, whatif: number | null, n: [int & >=0, int & >=0], delta: number | null, say: string}]
 	bounds: {[#WhatIfAssumption]: int & >=0}
 }

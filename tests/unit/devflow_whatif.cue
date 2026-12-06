@@ -729,7 +729,7 @@ cases: {
 		{pick: ["exact", "today", "value", "lane"], expect: [true, 1, 2, "engineer"]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", 0, 0], ["readyToMerge", 0, 0], ["readyToRelease", 0, 0], ["waitingAt", 0, 0]]},
+		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", null, null], ["readyToMerge", null, null], ["readyToRelease", null, null], ["waitingAt", 0, 0]], why: "no issue is in the cohort: its times are none, not 0m"},
 		{use: "r"},
 		{get: "bounds", expect: {latencyKept: 2, attributesNow: 2}},
 	]}
@@ -930,7 +930,7 @@ cases: {
 		{keep: "r"},
 		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 0}},
 		{use: "r"},
-		{get: "figures.0", holds: {name: "readyToRelease", observed: 0, whatif: 0}, why: "the cohort is empty: nothing was observed released"},
+		{get: "figures.0", holds: {name: "readyToRelease", observed: null, whatif: null, say: "none in the window"}, why: "the cohort is empty: nothing was observed released, and an empty figure is none, not 0m"},
 		{use: "r"},
 		{get: "releasedOnlyByPolicy", expect: 1},
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 240, exact: true, partial: false, releasedOnlyByPolicy: 1, figures: [], bounds: {}}]},
@@ -1055,12 +1055,58 @@ cases: {
 		{call: "whatif.leadCohort", args: [["B"], [{key: "B", tReady: 0, tPr: 3, tMerge: 6, tEnd: 8}], [], 20, [], [{id: "B", to: "implementing", at: "1970-01-01T00:00:00.007Z"}]]},
 		{pick: ["figs.readyStage.p50", "figs.readyStage.atLeast", "figs.readyToMerge.p50", "figs.readyToMerge.atLeast"], expect: [7, false, 20, true], why: "ends at Implementing at 7, not merged"},
 	]}
-	"whatif: the pull requests behind prToMerge are those the links tie to the cohort, so one merged before the window of an issue released in it is counted": {suite: "devflow", steps: [
+	"whatif: the pull requests behind prToMerge are those that finished in the window, the snapshot's own set, so one merged before the window of an issue released in it is not counted": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wOldFix, {param: "rounds", value: 0}]},
-		{get: "figures.0", holds: {name: "prToMerge", n: [2, 2]}, why: "PR 0 merged on 11-27, before the window, and PR 1"},
+		{get: "figures.0", holds: {name: "prToMerge", n: [1, 1]}, why: "PR 0 merged on 11-27, before the window: only PR 1 finished in it"},
+		{call: "queue.snapshotPrToMerge", args: [_wOldFix], expect: {p50: 4200000, count: 1}, why: "the snapshot's machines.pr over the same reads"},
 	]}
 	"whatif: fixFirst=off on an old issue and a queue replays today's policy": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wOldSlotFix, {param: "fixFirst", value: false}]},
 		{get: "exact", expect: true},
+	]}
+}
+
+// --- PRONTO-3132: the what-ifs count the pull requests the snapshot counts, and unread is never shown as empty. ---
+_wNoBoard: {now: _wFix.now, days: 7, runs: _wFix.runs, prEvents: _wFix.prEvents, links: _wFix.links}
+_wEmpty: {now: _wFix.now, days: 7, issueEvents: [], prEvents: [], links: {}}
+
+cases: {
+	"whatif: with the board unread the pull request figure is still over the pull requests that finished in the window, as the snapshot counts them, and the lead's figures are n/a with the board named": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNoBoard, {param: "rounds", value: null}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["board"]]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "n", "say"]}, expect: [
+			["prToMerge", 4200000, 4200000, [1, 1], "p50 1.2h → 1.2h (too few to compare (n 1, floor 7))"],
+			["prStage", null, null, [0, 0], "n/a"],
+			["readyToMerge", null, null, [0, 0], "n/a"],
+			["readyToRelease", null, null, [0, 0], "n/a"],
+		]},
+		{call: "queue.snapshotPrToMerge", args: [_wNoBoard], expect: {p50: 4200000, count: 1}},
+	]}
+	"whatif: a board read with nothing in the window gives null figures that say none in the window, never 0m, and the replay is not checked": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wEmpty, {param: "rounds", value: 0}]},
+		{keep: "r"},
+		{pick: ["exact", "empty", "partial"], expect: [true, true, false]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "n", "delta", "say"]}, expect: [
+			["prToMerge", null, null, [0, 0], null, "none in the window"],
+			["prStage", null, null, [0, 0], null, "none in the window"],
+			["readyToMerge", null, null, [0, 0], null, "none in the window"],
+			["readyToRelease", null, null, [0, 0], null, "none in the window"],
+		]},
+		{use: "r"},
+		{call: "whatif.whatIfLines", args: ["$"]},
+		{get: "0", matches: "replays today: not checked \\(no samples\\)"},
+	]}
+	"whatif: a what-if with a sample on the observed side is not empty": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wFix, {param: "rounds", value: 0}]},
+		{pick: ["empty"], expect: [null]},
+	]}
+	"whatif: empty is in the shape, only as true": {suite: "devflow", steps: [
+		{value: {ok: (df.#WhatIf & _wiWant & {empty: true}).param == "gap", no: ((df.#WhatIf & _wiWant & {empty: false}).param == _|_) & true}, holds: {ok: true, no: true}},
+		{call: "queue.flowHtmlChecks", args: [_snap & {whatif: [_wiWant & {empty: true}]}, {}, ["not checked (no samples)"]], expect: {missing: [], script: false}},
 	]}
 }
