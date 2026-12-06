@@ -536,6 +536,7 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const out = { reads: [], states: [], unavailable: [] };
   try {
     for (const step of steps) {
+      // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
         if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN' }))), err: '' };
         const q = args.find((a) => a.startsWith('query='));
@@ -649,6 +650,7 @@ export async function prHistoryRuns(flow, pr, nodes, steps) {
   Deno.env.set('XDG_CACHE_HOME', dir);
   let reads = 0;
   const out = { reads: [] };
+  // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
   const gh = async (args) => {
     const q = args.find((a) => a.startsWith('query='));
     if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: 4000 } } }), err: '' };

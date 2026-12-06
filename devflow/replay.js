@@ -242,7 +242,6 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
   const created = Date.parse(tl.createdAt);
   const since = Object.fromEntries(Object.entries(eventsData.markerSince).map(([k, v]) => [k, Date.parse(v.at)]));
   const waits = [...new Set(machine.states.flatMap((s) => s.when.map((g) => g.min?.greenMin)).filter((v) => v > 0))];
-  const pushes = [...tl.items].filter((i) => i.kind === "push").sort(byItem);
   const instants = new Map();
   const add = (at, tag, ref) => {
     const t = Math.max(toMs(at), created);
