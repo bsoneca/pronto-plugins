@@ -263,7 +263,7 @@ _prStates: [
 	},
 	{
 		name:  "labelled"
-		short: "in bsoneca/pronto ci fails while the no-automerge label is on: a red ci there is no defect"
+		short: "in bsoneca/pronto ci fails while the no-automerge label is on, even when every other check passed"
 		says: "the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold)"
 		when: [{eq: {noAutomerge: true}}]
 		src:   _pr.ciHold

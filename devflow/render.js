@@ -212,7 +212,7 @@ export function workflowMd(w) {
     "",
     "States, rules and prohibitions of each machine; the rest is in `devflow/workflow*.cue` (pronto-plugins):",
     "- `pronto-devflow workflow --full`: every state, step, actor, guard and source.",
-    "- `pronto-devflow why <owner/repo>#<n> | <KEY>` (run in a repository's directory): an item's state, whose move it is, the next step.",
+    "- `pronto-devflow why <owner/repo>#<n> | <KEY>` (from a repository): an item's state, whose move it is, the next step.",
     "- `pronto-devflow flow <repo>`: the metrics.",
     "",
     ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules }),

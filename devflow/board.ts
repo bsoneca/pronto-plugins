@@ -25,6 +25,7 @@ import { ageOf, doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, heldByPolicy, rol
 import { move as hookMove } from "./hook.ts";
 import { contextOf, file as fileIssue, idleNow, issueEvents, waits, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
 import { boardOf, devflowOf, type DevFlow, type Role } from "./spec.ts";
+import { callerDirOf, repoDirOf } from "./caller.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
 import { watchFlags } from "./flags.ts";
 import { prFacts, prLines, watchPrs } from "./prs.ts";
@@ -38,7 +39,7 @@ import { cmp, issueReplay } from "./replay.js";
 
 const [verb, repoArg, ...rest] = Deno.args;
 // bin/pronto-devflow runs from this checkout, so it names the caller's directory in PRONTO_DEVFLOW_CWD; run directly, it is the current one.
-const callerDir = Deno.env.get("PRONTO_DEVFLOW_CWD") ?? Deno.cwd();
+const callerDir = callerDirOf(Deno.env.get("PRONTO_DEVFLOW_CWD"), Deno.cwd());
 const GONE: Record<string, string> = {
   next: "sprints are gone (PRONTO-658): move . <KEY> Ready puts an issue in the queue, and each lane pulls the first of the queue (queue.order: the oldest in Ready, or the oldest filed)",
   close: "sprints are gone (PRONTO-658): status shows what merged by day",
@@ -123,7 +124,7 @@ if (verb === "flow" && flagsOf(flowArgs).from !== undefined) {
   }
 }
 // `why KEY [<repo>]` names its issue first; the repository is the next argument that is no flag, else the current directory.
-const repo = verb === "why" ? await Deno.realPath(rest.find((a) => !a.startsWith("--")) ?? callerDir) : repoArg ? await Deno.realPath(repoArg) : "";
+const repo = verb === "why" ? await Deno.realPath(repoDirOf(rest.find((a) => !a.startsWith("--")), callerDir)) : repoArg ? await Deno.realPath(repoArg) : "";
 const flow = repo ? await devflowOf(repo) : null;
 if (!verb || !flow) {
   console.error(flow === null && repo ? `${repo} has no devflow/devflow.cue` : "usage: board.ts status|flow|prs|prstate|now|events|why|flags|alerts|start|pull|move|file|wait|approve|suggestion <repo> ...");

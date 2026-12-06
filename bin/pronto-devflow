@@ -21,6 +21,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 # A path given to a flag is the caller's, so it is made absolute before `cd "$here"`.
 n=$#
 prev=
+b=
 while [ "$n" -gt 0 ]; do
 	a=$1
 	shift
@@ -37,6 +38,8 @@ if [ "${1:-}" = workflow ]; then
 	cd "$here"
 	exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/workflow_cli.ts "$@"
 fi
+# Only why and prstate hand a directory to board.ts; one set in the caller's environment is never theirs to read.
+unset PRONTO_DEVFLOW_CWD
 # why and prstate take an item (`owner/repo#n`, or a KEY) where the others take <repo>: no `cd` to it. They read the devflow.cue
 # of the directory the caller runs in (or of the <repo> given after the item), which board.ts gets as PRONTO_DEVFLOW_CWD.
 case "${1:-}" in

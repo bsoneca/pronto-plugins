@@ -91,9 +91,9 @@ workflow: alerts: {
 				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
 			},
 			{
-				says:  "a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug"
-				short: "a policy that fires again after its issue is Done is filed again"
-				src: {file: "devflow/README.md", quote: "each is filed once as a bug"}
+				says:  "a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug, once a complete run has seen it clear"
+				short: "a policy firing again after its issue is Done is filed again once a complete run has seen it clear"
+				src: {file: "devflow/README.md", quote: "once a complete run has seen it clear, firing again files a new bug"}
 			},
 		]
 

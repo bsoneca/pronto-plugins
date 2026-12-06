@@ -175,7 +175,7 @@ Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->` · settled by `<!-- owner
 Rules:
 - the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
-- the owner-yes marker is posted only after the owner's yes in chat for that ask, never on an agent's own judgment; a push voids it (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+- the owner-yes marker is posted only after the owner's yes in chat for that ask, with the owner's exact words quoted on the next line (`> ...`), never on an agent's own judgment (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
 - a push after the yes needs a new one (docs/history/agent-rules.md: "a push after the yes needs a new one.")
 - the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head (docs/history/agent-rules.md: "yes is standing for the owner's own pull requests held only because they change files under .github/")
 
@@ -192,7 +192,7 @@ Incident (Cloud Monitoring):
 
 Rules:
 - an incident closing does not close its issue (owner question 7, open: nothing closes it on its own) (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
-- a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug (pronto-plugins:devflow/README.md: "each is filed once as a bug")
+- a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug, once a complete run has seen it clear (pronto-plugins:devflow/README.md: "once a complete run has seen it clear, firing again files a new bug")
 
 Never:
 - reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")

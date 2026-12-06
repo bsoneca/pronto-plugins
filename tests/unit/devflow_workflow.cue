@@ -578,6 +578,30 @@ cases: {
 			"exit 2",
 		]},
 	]}
+	"devflow wrapper: an outer PRONTO_DEVFLOW_CWD is never read by a verb that takes <repo>, and is the caller's own for why": {suite: "devflow", steps: [
+		{call: "queue.wrapperRuns", args: [[["flow", "REPO"], ["why", "PRONTO-2964"]], "/elsewhere"], expect: ["here|none|devflow/board.ts flow REPO", "here|repo|devflow/board.ts why PRONTO-2964"]},
+	]}
+	"devflow wrapper: board.ts takes the caller's directory from the variable, the current one when it is unset or empty, and a relative repo is the caller's": {suite: "devflow", steps: [
+		{call: "queue.callerRuns", args: [[
+			["/caller", "/checkout", null],
+			[null, "/checkout", null],
+			["", "/checkout", null],
+			["/caller", "/checkout", "."],
+			["/caller", "/checkout", "sub/repo"],
+			["/caller dir", "/checkout", "my repo/x y"],
+			["/caller", "/checkout", "/abs/repo"],
+			["", "/checkout", "r"],
+		]], expect: [
+			["/caller", "/caller"],
+			["/checkout", "/checkout"],
+			["/checkout", "/checkout"],
+			["/caller", "/caller"],
+			["/caller", "/caller/sub/repo"],
+			["/caller dir", "/caller dir/my repo/x y"],
+			["/caller", "/abs/repo"],
+			["/checkout", "/checkout/r"],
+		]},
+	]}
 	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
 	]}
