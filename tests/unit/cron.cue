@@ -73,8 +73,17 @@ cases: {
 	"after a failed run, the next starts without the gap once main has moved past the commit it failed on": {suite: "cron", steps: [
 		{call: "cron.retry", args: ["291a52a9", "0b2206c3"], expect: true, why: "a new commit on main: the fix may be in"},
 		{call: "cron.retry", args: ["291a52a9", "291a52a9"], expect: false, why: "the same commit waits the gap"},
-		{call: "cron.retry", args: ["291a52a9", null], expect: false, why: "main unreadable: the gap holds"},
+		{call: "cron.retry", args: ["291a52a9", null], expect: false, why: "ls-remote named no head: the gap holds"},
 		{call: "cron.retry", args: [null, "0b2206c3"], expect: false, why: "the last spaced run released"},
+	]}
+	"a kept verdict is read back only for its own failed commit and head, and a failed git call is never a verdict": {suite: "cron", steps: [
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 apps/x/a.js, read by integrate@local\n", "291a52a9", "0b2206c3"], expect: {verdict: "apps/x/a.js, read by integrate@local"}, why: "the same pair: the kept verdict"},
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 -\n", "291a52a9", "0b2206c3"], expect: {verdict: null}, why: "nothing it changed concerns what failed"},
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 -\n", "291a52a9", "77777777"], expect: null, why: "another head: judged again"},
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 -\n", "11111111", "0b2206c3"], expect: null, why: "another failed commit: judged again"},
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 main's change could not be fetched\n", "291a52a9", "0b2206c3"], expect: null, why: "PRONTO-905: an older version kept a failed fetch as a verdict"},
+		{call: "cron.memoHit", args: ["291a52a9 0b2206c3 main's change could not be read\n", "291a52a9", "0b2206c3"], expect: null, why: "PRONTO-905: and a failed diff"},
+		{call: "cron.memoHit", args: ["", "291a52a9", "0b2206c3"], expect: null, why: "no memo yet"},
 	]}
 	"a change is the app's when the path is a watched one or lies beneath it": {suite: "cron", steps: [
 		{call: "cron.changed", args: [["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess", "README.md"], ["apps/brawl-chess"]], expect: ["apps/brawl-chess/a.js", "apps/brawl-chess/sub/dir/b.js", "apps/brawl-chess"]},

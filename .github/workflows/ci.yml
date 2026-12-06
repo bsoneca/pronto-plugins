@@ -86,6 +86,8 @@ jobs:
           sayt --script tools.nu cue vet -c -t package=check ./release-cron/export
           # pause and resume tell the repository's other drivers (a publisher), and are undone when it fails: PRONTO-2575
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/pause_test.sh
+          # a failed origin lookup in the wake is no answer: exit 0, the state as it was: PRONTO-905
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/origin_test.sh
           # a target's preRelease check: refused is no verdict, nothing released; the release follows only a check that passed: PRONTO-933
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/prerelease_test.sh
           sayt --script tools.nu cue vet -c ./prod-watch
