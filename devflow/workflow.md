@@ -71,16 +71,16 @@ Never:
 States, in the order their guards are tried:
 - **merged**: merged: nothing left to do (docs/history/agent-rules.md: "requests are never reverted on their own.")
 - **closed**: closed without merging (docs/history/agent-rules.md: "automerge, or closes the pull request with the reason")
-- **draft**: a draft holds it: automerge never takes it. Next: ready. Default actor: agent. (docs/history/agent-rules.md: "A draft or a `no-automerge` label")
-- **labelled**: the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold). Next: disarm | lead-merge (lead) | wait-ci (lead) | fix-ci | merge-main | retarget | remove-label | wait. Default actor: agent. (.github/workflows/ci.yml: "ci, which main requires, fails while the pull request carries the label")
-- **stacked**: its base is not main: stacked pull requests merge base first. Next: wait-base | retarget | new-head. Default actor: agent. (docs/history/agent-rules.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
-- **conflict**: it conflicts with main. Next: merge-main | regenerate. Default actor: agent. (docs/history/agent-rules.md: "merges main in, generates and pushes")
-- **checking**: ci or gate has not finished on this head. Next: wait. Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
-- **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup. Default actor: agent. (docs/history/agent-rules.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
-- **red**: a check failed on this head. Next: push-fix | allowlist-with-reason. Default actor: agent. (docs/history/agent-rules.md: "and fixes what fails: a conflict")
-- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge (agent) | admin-merge-yes (agent) | review-first (agent) | ask-owner (owner). Default actor: owner. (docs/history/agent-rules.md: "is held by automerge, except one that only moves")
-- **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason. Default actor: agent. (owner, 2026-12-04: "automerge-stuck after 60 minutes of green")
-- **green**: ci and gate passed the head: automerge merges it. Next: wait. Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
+- **draft**: a draft holds it: automerge never takes it. Next: ready | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (docs/history/agent-rules.md: "A draft or a `no-automerge` label")
+- **labelled**: the no-automerge label holds it. In bsoneca/pronto ci, which main requires, fails while it is on: every ci run reads the label in its last step, and putting it on or taking it off starts a ci run of its own (ci's hold). Next: disarm | lead-merge (lead) | wait-ci (lead) | fix-ci | merge-main | retarget | remove-label | wait | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (.github/workflows/ci.yml: "ci, which main requires, fails while the pull request carries the label")
+- **stacked**: its base is not main: stacked pull requests merge base first. Next: hold-it | wait-base | retarget | new-head | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (docs/history/agent-rules.md: "Stacked PRs merge base first, then the next is retargeted to main and gets a new head")
+- **conflict**: it conflicts with main. Next: merge-main | regenerate | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (docs/history/agent-rules.md: "merges main in, generates and pushes")
+- **checking**: ci or gate has not finished on this head. Next: wait | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
+- **codex-fix**: a Codex review failed this head: a P1 to fix. Next: push-fix | file-p2 | link-followup | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (docs/history/agent-rules.md: "A scanner finding or a Codex P1 fails `ci`, so a pull request goes")
+- **red**: a check failed on this head. Next: push-fix | allowlist-with-reason | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (docs/history/agent-rules.md: "and fixes what fails: a conflict")
+- **held**: automerge holds it for this head: the workflow gate changed. Next: admin-merge (agent) | admin-merge-yes (agent) | review-first (agent) | ask-owner (owner) | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: owner. (docs/history/agent-rules.md: "is held by automerge, except one that only moves")
+- **automerge-stuck**: ci and gate passed more than 60 minutes ago and it is not merged. Next: fix-automerge | close-with-reason | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: agent. (owner, 2026-12-04: "automerge-stuck after 60 minutes of green")
+- **green**: ci and gate passed the head: automerge merges it. Next: wait | retitle (agent) | run-scenarios (agent) | add-cases (agent). Default actor: automerge. (docs/history/agent-rules.md: "both to pass the head, saying on the pull request what it waits for")
 
 Reported by `pronto-devflow prstate` before it merges, the agent's duty and no gate automerge enforces:
 - **opus-review**: no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it (owner, 2026-12-04: "the Opus marker is reported by status, not enforced by automerge")
@@ -175,6 +175,7 @@ Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->` · settled by `<!-- owner
 Rules:
 - the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
+- the owner-yes marker is posted only after the owner's yes in chat for that ask, with the owner's exact words quoted on the next line (`> ...`), never on an agent's own judgment (docs/history/agent-rules.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
 - a push after the yes needs a new one (docs/history/agent-rules.md: "a push after the yes needs a new one.")
 - the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head (docs/history/agent-rules.md: "yes is standing for the owner's own pull requests held only because they change files under .github/")
 
@@ -191,6 +192,7 @@ Incident (Cloud Monitoring):
 
 Rules:
 - an incident closing does not close its issue (owner question 7, open: nothing closes it on its own) (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
+- a policy that fires again after its issue is Done is a recurrence: it is filed again, as a new bug, once a complete run has seen it clear (pronto-plugins:devflow/README.md: "once a complete run has seen it clear, firing again files a new bug")
 
 Never:
 - reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")

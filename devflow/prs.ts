@@ -36,19 +36,23 @@ export async function openPrs(repos: string[], gh: Gh = (a) => cmd("gh", a)) {
 export type PrFacts = { head: string; headFull: string; updatedAt?: string; facts: Record<string, unknown>; since?: { at: string | null; by: string | null } };
 
 /** The PR machine's facts for pull request `n` of `repo` (owner/name) as it is now (flow.js prFactsOf does the
- * reading): one `gh pr view` for the pull request and the checks, and `gh api --paginate` for every comment (`gh pr
+ * reading): one `gh pr view` for the pull request and the checks, and `gh api --paginate` for every comment and, for the step facts, its files (`gh pr
  * view --json comments` is not read: a pull request that goes many Codex rounds has more comments than one page). The
  * check names are the flow's `prs.checks`. A gh failure throws, naming the call. */
 export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date = new Date(), gh: Gh = (a) => cmd("gh", a)): Promise<PrFacts> {
-  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,updatedAt,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest,commits";
+  const fields = "state,isDraft,mergeable,baseRefName,headRefOid,updatedAt,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest,commits,title";
   const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
   if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
   const jq = ".[] | {body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
   const c = await gh(["api", `repos/${repo}/issues/${n}/comments?per_page=100`, "--paginate", "--jq", jq]);
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
   const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  // The diff for the step facts: one REST read of the pull request's files (patches included), no GraphQL.
+  const d = await gh(["api", `repos/${repo}/pulls/${n}/files?per_page=100`, "--paginate", "--jq", ".[] | {filename, status, patch}"]);
+  if (!d.ok) throw new Error(`gh api ${repo}#${n} files: ${d.err.trim().split("\n")[0]}`);
+  const diff = d.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
   const view = JSON.parse(v.out);
-  const pr = prFactsOf({ ...view, comments }, { repo, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
+  const pr = prFactsOf({ ...view, comments, diff }, { repo, key: flow.board.project.identifier, now: now.toISOString(), checks: flow.prs.checks, leadMerges: flow.prs.leadMerges.some((r) => r.toLowerCase() === repo.toLowerCase()) }) as PrFacts;
   const state = (prState(prMachine(), pr.facts) as { state: string }).state;
   return { ...pr, ...(typeof view.updatedAt === "string" ? { updatedAt: view.updatedAt } : {}), since: prSince(view, comments, state, pr.head, repo, flow.prs.checks) };
 }

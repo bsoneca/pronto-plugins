@@ -212,6 +212,10 @@ cases: {
 		{call: "cron.failureOf", args: ["noVerdict", {code: 124, downFailed: ""}], expect: {why: "\(_causes.noVerdict) (exit 124): nothing released", cause: "noVerdict"}},
 		{call: "cron.failureOf", args: ["rehearsalFailed", {code: 1, downFailed: ""}], expect: {why: "\(_causes.rehearsalFailed) (exit 1): nothing released", cause: "rehearsalFailed"}},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["home /: 502", "x"], stopped: false}], expect: {why: "\(_causes.previewFailed): home /: 502; x: nothing released", cause: "previewFailed"}, why: "the after and first paths"},
+		{call: "cron.failureOf", args: ["preRelease", {code: 3}], expect: {why: "\(_causes.preReleaseRefused) (exit 3): nothing released", cause: "preReleaseRefused"}, why: "PRONTO-933: Studio's apt snapshot check past 14 days"},
+		{call: "cron.failureOf", args: ["preRelease", {code: 0, changed: true}], expect: {why: "\(_causes.preReleaseRefused) (it changed the tree): nothing released", cause: "preReleaseRefused"}, why: "a check that edits the tree or moves HEAD releases a tree nobody rehearsed"},
+		{call: "cron.noVerdictRun", args: ["x", "preReleaseRefused"], expect: true, why: "a check before the release says nothing of the tree: never bisected"},
+		{call: "cron.noVerdictRun", args: ["x", "rehearsalFailed"], expect: false, why: "a record of another cause is as before"},
 		{call: "cron.failureOf", args: ["previewFailed", {bad: ["up failed"], stopped: true}], expect: {why: "\(_causes.previewFailed): up failed; \(_causes.rehearsalStopped): nothing released", cause: "rehearsalStopped"}, why: "the beside path with the rehearsal stopped"},
 	]}
 	// The overlap writes no `slot` step, so a beside run keeps the rehearsal's slot wait in run.beside.slot (PRONTO-870).

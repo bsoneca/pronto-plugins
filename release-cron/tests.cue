@@ -122,6 +122,10 @@ _aliveCron: #Cron & {watch: ["x"], probes: {}, target: {
 	preview: {up: ["sh", "-c", "ssh \(_aliveOpts) h up"], reach: ["sh", "-c", "ssh -L 1:1:1 \(_aliveOpts) h"], down: ["sh", "-c", "ssh \(_aliveOpts) h down"]}
 }}
 sshAliveAccepted: _aliveCron.target._alive & [true, true, true, true, true]
+// The pre-release check is held to it too (PRONTO-933): an ssh without ServerAliveInterval could wait for ever, and the check has no time limit.
+_aliveOk: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "ssh \(_aliveOpts) h check"]}}
+preReleaseAliveAccepted: _aliveOk.target._alive & [true, true, true]
+preReleaseNoAliveRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "ssh h check"]}}) == _|_ {"refused"}, "accepted"][0] & "refused"
 // A preview against a long-lived https origin (PRONTO-740): no `reach`, the probes go straight to it.
 _prevT: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example"}
 _httpsPreview: #Cron & {watch: ["x"], probes: {}, target: _prevT & {preview: {up: ["./u.sh"], down: ["./d.sh"], origin: "https://rc.bonkchess.com"}}}
@@ -169,13 +173,13 @@ _android: #Cron & {watch: ["x"], probes: {}, android: command: ["sh", "-c", "./s
 androidDeclared: _android.android.command & ["sh", "-c", "./saytw integrate@android"]
 
 // The step names runs.jsonl carries are written once, here, and never change under an app: the combined step is "rehearse+preview".
-stepNames: _defaults.steps & {prepare: "prepare", slot: "slot", rehearse: "rehearse", android: "android", preview: "preview", beside: "rehearse+preview", release: "release", confirm: "confirm", error: "error"}
+stepNames: _defaults.steps & {prepare: "prepare", slot: "slot", rehearse: "rehearse", android: "android", preview: "preview", beside: "rehearse+preview", preRelease: "pre-release", release: "release", confirm: "confirm", error: "error"}
 errorStep: _defaults.steps.error & "error"
 besideStep: _defaults.steps.beside & "rehearse+preview"
 noRenamedStep: [if (#Cron & {watch: ["x"], probes: {}, steps: beside: "both"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 
 // The phrases a run's `why` carries are written once, here, and never change under an app: runs.jsonl and its readers carry them.
-causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed"}
+causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed", preReleaseRefused: "the pre-release check refused"}
 noRenamedCause: [if (#Cron & {watch: ["x"], probes: {}, causes: noVerdict: "no verdict"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noNewCause: [if (#Cron & {watch: ["x"], probes: {}, causes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 // causes.js, which cron.js and release-cron.ts import, is releaseCron.causes emitted from the schema: the committed file is that text, and an app's copy too.
@@ -183,3 +187,9 @@ causesModule: (_causesFile == _causesJS && _t.files["release-cron/causes.js"].te
 // The outcome names are fixed (records on disk carry them) and closed like the causes.
 outcomeNames: _defaults.outcomes & {released: "released", failed: "failed", skipped: "skipped", dry: "dry", bisect: "bisect", stopped: "stopped"}
 noNewOutcome: [if (#Cron & {watch: ["x"], probes: {}, outcomes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// A target may name a check to run right before the release (PRONTO-933); one without it is as before, and an empty command is refused.
+_preT: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example"}}
+preReleaseNone: (_preT.target.preRelease == _|_) & true
+preReleaseSet:  (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "check"]}}).target.preRelease & ["sh", "-c", "check"]
+preReleaseEmptyRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: []}}) == _|_ {"refused"}, "accepted"][0] & "refused"

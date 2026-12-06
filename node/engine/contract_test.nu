@@ -19,7 +19,7 @@ use std/assert
 use runtime.nu [validated_pins]
 
 # The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
-# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release), each with its own PRONTO_RUNTIME.
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb), each with its own PRONTO_RUNTIME.
 def pronto-pin []: nothing -> string {
 	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
 	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
