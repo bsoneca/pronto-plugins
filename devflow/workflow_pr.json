@@ -789,5 +789,21 @@
                 "says": "agents can trigger auto merge"
             }
         }
-    ]
+    ],
+    "measure": {
+        "wait": [
+            "labelled",
+            "stacked",
+            "held",
+            "automerge-stuck",
+            "green"
+        ],
+        "work": [
+            "draft",
+            "conflict",
+            "checking",
+            "codex-fix",
+            "red"
+        ]
+    }
 }

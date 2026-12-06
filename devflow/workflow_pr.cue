@@ -8,6 +8,8 @@
 // the answer of #Derive for a case of workflow_pr_cases.cue fails `cue vet -c=false ./devflow`.
 package devflow
 
+import "list"
+
 // The facts a state is decided on, all read for the head the pull request has now.
 #Facts: {
 	merged:          bool
@@ -76,6 +78,24 @@ package devflow
 	steps!: [...#Step]
 }
 
+// Where a pull request's time goes: every state of the machine (`_S`) but merged and closed is in exactly one of `work` and `wait`.
+#Measure: {
+	_S: _
+	wait: [...string]
+	work: [...string]
+	_measured: list.Concat([work, wait])
+	_disjoint: list.UniqueItems(_measured) & true
+	_covers: [for s in _S if !list.Contains(_measured, s) {s}] & ["merged", "closed"]
+	_known: [for n in _measured {or(_S) & n}]
+}
+
+measureRefusals: {
+	ok: (#Measure & {_S: ["a", "merged", "closed"], work: ["a"], wait: []})._covers == ["merged", "closed"]
+	leftOut: ((#Measure & {_S: ["a", "b", "merged", "closed"], work: ["a"], wait: []})._covers == _|_) & true
+	both: ((#Measure & {_S: ["a", "merged", "closed"], work: ["a"], wait: ["a"]})._disjoint == _|_) & true
+	unknown: ((#Measure & {_S: ["a", "merged", "closed"], work: ["a", "z"], wait: []})._known == _|_) & true
+}
+
 #Machine: {
 	// In the order they are tried: the first whose `when` holds is the pull request's state.
 	states!: [...#PrState]
@@ -84,6 +104,9 @@ package devflow
 	before!: [...{name!: string, says!: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
+	// Where a pull request's time goes, for the bottleneck ranking (flow.js bottlenecks): `work` is someone or a machine acting on the head,
+	// `wait` the head sitting in a hold or a queue. Every state but merged and closed is exactly one of them.
+	measure!: {work: [...string], wait: [...string]}
 	// The last state holds on any facts, so every facts have a state (#Derive never finds none).
 	_catchAll: true & (len(states[len(states)-1].when) == 1 && len(states[len(states)-1].when[0]) == 0)
 }
@@ -304,6 +327,13 @@ workflow: pr: #Machine & {
 			]
 		},
 	]
+
+	// `checking` is ci and the gate running on the head: a machine acts, so it is work (a runner queue would move it to `wait`).
+	measure: #Measure & {
+		_S: [for s in states {s.name}]
+		wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]
+		work: ["draft", "conflict", "checking", "codex-fix", "red"]
+	}
 
 	before: [
 		{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},

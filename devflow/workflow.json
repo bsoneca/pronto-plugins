@@ -1440,7 +1440,23 @@
                     "says": "agents can trigger auto merge"
                 }
             }
-        ]
+        ],
+        "measure": {
+            "wait": [
+                "labelled",
+                "stacked",
+                "held",
+                "automerge-stuck",
+                "green"
+            ],
+            "work": [
+                "draft",
+                "conflict",
+                "checking",
+                "codex-fix",
+                "red"
+            ]
+        }
     },
     "queue": {
         "rules": [
@@ -1556,6 +1572,15 @@
             "merged",
             "live"
         ]
+    },
+    "lead": {
+        "stages": {
+            "ready": "wait",
+            "work": "work",
+            "pr": "byState",
+            "gap": "wait",
+            "run": "work"
+        }
     },
     "lane": {
         "states": {
