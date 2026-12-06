@@ -10,6 +10,7 @@
 #   bin/pronto-devflow flags <repo> [--new] [--notes]     the flags merged to main and not on for everyone in production (`pending flags:`), minus those the owner holds; exit 1 when there are any, for an hourly check; --new: only those not reported before
 #   bin/pronto-devflow workflow --md|--full|--check-md <pronto-checkout>|--check-quotes <pronto-checkout>  the workflow's rules section for pronto's AGENTS.md (generated from devflow/workflow*.cue), and its drift checks; needs no <repo>
 #   bin/pronto-devflow flow <repo> [--days N] [--json] [--html <file>]  (see devflow/board.ts)
+#   bin/pronto-devflow flow --from <snapshot.json> --html <file>   renders a saved snapshot; needs no <repo> (a flag right after flow is no repository)
 #   bin/pronto-devflow why <owner/repo>#<n> | <KEY> [<repo>] [--json]   why a pull request is held or an issue stuck (devflow/board.ts); and
 #   bin/pronto-devflow prstate <owner/repo>#<n>           where a pull request stands in the PR machine: both read devflow/devflow.cue of the directory you run them in (of <repo> for why <KEY>), so they need no <repo> first
 #   bin/pronto-devflow alerts <repo> [--new] [--dry-run]  Cloud Monitoring's incidents (`alerts.projects`): a bug filed for each alert policy down, flapping or stale, once; first line `alerts: N filed, M known, K unavailable`, exit 1 when it filed or could not read; --dry-run files nothing
@@ -20,7 +21,7 @@
 # <repo> is a repository with a devflow/devflow.cue; one without has nothing to tell. (why and prstate: the item comes first, see above.)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-# A path given to a flag is the caller's, so it is made absolute before `cd "$here"`.
+# A path given to a flag (--check-md, --check-quotes, --html, --from, --dora, --runs) is the caller's, so it is made absolute before `cd "$here"`.
 n=$#
 prev=
 b=
@@ -29,6 +30,7 @@ while [ "$n" -gt 0 ]; do
 	shift
 	case "$prev" in
 		--check-md|--check-quotes|--html) case "$a" in /*|--*) ;; *) b=$PWD/$a ;; esac ;;
+		--from|--dora|--runs) case "$a" in ''|/*|--*) ;; *) b=$PWD/$a ;; esac ;;
 	esac
 	prev=$a
 	set -- "$@" "${b:-$a}"
@@ -49,6 +51,13 @@ case "${1:-}" in
 		[ $# -ge 2 ] || { echo "usage: pronto-devflow why <owner/repo>#<n> | <KEY> [<repo>] [--json]; pronto-devflow prstate <owner/repo>#<n>" >&2; exit 2; }
 		PRONTO_DEVFLOW_CWD=$PWD
 		export PRONTO_DEVFLOW_CWD
+		cd "$here"
+		exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/board.ts "$@"
+		;;
+esac
+# `flow --from s.json --html p.html` has no <repo> (a saved snapshot is rendered, nothing is read): a flag after flow is no repository, so no `cd` to one.
+case "${1:-}:${2:-}" in
+	flow:--*)
 		cd "$here"
 		exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/board.ts "$@"
 		;;

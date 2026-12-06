@@ -95,6 +95,20 @@ if (verb === "why" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(repoArg ?? "
 }
 // `flow --from s.json --html p.html` with no repository: the first argument is then a flag, not the repository.
 const flowArgs = repoArg?.startsWith("--") ? [repoArg, ...rest] : rest;
+// A flag first and no --from names no repository: a usage error before realPath and before anything is read, whatever follows (no parsing).
+if (verb === "flow" && repoArg?.startsWith("--") && !flowArgs.includes("--from")) {
+  console.error("flow: needs a repository: board.ts flow <repo> [--days N] [--json] [--html <file>], or flow --from <snapshot.json> --html <file>");
+  Deno.exit(2);
+}
+// A stray argument that is no flag's value (`flow --from s.json --html p.html .`) is an argument error, not a stack trace.
+if (verb === "flow") {
+  try {
+    flagsOf(flowArgs);
+  } catch (e) {
+    console.error(`flow: ${safe((e as Error).message)}`);
+    Deno.exit(2);
+  }
+}
 // A `--whatif` that is no what-if is a usage error before anything is read (exit 2), whatever else the verb was asked.
 if (verb === "flow" && flagsOf(flowArgs).whatif !== undefined) {
   const parsed = parseWhatIf(flagsOf(flowArgs).whatif);
