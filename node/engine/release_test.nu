@@ -1623,22 +1623,28 @@ def test_refusals [] {
 
 # From 1.32 verify@k8s probes the k8s deployment's own `domain`: a production release whose deployment names another host than Node.hosts.production would be verified somewhere it is not served.
 def test_the_deployments_domain_is_the_host_the_node_serves [] {
-	print "test a production release refuses a k8s deployment domain that is not Node.hosts.production, and accepts none, the same, or a preview..."
+	print "test a production release refuses a k8s deployment domain that is not the host the release serves (a tenant's included), and accepts none, the same, or a preview..."
 	let rt = (runtime-dir-1-28)
 	let served = "aprende.example.test"
 	let try = {|domain: any, node_edit: string|
 		let k8s = ({tier: "production", target: "k8s", identity: {providers: ["google"], broker: "https://id.example.com"}} | merge (if $domain == null { {} } else { {domain: $domain} }))
 		let w = (sandbox-1-28 --config (deployments-config --k8s $k8s))
-		let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w) let node = \($node | upsert hosts {production: '($served)'}($node_edit)\); refuse $app_info $node $meta $compose false"))
+		let r = (in-world $w --runtime $rt -c (script $w $"(inputs $w) let node = \($node | upsert hosts {production: '($served)'} | upsert host '($served)'($node_edit)\); refuse $app_info $node $meta $compose false"))
 		rm -rf $w.dir
 		$r
 	}
 	let other = (do $try "other.example.test" "")
 	assert ($other.exit_code != 0) "a different domain is refused"
-	assert (has $other.stderr "the k8s deployment's domain in config.json is other.example.test, but Node.hosts.production is aprende.example.test") $other.stderr
+	assert (has $other.stderr "the k8s deployment's domain in config.json is other.example.test, but the release is served at aprende.example.test") $other.stderr
 	assert equal (do $try $served "").exit_code 0 "the same domain is accepted"
 	assert equal (do $try null "").exit_code 0 "no domain is accepted"
 	assert equal (do $try "other.example.test" " | upsert preview 'rc' | upsert namespace 'aprende-rc'").exit_code 0 "a preview is not verified at the deployment's domain"
+	# a tenant's release is served at the tenant's host: its game's domain is held to that, not to hosts.production
+	let tenant = " | upsert host 'game.studio.test' | upsert namespace 'tenant-game'"
+	assert equal (do $try "game.studio.test" $tenant).exit_code 0 "a tenant whose deployment domain is the tenant host is accepted"
+	let wrong = (do $try $served $tenant)
+	assert ($wrong.exit_code != 0) "a tenant whose deployment domain is not the tenant host is refused"
+	assert (has $wrong.stderr "is aprende.example.test, but the release is served at game.studio.test") $wrong.stderr
 }
 
 def test_the_programs_release_refusals_stop_a_release [] {
