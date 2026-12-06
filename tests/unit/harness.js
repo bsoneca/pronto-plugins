@@ -284,7 +284,7 @@ export function settled(o) {
 
 // PRONTO-1290: the runner's scheduler. Each scenario "runs" for its `ms`, recording which started and ended when, so a case reads
 // the overlaps: who ran beside whom, and the most that ran at once.
-import { runShared } from "../../harness/files/tests/scenarios/verdict.ts";
+import { lanesWithin, runShared } from "../../harness/files/tests/scenarios/verdict.ts";
 export async function sharedRun(scenarios, width) {
   const live = new Set(), overlaps = [], order = [];
   let most = 0;
@@ -297,6 +297,7 @@ export async function sharedRun(scenarios, width) {
   });
   return { overlaps: [...new Set(overlaps)].sort(), order, most };
 }
+export const lanes = (claimed, stack, perLane, asked) => lanesWithin(claimed, stack, perLane, asked);
 export async function sharedRunThrows() {
   // The scenario that rejects takes the run down at once; the other one still ends, and is waited for, so no timer outlives the case.
   let other;

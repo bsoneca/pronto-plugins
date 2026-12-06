@@ -508,6 +508,18 @@ cases: "a held-back scenario lets the next free one run in its place, and the wi
 		{call: "harness.sharedRun", args: [[{id: "a", shares: ["x"], ms: 60}, {id: "b", shares: ["x"], ms: 10}, {id: "c", ms: 10}, {id: "d", ms: 10}], 2], holds: {order: ["a", "c", "d", "b"], most: 2}, why: "b waits for a's name, so c and d take the second place in turn instead of the slot standing empty"},
 	]
 }
+// PRONTO-3015: a run never has more scenarios going than its slot's claim pays for.
+cases: "the runner's lanes never weigh more than the claim": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lanes", args: [6, 1, 1, 3], expect: 3, why: "a rehearsal's 6 less its stack's 1 pays for five lanes of 1: the app's three"},
+		{call: "harness.lanes", args: [3, 1, 1, 3], expect: 2, why: "a gate's 3 pays for two lanes, not the app's three"},
+		{call: "harness.lanes", args: [2, 1, 1, 3], expect: 1, why: "the Premium lane's claim of 2 carries one lane"},
+		{call: "harness.lanes", args: [1, 1, 1, 3], expect: 1, why: "never none: a claim that is all stack still runs one"},
+		{call: "harness.lanes", args: [20, 1, 1, 3], expect: 3, why: "a claim never raises the app's own parallel"},
+		{call: "harness.lanes", args: [null, 1, 1, 3], expect: 3, why: "no claim (a hand run outside the pool): the app's parallel stands"},
+	]
+}
 cases: "a scenario that throws rejects the run, as before": {
 	suite: "harness"
 	steps: [

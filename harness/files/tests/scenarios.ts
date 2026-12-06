@@ -21,7 +21,7 @@ import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
 import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
-import { closing, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
+import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
@@ -1159,8 +1159,18 @@ const closedGaps = new Set<string>();
 const silentFails = new Set<string>();
 const t0 = Date.now();
 if (slow) console.log(`scenarios: ${gate ? "the scenarios marked slow" : "every scenario"}, every page with ${slow}`);
+// Never more scenarios at once than the slot's claim pays for (PRONTO-3015): a rehearsal's lanes and a helper's weigh what they
+// claimed from tests/slot.ts (STACK_CLAIM_WEIGHT), its stack takes 1 of it (weights.stack), and a running scenario with its pages
+// keeps LANE_CORES busy. Measured 2026-12-06 (Bonk Chess, SLOW=1, headless shell 1228, claim 3, 8 scenarios, every 2 s): three
+// lanes kept the Chromes at 2.9 cores, 0.97 a lane (7.6 processes on average, 11 at most), the whole tree at 3.3; the two lanes
+// the cap leaves them kept 2.3, 1.16 a lane (6.7 processes, 9 at most), the tree at 2.6, inside the 3 claimed. A page not slowed
+// spins less, so 1 holds for it as an upper bound.
+const LANE_CORES = 1;
+const claimedWeight = Deno.env.get("STACK_CLAIM_WEIGHT") === undefined ? undefined : Number(Deno.env.get("STACK_CLAIM_WEIGHT"));
+const lanes = isDeployed ? spec.deployedParallel : lanesWithin(claimedWeight, 1, LANE_CORES, spec.parallel);
+if (lanes < spec.parallel && !isDeployed) console.log(`scenarios: ${lanes} at once, not ${spec.parallel}: the claim weighs ${claimedWeight}`);
 // Never two scenarios that share a name (`shares`) at once: they contend for something of the one stack (a clock a seek pairs at).
-await runShared(queue, Math.min(isDeployed ? spec.deployedParallel : spec.parallel, queue.length), async (s) => {
+await runShared(queue, Math.min(lanes, queue.length), async (s) => {
   if (!take(s.id)) return;
   ran.push(s.id);
   let r = new Run(s), f = await r.run();
