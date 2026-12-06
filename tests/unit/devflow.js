@@ -10,6 +10,7 @@ import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
+import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
@@ -845,5 +846,24 @@ export async function plane429() {
     globalThis.fetch = keep.fetch;
     keep.calls === undefined ? Deno.env.delete('PLANE_CALLS_DIR') : Deno.env.set('PLANE_CALLS_DIR', keep.calls);
     Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `tokenOf` for a Secret Manager token of project `project` on a fake gcloud whose configurations are `configs` (`[{name, project}]`; their accounts are never in it): the calls it made as `[verb, config chosen for it]`, and the token. `envSet`: a CLOUDSDK_ACTIVE_CONFIG_NAME already in the environment. */
+export async function tokenRuns(configs, project, envSet = null) {
+  const saved = { cfg: Deno.env.get('CLOUDSDK_ACTIVE_CONFIG_NAME'), tok: Deno.env.get('PLANE_TOKEN') };
+  Deno.env.delete('PLANE_TOKEN');
+  envSet === null ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', envSet);
+  const calls = [];
+  const run = (c, args, opts = {}) => {
+    calls.push([args[0] === 'config' ? 'list' : 'access', opts.env?.CLOUDSDK_ACTIVE_CONFIG_NAME ?? null]);
+    return Promise.resolve(args[0] === 'config' ? { ok: true, out: JSON.stringify(configs.map((c) => ({ name: c.name, properties: { core: { project: c.project, account: 'someone' } } }))), err: '' } : { ok: true, out: 'secret-value\n', err: '' });
+  };
+  try {
+    const token = await tokenOf({ token: { kind: 'secret-manager', secret: 's', project } }, run);
+    return { calls, got: token === 'secret-value' };
+  } finally {
+    saved.cfg === undefined ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', saved.cfg);
+    if (saved.tok !== undefined) Deno.env.set('PLANE_TOKEN', saved.tok);
   }
 }

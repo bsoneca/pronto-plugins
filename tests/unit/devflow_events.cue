@@ -841,3 +841,15 @@ cases: {
 		{call: "queue.vetEvents", args: ["#ReleaseEvent", "$"], holds: {ok: true}},
 	]}
 }
+
+cases: {
+	"devflow token: the gcloud configuration whose project is the token's is used for the secrets call alone": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other"}, {name: "pronto", project: "brawl-chess"}], "brawl-chess"], expect: {calls: [["list", null], ["access", "pronto"]], got: true}},
+	]}
+	"devflow token: a configuration the environment already names is left alone, and no list is read": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "pronto", project: "brawl-chess"}], "brawl-chess", "mine"], expect: {calls: [["access", null]], got: true}},
+	]}
+	"devflow token: with no configuration of that project gcloud is called as before": {suite: "devflow", steps: [
+		{call: "queue.tokenRuns", args: [[{name: "default", project: "other"}], "brawl-chess"], expect: {calls: [["list", null], ["access", null]], got: true}},
+	]}
+}
