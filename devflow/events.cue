@@ -85,6 +85,8 @@ package devflow
 	// Seconds each step took, as the line has them.
 	steps?: {[#ReleaseStep]: int & >=0}
 	gapMin?: int & >0
+	// How long the run took, in seconds: its start is not always an event (after a gap's deadline the loop is already fetching), so the end carries it.
+	runSec?: int & >=0
 }
 
 // An app's release loop moved from one state of workflow.release.top to another. Built from the app's runs.jsonl, whose `why` (free text,

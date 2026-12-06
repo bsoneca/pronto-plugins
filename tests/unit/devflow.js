@@ -12,10 +12,12 @@ import { whyPrData, whyPrLines } from '../../devflow/now.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
+import { snapshotOf, wantedOf } from '../../devflow/flowsnap.ts';
 import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
+import { doraFrom } from '../../devflow/flowsnap.ts';
 import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
@@ -557,6 +559,7 @@ function shapeOther(e, bad) {
     else if (k === 'outcome') ['released', 'failed', 'stopped'].includes(v) || bad(`fact ${k}=${v}`);
     else if (k === 'cause') /^[A-Za-z]{0,32}$/.test(v) || bad(`fact ${k}=${v}`);
     else if (k === 'gapMin') (Number.isInteger(v) && v > 0) || bad(`fact ${k}=${v}`);
+    else if (k === 'runSec') (Number.isInteger(v) && v >= 0) || bad(`fact ${k}=${v}`);
     else if (k === 'steps') for (const [n, secs] of Object.entries(v)) (n in data.release.stepPhase && Number.isInteger(secs) && secs >= 0) || bad(`step ${n}=${secs}`);
     else bad(`fact ${k}`);
   }
@@ -575,22 +578,31 @@ export async function prEventsRuns(flow, pr, nodes, steps, opts = {}) {
   const was = Deno.env.get('XDG_CACHE_HOME');
   Deno.env.set('XDG_CACHE_HOME', dir);
   const counts = { reads: 0 };
-  const out = { reads: [], states: [], unavailable: [] };
+  const out = { reads: [], states: [], unavailable: [], links: [], leaked: false, coverage: [], cost: null };
+  // `opts.sharedCost`: one cost kept across the steps, as `flow` keeps one across its repositories.
+  const cost = opts.sharedCost ? { spent: 0, reads: 0, cached: 0 } : undefined;
   try {
     for (const step of steps) {
       // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
       const gh = async (args) => {
-        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN' }))), err: '' };
+        if (args[0] === 'pr') return opts.listFails ? { ok: false, out: '', err: 'boom: no network\n' } : { ok: true, out: JSON.stringify((step.numbers ?? opts.numbers ?? [7]).map((number) => ({ number, updatedAt: step.updatedAt, state: 'OPEN', ...(opts.extra ?? {}) }))), err: '' };
         const q = args.find((a) => a.startsWith('query='));
-        if (!q.includes('pullRequest(')) return { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: opts.remaining ?? 4000 } } }), err: '' };
+        if (!q.includes('pullRequest(')) return opts.rateFails ? { ok: false, out: '', err: 'boom\n' } : { ok: true, out: JSON.stringify({ data: { rateLimit: { remaining: step.remaining ?? opts.remaining ?? 4000 } } }), err: '' };
         counts.reads++;
         if (opts.http5xx && counts.reads <= opts.http5xx) return { ok: false, out: '', err: 'gh: HTTP 502\n' };
-        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: opts.remaining ?? 4000 }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
+        return { ok: true, err: '', out: JSON.stringify({ data: { rateLimit: { cost: 1, remaining: (step.remaining ?? opts.remaining ?? 4000) - (opts.costPerRead ?? 0) * counts.reads }, repository: { pullRequest: { ...pr, timelineItems: { pageInfo: { hasNextPage: opts.forever === true, endCursor: 'c' }, nodes } } } } }) };
       };
-      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit);
+      const r = await prEvents('bsoneca/pronto', 3, flow, new Date(step.now), gh, opts.limit, { ...(opts.full ? { full: true } : {}), ...(opts.options ?? {}), ...(cost ? { cost } : {}), ...(opts.wantedNone ? { wanted: () => false } : {}) });
       out.reads.push(counts.reads);
       out.states.push(r.events.map((e) => e.to));
-      out.unavailable.push(r.unavailable);
+      out.unavailable.push([...r.unavailable, ...r.notes]);
+      out.links.push(r.links);
+      out.coverage.push(r.coverage);
+      out.cost = cost ? { ...cost } : null;
+      // `opts.leak`: strings (a title, a branch, a path) that must be nowhere in what was returned, nor in the cache kept on disk.
+      const kept = [...Deno.readDirSync(dir)].flatMap((d) => (d.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}`)].flatMap((e) => (e.isDirectory ? [...Deno.readDirSync(`${dir}/${d.name}/${e.name}`)].map((g) => `${dir}/${d.name}/${e.name}/${g.name}`) : [`${dir}/${d.name}/${e.name}`])) : [`${dir}/${d.name}`]));
+      const text = JSON.stringify(r.events) + JSON.stringify(r.unavailable) + JSON.stringify(r.links) + kept.map((f) => Deno.readTextFileSync(f)).join('');
+      if ((opts.leak ?? []).some((l) => text.includes(l))) out.leaked = true;
     }
   } finally {
     was === undefined ? Deno.env.delete('XDG_CACHE_HOME') : Deno.env.set('XDG_CACHE_HOME', was);
@@ -887,4 +899,68 @@ export async function flowLimited(seed) {
     error = e.message;
   }
   return { threw429: /429/.test(error ?? ''), saves, held };
+}
+
+/** The thousandths in `x`'s shares added up (an object of shares, or of objects with a `share`): exactly 1000 when they add up to 100%. */
+export const thousandths = (x) => Object.values(x).reduce((a, v) => a + Math.round((typeof v === 'number' ? v : v.share) * 1000), 0);
+
+/** Whether every number in `x` is finite (a stat is never NaN or Infinity). */
+export const finiteAll = (x) => (typeof x === 'number' ? Number.isFinite(x) : x && typeof x === 'object' ? Object.values(x).every(finiteAll) : true);
+
+/** The strings of `needles` that `flowHtml(data, opts)` does not hold, and those of `banned` it does. */
+export function flowHtmlHas(data, opts, needles, banned) {
+  const html = flowHtml(data, opts);
+  return { missing: needles.filter((n) => !html.includes(n)), present: banned.filter((b) => html.includes(b)) };
+}
+
+/** What `--dora` keeps of a dashboard file's text, and why not when it keeps nothing. */
+export const doraText = (text) => doraFrom(typeof text === 'string' ? text : JSON.stringify(text));
+
+/** The verdict a page shows, unescaped. */
+export function verdictOfPage(html) {
+  const m = /<p class="verdict">([^<]*)<\/p>/.exec(html ?? '');
+  return m ? m[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&') : null;
+}
+
+/** `board.ts flow . --html <file> --from <snapshot>` run as a process on a snapshot (an object or a text) with no gh, gcloud or cue on its PATH, no board token and a temporary cache: its exit code, what it printed (the
+ * temporary directory as `<dir>`) and the page it wrote (null: none). `flags` are added to its own, and `--no-html` leaves `--html` out. */
+export function flowFromSnapshot(snapshot, flags = []) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/snap.json`, typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot));
+    const env = { ...Deno.env.toObject(), PATH: '/nonexistent', XDG_CACHE_HOME: dir, PLANE_TOKEN: '' };
+    const args = ['run', '--no-config', '-A', new URL('../../devflow/board.ts', import.meta.url).pathname, 'flow', ...(flags.includes('--no-repo') ? [] : ['.']), ...(flags.includes('--no-html') ? [] : ['--html', `${dir}/page.html`]), '--from', `${dir}/snap.json`, ...flags.filter((f) => f !== '--no-html' && f !== '--no-repo')];
+    const r = new Deno.Command(Deno.execPath(), { args, env, clearEnv: true, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
+    let page = null;
+    try {
+      page = Deno.readTextFileSync(`${dir}/page.html`);
+    } catch { /* none written */ }
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), page };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `snapshotOf` on fixed reads (`now` an ISO time). */
+export function snapshotRuns(reads) {
+  return snapshotOf({ ...reads, now: new Date(reads.now) });
+}
+
+/** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */
+export function vetSnapshot(snapshot) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/s.json`, JSON.stringify(snapshot));
+    const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', './devflow', `${dir}/s.json`, '-d', '#FlowSnapshot'], cwd: new URL('../../', import.meta.url).pathname, stdout: 'piped', stderr: 'piped' }).outputSync();
+    return { ok: r.success, err: new TextDecoder().decode(r.stderr).slice(0, 400) };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** What `wantedOf` says of each probe `{updatedAt, keys}` for the issue events, a clock and a window. */
+export function wantedRuns(events, now, days, probes) {
+  const wanted = wantedOf(events, new Date(now), days);
+  return probes.map((p) => wanted({ updatedAt: p.updatedAt, link: { keys: p.keys } }));
 }

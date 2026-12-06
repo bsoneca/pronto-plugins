@@ -145,7 +145,7 @@ _body: """
 	"""
 
 // What GitHub's timeline answers for a pull request, trimmed to what the reduction reads.
-_flowStub: {prs: {leadMerges: [], checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}}
+_flowStub: {board: {project: {identifier: "PRONTO"}}, prs: {leadMerges: [], checks: {ci: "ci", gate: "gate", codex: ["review (security)", "review (practices)"]}}}
 _ghPr: {createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:40:00Z", state: "OPEN", isDraft: false, baseRefName: "main", headRefOid: _h1, isCrossRepository: false, changedFiles: 1, author: {login: "bsoneca"}, autoMergeRequest: null, labels: *{nodes: [{name: "no-automerge"}]} | {nodes: [...]}, files: {nodes: [{path: ".github/x.yml"}]}}
 _ghNodes: [
 	{"__typename": "PullRequestCommit", commit: {oid: _h3, committedDate: "2026-12-04T08:00:00Z", checkSuites: {nodes: []}, status: null}},
@@ -381,7 +381,7 @@ cases: {
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z", pages: true}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}]]},
 		{get: "unavailable.0.0", matches: "filled the query's page"},
 		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {remaining: 50}]},
-		{get: "unavailable.0.0", matches: "budget is nearly used: 50 points left"},
+		{get: "unavailable.0.0", matches: "1 of 1 PRs not read \\(GraphQL budget: 50 points left\\)"},
 	]}
 	"events: the reduction marks a commit whose page of runs was full": {suite: "devflow", steps: [
 		{call: "events.reduceTimeline", args: ["bsoneca/pronto", 7, _flowStub, (#Open & {ciEnd: null, pages: true}).pr, (#Open & {ciEnd: null, pages: true}).nodes, "2026-12-05T00:00:00Z"]},
@@ -596,7 +596,7 @@ _relRWant: [...df.#ReleaseEvent] & [
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T16:37:52.000Z", from: "waiting-gap", to: "fetching", head: "b46c894f", guard: 0, facts: {running: true, phase: "", unhandled: "", paused: false, due: false}, src: {kind: "start", ref: "b46c894f"}},
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T16:38:04.000Z", from: "fetching", to: "rehearsing", head: "b46c894f", guard: 1, facts: {running: true, phase: "rehearse", unhandled: "", paused: false, due: false}, src: {kind: "step", ref: "rehearse"}},
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T18:25:12.000Z", from: "rehearsing", to: "releasing", head: "b46c894f", guard: 0, facts: {running: true, phase: "release", unhandled: "", paused: false, due: true}, src: {kind: "step", ref: "release"}},
-	{machine: "release", id: "brawl-chess", at: "2026-12-04T18:49:36.000Z", from: "releasing", to: "waiting-gap", head: "b46c894f", guard: 0, facts: {running: false, phase: "", unhandled: "", paused: false, due: false, outcome: "released", cause: "", steps: {prepare: 12, "rehearse+preview": 6428, release: 1187, confirm: 13}, gapMin: 120}, src: {kind: "end", ref: "released"}},
+	{machine: "release", id: "brawl-chess", at: "2026-12-04T18:49:36.000Z", from: "releasing", to: "waiting-gap", head: "b46c894f", guard: 0, facts: {running: false, phase: "", unhandled: "", paused: false, due: false, outcome: "released", cause: "", steps: {prepare: 12, "rehearse+preview": 6428, release: 1187, confirm: 13}, runSec: 7904, gapMin: 120}, src: {kind: "end", ref: "released"}},
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T20:49:36.000Z", from: "waiting-gap", to: "fetching", guard: 1, facts: {running: false, phase: "", unhandled: "", paused: false, due: true}, src: {kind: "deadline", ref: "gapMin 120"}},
 ]
 
@@ -605,7 +605,7 @@ _relF: #Line & {started: "2026-12-04T10:00:00Z", ended: "2026-12-04T10:40:00Z", 
 _relFWant: [...df.#ReleaseEvent] & [
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T10:00:00.000Z", from: null, to: "fetching", head: "c9ecd1f7", guard: 0, facts: {running: true, phase: "", unhandled: "", paused: false, due: true}, src: {kind: "start", ref: "c9ecd1f7"}},
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T10:00:10.000Z", from: "fetching", to: "rehearsing", head: "c9ecd1f7", guard: 1, facts: {running: true, phase: "rehearse", unhandled: "", paused: false, due: true}, src: {kind: "step", ref: "rehearse"}},
-	{machine: "release", id: "brawl-chess", at: "2026-12-04T10:40:00.000Z", from: "rehearsing", to: "failed", head: "c9ecd1f7", guard: 0, facts: {running: false, phase: "", unhandled: "failed", paused: false, due: false, outcome: "failed", cause: "rehearsalFailed", steps: {prepare: 10, rehearse: 2000}, gapMin: 120}, src: {kind: "end", ref: "failed"}},
+	{machine: "release", id: "brawl-chess", at: "2026-12-04T10:40:00.000Z", from: "rehearsing", to: "failed", head: "c9ecd1f7", guard: 0, facts: {running: false, phase: "", unhandled: "failed", paused: false, due: false, outcome: "failed", cause: "rehearsalFailed", steps: {prepare: 10, rehearse: 2000}, runSec: 2400, gapMin: 120}, src: {kind: "end", ref: "failed"}},
 	{machine: "release", id: "brawl-chess", at: "2026-12-04T12:40:00.000Z", from: "failed", to: "fetching", facts: {running: false, phase: "", paused: false, due: true}, unknown: ["unhandled"], src: {kind: "deadline", ref: "gapMin 120"}},
 ]
 
@@ -884,5 +884,37 @@ cases: {
 	]}
 	"events: flow keeps what it read when a later read hits Plane's limit": {suite: "devflow", steps: [
 		{call: "queue.flowLimited", args: [_flowPair & {limitAfter: 1}], expect: {threw429: true, saves: 1, held: 1}},
+	]}
+
+	"links: the list's title, branch and paths are reduced at once to the issue key and the apps, and none of them reaches the result or the cache": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-12 a secret title", headRefName: "feat/secret-slug", files: [{path: "apps/brawl-chess/x.ts"}, {path: "apps/aprende/y.ts"}, {path: "apps/brawl-chess/z.ts"}, {path: "docs/private-notes.md"}]}, leak: ["secret title", "feat/secret-slug", "private-notes", "x.ts"]}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-12"], apps: ["aprende", "brawl-chess"]}}], leaked: false}},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "pronto-9/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-9"], apps: []}}]}, why: "the branch names the key when the title does not"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "a chore", headRefName: "chore/x"}}], holds: {links: [{"bsoneca/pronto#7": {keys: [], apps: []}}]}, why: "no key and no files: a link with neither"},
+	]}
+	"full: opts.full returns every event of the pull requests read, not only those of the window": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-10T00:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}]], holds: {states: [[]]}},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-10T00:00:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {full: true}], holds: {states: [["checking", "green", "automerge-stuck"]]}},
+	]}
+	"coverage: a read says what it left out: the limit, the budget, a skip on purpose, and a pull request nobody needs; the budget is one line for all of them": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8], limit: 2}], holds: {coverage: [{listed: true, limitHit: true, partial: true}]}, why: "the list filled its limit: older pull requests are not in it"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8, 9], remaining: 50}], holds: {reads: [0], coverage: [{read: 0, total: 3, partial: true}]}},
+		{get: "unavailable.0.length", expect: 1, why: "three pull requests, one line"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {numbers: [7, 8, 9], remaining: 50}]},
+		{get: "unavailable.0.0", matches: "3 of 3 PRs not read \\(GraphQL budget: 50 points left\\)"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {options: {maxPoints: 0}}], holds: {reads: [0], coverage: [{partial: true}]}, why: "a run that may spend no points reads nothing new"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {options: {terminalOnly: true}}], holds: {reads: [0], coverage: [{partial: false, total: 1}]}, why: "an open pull request that is not cached is skipped on purpose: no gap"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {wantedNone: true}], holds: {reads: [0], coverage: [{partial: false, refused: 1}]}, why: "a pull request that belongs to no issue of the window is not read: counted as refused, which makes only the last window partial (flowsnap), not the list"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {wantedNone: true}]},
+		{get: "unavailable.0.0", matches: "none belongs to an issue of the window"},
+	]}
+	"links: a title or branch that names two issues links the pull request to both, once each": {suite: "devflow", steps: [
+		{call: "devflow.keysOf", args: ["PRONTO", "PRONTO-3 and pronto-4 (PRONTO-3)", "feat/pronto-5/x"], expect: ["PRONTO-3", "PRONTO-4", "PRONTO-5"]},
+		{call: "devflow.keysOf", args: ["PRONTO", "a chore", null], expect: []},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}], {extra: {title: "PRONTO-3 and PRONTO-4: both", headRefName: "pronto-5/slug", files: []}}], holds: {links: [{"bsoneca/pronto#7": {keys: ["PRONTO-3", "PRONTO-4", "PRONTO-5"], apps: []}}]}},
+	]}
+	"budget: the points cap is the run's, shared by repositories; a first rate read that failed is made up from the first answer; a cached pull request is no gap under an exhausted budget": {suite: "devflow", steps: [
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, costPerRead: 1, options: {maxPoints: 1}}], holds: {reads: [1, 1], cost: {spent: 1, reads: 1, cached: 0}, coverage: [{partial: false}, {partial: true, refused: 0}]}, why: "the second repository finds the run's one point spent"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [7]}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", numbers: [8]}], {sharedCost: true, costPerRead: 1, rateFails: true, options: {maxPoints: 1}}], holds: {reads: [1, 1], cost: {spent: 1}}, why: "with the rate limit unreadable, the first read's own answer says where the run started"},
+		{call: "queue.prEventsRuns", args: [_flowStub, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).pr, (#Open & {ciEnd: "2026-12-04T10:20:00Z"}).nodes, [{now: "2026-12-04T10:45:00Z", updatedAt: "2026-12-04T10:40:00Z"}, {now: "2026-12-04T10:46:00Z", updatedAt: "2026-12-04T10:40:00Z", remaining: 50}], {sharedCost: true}], holds: {reads: [1, 1], coverage: [{partial: false}, {partial: false}], cost: {reads: 1, cached: 1}}, why: "the second run is served from the cache: no gap though the budget is exhausted; the progress counts it apart"},
 	]}
 }

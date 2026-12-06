@@ -471,7 +471,7 @@ cases: {
 			lead:          {p50: 216000000, p85: 388800000, count: 2}
 			leadToMerged:  null
 			perDay:     0.286
-			efficiency: 0.321
+			efficiency: 0.322
 			roles: {
 				refine:       {p50: 21600000, p85: 21600000, share: 0.036}
 				implementing: {p50: 86400000, p85: 86400000, share: 0.286}
