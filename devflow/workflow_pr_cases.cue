@@ -24,27 +24,31 @@ prCases: [string]: {
 
 // An owner's own pull request that is green and ready, the baseline each case departs from.
 _ready: {
-	merged:          *false | #Facts.merged
-	open:            *true | #Facts.open
-	draft:           *false | #Facts.draft
-	noAutomerge:     *false | #Facts.noAutomerge
-	baseMain:        *true | #Facts.baseMain
-	conflict:        *false | #Facts.conflict
-	ci:              *"success" | #Facts.ci
-	gate:            *"success" | #Facts.gate
-	codexSecurity:   *"pass" | #Facts.codexSecurity
-	codexPractices:  *"pass" | #Facts.codexPractices
-	round:           *1 | #Facts.round
-	redOther:        *false | #Facts.redOther
-	held:            *false | #Facts.held
-	ownerOnlyGithub: *false | #Facts.ownerOnlyGithub
-	ownerYes:        *false | #Facts.ownerYes
-	opusCode:        *true | #Facts.opusCode
-	opusSecurity:    *true | #Facts.opusSecurity
-	p2Unfiled:       *0 | #Facts.p2Unfiled
-	armed:           *true | #Facts.armed
-	greenMin:        *5 | #Facts.greenMin
-	leadMerges:      *false | #Facts.leadMerges
+	merged:           *false | #Facts.merged
+	open:             *true | #Facts.open
+	draft:            *false | #Facts.draft
+	noAutomerge:      *false | #Facts.noAutomerge
+	baseMain:         *true | #Facts.baseMain
+	conflict:         *false | #Facts.conflict
+	ci:               *"success" | #Facts.ci
+	gate:             *"success" | #Facts.gate
+	codexSecurity:    *"pass" | #Facts.codexSecurity
+	codexPractices:   *"pass" | #Facts.codexPractices
+	round:            *1 | #Facts.round
+	redOther:         *false | #Facts.redOther
+	held:             *false | #Facts.held
+	ownerOnlyGithub:  *false | #Facts.ownerOnlyGithub
+	ownerYes:         *false | #Facts.ownerYes
+	keyed:            *true | #Facts.keyed
+	scenarioChanged:  *false | #Facts.scenarioChanged
+	scenariosMarked:  *false | #Facts.scenariosMarked
+	flagWithoutCases: *false | #Facts.flagWithoutCases
+	opusCode:         *true | #Facts.opusCode
+	opusSecurity:     *true | #Facts.opusSecurity
+	p2Unfiled:        *0 | #Facts.p2Unfiled
+	armed:            *true | #Facts.armed
+	greenMin:         *5 | #Facts.greenMin
+	leadMerges:       *false | #Facts.leadMerges
 }
 
 prCases: {
@@ -106,7 +110,7 @@ prCases: {
 	}
 	"stacked beats everything else open": {
 		facts: _ready & {baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", redOther: true, held: true}
-		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: ["armed-off-main"], actor: "agent", guard: 0}
+		want: {state: "stacked", steps: ["hold-it", "wait-base", "retarget", "new-head"], before: ["armed-off-main"], actor: "agent", guard: 0}
 	}
 	"a draft beats the label and a stacked base": {
 		facts: _ready & {draft: true, noAutomerge: true, baseMain: false, armed: false}
@@ -114,7 +118,7 @@ prCases: {
 	}
 	"a stacked pull request is not asked to arm": {
 		facts: _ready & {baseMain: false, armed: false}
-		want: {state: "stacked", steps: ["wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}
+		want: {state: "stacked", steps: ["hold-it", "wait-base", "retarget", "new-head"], before: [], actor: "agent", guard: 0}
 	}
 	"conflict beats checking": {
 		facts: _ready & {conflict: true, ci: "pending", gate: "none"}
@@ -183,6 +187,50 @@ prCases: {
 	"green, with a missing review marker and no auto-merge": {
 		facts: _ready & {opusCode: false, armed: false}
 		want: {state: "green", steps: ["wait"], before: ["opus-review", "auto-merge-unarmed"], actor: "automerge", guard: 0, blockedBy: {"opus-review": ["open", "opusCode"], "auto-merge-unarmed": ["open", "armed", "noAutomerge", "held", "baseMain"]}}
+	}
+	"an unkeyed title: retitle comes after the state's own step": {
+		facts: _ready & {keyed: false}
+		want: {state: "green", steps: ["wait", "retitle"], before: [], actor: "automerge", guard: 0}
+	}
+	"a keyed title: no retitle": {
+		facts: _ready & {keyed: true}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
+	}
+	"a changed scenario with no marker for this head: run it": {
+		facts: _ready & {scenarioChanged: true}
+		want: {state: "green", steps: ["wait", "run-scenarios"], before: [], actor: "automerge", guard: 0}
+	}
+	"a changed scenario with its marker: nothing to run": {
+		facts: _ready & {scenarioChanged: true, scenariosMarked: true}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
+	}
+	"no changed scenario: a marker alone asks nothing": {
+		facts: _ready & {scenarioChanged: false, scenariosMarked: false}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
+	}
+	"a flag without cases: add them": {
+		facts: _ready & {flagWithoutCases: true}
+		want: {state: "green", steps: ["wait", "add-cases"], before: [], actor: "automerge", guard: 0}
+	}
+	"a flag with its cases: nothing to add": {
+		facts: _ready & {flagWithoutCases: false}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
+	}
+	"the step facts add to a red state, in order, and the actor stays the state's": {
+		facts: _ready & {gate: "failure", keyed: false, scenarioChanged: true, flagWithoutCases: true}
+		want: {state: "red", steps: ["push-fix", "allowlist-with-reason", "retitle", "run-scenarios", "add-cases"], before: [], actor: "agent", guard: 0}
+	}
+	"a draft with an unkeyed title: retitle too": {
+		facts: _ready & {draft: true, keyed: false}
+		want: {state: "draft", steps: ["ready", "retitle"], before: [], actor: "agent", guard: 0}
+	}
+	"a merged pull request has no step fact steps": {
+		facts: _ready & {merged: true, open: false, keyed: false, scenarioChanged: true, flagWithoutCases: true}
+		want: {state: "merged", steps: [], before: [], actor: "none", guard: 0}
+	}
+	"a stacked, unheld pull request is told to hold it": {
+		facts: _ready & {baseMain: false, armed: false, keyed: false}
+		want: {state: "stacked", steps: ["hold-it", "wait-base", "retarget", "new-head", "retitle"], before: [], actor: "agent", guard: 0}
 	}
 	"green": {
 		facts: _ready
