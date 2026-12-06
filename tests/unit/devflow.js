@@ -345,7 +345,6 @@ export function workflowMdCompact() {
     return lines.slice(at, end).join('\n');
   };
   const names = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
-  const bare = (says) => says.replace(/\s*\([^()]*\)/g, '');
   const r = w.release;
   const a = w.notify.ownerAsk;
   const machines = [
