@@ -817,9 +817,14 @@ if (exists(`${state}/paused`)) end(outcomes.skipped, "paused");
 }
 const [lastAt, lastGap, lastFailed, lastTried] = (() => { try { const [a, g, f, t] = Deno.readTextFileSync(`${state}/last`).trim().split(" "); return [Number(a), Number(g), f === "-" ? undefined : f, t === undefined ? (f === "-" ? undefined : f) : t === "-" ? undefined : t]; } catch { return [NaN, NaN, undefined, undefined]; } })();
 
-// A git call whose failure is no answer (moved, judged): its first line of stderr.
+// A git call whose failure is no answer (moved, judged): its name, exit code and the first `fatal:` or `error:` line of its
+// stderr (else its first line), with any credentials of a URL in it cut out (`//token@host` is printed `//host`).
 class GitFailed extends Error {}
-const firstLine = (t: string) => t.trim().split("\n")[0] || "no output";
+const gitFailed = (what: string, r: { code: number; err: string }) => {
+  const lines = r.err.split("\n").map((l) => l.trim()).filter(Boolean);
+  const why = (lines.find((l) => /^(fatal|error):/.test(l)) ?? lines[0] ?? "no output").replace(/\/\/[^/@]*@/g, "//");
+  return new GitFailed(`${what} (exit ${r.code}): ${why}`);
+};
 
 // Not due: the wake ends here, with no line (it was no run). The gap is the config of the tree last
 // run, kept beside its end; the first run has none.
@@ -827,8 +832,8 @@ const firstLine = (t: string) => t.trim().split("\n")[0] || "no output";
   const [at, gap, failed] = [lastAt, lastGap, lastFailed];
   // After a failed run, main as the remote has it now (git ls-remote, no fetch): moved past the
   // failed commit by a change that concerns what failed (judged), the run starts without the gap. A git call that fails
-  // is no answer (PRONTO-905): the wake ends nonzero, the lock released, `retry` and `last` as they were, and the gap is waited.
-  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), gitHere(), {}, 60); if (!r.ok) throw new GitFailed(`git ls-remote: ${firstLine(r.err)}`); return r.out.split(/\s/)[0] || null; };
+  // is no answer (PRONTO-905): the wake says so on a line of its own (no outcome line: the drivers read none, and sleep), the lock is released, `retry` and `last` stay as they were, and the gap is waited (exit 0: a network blip is not a failed job).
+  const moved = () => { const r = sh("git", remote(["ls-remote", "origin", "refs/heads/main"]), gitHere(), {}, 60); if (!r.ok) throw gitFailed("git ls-remote", r); return r.out.split(/\s/)[0] || null; };
   const early = () => {
     if (!failed) return false;
     try { const head = moved(); return retry(failed, head) && judged(failed, head!) !== null; }
@@ -836,7 +841,7 @@ const firstLine = (t: string) => t.trim().split("\n")[0] || "no output";
       if (!(e instanceof GitFailed)) throw e;
       console.log(`${local(Date.now())} ${app}: main could not be read (${e.message}): the gap is waited`);
       dropLock();
-      Deno.exit(1);
+      Deno.exit(0);
     }
   };
   // A run a CD job starts for a commit (RELEASE_CRON_NOW=1) has no gap to wait: the commit's push is its schedule.
@@ -858,9 +863,9 @@ function judged(failed: string, head: string): string | null {
   } catch { /* not judged yet */ }
   const verdict = (() => {
     const fetched = sh("git", remote(["fetch", "-q", "origin", "main"]), gitHere(), {}, 120);
-    if (!fetched.ok) throw new GitFailed(`git fetch: ${firstLine(fetched.err)}`);
+    if (!fetched.ok) throw gitFailed("git fetch", fetched);
     const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
-    if (!diff.ok) throw new GitFailed(`git diff: ${firstLine(diff.err)}`);
+    if (!diff.ok) throw gitFailed("git diff", diff);
     const run = jsonl(`${state}/runs.jsonl`).reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
     const text = (() => { try { return run ? Deno.readTextFileSync(`${state}/runs/${run.started}.log`) : ""; } catch { return ""; } })();
     const sig = signature(run?.why, text, run?.cause as string | undefined), flaked = flakedNames(text);
@@ -882,11 +887,12 @@ function judged(failed: string, head: string): string | null {
         served.push(...newest.served);
       }
       const listed = sh("git", ["ls-tree", "-r", "--name-only", head, "--", appRel], gitHere(), {}, 60);
-      if (!listed.ok) return null;
+      if (!listed.ok) throw gitFailed("git ls-tree", listed);
       const sql: Record<string, string> = {};
       for (const f of listed.out.split("\n").filter((x) => x.endsWith(".sql"))) {
         const t = sh("git", ["show", `${head}:${f}`], gitHere(), {}, 60);
-        if (t.ok) sql[f] = t.out;
+        if (!t.ok) throw gitFailed("git show", t);
+        sql[f] = t.out;
       }
       const t = touched(served);
       return hotSql(sql, t.names, t.wild).includes(file);

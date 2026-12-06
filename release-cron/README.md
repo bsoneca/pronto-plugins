@@ -357,6 +357,8 @@ cases are suite `cron` of the plugins' unit cases.
 ./saytw --script tools.nu cue vet -c ./release-cron
 ./saytw --script tools.nu cue vet -c -t package=check ./release-cron/export
 deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- cron
+bash release-cron/pause_test.sh   # pause and resume against a publisher (PRONTO-2575)
+bash release-cron/origin_test.sh  # a failed ls-remote, fetch or diff in the wake ends it with exit 0, the state as it was (PRONTO-905)
 ```
 
 `deno run -A tests/unit.ts cron` runs the same cases (the runner starts the `deno test` itself); a suite with no cases fails with "no cases ran".

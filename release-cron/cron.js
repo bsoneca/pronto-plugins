@@ -41,7 +41,7 @@ export const rescuable = (code, afterRelease) => afterRelease === true && sshDro
 export const spaced = (outcome) => outcome === outcomes.released || outcome === outcomes.failed;
 
 // A failed run's gap is waived once main has moved past the commit it failed on (`failed`; `head`
-// main now, null when it could not be read) by a change that concerns what failed (concerns, below):
+// main now, null when ls-remote named none; a failed ls-remote is no head at all: release-cron.ts ends the wake) by a change that concerns what failed (concerns, below):
 // the fix may be in, and an hour's wait on top of the failed run's own would leave the app unreleased
 // past its period. The same commit waits the gap.
 export const retry = (failed, head) => !!failed && !!head && head !== failed;

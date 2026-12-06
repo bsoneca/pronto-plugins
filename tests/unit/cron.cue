@@ -73,7 +73,7 @@ cases: {
 	"after a failed run, the next starts without the gap once main has moved past the commit it failed on": {suite: "cron", steps: [
 		{call: "cron.retry", args: ["291a52a9", "0b2206c3"], expect: true, why: "a new commit on main: the fix may be in"},
 		{call: "cron.retry", args: ["291a52a9", "291a52a9"], expect: false, why: "the same commit waits the gap"},
-		{call: "cron.retry", args: ["291a52a9", null], expect: false, why: "main unreadable: the gap holds"},
+		{call: "cron.retry", args: ["291a52a9", null], expect: false, why: "ls-remote named no head: the gap holds"},
 		{call: "cron.retry", args: [null, "0b2206c3"], expect: false, why: "the last spaced run released"},
 	]}
 	"a kept verdict is read back only for its own failed commit and head, and a failed git call is never a verdict": {suite: "cron", steps: [
