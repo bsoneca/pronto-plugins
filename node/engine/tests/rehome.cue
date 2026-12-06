@@ -109,7 +109,7 @@ cases: {
 		}
 	}
 	"production on the 1.29 shape is no rewrite either: the App's namespace is the release's": {
-		_prod: _rehome & {from: "app", rel: {}}
+		_prod: _rehome & {from: "app", rel: {}, base: _rehomeBase}
 		_got:  [for o in _prod.objects if o.kind != "Namespace" {o.metadata.namespace}]
 		_want: [for o in _prod.upstream if o.kind != "Namespace" {o.metadata.namespace}]
 	}
@@ -159,7 +159,7 @@ cases: {
 	"a 1.29 preview: every other form that still names the App's namespace is refused": {
 		_np: {apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "n", namespace: "app"}}
 		_cm: {apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "app"}}
-		_got: [for e in [
+		_got0: [for e in [
 			_np & {spec: ingress: [{from: [{namespaceSelector: matchExpressions: [{values: ["app"], operator: "In", key: "kubernetes.io/metadata.name"}]}]}]},
 			_np & {spec: ingress: [{from: [{namespaceSelector: matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["x", "app"]}]}]}]},
 			_cm & {data: u: "http://app-crud.app:8080"},
@@ -169,8 +169,20 @@ cases: {
 			{apiVersion: "gateway.networking.k8s.io/v1", kind: "HTTPRoute", metadata: {name: "r", namespace: "app"}, spec: {parentRefs: [{name: "g", namespace: "app"}], rules: [{backendRefs: [{name: "s", namespace: "app"}]}]}},
 			{apiVersion: "rbac.authorization.k8s.io/v1", kind: "RoleBinding", metadata: {name: "rb", namespace: "app"}, roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "r"}, subjects: [{kind: "ServiceAccount", name: "sa", namespace: "app"}]},
 			_cm & {data: u: "x", namespaces: ["a", "app"]},
-		] {len((_rehomePreview & {extra: [e]}).violations) > 0}]
-		_want: [true, true, true, true, true, true, true, true, true]
+		] {(_rehomePreview & {extra: [e]}).violations}]
+		_got: _got0
+		_want: [
+			["NetworkPolicy/n names the App's namespace app in its spec (a matchExpressions In on kubernetes.io/metadata.name), not app-rc"],
+			["NetworkPolicy/n names the App's namespace app in its spec (a matchExpressions In on kubernetes.io/metadata.name), not app-rc"],
+			["ConfigMap/c names the App's namespace app in its spec (a short address ending in .app), not app-rc"],
+			["ConfigMap/c names the App's namespace app in its spec (a short address ending in .app), not app-rc"],
+			["ConfigMap/c names the App's namespace app in its spec (a short address ending in .app), not app-rc"],
+			["ConfigMap/c names the App's namespace app in its spec (a short address ending in .app), not app-rc"],
+			["HTTPRoute/r names the App's namespace app in its spec (a namespace field), not app-rc"],
+			// (a RoleBinding is also a kind the node's operators do not serve)
+			["RoleBinding/rb names the App's namespace app in its spec (a namespace field), not app-rc", =~"^rbac.authorization.k8s.io/v1 RoleBinding/rb is not served"],
+			["ConfigMap/c names the App's namespace app in its spec (a namespaces list), not app-rc"],
+		]
 	}
 	"a 1.29 preview: a NotIn expression and an unrelated label of the same value are not references": {
 		_got: (_rehomePreview & {extra: [{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "n", namespace: "app"}, spec: ingress: [{from: [
@@ -183,8 +195,20 @@ cases: {
 		_got: (_rehomePreview & {extra: [{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "app"}, data: {a: "http://x.app-rc.svc:80", b: "svc.myapp:80", c: "app.example.com", d: "http://a.app-rc:80/", e: "https://x.example.com/app/y"}}]}).violations
 		_want: []
 	}
+	"a short address needs a one-label host: a registry, a fully qualified name or an image is no reference, in any namespace named like a TLD": {
+		_cm: {data: {a: "x.svc.cluster.local:80", b: "https://cdn.example.com/x"}}
+		_got: [
+			(schema.#Stray & {ns: "io", in: {spec: containers: [{image: "ghcr.io/org/img:1@sha256:abc"}], data: _cm.data}}).out,
+			(schema.#Stray & {ns: "local", in: {data: {a: "http://x.svc.cluster.local:80/y"}}}).out,
+		]
+		_want: [[], []]
+	}
+	"a short address `cdn.app` is refused for a namespace app, as an in-cluster one cannot be told from a public name of two labels (documented in #Stray)": {
+		_got:  (_rehomePreview & {extra: [{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "c", namespace: "app"}, data: u: "https://cdn.app/x"}]}).violations
+		_want: ["ConfigMap/c names the App's namespace app in its spec (a short address ending in .app), not app-rc"]
+	}
 	"a render that is not rehomed is not rewritten, nor refused, for its references": {
-		_p: (_rehome & {from: "app", rel: {}}) & {extra: [_refsNetpol, _refsConfigMap]}
+		_p: (_rehome & {from: "app", rel: {}, base: _rehomeBase}) & {extra: [_refsNetpol, _refsConfigMap]}
 		_got: {
 			violations: _p.violations
 			same:       [for o in _p.objects if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}] == [for o in _p.upstream if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}]
