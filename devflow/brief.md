@@ -123,8 +123,8 @@ Bottlenecks are ranked by their share of lead time across all three machines, wi
 - **FLOW-11:** all untrusted text goes through the existing escaping, on the terminal and on the page.
 - **FLOW-12:** fed one `--json` snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
 - **FLOW-13:** in `flow --json`, each stage's bottleneck rows add up to that stage's time in the lead, and the rows' shares add up to exactly 100%, as do wait, work and unknown. The terminal and the page list the same ranking, and the verdict's "biggest wait" is its first wait row. Whether a state is work or wait is read from `workflow.cue` and `workflow_pr.cue`, never decided in JS.
-- **FLOW-14:** with today's policy, every what-if says exact and its figures equal the snapshot's: `flow --days 7 --whatif gap=120,slots=engineer:<today>,rounds=none,fixFirst=on --json` has `exact: true` for each and every delta 0 (or null below the sample floor).
-- **FLOW-15:** a what-if that is not exact shows no values, names the figures that differ, and exits 1; `--whatif` with `--from`, or a value out of range, exits 2, and `--from` renders a saved snapshot's what-ifs with no read.
+- **FLOW-14:** with today's policy, every what-if says `replays today: yes` (`exact: true` in the JSON) and its figures equal the snapshot's: `flow --days 7 --whatif gap=120,slots=engineer:<today>,rounds=none,fixFirst=on --json` has `exact: true` for each and every delta 0 (or null below the sample floor).
+- **FLOW-15:** a what-if that does not replay today's policy shows no values, names the figures that differ, and exits 1; `--whatif` with `--from`, or a value out of range, exits 2, and `--from` renders a saved snapshot's what-ifs with no read.
 
 ## Left out on purpose
 

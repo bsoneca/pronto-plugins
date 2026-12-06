@@ -278,7 +278,7 @@ cases: {
 		{use: "r"},
 		{get: "starts", expect: _qObserved},
 		{use: "r"},
-		{get: "bounds", expect: {pinned: 3, latencyKept: 4, unread: 0, blocked: 0}},
+		{get: "bounds", expect: {pinned: 3, latencyKept: 4, attributesNow: 4, reentry: 0, unread: 0, blocked: 0}},
 		{use: "r"},
 		{get: "prShift", expect: {}},
 		{call: "whatif.queueWhatIf", args: [_qEvents, _qFacts, "engineer", {slots: 2}, _qToday, _qOpts]},
@@ -460,7 +460,6 @@ cases: {
 			["readyToRelease", 11700000, 11700000],
 			["gapStage", 1200000, 1200000],
 			["released", 1, 1],
-			["releaseRuns", 4, 4],
 			["releaseRun", 2700000, 2700000],
 			["waitingGap", 7200000, 7200000],
 		]},
@@ -473,12 +472,13 @@ cases: {
 			["readyToRelease", 11700000, 13500000],
 			["gapStage", 1200000, 3000000],
 			["released", 1, 1],
-			["releaseRuns", 4, 4],
 			["releaseRun", 2700000, 2700000],
 			["waitingGap", 7200000, 10800000],
 		]},
 		{use: "r"},
-		{get: "bounds", expect: {tickLag: 2, earlyKept: 1, lockBound: 1, durationsKept: 4}},
+		{get: "bounds", holds: {tickLag: 2, earlyKept: 1, lockBound: 1, durationsKept: 4, startDrift: 3}},
+		{use: "r"},
+		{get: "drift", expect: {median: 3600000, max: 5400000}, why: "E moves 30 minutes (the lock), F 1h, G 1h30"},
 		{use: "r"},
 		{get: "exact", expect: true},
 	]}
@@ -490,7 +490,6 @@ cases: {
 		{map: {pick: ["name", "observed", "whatif"]}, expect: [
 			["restore", 4500000, 9900000],
 			["restoreOpen", 0, 0],
-			["releaseRuns", 4, 4],
 			["readyToRelease", 11700000, 17100000],
 			["fixFirstReady", null, null],
 		]},
@@ -521,7 +520,7 @@ cases: {
 		{pick: ["exact", "differs"], expect: [false, ["waitingGap"]]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["whatif", "delta"]}, expect: [[null, null], [null, null], [null, null], [null, null], [null, null], [null, null]]},
+		{map: {pick: ["whatif", "delta"]}, expect: [[null, null], [null, null], [null, null], [null, null], [null, null]]},
 		{use: "r"},
 		{get: "bounds", expect: {}},
 	]}
@@ -558,6 +557,8 @@ cases: {
 	"whatif: --whatif parses each parameter on its own, the lane of slots defaulting to engineer, and none as no cap": {suite: "devflow", steps: [
 		{call: "whatif.parseWhatIf", args: ["gap=60,slots=SRE:5,rounds=none,fixFirst=off"], expect: {specs: [{param: "gap", value: 60}, {param: "slots", lane: "SRE", value: 5}, {param: "rounds", value: null}, {param: "fixFirst", value: false}]}},
 		{call: "whatif.parseWhatIf", args: ["slots=3,rounds=2,fixFirst=on"], expect: {specs: [{param: "slots", lane: "engineer", value: 3}, {param: "rounds", value: 2}, {param: "fixFirst", value: true}]}},
+		{call: "whatif.parseWhatIf", args: [" gap=10 , slots = 4 "], expect: {error: "--whatif slots?=?4: not <parameter>=<value> (parameters: fixFirst, gap, slots, rounds)"}, why: "each part is trimmed, not each side of the ="},
+		{call: "whatif.parseWhatIf", args: [" gap=10 , slots=4 "], expect: {specs: [{param: "gap", value: 10}, {param: "slots", lane: "engineer", value: 4}]}},
 		{call: "whatif.parseWhatIf", args: ["gap=10"], expect: {specs: [{param: "gap", value: 10}]}},
 		{call: "whatif.parseWhatIf", args: ["gap=1440"], expect: {specs: [{param: "gap", value: 1440}]}},
 	]}
@@ -617,10 +618,11 @@ _wiWant: df.#WhatIf & {
 		{name: "readyToRelease", observed: 11700000, whatif: 10000000, n: [9, 9], delta: -1700000, say: "p50 3.3h → 2.8h (-0.5h, n 9)"},
 		{name: "released", observed: 9, whatif: 10, n: [9, 10], delta: 1, say: "9 → 10"},
 	]
-	bounds: {tickLag: 3, heldAnchor: 1, pushedOut: 2}
+	bounds: {tickLag: 3, heldAnchor: 1, runsPushedOut: 2}
+	poll: 10
 }
 _wiNot: df.#WhatIf & {
-	param: "slots", lane: "engineer", today: 6, value: 7, exact: false, differs: ["waitingAt"], partial: true
+	param: "slots", lane: "engineer", today: 6, value: 7, exact: false, differs: ["waitingAt"], partial: true, missing: ["queue"]
 	figures: [{name: "waitingAt", observed: 2, whatif: null, n: [2, 0], delta: null, say: "not exact: values withheld"}]
 	bounds: {}
 }
@@ -643,22 +645,22 @@ cases: {
 	]}
 	"whatif: the page shows each what-if with its badge, its figures and its assumptions, and withholds the values of one that is not exact": {suite: "devflow", steps: [
 		{call: "queue.flowHtmlChecks", args: [_wiSnap, {}, [
-			"What if", "what if gap=60 (today 120)", "exact: today's policy reproduces the observed figures", "Ready to release", "p50 3.3h → 2.8h (-0.5h, n 9)",
-			"3 runs keep the lag they had after the gap ended", "2 moved past now and are left out",
-			"what if slots=engineer:7 (today 6)", "not exact: withheld (held back in Ready) · partial data", "withheld",
+			"What if", "what if gap=60 (today 120)", "replays today: yes: today's policy replayed gives the observed figures", "Ready to release", "p50 3.3h → 2.8h (-0.5h, n 9)",
+			"3 runs keep the lag they had after the gap ended", "2 runs moved past now and are left out",
+			"what if slots=engineer:7 (today 6)", "replays today: no, values withheld (held back in Ready) · partial data", "withheld",
 		]], expect: {missing: [], script: false}},
 		{call: "queue.flowHtmlChecks", args: [_snap, {}, ["What if"]], holds: {missing: ["What if"]}, why: "a snapshot with no what-if has no section"},
-		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: "<v>", today: "<t>", exact: false, differs: ["<d>"], partial: false, figures: [{name: "<f>", observed: 1, whatif: 2, n: [1, 1], delta: 1, say: "<s>"}], bounds: {"<b>": 5, tickLag: 1}}]}, {}, ["what if &lt;p&gt;=&lt;v&gt; (today &lt;t&gt;)", "not exact: withheld (&lt;d&gt;)", "&lt;f&gt;"]], expect: {missing: [], script: false}, why: "every string is escaped, an assumption id the flow does not name is dropped"},
+		{call: "queue.flowHtmlChecks", args: [_evil & {whatif: [{param: "<p>", value: "<v>", today: "<t>", exact: false, differs: ["<d>"], partial: false, figures: [{name: "<f>", observed: 1, whatif: 2, n: [1, 1], delta: 1, say: "<s>"}], bounds: {"<b>": 5, tickLag: 1}}]}, {}, ["what if &lt;p&gt;=&lt;v&gt; (today &lt;t&gt;)", "replays today: no, values withheld (&lt;d&gt;)", "&lt;f&gt;"]], expect: {missing: [], script: false}, why: "every string is escaped, an assumption id the flow does not name is dropped"},
 	]}
 	"whatif: the terminal prints the what-ifs after the comparison, one line of figures and one of assumptions, and the withheld ones say so": {suite: "devflow", steps: [
 		{call: "queue.textLines", args: [_wiSnap]},
-		{call: "queue.linesFrom", args: ["$", "what if gap=60 (today 120; exact):", 3], expect: [
-			"what if gap=60 (today 120; exact):",
+		{call: "queue.linesFrom", args: ["$", "what if gap=60 (today 120; replays today: yes):", 3], expect: [
+			"what if gap=60 (today 120; replays today: yes):",
 			"  Ready to release p50 3.3h → 2.8h (-0.5h, n 9); released 9 → 10",
-			"  assumed: 3 runs keep the lag they had after the gap ended (each start is right to one poll, 10 minutes); 1 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 2 moved past now and are left out",
+			"  assumed: 3 runs keep the lag they had after the gap ended (each start is right to one poll, 10 minutes); 1 run that waited for something new, or for a late machine, keeps its time unless the new gap ends later; 2 runs moved past now and are left out",
 		]},
 		{call: "queue.textLines", args: [_wiSnap]},
-		{call: "queue.linesFrom", args: ["$", "what if slots=engineer:7 (today 6; not exact: waitingAt) partial data:", 2], expect: ["what if slots=engineer:7 (today 6; not exact: waitingAt) partial data:", "  values withheld: today's policy replayed does not give the observed figures"]},
+		{call: "queue.linesFrom", args: ["$", "what if slots=engineer:7 (today 6; replays today: no, differs in waitingAt) partial data (queue not read):", 2], expect: ["what if slots=engineer:7 (today 6; replays today: no, differs in waitingAt) partial data (queue not read):", "  values withheld: today's policy replayed does not give the observed figures"]},
 	]}
 	"whatif: --whatif is a usage error before anything is read, and goes with no --from": {suite: "devflow", steps: [
 		{call: "queue.boardCli", args: [["flow", ".", "--whatif", "gap=5"]], holds: {code: 2, stdout: ""}},
@@ -682,10 +684,10 @@ cases: {
 	"whatif: a gap what-if with the board unread still gives the release figures, the lead's being n/a": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [{now: _wFix.now, days: 7, runs: _wFix.runs}, {param: "gap", value: 180}]},
 		{keep: "r"},
-		{get: "exact", expect: true},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["board"]], why: "the lead's figures are null for want of the board, and that is said, as for fixFirst without the queue"},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyToRelease", null, null], ["gapStage", null, null], ["released", null, null], ["releaseRuns", 4, 4], ["releaseRun", 2700000, 2700000], ["waitingGap", 7200000, 10800000]]},
+		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyToRelease", null, null], ["gapStage", null, null], ["released", null, null], ["releaseRun", 2700000, 2700000], ["waitingGap", 7200000, 10800000]]},
 	]}
 	"whatif: a what-if that cannot be made is named, one that is not exact is named too, and each is against today's alone": {suite: "devflow", steps: [
 		{call: "queue.whatIfsFrom", args: [_wFix & {dropKind: "deadline"}, [{param: "gap", value: 60}, {param: "slots", lane: "engineer", value: 3}, {param: "rounds", value: null}]]},
@@ -694,7 +696,7 @@ cases: {
 		{map: {pick: ["param", "exact"]}, expect: [["gap", false], ["rounds", true]]},
 		{use: "r"},
 		{get: "unavailable", expect: [
-			"what if gap=60: not exact, today's policy replayed differs from the observed in waitingGap: values withheld",
+			"what if gap=60: does not replay today's policy: it differs from the observed in waitingGap: values withheld",
 			"what if slots=engineer:3: the issue queue was not read: the board could not be read for every issue",
 		]},
 		{call: "queue.whatIfsFrom", args: [{now: _wFix.now, days: 7}, [{param: "gap", value: 60}]]},
@@ -754,5 +756,44 @@ cases: {
 		{get: "queue", expect: null},
 		{call: "queue.flowReadsRun", args: [_issueBoard, {days: 3, noBoard: true}]},
 		{pick: ["issue", "queue", "unavailable"], expect: [null, null, ["board: no token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how)"]]},
+	]}
+}
+
+// --- Restore, on the lines the loop wrote. Three failures, each retried early (restore 3h, 5h and 9h, p50 5h); with early retries off each retry waits for the gap, so each restore grows by 1.5h, and the
+// last retry would end after now: that failure is censored (at least 8h), never dropped, so the p50 can only grow. ---
+_wRestoreFix: {
+	now: "2026-12-05T05:00:00Z", days: 7
+	runs: "brawl-chess": [
+		_wRel & {started: "2026-12-04T00:00:00.000Z", ended: "2026-12-04T01:00:00.000Z", commit: "aaaaaaaa"},
+		_wFail & {started: "2026-12-04T03:04:00.000Z", ended: "2026-12-04T04:00:00.000Z", commit: "bbbbbbb1"},
+		_wRel & {started: "2026-12-04T04:30:00.000Z", ended: "2026-12-04T07:00:00.000Z", commit: "cccccccc"},
+		_wFail & {started: "2026-12-04T09:04:00.000Z", ended: "2026-12-04T10:00:00.000Z", commit: "bbbbbbb2"},
+		_wRel & {started: "2026-12-04T10:30:00.000Z", ended: "2026-12-04T15:00:00.000Z", commit: "dddddddd"},
+		_wFail & {started: "2026-12-04T17:04:00.000Z", ended: "2026-12-04T18:00:00.000Z", commit: "bbbbbbb3"},
+		_wRel & {started: "2026-12-04T18:30:00.000Z", ended: "2026-12-05T03:00:00.000Z", commit: "eeeeeeee"},
+	]
+}
+cases: {
+	"whatif: fixFirst=off cannot shorten a restore: every failure observed in the window keeps its own, the one whose release moves past now is censored and counted, and the p50 says at least": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wRestoreFix, {param: "fixFirst", value: false}]},
+		{keep: "r"},
+		{get: "figures.0", holds: {name: "restore", observed: 18000000, whatif: 23400000}},
+		{use: "r"},
+		{get: "figures.0.say", matches: "^p50 5\\.0h → ≥ 6\\.5h"},
+		{use: "r"},
+		{get: "figures.1", holds: {name: "restoreOpen", observed: 0, whatif: 1}},
+	]}
+}
+
+cases: {
+	"whatif: the lane's issues in Ready at now are counted from the events, observed and moved: a blocked issue is waiting, not lost": {suite: "devflow", steps: [
+		{call: "whatif.queueWhatIf", args: [_q6Events, _q6Facts, "engineer", {slots: 0}, _q6Today, _q6Opts]},
+		{pick: ["observedWaiting", "waiting"], expect: [0, 2]},
+		{call: "whatif.queueWhatIf", args: [_q6Events, _q6Facts, "engineer", {}, _q6Today, _q6Opts]},
+		{pick: ["observedWaiting", "waiting"], expect: [0, 0]},
+	]}
+	"whatif: the assumption sentences agree in number, give the real poll and the drift of the runs": {suite: "devflow", steps: [
+		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, poll: 5, drift: {median: 3600000, max: 7200000}, figures: [], bounds: {tickLag: 1, heldAnchor: 2, startDrift: 1, issuesPushedOut: 1, reentryNoSlot: 2}}]},
+		{get: "2", matches: "assumed: 1 run keeps the lag it had after the gap ended \\(each start is right to one poll, 5 minutes\\); 2 runs that waited for something new, or for a late machine, keep their time unless the new gap ends later; 1 run starts earlier or later than it did, by a median of 1\\.0h and at most 2\\.0h: the lock stacks moved runs behind each other; 1 issue is no longer in the cohort by now and is left out; 2 later stays in Implementing of an issue that went back hold no slot in the simulation"},
 	]}
 }

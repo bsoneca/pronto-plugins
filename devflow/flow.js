@@ -172,6 +172,11 @@ export function pullOrder(issues, order = "ready") {
   return [...issues].sort((a, b) => Number(!!b.jump && !!b.p0) - Number(!!a.jump && !!a.p0) || Number(!!b.jump) - Number(!!a.jump) || (t(a) < t(b) ? -1 : t(a) > t(b) ? 1 : 0) || u(a) - u(b) || a.sequence - b.sequence);
 }
 
+/** The split of a lane's slots for `mayStart`: only the engineer lane keeps `reserved` slots for feature issues (`featureBusy` of the busy ones are features, `feature` says whether this issue is one); another lane has none (null). */
+export function laneSplit(name, lane, feature) {
+  return name === "engineer" ? { reserved: lane.reserved ?? 0, featureBusy: lane.featureBusy ?? 0, feature } : null;
+}
+
 /** The composition `#Next` of workflow.cue names: the key of the first of `pullOrder(queued, cfg.order)` that `mayStart` lets the lane start, null
  * when none. `queued` are `#Queued` (`{key, sequence, bug, feature, priority: "P0".."P3"|"none", readyAt, filedAt, umbrella?}`), `lane` is
  * `{slots, busy, reserved, featureBusy}`, `cfg` is `{order, jump, name}` (`jump`: the priorities whose bugs jump, default P0 and P1; `name`: the
@@ -183,7 +188,8 @@ export function nextReady(queued, lane, cfg = {}) {
     return { ...q, jump: j, p0: j && q.priority === "P0" };
   });
   const order = pullOrder(rows, cfg.order ?? "ready");
-  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, cfg.name ?? "engineer", "P0", { reserved: lane.reserved ?? 0, featureBusy: lane.featureBusy ?? 0, feature: !!q.feature }).ok);
+  const name = cfg.name ?? "engineer";
+  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature)).ok);
   return first ? first.key : null;
 }
 

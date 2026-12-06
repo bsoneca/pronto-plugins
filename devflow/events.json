@@ -137,7 +137,8 @@
             "forceNow": false,
             "mainMovedConcerning": false,
             "pausedTickMin": 10,
-            "pausedHold": 1.5
+            "pausedHold": 1.5,
+            "tickWindow": 1.5
         },
         "pollMin": {},
         "causes": [
