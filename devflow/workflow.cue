@@ -23,7 +23,9 @@ import "list"
 
 #Rule: {
 	says!: string
-	src!:  #Source
+	// A terse wording of `says` for the compact AGENTS.md block (`workflow --md`); `--full` ignores it.
+	short?: string
+	src!:   #Source
 }
 
 // The owner's decisions that more than one rule rests on, written once.
@@ -126,19 +128,23 @@ workflow: {
 				src: {file: "skills/pronto-sprint-plan/SKILL.md", quote: "never move an issue on the board by hand"}
 			},
 			{
-				says: "a blocked issue goes back to the Backlog with its question, out of the queue: a queue operation (board.ts move <repo> <KEY> Backlog --why <question>), not an event of the moves table"
+				says:  "a blocked issue goes back to the Backlog with its question, out of the queue: a queue operation (board.ts move <repo> <KEY> Backlog --why <question>), not an event of the moves table"
+				short: "a blocked issue goes back to the Backlog with its question, out of the queue (`board.ts move <repo> <KEY> Backlog --why <question>`)"
 				src: {file: "skills/pronto-sprint-plan/SKILL.md", quote: "A blocked issue does not hold the queue."}
 			},
 			{
-				says: "an issue with a flag is Done when the flag is on for everyone"
+				says:  "an issue with a flag is Done when the flag is on for everyone"
+				short: "a flag issue is Done when its flag is on for everyone"
 				src: {file: "devflow/flow.js", quote: "When an issue is Done. With a flag: when the flag is on for everyone"}
 			},
 			{
-				says: "a flagless fix is Done when it is released"
+				says:  "a flagless fix is Done when it is released"
+				short: "a flagless fix is Done when released"
 				src: {file: "devflow/dev-flow.md", quote: "it is released: the release that holds its pull request takes it Merged → Done"}
 			},
 			{
-				says: "an infra, design or plugins issue is Done when its pull request merges"
+				says:  "an infra, design or plugins issue is Done when its pull request merges"
+				short: "an infra, design or plugins issue is Done when its PR merges"
 				src: {file: "devflow/dev-flow.md", quote: "its pull request merges (Review → Done): release-cron ships nothing of it"}
 			},
 		]
@@ -152,23 +158,28 @@ workflow: {
 				src: {file: "devflow/dev-flow.md", quote: "**One queue, no sprints** (the owner, 2026-11-17, PRONTO-658)."}
 			},
 			{
-				says: "the order in force is the flow's queue.order, filed in this repository, never readiness"
+				says:  "the order in force is the flow's queue.order, filed in this repository, never readiness"
+				short: "the order is the flow's queue.order, filed in this repository, never readiness"
 				src: {file: "pronto:devflow/devflow.cue", quote: "We are not making features readiness a FIFO"}
 			},
 			{
-				says: "only a bug at a priority of queue.jump jumps; no other issue is ordered by priority"
+				says:  "only a bug at a priority of queue.jump jumps; no other issue is ordered by priority"
+				short: "only a queue.jump-priority bug jumps; no other issue is ordered by priority"
 				src: {file: "devflow/dev-flow.md", quote: "Priority orders nothing else: a P1 feature waits its turn like any other."}
 			},
 			{
-				says: "a P0 starts past the slots, so a full lane still starts it"
+				says:  "a P0 starts past the slots, so a full lane still starts it"
+				short: "a P0 starts past full slots"
 				src: {file: "devflow/flow.js", quote: "P0: starts past the slots"}
 			},
 			{
-				says: "some engineer slots take only feature issues; the rest take any"
+				says:  "some engineer slots take only feature issues; the rest take any"
+				short: "some engineer slots take only feature issues, the rest any"
 				src: {file: "devflow/schema.cue", quote: "How many of the engineer slots take only feature issues"}
 			},
 			{
-				says: "one issue at a time in Implementing for each person"
+				says:  "one issue at a time in Implementing for each person"
+				short: "one issue at a time in Implementing per person"
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
 			},
 			{
@@ -180,12 +191,14 @@ workflow: {
 				src: {file: "skills/pronto-sprint-plan/SKILL.md", quote: "No idle engineer, ever."}
 			},
 			{
-				says: "an issue that waits longer than queue.starvingDays in Ready is starving, and status says so"
+				says:  "an issue that waits longer than queue.starvingDays in Ready is starving, and status says so"
+				short: "an issue in Ready longer than queue.starvingDays is starving; status says so"
 				src: {file: "devflow/dev-flow.md", quote: "`queue.starvingDays` (default 3) is how long an issue may wait in Ready before `starving:` names it."}
 			},
 			{
-				says: "an on-hold issue is skipped by the queue and returns to its place when the label is lifted"
-				src:  _owner.onHold
+				says:  "an on-hold issue is skipped by the queue and returns to its place when the label is lifted"
+				short: "an on-hold issue is skipped and keeps its place until the label is lifted"
+				src:   _owner.onHold
 			},
 			{
 				says: "a session starts its next key in a fresh branch while its pull request waits on checks"
@@ -196,12 +209,14 @@ workflow: {
 				src:  _owner.flagsFifo
 			},
 			{
-				says: "pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head"
-				src:  _owner.flagsFifo
+				says:  "pending flags are listed oldest added first, ties by app and flag, so the next to flip is the head"
+				short: "pending flags are listed oldest added first, ties by app and flag; the head flips next"
+				src:   _owner.flagsFifo
 			},
 			{
-				says: "the claim names the session, so status sees who holds each key and who is idle"
-				src:  _owner.stages
+				says:  "the claim names the session, so status sees who holds each key and who is idle"
+				short: "the claim names the session: status sees each key's holder and who is idle"
+				src:   _owner.stages
 			},
 		]
 	}
@@ -276,9 +291,17 @@ workflow: {
 		// Every state it may go to is a state.
 		states: [string]: next: [...("idle" | "implementing" | "prWaiting" | "prRed" | "blocked" | "stuck")]
 
+		rules: [...#Rule] & [
+			{
+				says: "a red check sends the session back to that pull request until it is green"
+				src:  _owner.freshBranch
+			},
+		]
+
 		forbid: [...#Rule] & [
 			{
-				says: "starting a newer key while an older one waits at the head of the queue"
+				says:  "starting a newer key while an older one waits at the head of the queue"
+				short: "starting a newer key while an older one waits at the queue's head"
 				src: {file: "devflow/dev-flow.md", quote: "pulls the oldest filed"}
 			},
 			{

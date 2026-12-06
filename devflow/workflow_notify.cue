@@ -19,8 +19,9 @@ import "encoding/json"
 #Text: string & !="" & !~"(?i)\\b(utc|gmt)\\b|\\d{2}:\\d{2}(:\\d{2})?(\\.\\d+)?Z\\b|\\d{2}:\\d{2}($|[^ ]| ([^B]|B[^R]|BR[^T]))"
 
 #NRule: {
-	says!: string
-	src!:  #NSource
+	says!:  string
+	short?: string
+	src!:   #NSource
 }
 
 #Route: {
@@ -40,6 +41,12 @@ import "encoding/json"
 _told: {owner: "2026-12-04", says: "the owner is told outcomes and asks, never progress"}
 
 workflow: notify: {
+	rules: [...#NRule] & [
+		{
+			says: "a loop report is told in chat and never waits for an answer"
+			src:  _told
+		},
+	]
 	routes: [string]: #Route
 	routes: {
 		automerge: {
@@ -133,11 +140,13 @@ workflow: notify: {
 		}
 		rules: [...#NRule] & [
 			{
-				says: "the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked"
-				src:  _told
+				says:  "the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked"
+				short: "the owner is told outcomes and asks, never progress"
+				src:   _told
 			},
 			{
-				says: "a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head"
+				says:  "a held file is asked in chat, naming the PR, its head SHA and its diff, and merged only on the yes for that head"
+				short: "a held file is asked in chat (PR, head SHA, diff) and merged only on the yes for that head"
 				src: {file: "pronto:AGENTS.md", quote: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow"}
 			},
 			{
@@ -145,7 +154,8 @@ workflow: notify: {
 				src: {file: "pronto:AGENTS.md", quote: "a push after the yes needs a new one."}
 			},
 			{
-				says: "the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head"
+				says:  "the owner's yes is standing for the owner's own pull requests held only because they change files under .github/; any other held file still needs a yes for that head"
+				short: "the owner's yes stands for the owner's own PRs held only for changing .github/ files; any other held file needs a yes for that head"
 				src: {file: "pronto:AGENTS.md", quote: "yes is standing for the owner's own pull requests held only because they change files under .github/"}
 			},
 		]

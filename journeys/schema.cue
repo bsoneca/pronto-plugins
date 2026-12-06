@@ -61,8 +61,9 @@ import (
 	// about 40 runs a day) from ever paging; a journey with many readers at
 	// any hour can raise it, a rare one has too few runs to page.
 	dropFloor: *200 | int & >0
-	// The fewest runs the burn alerts' long window must hold before they judge
-	// it: below it one failed or slow run is the whole ratio (Bonk Chess's
+	// The fewest the burn alerts' long window must hold of what their ratio
+	// reads — good and bad runs, or timed moments — before they judge it: below
+	// it one failed or slow run is the whole ratio (Bonk Chess's
 	// saga-chapter takes 1-3 runs a day, and a single slow or refused run paged
 	// the fast and medium burns four times in a day, PRONTO-2961). 1 is every
 	// journey as before (a ratio already needs a run); a journey with few
@@ -236,7 +237,11 @@ _journeysHours: {
 		},
 		if j.slo.latency != _|_ {
 			kind:  "latency"
-			count: "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[$W]))"
+			// What the ratio reads, the timed moments: a run's count differs
+			// from it both ways (a refused run records no timing, a run of
+			// several moments records each), so the floor reads the ratio's
+			// own denominator (PRONTO-2974).
+			count: "sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[$W]))"
 			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
 			// exporter as "3": the matcher takes either.

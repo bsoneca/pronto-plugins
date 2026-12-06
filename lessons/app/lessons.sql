@@ -71,8 +71,8 @@ BEGIN
   END IF;
 END $hints$;
 
--- The attempt (PRONTO-2950): `lesson_progress.step_attempts` holds the ids the page sent with the wrong moves judged at the row's current ply (the
--- most recent 32, oldest dropped; a retry older than that is judged anew), so a move sent again (the answer was lost) is told apart from a new guess
+-- The attempt (PRONTO-2950): `lesson_progress.step_attempts` holds the ids the page sent with the wrong moves judged at the row's current ply
+-- (all of them, never one dropped: a dropped id would let its retry be counted again; past 256 at one ply a new wrong guess is refused, a right move never), so a move sent again (the answer was lost) is told apart from a new guess
 -- even when another tab guessed at the same ply meanwhile. It is emptied when the ply advances and wherever the row is reset. Added here like `hints`,
 -- raw and idempotent, never in the pgroll migration. `last_attempt` (one id) of an earlier draft never released is dropped where it is found.
 DO $attempt$
@@ -313,7 +313,7 @@ GRANT EXECUTE ON FUNCTION public.lesson_start(text, text) TO app_user;
 -- A move at `step`: judged by the token's equality with the script's (or a step's `also`); the row carries `verdict`, 'right', 'wrong' or 'stale', which is the
 -- page's only grade. A move at any other step, after the end, or past a
 -- script since shortened, is a retry or a stale page and changes nothing: the row is returned for the page to adopt.
--- `attempt` (PRONTO-2950) is the page's id for the move it plays: the row keeps every wrong one judged at the ply (the last 32), and the same id again at the same step (the answer was
+-- `attempt` (PRONTO-2950) is the page's id for the move it plays: the row keeps every wrong one judged at the ply (all of them, at most 256), and the same id again at the same step (the answer was
 -- lost and the page sent it again) returns the row as it stands, verdict 'wrong', without judging or spending again; a new id is a new guess. No id
 -- (NULL) is no such protection. A budget course's lives and hints are read under the row's lock; a refusal for no lives comes before 'stale'.
 DROP FUNCTION IF EXISTS public.lesson_move(text, text, int, text);
@@ -391,6 +391,11 @@ BEGIN
       END IF;
     END IF;
   ELSE
+    -- Every id at the ply is kept until it advances, so none is dropped and counted again on its retry: past 256 a new wrong guess is
+    -- refused instead (a right move never is: it empties the list).
+    IF attempt IS NOT NULL AND cardinality(r.step_attempts) >= 256 THEN
+      RAISE EXCEPTION 'lessons: too many guesses' USING ERRCODE = 'check_violation';
+    END IF;
     -- The page's own count (lessons.js pick): a wrong move past the ply's own lines says one of the part's pool.
     -- A budget course: the app spends a life first, and a raise (no lives left) takes the move with it. What is left is read again after.
     IF v_budget IS NOT NULL THEN
@@ -402,7 +407,7 @@ BEGIN
       SET wrongs = lp.wrongs + 1, step_wrongs = lp.step_wrongs + 1,
           pool_said = lp.pool_said + CASE WHEN lp.step_wrongs + 1 > v_own THEN 1 ELSE 0 END,
           step_attempts = CASE WHEN attempt IS NULL THEN lp.step_attempts
-            ELSE (array_append(lp.step_attempts, attempt))[greatest(1, cardinality(lp.step_attempts) + 1 - 31):cardinality(lp.step_attempts) + 1] END,
+            ELSE array_append(lp.step_attempts, attempt) END,
           updated = now()
       WHERE lp.id = v_id
       RETURNING * INTO r;

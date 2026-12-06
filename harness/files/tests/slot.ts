@@ -446,7 +446,7 @@ async function reapRuns(): Promise<void> {
     const capGb = Number(Deno.env.get("STACK_RUNS_CAP_GB") || ""), capBytes = (capGb > 0 ? capGb : 2) * 1024 ** 3, left = names.filter((n) => !staleRuns(old, (pid) => dead.has(pid), mtimes, now, keep).includes(n));
     const deadNow = new Set<number>(dead);
     for (const pid of new Set(left.filter((n) => !old.includes(n)).map((n) => runPid(n)))) if (pid && !await alive(pid)) deadNow.add(pid);
-    // Only dead runs are measured (a `du` each) and counted: a live run's folder is neither removable nor read.
+    // Only dead runs are measured (a `sizeOf` each) and counted: a live run's folder is neither removable nor read.
     const sizes: Record<string, number> = {};
     for (const n of left) { const pid = runPid(n); if (pid !== undefined && deadNow.has(pid)) sizes[n] = await sizeOf(`${base}/${n}`); }
     for (const name of overCap(left, (pid) => deadNow.has(pid), sizes, mtimes, capBytes)) await Deno.remove(`${base}/${name}`, { recursive: true }).catch(() => {});
