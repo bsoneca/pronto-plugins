@@ -233,6 +233,9 @@ starts `release-cron.ts <app> bisect` as a process of its own, one at a time (`b
 own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>]` does it by hand,
 `--dry` runs nothing, tells nobody and writes nothing, and `--no-notify` runs the checks and records them but tells nobody. `gh` (and the push) use the run's own login. Under launchd that is the machine owner's gh login, and bisect is detached. Under CD (`GITHUB_ACTIONS`) it is the release job's `GH_TOKEN`: a runner started with `SessionCreate` cannot reach the owner's login in the keychain, and the token dies with the job. So there bisect runs in the foreground once the run's lock is let go, and the job lasts until bisect ends.
 
+A bisect started by a cd run reads no GitHub login: the job's token is not handed on (it ends with the job) and the login Keychain is locked with the screen, so git's osxkeychain helper fails with -25308
+(PRONTO-888). Its opening fetch then says so and goes on with the commits the failed run fetched into the same repository (`keychainLocked` in `cron.js`); any other fetch failure still stops it.
+
 1. The range is the first-parent merges of `main` between the newest run that released and the
    failed run's commit. The failure's signature is its kind (`release`: release@gcp or its confirm;
    else `rehearsal`) and the scenarios its output marks `✗ <name> (…s) at step`.
@@ -258,7 +261,7 @@ own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>
      bisect, twice; the third inconclusive check records the bisect as stopped, no commit named.
    - A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as `the rehearsal gave no verdict`: it is never
      bisected.
-4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`). The pull request gets a
+4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`, read first: a squash of a branch titled `Merge pull request #12 …` is its own pull request's). The pull request gets a
    comment; a notes file goes to the author session when the PR body names one (`local_<uuid>`) and
    its notes folder exists, else to `notify.lead`'s
    (`~/Library/Application Support/Claude/side-session-notes/<session>/`); a macOS notification is
