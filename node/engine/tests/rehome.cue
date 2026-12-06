@@ -38,6 +38,31 @@ _rehomePreview: _rehome & {from: "app", rel: preview: "rc"}
 
 _rehomeTenant: _rehome & {from: "app", base: _tenantBase, appExtra: image: pushed: "database-base": {tag: "18", digest: "sha256:\(_d)"}}
 
+_refsNetpol: {
+	apiVersion: "networking.k8s.io/v1"
+	kind:       "NetworkPolicy"
+	metadata: {name: "app-refs", namespace: "app"}
+	spec: {
+		podSelector: {}
+		policyTypes: ["Egress"]
+		egress: [
+			{to: [{namespaceSelector: matchLabels: "kubernetes.io/metadata.name": "app"}]},
+			{to: [{namespaceSelector: matchLabels: "kubernetes.io/metadata.name": "dapr-system"}]},
+		]
+	}
+}
+_refsDeploy: {
+	apiVersion: "v1"
+	kind:       "ConfigMap"
+	metadata: {name: "app-refs-cm", namespace: "app"}
+	data: {
+		DB:    "postgres://app-db-rw.app.svc.cluster.local:5432/app"
+		CRUD:  "http://app-crud.app.svc:8080"
+		OTHER: "http://jaeger.observability.svc.cluster.local:4318"
+		NAME:  "app"
+	}
+}
+
 cases: {
 	"a 1.29 preview: upstream's objects move from the App's namespace to <app>-rc, no name changes, nothing is refused": {
 		_got: {
@@ -99,5 +124,45 @@ cases: {
 	"a 1.29 preview: a Namespace that is not the App's is refused, as the release's alone is written": {
 		_got: (_rehomePreview & {extra: [{apiVersion: "v1", kind: "Namespace", metadata: name: "kube-system"}]}).violations
 		_want: ["Namespace/kube-system is not the release's namespace app-rc"]
+	}
+	// References inside a spec (PRONTO-740): the App's namespace is production's, and an rc's or a tenant's must never point at it.
+	"a 1.29 preview: a namespaceSelector on the App's namespace and a `.app.svc` address come out pointing at app-rc": {
+		_p: _rehomePreview & {extra: [_refsNetpol, _refsDeploy]}
+		_got: {
+			violations: _p.violations
+			netpol:     [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[0].to[0].namespaceSelector.matchLabels}][0]
+			data:       [for o in _p.objects if o.metadata.name == "app-refs-cm" {o.data}][0]
+			other:      [for o in _p.objects if o.metadata.name == "app-refs" {o.spec.egress[1].to[0].namespaceSelector.matchLabels}][0]
+		}
+		_want: {
+			violations: []
+			netpol: {"kubernetes.io/metadata.name": "app-rc"}
+			data: {DB: "postgres://app-db-rw.app-rc.svc.cluster.local:5432/app", CRUD: "http://app-crud.app-rc.svc:8080", OTHER: "http://jaeger.observability.svc.cluster.local:4318", NAME: "app"}
+			other: {"kubernetes.io/metadata.name": "dapr-system"}
+		}
+	}
+	"a 1.29 tenant: the same references come out pointing at the tenant's namespace": {
+		_p: _rehomeTenant & {extra: [_refsDeploy]}
+		_got:  [for o in _p.objects if o.metadata.name == "app-refs-cm" {o.data.CRUD}][0]
+		_want: "http://app-crud.\(_tenantNs).svc:8080"
+	}
+	"a 1.29 preview: a reference of a form the engine does not rewrite is refused, not left pointing at production": {
+		_got: (_rehomePreview & {extra: [
+			{apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: {name: "expr", namespace: "app"}, spec: ingress: [{from: [{namespaceSelector: matchExpressions: [{key: "kubernetes.io/metadata.name", operator: "In", values: ["app"]}]}]}]},
+			{apiVersion: "v1", kind: "ConfigMap", metadata: {name: "ref", namespace: "app"}, data: ref: "x"},
+			{apiVersion: "external-secrets.io/v1beta1", kind: "ExternalSecret", metadata: {name: "es", namespace: "app"}, spec: secretStoreRef: {name: "s", namespace: "app"}},
+		]}).violations
+		_want: [
+			"NetworkPolicy/expr names the App's namespace app in its spec (a selector on kubernetes.io/metadata.name), which the release (app-rc) must not reach",
+			"ExternalSecret/es names the App's namespace app in its spec (a namespace field), which the release (app-rc) must not reach",
+		]
+	}
+	"a render that is not rehomed is not rewritten, nor refused, for its references": {
+		_p: (_rehome & {from: "app", rel: {}}) & {extra: [_refsNetpol, _refsDeploy]}
+		_got: {
+			violations: _p.violations
+			same:       [for o in _p.objects if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}] == [for o in _p.upstream if o.metadata.name == "app-refs" || o.metadata.name == "app-refs-cm" {o}]
+		}
+		_want: {violations: [], same: true}
 	}
 }

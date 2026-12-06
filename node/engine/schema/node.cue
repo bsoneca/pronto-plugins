@@ -1180,7 +1180,7 @@ import (
 	// is renamed; an object in any other namespace is left where it is, and refused below. An App that names its namespace as the release's
 	// (upstream before 1.29: `namespace: Node.namespace`) is not rewritten: its objects already are there.
 	let rehome = [if app.name != _|_ if app.namespace != _|_ if app.namespace == app.name if app.namespace != release.namespace {true}, false][0]
-	let _up = [for o in upstream {
+	let _up0 = [for o in upstream {
 		[
 			if rehome if o.kind == "Namespace" if o.metadata.name == app.namespace {
 				{
@@ -1202,6 +1202,15 @@ import (
 			},
 			o,
 		][0]
+	}]
+	// The App's namespace also names things INSIDE a spec (a NetworkPolicy's namespaceSelector, a service's `<name>.<ns>.svc` address), and a
+	// rehomed render would leave those pointing at production's namespace: an rc's pods allowed to reach, or configured to call, production's
+	// database and services. So the two forms upstream writes are rewritten to the release's namespace, by exact pattern on the object's JSON:
+	// the `.<ns>.svc` host suffix and a `kubernetes.io/metadata.name` label value; any other form is refused in `violations` (`#Stray`). A render
+	// that is not rehomed is not touched.
+	let _up = [for o in _up0 {
+		if rehome {(#Reref & {in: o, from: app.namespace, to: release.namespace}).out}
+		if !rehome {o}
 	}]
 	// A tenant's release writes no backups (the operator's): its refusal is in `violations`.
 	let withBackups = release.backups != _|_ && production && !publisher
@@ -1446,6 +1455,8 @@ import (
 		[for o in _all if o.kind == "Namespace" if o.metadata.name != release.namespace {
 			"Namespace/\(o.metadata.name) is not the release's namespace \(release.namespace)"
 		}],
+		// A rehomed render that still names the App's namespace (production's, for an rc or a tenant) in a spec: refused, never pointed at production.
+		[if rehome for o in _all if o.kind != "Namespace" for why in (#Stray & {in: o, ns: app.namespace}).out {"\(o.kind)/\(o.metadata.name) names the App's namespace \(app.namespace) in its spec (\(why)), which the release (\(release.namespace)) must not reach"}],
 		[for o in _all if list.Contains(#ClusterScoped, o.kind) {"\(o.kind)/\(o.metadata.name) is cluster scoped"}],
 		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") {
 			"\(o.apiVersion) \(o.kind)/\(o.metadata.name) is not served by the node's operators (\(release.operators.dapr) dapr, \(release.operators.cnpg) cnpg, \(release.operators.externalSecrets) external-secrets, \(release.operators.envoyGateway) envoy-gateway)"
@@ -1669,6 +1680,34 @@ import (
 	objects: [for o in _all {o, if len(_gate) >= 0 {}}]
 	// The Jobs, in the order they run.
 	jobs: [for j in release.jobOrder for o in _all if o.kind == "Job" if o.metadata.name == "\(release.name)-\(j)" {o.metadata.name}]
+}
+
+// #Reref: an object with the references to namespace `from` that upstream writes in a spec moved to `to`: the `.<from>.svc` suffix of a
+// service address and the value of a `kubernetes.io/metadata.name` label. Exact patterns only, on the object's compact JSON.
+#Reref: {
+	in:   _
+	from: string
+	to:   string
+	let j = json.Marshal(in)
+	let k = "\"kubernetes.io/metadata.name\":\""
+	out: json.Unmarshal(strings.Replace(strings.Replace(j, ".\(from).svc", ".\(to).svc", -1), "\(k)\(from)\"", "\(k)\(to)\"", -1))
+}
+
+// #Stray: why an object still names namespace `ns` in its spec, one entry for each form: an address `.<ns>.svc`, a `kubernetes.io/metadata.name`
+// label value, a `namespace` field or a `namespaces` list holding it, a `matchExpressions` selector on the label with it among its values.
+// (An object's own `metadata.namespace` was moved before this, so a `namespace` field is a reference to another object's.)
+#Stray: {
+	in: _
+	ns: string
+	let j = json.Marshal(in)
+	let q = regexp.QuoteMeta(ns)
+	out: [
+		if strings.Contains(j, ".\(ns).svc") {"a .\(ns).svc address"},
+		if strings.Contains(j, "\"kubernetes.io/metadata.name\":\"\(ns)\"") {"a kubernetes.io/metadata.name label value"},
+		if strings.Contains(j, "\"namespace\":\"\(ns)\"") {"a namespace field"},
+		if regexp.Match("\"namespaces\":\\[[^\\]]*\"\(q)\"", j) {"a namespaces list"},
+		if regexp.Match("\"kubernetes\\.io/metadata\\.name\"[^}]*\"\(q)\"", j) {"a selector on kubernetes.io/metadata.name"},
+	]
 }
 
 // A Deployment with its pod template's `dapr.io/config` annotation set to `config`, whatever it was.
