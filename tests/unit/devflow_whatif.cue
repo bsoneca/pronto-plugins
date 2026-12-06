@@ -4,6 +4,8 @@
 // value check what moves, to the minute. Every time below is 2026-12-04 UTC unless it says another day.
 package unit
 
+import "list"
+
 import df "github.com/bsoneca/pronto-plugins/devflow"
 
 // A run line of runs.jsonl reduced (events.ts reduceRuns), with why it skipped when it is a skip.
@@ -727,7 +729,7 @@ cases: {
 		{pick: ["exact", "today", "value", "lane"], expect: [true, 1, 2, "engineer"]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", 300000, 300000], ["readyToMerge", 7200000, 7200000], ["readyToRelease", 0, 0], ["waitingAt", 0, 0]]},
+		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", 0, 0], ["readyToMerge", 0, 0], ["readyToRelease", 0, 0], ["waitingAt", 0, 0]]},
 		{use: "r"},
 		{get: "bounds", expect: {latencyKept: 2, attributesNow: 2}},
 	]}
@@ -946,6 +948,10 @@ cases: {
 		{get: "bounds.issuesPushedOut", expect: 1},
 		{use: "r"},
 		{get: "figures.2.say", matches: "^p50 3\\.3h → ≥ "},
+		{use: "r"},
+		{get: "figures.0.say", matches: "^p50 ≥? ?30m → ≥ "},
+		{use: "r"},
+		{get: "figures.1.say", matches: "^p50 2\\.2h → ≥ ", why: "readyToMerge and readyStage are censored too, not null"},
 	]}
 	"whatif: the lead's cohort is the issues observed released in the window, the same in every variant: A released at 2h is the cohort, B released only by the policy at 4h is in no figure and is counted apart": {suite: "devflow", steps: [
 		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}, {key: "B", tEnd: null, tReady: 0, tMerge: 1}], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1, stages: {gap: 1}}, {key: "B", tEnd: null, tReady: 0, tMerge: 1, stages: {gap: 0}}], 20]},
@@ -957,7 +963,7 @@ cases: {
 		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [{key: "A", tEnd: null, tReady: 0, tMerge: 2, stages: {gap: 0}}], 20]},
 		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "readyToRelease.atLeast", "gapStage.p50"], expect: [0, 1, 0, 20, true, 18]},
 		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}], [], 20]},
-		{pick: ["absent", "pushed", "readyToRelease.count", "readyToRelease.p50", "gapStage.count"], expect: [1, 0, 1, 20, 0]},
+		{pick: ["absent", "pushed", "readyToRelease.count", "readyToRelease.p50", "gapStage.count"], expect: [1, 0, 1, 20, 1], why: "the gap is censored from its observed merge too"},
 	]}
 	"whatif: the sentence for issues that no longer merge says they are censored, and a figure named like an object's own property prints its name, not a function": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "constructor", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0"}], bounds: {issuesPushedOut: 2}}]},
@@ -973,24 +979,35 @@ cases: {
 }
 
 // --- 4: the issues behind the figures are the same on every side, for every parameter. ---
+_wOldFix: {
+	now:  _wFix.now, days: 7
+	runs: _wFix.runs
+	issueEvents: list.Concat([[
+		#QE & {id: "PRONTO-0", at: "2026-11-26T08:00:00Z", from: "backlog", to: "ready"},
+		#QE & {id: "PRONTO-0", at: "2026-11-26T08:30:00Z", from: "ready", to: "implementing"},
+		#QE & {id: "PRONTO-0", at: "2026-11-26T09:00:00Z", from: "implementing", to: "review"},
+		#QE & {id: "PRONTO-0", at: "2026-11-27T10:00:00Z", from: "review", to: "merged"},
+	], _wFix.issueEvents])
+	prEvents: list.Concat([[
+		#PE & {id: "bsoneca/pronto#0", at: "2026-11-26T09:00:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#0", at: "2026-11-27T10:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
+	], _wFix.prEvents])
+	links: {"bsoneca/pronto#0": {keys: ["PRONTO-0"], apps: ["brawl-chess"]}, "bsoneca/pronto#1": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}
+}
+_wOldSlotFix: _wOldFix & {
+	queue: {facts: {"PRONTO-0": #QF & {key: "PRONTO-0", sequence: 0}, "PRONTO-1": #QF & {key: "PRONTO-1", sequence: 1}}, events: _wOldFix.issueEvents, today: {slots: {engineer: 1, SRE: 1, architect: 1}, reserved: 0, order: "ready", jump: ["P0", "P1"]}, unread: 0}
+}
 _wSlotFix: _wFix & {
 	queue: {facts: {"PRONTO-1": #QF & {key: "PRONTO-1", sequence: 1}}, events: _wFix.issueEvents, today: {slots: {engineer: 1, SRE: 1, architect: 1}, reserved: 0, order: "ready", jump: ["P0", "P1"]}, unread: 0}
 }
 cases: {
-	"whatif: for every parameter the issues behind the observed, today's and the what-if's lead figures are the same set, the issues observed released in the window": {suite: "devflow", steps: [
-		for spec in [{param: "gap", value: 300}, {param: "fixFirst", value: false}, {param: "rounds", value: 0}] for step in [{call: "queue.issueSets", args: [_wFix, spec]}, {get: "observed", expect: ["PRONTO-1"]}] {step},
-		{call: "queue.issueSets", args: [_wSlotFix, {param: "slots", lane: "engineer", value: 3}]},
-		{keep: "s"},
-		{get: "observed", expect: ["PRONTO-1"]},
-		{use: "s"},
-		{call: "queue.sameJson", args: ["$s.observed", "$s.whatif"], expect: true},
-		{call: "queue.sameJson", args: ["$s.observed", "$s.today"], expect: true},
-		{call: "queue.issueSets", args: [_wFixEarly, {param: "gap", value: 300}]},
-		{keep: "t"},
-		{call: "queue.sameJson", args: ["$t.observed", "$t.whatif"], expect: true, why: "even when the policy moves the release past now"},
-		{call: "queue.issueSets", args: [_wLateFix, {param: "gap", value: 240}]},
-		{keep: "u"},
-		{get: "whatif", expect: [], why: "an issue released only by the policy is in no set"},
+	"whatif: for every parameter every issue figure is taken over the same set of issues on the observed, today's and the what-if's side, and that set is the cohort: the issues observed released in the window, one merged before it included": {suite: "devflow", steps: [
+		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "rounds", value: 0}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "slots", lane: "engineer", value: 3}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "fixFirst", value: false}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wFixEarly, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}, why: "even when the policy moves the release past now"},
+		{call: "queue.issueSetCheck", args: [_wLateFix, {param: "gap", value: 240}], holds: {cohort: [], same: true}, why: "an issue released only by the policy is in no set"},
 	]}
 }
 

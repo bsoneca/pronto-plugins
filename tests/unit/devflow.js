@@ -1102,11 +1102,20 @@ export function whatIfSameReversed(fix, spec) {
   return JSON.stringify(whatIfFrom(fix, spec)) === JSON.stringify(whatIfFrom({ ...fix, reverse: true }, spec));
 }
 
-/** The issue sets behind the figures of a what-if on each side (observed, today's, the what-if's): `whatIfOf`'s probe. */
-export function issueSets(fix, spec) {
+/** What `whatIfOf`'s probe says of the issues behind each issue figure on each side (observed, today's, the what-if's): the cohort, the figures, whether every figure has the same set on the three sides (`same`) and whether that set is the cohort
+ * (`equalCohort`; the fix-first figure's is the cohort's fix-first issues, so it is left out of that comparison). */
+export function issueSetCheck(fix, spec) {
   const probe = {};
   whatIfOf(whatIfReads(fix), spec, probe);
-  return probe.issues;
+  const i = probe.issues;
+  const figures = Object.keys(i.observed);
+  const j = (x) => JSON.stringify(x);
+  return {
+    cohort: i.cohort,
+    figures,
+    same: figures.every((f) => j(i.observed[f]) === j(i.today[f]) && j(i.observed[f]) === j(i.whatif[f])),
+    equalCohort: ['observed', 'today', 'whatif'].every((side) => figures.filter((f) => f !== 'fixFirstReady').every((f) => j(i[side][f]) === j(i.cohort))),
+  };
 }
 
 /** The restore (p50, ms) of a fixture's failures on the lines as written (`observedWorld`), and on the same world with every run after the first failure's retry moved 90 minutes later: what the oracle compares today's replay with. */
