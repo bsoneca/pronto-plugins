@@ -21,7 +21,7 @@ const iso = (ms) => new Date(ms).toISOString();
 /** The parameters, the lanes and the ranges `--whatif` takes: the CLI and the MCP tool both read the schema of their input from here. */
 export function whatIfParams() {
   return {
-    params: ["gap", "slots", "rounds", "fixFirst"],
+    params: ["fixFirst", "gap", "slots", "rounds"],
     lanes: ["engineer", "SRE", "architect"],
     ranges: { gap: { min: 10, max: 1440 }, slots: { min: 0, max: 50 }, rounds: { min: 0, max: 20 } },
   };
@@ -716,12 +716,13 @@ export function whatIfLines(w) {
   return out;
 }
 
-/** The what-ifs of `specs` on `reads`, each against today's policy alone: `{whatif, unavailable}`, the #WhatIf of each that could be made and, for each that could not (a source it needs was not read), a line naming it. The exit is 1 when any is not exact
+/** The what-ifs of `specs` on `reads`, each against today's policy alone: `{whatif, unavailable}`, the #WhatIf of each that could be made and, for each that could not (a source it needs was not read), a line naming it. `fixFirst` comes first. The exit is 1 when any is not exact
  * or could not be made: that is `unavailable` for the first kind too. */
 export function whatIfsOf(reads, specs) {
   const whatif = [];
   const unavailable = [];
-  for (const spec of specs) {
+  // fixFirst is the first what-if: 142 of 250 starts of the busiest app were early retries after a failure. The others keep the order they were asked in.
+  for (const spec of [...specs.filter((x) => x.param === "fixFirst"), ...specs.filter((x) => x.param !== "fixFirst")]) {
     const name = whatIfName(spec);
     try {
       const w = whatIfOf(reads, spec);

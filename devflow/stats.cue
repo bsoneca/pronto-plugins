@@ -144,7 +144,7 @@ package devflow
 
 // The ranges `--whatif` accepts, and the lanes: the one place the CLI and the MCP tool read them from (whatif.js whatIfParams is held equal to this).
 whatifParams: {
-	params: ["gap", "slots", "rounds", "fixFirst"]
+	params: ["fixFirst", "gap", "slots", "rounds"]
 	lanes: ["engineer", "SRE", "architect"]
 	ranges: {gap: {min: 10, max: 1440}, slots: {min: 0, max: 50}, rounds: {min: 0, max: 20}}
 }

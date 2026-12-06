@@ -95,10 +95,13 @@ Bottlenecks are ranked by their share of lead time across all three machines, wi
 ### Change 4b: what-ifs
 
 - `flow --whatif gap=<min>` replays `runs.jsonl` through `releaseState`. That function reads the exported JSON of `#Release` (as `prState` reads `workflow_pr.json`), never a copy of its rules, and passes every case in `workflow_release_cases.cue`.
-- `slots=<n>` replays Ready arrivals through `pullOrder` and `mayStart`.
+- `slots=<n>` replays Ready arrivals through `pullOrder` and `mayStart` (as `nextReady`).
+- `fixFirst=off` is the first what-if, because 142 of 250 brawl-chess starts were early retries after a failure: the retry waits for the gap, and the fix-first issue does not jump the queue.
 - `rounds=<n>` takes out the time spent in rounds beyond N.
 
 **Oracle:** with today's policy, each replay must reproduce the observed figures exactly.
+
+**Done when:** FLOW-14 and FLOW-15 hold.
 
 ### Change 4c: MCP
 
@@ -120,6 +123,8 @@ Bottlenecks are ranked by their share of lead time across all three machines, wi
 - **FLOW-11:** all untrusted text goes through the existing escaping, on the terminal and on the page.
 - **FLOW-12:** fed one `--json` snapshot, the page shows the same verdict as the verb, with "as of HH:MM BRT".
 - **FLOW-13:** in `flow --json`, each stage's bottleneck rows add up to that stage's time in the lead, and the rows' shares add up to exactly 100%, as do wait, work and unknown. The terminal and the page list the same ranking, and the verdict's "biggest wait" is its first wait row. Whether a state is work or wait is read from `workflow.cue` and `workflow_pr.cue`, never decided in JS.
+- **FLOW-14:** with today's policy, every what-if says exact and its figures equal the snapshot's: `flow --days 7 --whatif gap=120,slots=engineer:<today>,rounds=none,fixFirst=on --json` has `exact: true` for each and every delta 0 (or null below the sample floor).
+- **FLOW-15:** a what-if that is not exact shows no values, names the figures that differ, and exits 1; `--whatif` with `--from`, or a value out of range, exits 2, and `--from` renders a saved snapshot's what-ifs with no read.
 
 ## Left out on purpose
 

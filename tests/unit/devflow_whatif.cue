@@ -728,3 +728,11 @@ cases: {
 		{get: "bounds", expect: {latencyKept: 2, attributesNow: 2}},
 	]}
 }
+
+cases: {
+	"whatif: fixFirst is reported first, the others in the order they were asked": {suite: "devflow", steps: [
+		{call: "queue.whatIfsFrom", args: [_wFix, [{param: "gap", value: 180}, {param: "rounds", value: 1}, {param: "fixFirst", value: false}]]},
+		{get: "whatif"},
+		{map: {get: "param"}, expect: ["fixFirst", "gap", "rounds"]},
+	]}
+}
