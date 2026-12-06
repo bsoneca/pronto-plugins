@@ -279,6 +279,13 @@ workflow: {
 		// Every state it may go to is a state.
 		states: [string]: next: [...("idle" | "implementing" | "prWaiting" | "prRed" | "blocked" | "stuck")]
 
+		rules: [...#Rule] & [
+			{
+				says: "a red check sends the session back to that pull request until it is green"
+				src:  _owner.freshBranch
+			},
+		]
+
 		forbid: [...#Rule] & [
 			{
 				says:  "starting a newer key while an older one waits at the head of the queue"

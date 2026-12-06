@@ -57,6 +57,9 @@ Rules:
 - **blocked**: the key waits on the owner: it goes back to the Backlog with the question, and the session pulls again. Next: idle. (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "A blocked issue does not hold the queue.")
 - **stuck**: a key holding a slot that no work moves: no pull request and no recent commit, or a red or unarmed pull request. Next: implementing | prRed. (pronto-plugins:devflow/flow.js: "Why an issue holding a slot (Implementing or Review) is stuck")
 
+Rules:
+- a red check sends the session back to that pull request until it is green (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+
 Never:
 - starting a newer key while an older one waits at the head of the queue (pronto-plugins:devflow/dev-flow.md: "pulls the oldest filed")
 - two keys Implementing at once for one person (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
@@ -116,6 +119,7 @@ Rules:
 - a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it (AGENTS.md: "A release that must not wait, or must not happen, is the user's")
 - a flaky scenario is a bug fixed at its cause: a retry, a longer timeout or a fixed sleep is not a fix (AGENTS.md: "A flaky scenario is a bug in the app or the harness, fixed at its cause")
 - an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again (docs/release-cron.md: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run")
+- the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure (AGENTS.md: "A failed release's fix is the first work of")
 
 Never:
 - release@gcp, release@k8s, --rc, --preview=rc or a rollback by hand for an app the loop releases (AGENTS.md: "never `--rc`, `--preview=rc` or a rollback by hand")
@@ -163,6 +167,9 @@ Rules:
 - **loopReport**: event: a loop pass reports · told: the owner · via: chat, "Do not wait for an answer." · once per: once per pass · closed by: none (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
 - **ownerAsk**: event: the owner must say yes · told: the owner · via: chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->` · once per: once per ask and head · closed by: a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it (AGENTS.md: "owner's (every agent's) agent asks the owner in chat, naming it, its head SHA and its workflow")
 
+Rules:
+- a loop report is told in chat and never waits for an answer (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
+
 Owner ask: marker `<!-- owner-ask: <kind> <sha40> -->` · settled by `<!-- owner-yes: <kind> <sha40> -->` · kinds: collaborator-merge, delete-secret, framework-pin, held-file, live-waived, node-first-apply, pause-release, unpark-app · never asked: flips, starting work, held flags
 Rules:
 - the owner is told outcomes and asks, never progress: a flip, the start of work and a held flag are never asked (owner, 2026-12-04: "the owner is told outcomes and asks, never progress")
@@ -180,6 +187,9 @@ Incident (Cloud Monitoring):
 - **filed**: a board issue holds it; its incident closing does not close the issue (owner question 7, open). Next: fixed | filed. (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
 - **fixed**: the bug's issue is Done; the policy firing again after that is a recurrence: open again, filed again (alerts.ts). Next: open | bug. (pronto-plugins:devflow/README.md: "each is filed once as a bug")
 - **closed**: the incident closed before anything was filed for it: only a fact (pronto-plugins:alerts/README.md: "Cloud Monitoring opens an incident when one of an app's policies fires and closes it when it stops.")
+
+Rules:
+- an incident closing does not close its issue (pronto-plugins:devflow/README.md: "and a board check comes before every filing.")
 
 Never:
 - reading a 401 or a 403 as none (pronto-plugins:devflow/README.md: "a 401 or 403 is `alerts: unavailable (...)`, never none")

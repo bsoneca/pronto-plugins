@@ -85,6 +85,13 @@ workflow: alerts: {
 		}
 		states: [string]: next: [...("unavailable" | "none" | "open" | "noise" | "bug" | "filed" | "fixed" | "closed")]
 
+		rules: [...#ARule] & [
+			{
+				says: "an incident closing does not close its issue"
+				src: {file: "devflow/README.md", quote: "and a board check comes before every filing."}
+			},
+		]
+
 		forbid: [...#ARule] & [
 			{
 				says: "reading a 401 or a 403 as none"

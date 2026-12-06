@@ -321,29 +321,54 @@ export function workflowMdDrift() {
   return { same: file === workflowFull(workflowJson()) };
 }
 
-/** The compact section against the machines: its words; for each machine the exact `States:` line it lacks; every
- * rule, prohibition and PR check it lacks, by its `short` or else the first five words of its text; the intro's
- * commands it lacks; a source quote in it; every `short` that is not shorter than its text; and whether `blockOf`
- * accepts it inside a text. */
+/** The compact section against the machines: its words; the exact `States:` line of each machine; and, inside each
+ * machine's own `### ` section only, every rule, prohibition and PR check it lacks (its `short`, else its whole text
+ * without parentheticals); the Owner ask line's marker, settle, kinds and never-asked list; the intro's commands; a
+ * source quote; every `short` not shorter than its text; and whether `blockOf` accepts it inside a text. */
 export function workflowMdCompact() {
   const w = workflowJson();
   const md = workflowMd(w);
   const lines = md.split('\n');
+  const section = (title) => {
+    const at = lines.findIndex((l) => l === `### ${title}`);
+    const end = lines.findIndex((l, n) => n > at && /^### |<!-- devflow:workflow end -->/.test(l));
+    return lines.slice(at, end).join('\n');
+  };
   const names = (s) => (Array.isArray(s) ? s.map((x) => x.name) : Object.keys(s));
-  const machines = [w.lane, w.pr, w.release, w.release.bisect, w.alerts.incident, w.alerts.fingerprint];
-  const stateLines = [`States, in order: ${w.issue.roles.join(' -> ')}. Ends: ${w.issue.dones.join(', ')}.`, ...machines.map((m) => `States: ${names(m.states).join(', ')}.`)];
-  const rules = [
-    ...w.queue.rules, ...w.issue.rules, ...w.release.rules, w.release.driver, ...w.release.record.rules, w.release.bisect.toldOnce, w.release.bisect.noVerdict, ...w.notify.ownerAsk.rules,
-    ...machines.flatMap((m) => m.forbid ?? []), ...w.pr.before,
+  const bare = (says) => says.replace(/\s*\([^()]*\)/g, '');
+  const r = w.release;
+  const a = w.notify.ownerAsk;
+  const machines = [
+    ['Issue', w.issue, w.issue.rules, []],
+    ['Queue', w.queue, w.queue.rules, []],
+    ["Lane (one session's turn)", w.lane, w.lane.rules, w.lane.forbid],
+    ['Pull request', w.pr, w.pr.before, w.pr.forbid],
+    ['Release', r, [...r.rules, r.driver, ...r.record.rules], r.forbid],
+    ['Bisect of a failed release', r.bisect, [r.bisect.toldOnce, r.bisect.noVerdict], r.bisect.forbid],
+    ['Owner asks (notify)', w.notify, [...w.notify.rules, ...a.rules], []],
+    ['Incident (Cloud Monitoring)', w.alerts.incident, w.alerts.incident.rules, w.alerts.incident.forbid],
+    ['Fingerprint (production error logs)', w.alerts.fingerprint, [], w.alerts.fingerprint.forbid],
   ];
-  const has = (r) => (r.short ? md.includes(r.short) : md.includes(r.says.replace(/\s*\([^()]*\)/g, '').split(/\s+/).slice(0, 5).join(' ')));
+  const stateLines = [`States, in order: ${w.issue.roles.join(' -> ')}. Ends: ${w.issue.dones.join(', ')}.`, ...machines.filter(([, m]) => m.states).map(([, m]) => `States: ${names(m.states).join(', ')}.`)];
+  const missing = [];
+  const all = [];
+  for (const [title, , rules, never] of machines) {
+    const body = section(title);
+    for (const x of [...rules, ...never]) {
+      all.push(x);
+      if (!body.includes(x.short ?? bare(x.says))) missing.push(`${title}: ${x.says}`);
+    }
+  }
+  const ask = section('Owner asks (notify)');
+  const askMissing = [a.marker, a.settle, ...a.kinds, ...a.never].filter((x) => !ask.includes(x));
   const needles = ['workflow --full', 'why <repo#n | KEY>', 'pronto-devflow flow'];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1300,
+    under: md.split(/\s+/).filter(Boolean).length < 1400,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
-    missing: rules.filter((r) => !has(r)).map((r) => r.says),
-    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !md.includes(`- ${n}: `)),
-    longShorts: rules.filter((r) => r.short && r.short.split(/\s+/).length >= r.says.split(/\s+/).length).map((r) => r.says),
+    missing,
+    askMissing,
+    missingChecks: w.pr.before.map((b) => b.name).filter((n) => !section('Pull request').includes(`- ${n}: `)),
+    longShorts: all.filter((x) => x.short && x.short.split(/\s+/).length >= x.says.split(/\s+/).length).map((x) => x.says),
     missingNeedles: needles.filter((n) => !md.includes(n)),
     cites: /\(pronto-plugins:|\(owner, |: "/.test(md),
     accepted: blockOf(`before\n${md}after\n`) === md,

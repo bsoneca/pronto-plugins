@@ -92,8 +92,7 @@ workflow: release: {
 			src: {file: "pronto:AGENTS.md", quote: "it never runs `release@gcp` or `release@k8s` for that app"}
 		},
 		{
-			says:  "nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it"
-			short: "nor --rc, --preview=rc or a rollback by hand: a change reaches production once on main"
+			says: "nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it"
 			src: {file: "pronto:AGENTS.md", quote: "never `--rc`, `--preview=rc` or a rollback by hand"}
 		},
 		{
@@ -121,12 +120,12 @@ workflow: release: {
 		},
 		{
 			says:  "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue"
-			short: "a failed release's fix is a P1 bug for the release engineer, which jumps the queue"
+			short: "a failed release's fix is filed as a P1 bug for the release engineer, which jumps the queue"
 			src: {file: "pronto:AGENTS.md", quote: "Fixes from production deploy must be high priority for"}
 		},
 		{
 			says:  "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it"
-			short: "a release that must not wait or must not happen is the owner's call: pause release-cron, never race it"
+			short: "a release that must not wait or must not happen is the owner's call: the owner pauses release-cron, never races it"
 			src: {file: "pronto:AGENTS.md", quote: "A release that must not wait, or must not happen, is the user's"}
 		},
 		{
@@ -135,8 +134,13 @@ workflow: release: {
 		},
 		{
 			says:  "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again"
-			short: "an ordinary scenario failure is not retried: one failure fails the pass; only a wedged browser reruns"
+			short: "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser reruns"
 			src: {file: "pronto:docs/release-cron.md", quote: "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"}
+		},
+		{
+			says:  "the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure"
+			short: "after a failed release, check which revision is serving before saying what is live"
+			src: {file: "pronto:AGENTS.md", quote: "A failed release's fix is the first work of"}
 		},
 	]
 

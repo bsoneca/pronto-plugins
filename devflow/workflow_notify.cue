@@ -41,6 +41,12 @@ import "encoding/json"
 _told: {owner: "2026-12-04", says: "the owner is told outcomes and asks, never progress"}
 
 workflow: notify: {
+	rules: [...#NRule] & [
+		{
+			says: "a loop report is told in chat and never waits for an answer"
+			src:  _told
+		},
+	]
 	routes: [string]: #Route
 	routes: {
 		automerge: {

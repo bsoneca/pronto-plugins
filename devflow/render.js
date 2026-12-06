@@ -111,7 +111,7 @@ function issueMd(w) {
 
 const queueMd = (w) => ["### Queue", ...rules("Rules:", w.queue.rules)];
 
-const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...never(w.lane.forbid)];
+const laneMd = (w) => ["### Lane (one session's turn)", ...statesMd(w.lane.states), "", ...rules("Rules:", w.lane.rules), ...never(w.lane.forbid)];
 
 const prMd = (w) => [
   "### Pull request",
@@ -157,6 +157,7 @@ function notifyMd(w) {
     "### Notify routes",
     ...Object.entries(n.routes).map(([name, r]) => `- **${name}**: event: ${r.event} · told: ${r.audience} · via: ${r.channel} · once per: ${r.dedup} · closed by: ${r.closedBy}${cite(r.src)}`),
     "",
+    ...rules("Rules:", n.rules),
     `Owner ask: marker \`${a.marker}\` · settled by \`${a.settle}\` · kinds: ${[...a.kinds].sort().join(", ")} · never asked: ${a.never.join(", ")}`,
     ...rules("Rules:", a.rules),
   ];
@@ -167,6 +168,7 @@ const alertsMd = (w) => [
   "Incident (Cloud Monitoring):",
   ...statesMd(w.alerts.incident.states),
   "",
+  ...rules("Rules:", w.alerts.incident.rules),
   ...never(w.alerts.incident.forbid),
   "Fingerprint (production error logs):",
   ...statesMd(w.alerts.fingerprint.states),
@@ -213,19 +215,19 @@ export function workflowMd(w) {
     "",
     ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules }),
     ...machine("Queue", { rules: w.queue.rules }),
-    ...machine("Lane (one session's turn)", { states: w.lane.states, never: w.lane.forbid }),
+    ...machine("Lane (one session's turn)", { states: w.lane.states, rules: w.lane.rules, never: w.lane.forbid }),
     ...machine("Pull request", {
       states: w.pr.states,
-      lines: ["Checks before it merges, reported by `pronto-devflow prstate`:", ...w.pr.before.map((b) => `- ${b.name}: ${said(b)}`)],
+      lines: ["Checks before it merges: the agent's duty; automerge enforces none of them (`pronto-devflow prstate`):", ...w.pr.before.map((b) => `- ${b.name}: ${said(b)}`)],
       never: w.pr.forbid,
     }),
     ...machine("Release", { states: r.states, lines: [`Driver: ${said(r.driver)}.`], rules: [...r.rules, ...r.record.rules], never: r.forbid }),
     ...machine("Bisect of a failed release", { states: r.bisect.states, rules: [r.bisect.toldOnce, r.bisect.noVerdict], never: r.bisect.forbid }),
     ...machine("Owner asks (notify)", {
       lines: [`Owner ask: marker \`${a.marker}\`, settled by \`${a.settle}\`; kinds: ${[...a.kinds].sort().join(", ")}; never asked: ${a.never.join(", ")}.`],
-      rules: a.rules,
+      rules: [...w.notify.rules, ...a.rules],
     }),
-    ...machine("Incident (Cloud Monitoring)", { states: w.alerts.incident.states, never: w.alerts.incident.forbid }),
+    ...machine("Incident (Cloud Monitoring)", { states: w.alerts.incident.states, rules: w.alerts.incident.rules, never: w.alerts.incident.forbid }),
     ...machine("Fingerprint (production error logs)", { states: w.alerts.fingerprint.states, never: w.alerts.fingerprint.forbid }),
     MD_END,
   ];

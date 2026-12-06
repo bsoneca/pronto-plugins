@@ -88,6 +88,15 @@
                     }
                 }
             },
+            "rules": [
+                {
+                    "says": "an incident closing does not close its issue",
+                    "src": {
+                        "file": "devflow/README.md",
+                        "quote": "and a board check comes before every filing."
+                    }
+                }
+            ],
             "forbid": [
                 {
                     "says": "reading a 401 or a 403 as none",
@@ -502,6 +511,15 @@
         ]
     },
     "notify": {
+        "rules": [
+            {
+                "says": "a loop report is told in chat and never waits for an answer",
+                "src": {
+                    "owner": "2026-12-04",
+                    "says": "the owner is told outcomes and asks, never progress"
+                }
+            }
+        ],
         "routes": {
             "automerge": {
                 "event": "automerge holds, conflicts or retargets a pull request",
@@ -1333,7 +1351,7 @@
             {
                 "name": "opus-review",
                 "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
-                "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator",
+                "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge",
                 "src": {
                     "owner": "2026-12-04",
                     "says": "the Opus marker is reported by status, not enforced by automerge"
@@ -1433,7 +1451,7 @@
         "forbid": [
             {
                 "says": "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
-                "short": "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes for this head; either way ci and gate success, base main, Opus code and security passes",
+                "short": "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
                 "src": {
                     "file": "pronto:AGENTS.md",
                     "quote": "An agent never merges by hand with `--admin`, not even while"
@@ -1649,6 +1667,15 @@
                 }
             }
         },
+        "rules": [
+            {
+                "says": "a red check sends the session back to that pull request until it is green",
+                "src": {
+                    "owner": "2026-11-16",
+                    "says": "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."
+                }
+            }
+        ],
         "forbid": [
             {
                 "says": "starting a newer key while an older one waits at the head of the queue",
@@ -1796,7 +1823,6 @@
             },
             {
                 "says": "nor --rc, --preview=rc or a rollback by hand: a change reaches production once it is on main and its run releases it",
-                "short": "nor --rc, --preview=rc or a rollback by hand: a change reaches production once on main",
                 "src": {
                     "file": "pronto:AGENTS.md",
                     "quote": "never `--rc`, `--preview=rc` or a rollback by hand"
@@ -1842,7 +1868,7 @@
             },
             {
                 "says": "a failed release's fix must be high priority for the release engineer: filed as a P1 bug, which jumps the queue",
-                "short": "a failed release's fix is a P1 bug for the release engineer, which jumps the queue",
+                "short": "a failed release's fix is filed as a P1 bug for the release engineer, which jumps the queue",
                 "src": {
                     "file": "pronto:AGENTS.md",
                     "quote": "Fixes from production deploy must be high priority for"
@@ -1850,7 +1876,7 @@
             },
             {
                 "says": "a release that must not wait, or must not happen, is the owner's call, made by pausing release-cron, never by racing it",
-                "short": "a release that must not wait or must not happen is the owner's call: pause release-cron, never race it",
+                "short": "a release that must not wait or must not happen is the owner's call: the owner pauses release-cron, never races it",
                 "src": {
                     "file": "pronto:AGENTS.md",
                     "quote": "A release that must not wait, or must not happen, is the user's"
@@ -1865,10 +1891,18 @@
             },
             {
                 "says": "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser is run again",
-                "short": "an ordinary scenario failure is not retried: one failure fails the pass; only a wedged browser reruns",
+                "short": "an ordinary scenario failure is not retried (no RETRY_FAILED): one failure fails the pass; only a wedged browser reruns",
                 "src": {
                     "file": "pronto:docs/release-cron.md",
                     "quote": "hand, retries an ordinary scenario failure (no `RETRY_FAILED`): one failure fails the pass; only a wedged browser is run"
+                }
+            },
+            {
+                "says": "the run failed: before its release step (a rehearsal, preview or android failure, a run that ended before its slot) nothing was released; at or after the release or confirm phase the new revision may already be serving, so check which revision is serving before saying what is live. The failure's fix is the first work of the agent that fixes it; the next run waits the gap, or starts at once when main moves past the failed commit by a change that concerns the failure",
+                "short": "after a failed release, check which revision is serving before saying what is live",
+                "src": {
+                    "file": "pronto:AGENTS.md",
+                    "quote": "A failed release's fix is the first work of"
                 }
             }
         ],
