@@ -3,14 +3,16 @@
 // seed that logs each write, so a case can say what a run wrote and that a second run wrote nothing. The
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
-import { contextOf, file as fileIssue, flowStatus, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { prFactsOf, prMachine, workflowJson } from '../../devflow/flow.js';
 import { prLines } from '../../devflow/prs.ts';
 import { whyPrData, whyPrLines } from '../../devflow/now.ts';
-import { decideForTest, guardFactsForTest, prReplay } from '../../devflow/replay.js';
-import { prEvents, prHistory, prTimeline, retryDelay } from '../../devflow/events.ts';
+import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
+import { tokenOf } from '../../devflow/spec.ts';
+import { Plane, tripBreaker } from '../../devflow/plane.ts';
+import { prEvents, prHistory, prTimeline, reduceRuns, releaseEvents, retryDelay } from '../../devflow/events.ts';
 
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
@@ -62,7 +64,7 @@ function flowOf(seed) {
 /** An in-memory Board of the seed: `inboxMade` (default true) makes the inbox project with its three
  * states (else it is absent, or with Plane's own five when `connect` makes it); `items` the inbox's
  * issues `{seq, state, title, html, created}`; `issues` the board's `{seq, name, state, module, priority, bug, feature, hold (the on-hold label), ready, created, parent (a seq), completed, moves}; `order`, `jump` and `childrenAtUmbrella` set the flow's queue` (`ready`
- * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
+ * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failMovesFor` (the seqs whose stateMoves reject), `limitAfter` (stateMoves answers a 429 after that many calls), a move's `from` (the state it left), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
  * `modules` its modules; `failOnce` a write method that throws its first call (`issues` instead: the
  * inbox's list of issues, failing as Plane's 500 does, with a body); `failAfter` a method whose first
  * call does its work, writes included, then throws, as a lost answer does. Writes are logged. */
@@ -71,6 +73,7 @@ function boardOf(seed) {
   let failing = seed.failOnce;
   let lost = seed.failAfter;
   let n = 0;
+  let limitCalls = 0;
   const id = (p) => `${p}-${++n}`;
   const projects = [{ id: 'p-acme', name: 'acme', identifier: 'ACME' }];
   const states = { 'p-acme': SPEC.map((s) => ({ id: `s-acme-${s.name}`, name: s.name, group: s.group, color: s.color })) };
@@ -95,7 +98,7 @@ function boardOf(seed) {
       id: `i-acme-${i.seq}`, name: i.name ?? `issue ${i.seq}`, sequence_id: i.seq, state: `s-acme-${i.state ?? 'Backlog'}`, priority: i.priority ?? 'none', project: 'p-acme',
       created_at: i.created, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
     });
-    moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at }))];
+    moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at, ...(m.from ? { from: `s-acme-${m.from}` } : {}) }))];
     if (i.comments) comments[`i-acme-${i.seq}`] = i.comments.map((c) => ({ ...c }));
     if (i.module) (modIssues[i.module] ??= []).push(`i-acme-${i.seq}`);
   }
@@ -147,7 +150,8 @@ function boardOf(seed) {
     comments: (_p, iid) => (comments[iid] ?? []).map((c) => ({ ...c })),
     setLabels: (p, iid, labels) => { const hit = issues[p].find((i) => i.id === iid); write('setLabels', `${byId(p).identifier}-${hit.sequence_id}`, labels.join(',')); hit.labels = [...labels]; },
     stateMoves: (_p, iid) => {
-      if (seed.failMoves) throw new Error('plane GET activities: 500');
+      if (seed.limitAfter !== undefined && ++limitCalls > seed.limitAfter) throw new Error('plane GET /activities/?per_page=100: 429 {"error_code":5900,"error_message":"RATE_LIMIT_EXCEEDED"}');
+      if (seed.failMoves || (seed.failMovesFor ?? []).includes(Number(iid.replace('i-acme-', '')))) throw new Error('plane GET activities: 500');
       return (moves[iid] ?? []).map((m) => ({ ...m }));
     },
     moveIssue: (p, iid, state) => {
@@ -273,18 +277,19 @@ export async function starts(seed, key, claim = false, session = undefined) {
 
 /** The flow verb's work (devflow/queue.ts flowStatus) `runs` times on the seed's board with a read cache kept between runs:
  * each run's lines, stats and transitions, and the activity reads it made (the cache's saving). `days` is the window. */
-export async function flowRuns(seed, days = 7, runs = 1) {
+export async function flowRuns(seed, days = 7, runs = 1, opts = {}) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
   const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
-  const kept = new Map();
+  const kept = new Map(Object.entries(opts.kept ?? {}));
   const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
+  const sleeps = [];
   const out = [];
   for (let r = 0; r < runs; r++) {
     delete f.served.stateMoves;
     const all = await f.board.issues('p-acme', true);
-    const res = await flowStatus(f.board, ctx, all, new Date(seed.now), days, cache);
-    out.push({ ...res, activity: f.served.stateMoves ?? 0 });
+    const res = await flowStatus(f.board, ctx, all, new Date(seed.now), days, cache, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 });
+    out.push({ ...res, activity: f.served.stateMoves ?? 0, sleeps: sleeps.splice(0) });
   }
   return out;
 }
@@ -565,6 +570,7 @@ export function eventShape(events) {
   const out = [];
   events.forEach((e, i) => {
     const bad = (m) => out.push(`${i}: ${m}`);
+    if (e.machine === 'issue' || e.machine === 'release') return shapeOther(e, bad);
     for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'guard', 'head', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
     if (e.machine !== 'pr') bad('machine');
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/.test(e.id)) bad('id');
@@ -580,6 +586,42 @@ export function eventShape(events) {
     if (!kinds.includes(e.src?.kind) || (e.src.ref !== undefined && !/^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(e.src.ref))) bad('src');
   });
   return out;
+}
+
+/** The problems of an issue or release event against events.cue's #IssueEvent and #ReleaseEvent (the keys, shapes and words a case reads), reported with `bad`. */
+function shapeOther(e, bad) {
+  const time = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/;
+  const ref = (r) => r === undefined || /^[A-Za-z0-9 ()_.:#-]{1,64}$/.test(r);
+  if (e.machine === 'issue') {
+    const roles = [...workflowJson().issue.roles, 'cancelled'];
+    for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'facts', 'src'].includes(k)) bad(`field ${k}`);
+    if (!/^[A-Z]{2,12}-\d+$/.test(e.id)) bad('id');
+    if (!time.test(e.at)) bad('at');
+    if (!(e.from === null || roles.includes(e.from)) || !roles.includes(e.to)) bad('role');
+    for (const [k, v] of Object.entries(e.facts ?? {})) if (k !== 'lane' || !['engineer', 'SRE', 'architect'].includes(v)) bad(`fact ${k}=${v}`);
+    if (!['create', 'move'].includes(e.src?.kind) || e.src.ref !== undefined) bad('src');
+    return;
+  }
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const states = Object.keys(workflowJson().release.states);
+  for (const k of Object.keys(e)) if (!['machine', 'id', 'at', 'from', 'to', 'head', 'guard', 'facts', 'unknown', 'src'].includes(k)) bad(`field ${k}`);
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(e.id)) bad('id');
+  if (!time.test(e.at)) bad('at');
+  if (!(e.from === null || states.includes(e.from)) || !states.includes(e.to)) bad('state');
+  if (e.head !== undefined && !/^[0-9a-f]{8}$/.test(e.head)) bad('head');
+  if (e.guard !== undefined && !(Number.isInteger(e.guard) && e.guard >= 0)) bad('guard');
+  const flat = { running: [true, false], phase: ['', 'slot', 'rehearse', 'android', 'preview', 'release', 'confirm'], unhandled: ['', 'released', 'failed'], paused: [true, false], due: [true, false] };
+  for (const [k, v] of Object.entries(e.facts ?? {})) {
+    if (k in flat) flat[k].includes(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'outcome') ['released', 'failed', 'stopped'].includes(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'cause') /^[A-Za-z]{0,32}$/.test(v) || bad(`fact ${k}=${v}`);
+    else if (k === 'gapMin') (Number.isInteger(v) && v > 0) || bad(`fact ${k}=${v}`);
+    else if (k === 'steps') for (const [n, secs] of Object.entries(v)) (n in data.release.stepPhase && Number.isInteger(secs) && secs >= 0) || bad(`step ${n}=${secs}`);
+    else bad(`fact ${k}`);
+  }
+  if (!e.facts || typeof e.facts !== 'object') bad('facts');
+  for (const k of e.unknown ?? []) if (k !== 'unhandled' || 'unhandled' in e.facts) bad(`unknown ${k}`);
+  if (!['start', 'step', 'end', 'skip', 'deadline'].includes(e.src?.kind) || !ref(e.src.ref)) bad('src');
 }
 
 /** For each event, which of `names` its facts do not hold. */
@@ -732,4 +774,176 @@ export async function prHistoryRuns(flow, pr, nodes, steps) {
 export function whyHistory(view, opts, history, unavailable) {
   const d = whyPrData(opts.repo, 1, prFactsOf(view, opts), history, unavailable);
   return { history: 'history' in d ? d.history : 'absent', unavailable: d.historyUnavailable ?? null };
+}
+
+/** The events and notes of an issue's `issueReplay`, `map` giving each state id's role (absent: none). */
+export function issueReplayOf(issue, map) {
+  return issueReplay(issue, (id) => map[id] ?? null);
+}
+
+/** `issueReplay` twice, and on the moves reversed: whether they are the same, and how many events. */
+export function issueReplayStable(issue, map) {
+  const a = issueReplayOf(issue, map);
+  const b = issueReplayOf(structuredClone(issue), map);
+  const c = issueReplayOf({ ...issue, moves: [...issue.moves].reverse() }, map);
+  return { same: JSON.stringify(a) === JSON.stringify(b), reversed: JSON.stringify(a.events) === JSON.stringify(c.events), count: a.events.length };
+}
+
+/** `issueEvents` `runs` times on the seed's board with a read cache kept between runs (`kept` the entries it starts with): each run's events as `[key, from, to]`, what it named unavailable and the activity reads it made. */
+export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const kept = new Map(Object.entries(opts.kept ?? {}));
+  const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
+  const out = [];
+  const sleeps = [];
+  for (let r = 0; r < runs; r++) {
+    delete f.served.stateMoves;
+    const all = await f.board.issues('p-acme', true);
+    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 });
+    out.push({ events: res.events.map((e) => [e.id, e.from, e.to, e.src.kind, e.facts?.lane ?? null]), unavailable: res.unavailable, activity: f.served.stateMoves ?? 0, sleeps: sleeps.splice(0) });
+  }
+  return out;
+}
+
+/** The release events of `runs` (reduced lines) at or after `opts.since` (default all), and the notes (text only), as `releaseReplay` gives them. */
+export function releaseReplayOf(runs, app, opts = {}) {
+  const r = releaseReplay(runs, app, { readAt: opts.readAt, pollMin: opts.pollMin });
+  const since = opts.since ? Date.parse(opts.since) : -Infinity;
+  return { events: r.events.filter((e) => Date.parse(e.at) >= since), notes: r.notes.map((n) => n.text) };
+}
+
+/** `releaseReplay` twice: whether the two runs are the same, and how many events. */
+export function releaseReplayTwice(runs, app) {
+  const a = releaseReplay(runs, app, {});
+  const b = releaseReplay(structuredClone(runs), app, {});
+  return { same: JSON.stringify(a) === JSON.stringify(b), count: a.events.length };
+}
+
+/** The step names `devflow/events.json` takes a phase for, and those release-cron/schema.cue writes into a run's `steps`: a renamed step shows as two lists that differ (`same` false). */
+export function releaseStepNames() {
+  const schema = Deno.readTextFileSync(new URL('../../release-cron/schema.cue', import.meta.url));
+  const block = /\n\tsteps: \{\n([^}]*)\n\t\}/.exec(schema)?.[1] ?? '';
+  const names = [...block.matchAll(/^\s*\w+:\s*"([^"]+)"/gm)].map((m) => m[1]).sort();
+  const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
+  const events = Object.keys(data.release.stepPhase).sort();
+  const causeBlock = /\n\tcauses: \{\n([^}]*)\n\t\}/.exec(schema)?.[1] ?? '';
+  const causes = [...causeBlock.matchAll(/^\s*(\w+):\s*"/gm)].map((m) => m[1]).sort();
+  return { same: names.length > 0 && JSON.stringify(names) === JSON.stringify(events), causesSame: causes.length > 0 && JSON.stringify(causes) === JSON.stringify([...data.release.causes].sort()), schema: names, events };
+}
+
+/** `releaseEvents` on a temporary state directory of `files` (`{app: runs.jsonl text}`; a value null makes the app's directory with no file): the events as `[id, from, to, kind]`, what was unavailable, and, as text, whether anything printed holds `leak`. */
+export function releaseEventsRuns(files, apps, days, now, leak, home = false) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('HOME');
+  // `home`: the state directory is the default one under a temporary HOME, and what is printed must never name it.
+  const root = home ? `${dir}/.cache/pronto/release-cron` : dir;
+  if (home) Deno.env.set('HOME', dir);
+  try {
+    for (const [app, text] of Object.entries(files)) {
+      Deno.mkdirSync(`${root}/${app}`, { recursive: true });
+      if (text !== null) Deno.writeTextFileSync(`${root}/${app}/runs.jsonl`, text);
+    }
+    const r = home ? releaseEvents(apps, days, new Date(now)) : releaseEvents(apps, days, new Date(now), dir);
+    return { events: r.events.map((e) => [e.id, e.from, e.to, e.src.kind]), unavailable: r.unavailable.map((u) => u.replaceAll(dir, '<dir>')), leaked: (leak ? JSON.stringify(r).includes(leak) : false) || JSON.stringify(r).includes(dir) && home };
+  } finally {
+    if (home) was === undefined ? Deno.env.delete('HOME') : Deno.env.set('HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `reduceRuns` of `lines` (objects, or a string kept as it is) joined one to a line. */
+export function reduced(lines, app = 'brawl-chess') {
+  return reduceRuns(lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n'), app);
+}
+
+/** `cue vet -d <definition>` of the events (the CUE package ./devflow, `CUE` the binary): whether it passes, and the first lines of what it says. The JS shape check cannot drift from the schema while this holds. */
+export function vetEvents(definition, events) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    Deno.writeTextFileSync(`${dir}/events.ndjson`, events.map((e) => JSON.stringify(e)).join('\n') + '\n');
+    const root = new URL('../../', import.meta.url).pathname;
+    const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-d', definition, './devflow', `${dir}/events.ndjson`], cwd: root, stdout: 'piped', stderr: 'piped' }).outputSync();
+    return { ok: r.success && events.length > 0, count: events.length, said: new TextDecoder().decode(r.stderr).split('\n').slice(0, 3).join('\n') };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The breaker a failure writes under `dir`: `tripBreaker` for each of `steps` (`{failure, retryAfter, now}`, `open` an until already there), the value `down-until` holds after each, as an offset from that step's now (null: none written). */
+export async function breakerWrites(open, steps) {
+  const dir = Deno.makeTempDirSync();
+  try {
+    if (open !== null) Deno.writeTextFileSync(`${dir}/down-until`, String(open));
+    const out = [];
+    for (const st of steps) {
+      await tripBreaker(dir, st.failure, st.retryAfter ?? null, st.now);
+      let v = null;
+      try { v = Number(Deno.readTextFileSync(`${dir}/down-until`)) - st.now; } catch { /* none written */ }
+      out.push(v);
+    }
+    return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** A Plane call that answers a 429 with a Retry-After of 20 ms and then 200, on a fake fetch: whether the call went through and the breaker file it left (ms after the call began, 0 to 120000 when sane). */
+export async function plane429() {
+  const dir = Deno.makeTempDirSync();
+  const keep = { calls: Deno.env.get('PLANE_CALLS_DIR'), fetch: globalThis.fetch };
+  Deno.env.set('PLANE_CALLS_DIR', dir);
+  let n = 0;
+  globalThis.fetch = () => Promise.resolve(++n === 1 ? new Response('{"error_code":5900}', { status: 429, headers: { 'retry-after': '0.02' } }) : new Response('{"results":[]}', { status: 200 }));
+  try {
+    const t0 = Date.now();
+    const got = await new Plane('https://plane.test', 'ws', 'tok').projects();
+    const until = Number(Deno.readTextFileSync(`${dir}/down-until`));
+    return { fetches: n, ok: Array.isArray(got), wrote: until - t0 >= 0 && until - t0 <= 120000 };
+  } finally {
+    globalThis.fetch = keep.fetch;
+    keep.calls === undefined ? Deno.env.delete('PLANE_CALLS_DIR') : Deno.env.set('PLANE_CALLS_DIR', keep.calls);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** `tokenOf` for a Secret Manager token of project `project` on a fake gcloud whose configurations are `configs` (`[{name, project}]`; their accounts are never in it): the calls it made as `[verb, config chosen for it]`, and the token. `envSet`: a CLOUDSDK_ACTIVE_CONFIG_NAME already in the environment. */
+export async function tokenRuns(configs, project, envSet = null, opts = {}) {
+  const saved = { cfg: Deno.env.get('CLOUDSDK_ACTIVE_CONFIG_NAME'), tok: Deno.env.get('PLANE_TOKEN') };
+  Deno.env.delete('PLANE_TOKEN');
+  envSet === null ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', envSet);
+  const calls = [];
+  const run = (_c, args, o = {}) => {
+    const name = o.env?.CLOUDSDK_ACTIVE_CONFIG_NAME ?? null;
+    calls.push([args[0] === 'config' ? 'list' : 'access', name]);
+    if (args[0] === 'config') return Promise.resolve({ ok: true, out: JSON.stringify(configs.map((c) => ({ name: c.name, is_active: c.active === true, properties: { core: { project: c.project, account: 'someone' } } }))), err: '' });
+    return Promise.resolve(name !== null && name === opts.failUnder ? { ok: false, out: '', err: 'denied' } : { ok: true, out: 'secret-value\n', err: '' });
+  };
+  try {
+    let token = null;
+    for (let i = 0; i < (opts.times ?? 1); i++) token = await tokenOf({ token: { kind: 'secret-manager', secret: 's', project } }, run);
+    return { calls, got: token === 'secret-value' };
+  } finally {
+    saved.cfg === undefined ? Deno.env.delete('CLOUDSDK_ACTIVE_CONFIG_NAME') : Deno.env.set('CLOUDSDK_ACTIVE_CONFIG_NAME', saved.cfg);
+    if (saved.tok !== undefined) Deno.env.set('PLANE_TOKEN', saved.tok);
+  }
+}
+
+/** `flowStatus` on the seed's board (whose stateMoves answer a 429 after `limitAfter` calls) with a cache that counts its saves: whether it threw a 429, how many times the cache was saved and how many reads it held then. */
+export async function flowLimited(seed) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const kept = new Map();
+  let saves = 0;
+  let held = 0;
+  const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => { saves++; held = kept.size; } };
+  let error = null;
+  try {
+    await flowStatus(f.board, ctx, await f.board.issues('p-acme', true), new Date(seed.now), 7, cache, { ms: 0, sleep: () => Promise.resolve(), now: () => 0 });
+  } catch (e) {
+    error = e.message;
+  }
+  return { threw429: /429/.test(error ?? ''), saves, held };
 }

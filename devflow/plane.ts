@@ -65,6 +65,14 @@ async function giveToken(t: { path: string; nonce: string }) {
   } catch { /* already gone */ }
 }
 
+/** Opens the shared breaker for a failure that says Plane is down (30 s) or that the key is limited (a 429: what Plane's Retry-After says, else a minute, at most 2): new calls wait it out instead of asking again at once. It never shortens a breaker already open. */
+export async function tripBreaker(dir: string, failure: number | "timeout" | "network", retryAfter: number | null, now = Date.now()) {
+  const ms = tripsBreaker(failure) ? 30_000 : failure === 429 ? Math.min(retryAfter ?? 60_000, 120_000) : 0;
+  if (!ms) return;
+  const open = await downUntil(dir);
+  await Deno.writeTextFile(`${dir}/down-until`, String(Math.max(now + ms, Number.isFinite(open) ? open! : 0))).catch(() => {});
+}
+
 export class Plane implements Board {
   constructor(readonly origin: string, readonly workspace: string, private readonly token: string) {}
 
@@ -108,7 +116,7 @@ export class Plane implements Board {
       } finally {
         await giveToken(token);
       }
-      if (tripsBreaker(failure)) await Deno.writeTextFile(`${dir}/down-until`, String(Date.now() + 30_000)).catch(() => {});
+      await tripBreaker(dir, failure, retryAfter);
       if (ok) {
         if (!text) return null;
         try {
@@ -185,13 +193,14 @@ export class Plane implements Board {
   addToCycle = (project: string, cycle: string, issues: string[]) => this.call("POST", `${this.p(project)}/cycles/${cycle}/cycle-issues/`, { issues });
 
   /** An issue's moves into each state, from its activity: the rows whose field is `state` carry the
-   * state's id (new_identifier) and when (created_at). One read an issue; Plane's order is not relied on.
+   * state's id (new_identifier), the one it left (old_identifier) and when (created_at). One read an issue; Plane's order is not relied on.
    * Every issue's activity holds at least its creation, so an empty list is a failed read, never "no
    * moves": it throws, as a silent fallback would date every issue by its creation. */
-  stateMoves = async (project: string, id: string): Promise<{ to: string; at: string }[]> => {
-    const rows = await this.all<{ field?: string | null; new_identifier?: string | null; created_at: string }>(`${this.p(project)}/issues/${id}/activities/`);
+  stateMoves = async (project: string, id: string): Promise<{ to: string; at: string; from: string | null }[]> => {
+    const rows = await this.all<{ field?: string | null; new_identifier?: string | null; old_identifier?: string | null; created_at: string }>(`${this.p(project)}/issues/${id}/activities/`);
     if (!rows.length) throw new Error(`plane: the activity of issue ${id} is empty, though it holds at least its creation`);
-    return rows.filter((a) => a.field === "state" && a.new_identifier).map((a) => ({ to: a.new_identifier!, at: a.created_at }));
+    // `from` is the state the issue left (old_identifier): the first move's says where the issue began, which no row of its own does.
+    return rows.filter((a) => a.field === "state" && a.new_identifier).map((a) => ({ to: a.new_identifier!, at: a.created_at, from: a.old_identifier || null }));
   };
 
   issues = (project: string, light = false) => this.all<Issue>(`${this.p(project)}/issues/${light ? `?fields=${LIGHT}` : ""}`);

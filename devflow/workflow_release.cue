@@ -24,6 +24,37 @@ import "list"
 	src!:   #PSource
 }
 
+// The causes release-cron records for a run (release-cron/schema.cue causes); a run with none has "".
+_releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFailed", "previewStopped", "endedBeforeSlot", "signal", "treeMoved", "androidFailed"]
+#ReleaseCause: or(_releaseCauses)
+
+// The flat facts the top state is decided on, derived from #ReleaseIn (flow.js releaseFactsOf derives the same, held by the cases).
+#ReleaseFacts: {
+	running: bool
+	// The phase of this app's run (release-active, only when its line is this app's), else "".
+	phase: "" | "slot" | "rehearse" | "android" | "preview" | "release" | "confirm"
+	// The last run's outcome while the loop has not handled it (the release's record, the failure's fix-first issue).
+	unhandled: "" | "released" | "failed"
+	paused:    bool
+	// A run is due: the gap elapsed, no run yet, a CD job's commit, or main moved past a failed commit by a change that concerns it.
+	due: bool
+}
+#ReleaseGuard: {
+	eq?: {for k, v in #ReleaseFacts {(k)?: v}}
+	ne?: {for k, v in #ReleaseFacts {(k)?: v}}
+}
+
+// Whether a guard holds on the release facts.
+#RHolds: {
+	g: #ReleaseGuard
+	F: #ReleaseFacts
+	_eq: [if g.eq != _|_ {g.eq}, {}][0]
+	_ne: [if g.ne != _|_ {g.ne}, {}][0]
+	_missEq: [for k, v in _eq if F[k] != v {k}]
+	_missNe: [for k, v in _ne if F[k] == v {k}]
+	ok: len(_missEq)+len(_missNe) == 0
+}
+
 workflow: release: {
 	// 2 h after a run ends, released or failed (`gap: 120`); the lead's lease is fresh for 30 min.
 	gapMin:         120
@@ -73,6 +104,20 @@ workflow: release: {
 			src: {file: "pronto:docs/release-cron.md", quote: "a paused run started by `cd` skips, and says so in the job's summary."}
 		}
 	}
+
+	// The loop's top state as an ordered guard table, as the PR machine's states are: the first row whose `when` holds on
+	// the #ReleaseFacts is the state (flow.js releaseState reads this, held equal to the CUE by the cases). A guard is a
+	// conjunction of `eq` and `ne`; `{}` holds on any facts. A row is tried only after the rows above it failed, so the
+	// third row's guard names `paused: false, unhandled: ""`, which the rows above it ruled out for the rows below.
+	top: [...{name!: or([for k, _ in states {k}]), when!: [_, ...] & [...#ReleaseGuard]}] & [
+		{name: "rehearsing", when: [for p in ["slot", "rehearse", "android", "preview"] {eq: {running: true, phase: p}}]},
+		{name: "releasing", when: [for p in ["release", "confirm"] {eq: {running: true, phase: p}}]},
+		{name: "fetching", when: [{eq: {running: true}}, {eq: {due: true, paused: false, unhandled: ""}}]},
+		{name: "released", when: [{eq: {unhandled: "released"}}]},
+		{name: "failed", when: [{eq: {unhandled: "failed"}}]},
+		{name: "paused", when: [{eq: {paused: true}}]},
+		{name: "waiting-gap", when: [{}]},
+	]
 
 	// Who starts the runs: the lead's Claude Code session while its lease (`<state>/driver`) was touched
 	// in the last driverLeaseMin minutes, else the `cd` workflow.
@@ -317,7 +362,7 @@ workflow: release: {
 	}
 	lastRun: *null | {
 		outcome: "released" | "failed" | "skipped" | "dry" | "bisect" | "stopped"
-		cause:   *"" | "noVerdict" | "rehearsalFailed" | "rehearsalStopped" | "previewFailed" | "previewStopped" | "endedBeforeSlot" | "signal" | "treeMoved" | "androidFailed"
+		cause:   *"" | #ReleaseCause
 	}
 	unhandled:           *false | bool
 	lastEnd:             *null | int
@@ -348,16 +393,22 @@ workflow: release: {
 		"",
 	][0]
 
-	top: [
-		if in.running && list.Contains(["slot", "rehearse", "android", "preview"], _phase) {"rehearsing"},
-		if in.running && list.Contains(["release", "confirm"], _phase) {"releasing"},
-		if in.running {"fetching"},
-		if in.unhandled && in.lastRun != null if in.lastRun.outcome == "released" {"released"},
-		if in.unhandled && in.lastRun != null if in.lastRun.outcome == "failed" {"failed"},
-		if in.paused {"paused"},
-		if _due {"fetching"},
-		"waiting-gap",
-	][0]
+	// The flat facts the top state is decided on.
+	facts: #ReleaseFacts & {
+		running: in.running
+		phase:   _phase
+		unhandled: [
+			if in.unhandled && in.lastRun != null if in.lastRun.outcome == "released" {"released"},
+			if in.unhandled && in.lastRun != null if in.lastRun.outcome == "failed" {"failed"},
+			"",
+		][0]
+		paused: in.paused
+		due:    _due
+	}
+
+	// The first row of workflow.release.top whose `when` holds on the facts.
+	_topHit: [for r in workflow.release.top if len([for g in r.when if (#RHolds & {"g": g, F: facts}).ok {g}]) > 0 {r}]
+	top: _topHit[0].name
 
 	// The lead while its lease is fresh (touched strictly less than 30 min ago: cd's `find -mmin -30`), else cd.
 	driver: [

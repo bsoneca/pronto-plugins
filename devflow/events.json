@@ -120,5 +120,42 @@
             "block",
             "none"
         ]
+    },
+    "release": {
+        "stepPhase": {
+            "prepare": "",
+            "slot": "slot",
+            "rehearse": "rehearse",
+            "rehearse+preview": "rehearse",
+            "android": "android",
+            "preview": "preview",
+            "release": "release",
+            "confirm": "confirm",
+            "error": null
+        },
+        "assumed": {
+            "forceNow": false,
+            "mainMovedConcerning": false,
+            "pausedTickMin": 10,
+            "pausedHold": 1.5
+        },
+        "pollMin": {},
+        "causes": [
+            "noVerdict",
+            "rehearsalFailed",
+            "rehearsalStopped",
+            "previewFailed",
+            "previewStopped",
+            "endedBeforeSlot",
+            "signal",
+            "treeMoved",
+            "androidFailed"
+        ],
+        "unknownDomains": {
+            "unhandled": [
+                false,
+                true
+            ]
+        }
     }
 }

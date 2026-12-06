@@ -1798,6 +1798,107 @@
                 }
             }
         },
+        "top": [
+            {
+                "name": "rehearsing",
+                "when": [
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "slot"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "rehearse"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "android"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "preview"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "releasing",
+                "when": [
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "release"
+                        }
+                    },
+                    {
+                        "eq": {
+                            "running": true,
+                            "phase": "confirm"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "fetching",
+                "when": [
+                    {
+                        "eq": {
+                            "running": true
+                        }
+                    },
+                    {
+                        "eq": {
+                            "due": true,
+                            "paused": false,
+                            "unhandled": ""
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "released",
+                "when": [
+                    {
+                        "eq": {
+                            "unhandled": "released"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "failed",
+                "when": [
+                    {
+                        "eq": {
+                            "unhandled": "failed"
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "paused",
+                "when": [
+                    {
+                        "eq": {
+                            "paused": true
+                        }
+                    }
+                ]
+            },
+            {
+                "name": "waiting-gap",
+                "when": [
+                    {}
+                ]
+            }
+        ],
         "driver": {
             "says": "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow does; a stale lease hands the runs back by itself",
             "short": "the lead session starts the runs while `driver` was touched within 30 min, else the cd workflow; a stale lease hands them back",
