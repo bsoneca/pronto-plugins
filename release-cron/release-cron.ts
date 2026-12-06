@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latched, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -43,6 +43,9 @@ const [app, verb = "run"] = Deno.args;
 if (!app) throw new Error("name the app: release-cron.ts <app> [run|install|uninstall|pause|resume|status]");
 // This script's own app is the one its cd.cue names (`releaseCron:`), where it has a cd.cue: a CLI name that is another's would take that app's state, lock and pause for this app's release (a session could
 // pass `studio` to a Bonk Chess script, or the reverse), so a name that differs is refused before anything reads or writes state.
+// The owner's pause latch (PRONTO-2544): a folder only root writes, in which a root-made entry named for the app pauses it. The framework's own path, not an app's: nothing is there on a machine without it, and the
+// latch holds nothing then. A constant, never read from the environment or the config: the tests run a copy of this script with it replaced.
+const latchDir = "/Library/pronto-cd/pause";
 let hasCdCue = false;
 {
   let text: string | null = null;
@@ -734,7 +737,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; pauseLatch?: string; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -829,9 +832,16 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   Deno.exit(code);
 };
 
-// Two pauses, each enough alone and neither clearing the other: the private `paused` file (pause and resume write it), read here before anything else, and the owner's latch (releaseCron.pauseLatch), read
-// once main's config is (the run's checkout of main), before any step that rehearses, previews or releases. The latch is never written or removed here.
+// Two pauses, each enough alone and neither clearing the other, read here, before the lock, the fetch and any config, whatever ref the run was asked for: the private `paused` file (pause and resume write it) and the
+// owner's latch, the folder the framework's owner keeps (cron.js latched, latchStop). The latch is never written or removed here, and nothing in the environment moves it (the tests run a copy of this script with
+// the constant replaced). Where the folder and its parent do not exist the latch holds nothing.
 if (exists(`${state}/paused`)) end(outcomes.skipped, "paused");
+{
+  const look = (p: string) => { try { const s = Deno.lstatSync(p); return { isDirectory: s.isDirectory, uid: s.uid, mode: s.mode }; } catch (e) { return e instanceof Deno.errors.NotFound ? "notfound" as const : "error" as const; } };
+  const held = latchStop(look, latchDir, app, hasCdCue);
+  // The reason is exactly `paused` (the cd job, the session driver and the board match it); the detail has a line of its own. A skipped run: no `failed`, no `last` (no gap), no bisect.
+  if (held) { say(held); end(outcomes.skipped, "paused"); }
+}
 
 // The lock (takeLock): a directory holding the run's pid. A lock whose run is gone is
 // taken over; one whose run lives means this run skips: launchd never overlaps its own job, and
@@ -1097,14 +1107,6 @@ try {
   }
   ({ gcp, cron } = config(wt));
   run.gap = cron.gap;
-  // The owner's latch (releaseCron.pauseLatch of main's config; unset: not consulted). Set, every doubt about it is a pause (cron.js latched), and an app with no cd.cue is refused (its name cannot be
-  // checked, and the latch is for an app whose name is). The reason stays `paused`, as for the private file (the cd job, the session driver and the board match it); the detail has a line of its own. The run
-  // ends as a skipped one does: its lock given back, no `last`, so no gap.
-  if (cron.pauseLatch) {
-    if (!hasCdCue) throw new Error(`releaseCron.pauseLatch is set and ${appRel} has no cd.cue: the app's own name cannot be checked, so the run is refused`);
-    const look = (p: string) => { try { const s = Deno.lstatSync(p); return { isDirectory: s.isDirectory, uid: s.uid, mode: s.mode }; } catch (e) { return e instanceof Deno.errors.NotFound ? "notfound" as const : "error" as const; } };
-    if (latched(look, cron.pauseLatch, app)) { say(`the owner's latch holds this app: ${cron.pauseLatch}/${app}, or a doubt about the folder (releaseCron.pauseLatch)`); end(outcomes.skipped, "paused"); }
-  }
   // What production serves: the commit the target's serving command prints, else Cloud Run's traffic.
   const target = cron.target.kind === "command" ? cron.target : undefined;
   // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758, 07:05 BRT) is tried twice more, 20 s apart, before

@@ -369,6 +369,15 @@ cases: {
 		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "a b"], expect: true, why: "a name that is no app name is a pause"},
 		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "../x"], expect: true, why: "a name that climbs out of the folder is a pause"},
 	]}
+	"what stops a run at the owner's latch is a line saying why, and with no cd.cue (no trusted name) a folder or parent that exists is a doubt": {suite: "cron", steps: [
+		{call: "cron.latchStopIn", args: [{}, "/L/pause", "app", true], expect: null, why: "nothing there, the name known: the latch holds nothing"},
+		{call: "cron.latchStopIn", args: [{}, "/L/pause", "app", false], expect: null, why: "nothing there, no cd.cue: go on as before"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app", true], expect: "the owner's latch holds this app (/L/pause/app, or a doubt about the folder)"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", true], expect: null, why: "a root folder with no entry for the app"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "no cd.cue: the app's latch cannot be looked up by a name that is trusted, and the folder is there"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "only the parent is there"},
+		{call: "cron.latchStopIn", args: [{"/L": "error"}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "a parent that cannot be looked at is a doubt"},
+	]}
 	"an app name other than the one its cd.cue names is refused, and an app with no cd.cue is not checked": {suite: "cron", steps: [
 		{call: "cron.ownRefusal", args: [null, "demo"], expect: null, why: "no cd.cue: nothing names the app, so nothing is checked"},
 		{call: "cron.ownRefusal", args: ["package x\nreleaseCron: \"demo\"\n", "demo"], expect: null},

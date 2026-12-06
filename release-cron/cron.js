@@ -57,7 +57,7 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
-// The owner's pause latch (PRONTO-2544), `dir` being releaseCron.pauseLatch: whether it pauses `app`. `look(path)` is lstat's answer for a path: `{isDirectory, uid, mode}`, "notfound", or "error" (any other
+// The owner's pause latch (PRONTO-2544), `dir` its folder: whether it pauses `app`. `look(path)` is lstat's answer for a path: `{isDirectory, uid, mode}`, "notfound", or "error" (any other
 // failure to look). Nothing exists at `dir` or its parent: not paused (the owner has made no latch folder yet). Otherwise every doubt is a pause: a parent or folder that cannot be looked at, a folder that is
 // not a real directory (a link included) of uid 0 with the group's and others' bits exactly r-x---, any entry at the app's name (a link included), a name that is no app name.
 export const latched = (look, dir, app) => {
@@ -72,6 +72,14 @@ export const latched = (look, dir, app) => {
 };
 // `latched` over a table of paths to lstat answers (the cases' data); a path the table lacks is "notfound".
 export const latchedIn = (table, dir, app) => latched((p) => table[p] ?? "notfound", dir, app);
+// What stops a run at the owner's latch, as the line that says why, else null. `named` is whether the app's own name is known (it has a cd.cue): the latch is found by that name, so where it is not
+// known and the latch folder or its parent exists (or cannot be looked at) that is a doubt, and a pause; with neither, nothing is held. Known: `latched`.
+export const latchStop = (look, dir, app, named) => {
+  if (named) return latched(look, dir, app) ? `the owner's latch holds this app (${dir}/${app}, or a doubt about the folder)` : null;
+  const parent = dir.replace(/\/[^/]*$/, "") || "/";
+  return [parent, dir].some((p) => look(p) !== "notfound") ? `the owner's latch folder exists (${dir} or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch` : null;
+};
+export const latchStopIn = (table, dir, app, named) => latchStop((p) => table[p] ?? "notfound", dir, app, named);
 
 // The refusal of an app name that is not the one its cd.cue names (`releaseCron: "<name>"`), else null: a name that is another's would take that app's state, lock and pause for this app's
 // release (PRONTO-2544). `text` is the cd.cue's text, null where the app has none (nothing to name it: not checked).
