@@ -1287,13 +1287,18 @@ export function snapshotPrToMerge(fix) {
   return { p50, count };
 }
 
+/** A cue run's stderr without the cue wrapper's own lines (`slot: cue .: weight 0 of 15 ...`, printed on the first run in a checkout): any other line stays. */
+export function cueStderr(text) {
+  return text.split('\n').filter((l) => !l.startsWith('slot: ')).join('\n');
+}
+
 /** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */
 export function vetSnapshot(snapshot) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/s.json`, JSON.stringify(snapshot));
     const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', './devflow', `${dir}/s.json`, '-d', '#FlowSnapshot'], cwd: new URL('../../', import.meta.url).pathname, stdout: 'piped', stderr: 'piped' }).outputSync();
-    return { ok: r.success, err: new TextDecoder().decode(r.stderr).slice(0, 400) };
+    return { ok: r.success, err: cueStderr(new TextDecoder().decode(r.stderr)).slice(0, 400) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

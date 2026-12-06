@@ -565,6 +565,12 @@ cases: {
 			{lead: {toMerge: {p50: 3600000, count: 9}}, machines: {pr: {red: {share: 0.2}, count: 9}}},
 		]}, {pick: ["0.say", "2.say", "2.delta"], expect: ["0.0h", "0 pts", 0], why: "no -0.0h and no -0 pts"},
 	]}
+	"vet: the cue wrapper's slot line is not cue's stderr, any other line is": {suite: "devflow", steps: [
+		{call: "queue.cueStderr", args: ["slot: cue .: weight 0 of 15 (cue memory 7.6 GB, 1.6 cores)\n"], expect: ""},
+		{call: "queue.cueStderr", args: ["slot: cue .: weight 0 of 15\nboom: field not allowed\n"], expect: "boom: field not allowed\n"},
+		{call: "queue.cueStderr", args: ["boom: field not allowed\n"], expect: "boom: field not allowed\n"},
+		{call: "queue.cueStderr", args: ["an slot: in the middle\n"], expect: "an slot: in the middle\n"},
+	]}
 	"compare: a window with no sample has no figure: its cur and prev are null, never 0, and the delta too": {suite: "devflow", steps: [
 		{call: "devflow.compareWindows", args: [
 			{lead: {toMerge: {p50: 0, count: 0}}, machines: {pr: {toMerge: {p50: 0, count: 0}, red: {share: 0}, count: 0}}},
