@@ -61,6 +61,13 @@ import (
 	// about 40 runs a day) from ever paging; a journey with many readers at
 	// any hour can raise it, a rare one has too few runs to page.
 	dropFloor: *200 | int & >0
+	// The fewest runs the burn alerts' long window must hold before they judge
+	// it: below it one failed or slow run is the whole ratio (Bonk Chess's
+	// saga-chapter takes 1-3 runs a day, and a single slow or refused run paged
+	// the fast and medium burns four times in a day, PRONTO-2961). 1 is every
+	// journey as before (a ratio already needs a run); a journey with few
+	// runs sets the count its budget can be read from.
+	burnFloor: *1 | int & >0
 	// Whether a moment that arrives with no open run of this journey is counted
 	// as an `unstarted` run. `false` is for a journey whose later moment is one
 	// readers make all day outside it (a game's move, which a lobby or a room
@@ -222,12 +229,14 @@ _journeysHours: {
 	_slis: [for n, j in J_spec for s in [
 		{
 			kind:   "availability"
+			count:  "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[$W]))"
 			budget: (100 - j.slo.availability) / 100
 			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
 			errors: {let W = self, w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=\"bad\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
 		},
 		if j.slo.latency != _|_ {
-			kind: "latency"
+			kind:  "latency"
+			count: "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[$W]))"
 			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
 			// exporter as "3": the matcher takes either.
@@ -239,6 +248,7 @@ _journeysHours: {
 	] {
 		journey: n
 		owner:   j.owner
+		floor:   j.burnFloor
 		s
 	}]
 
@@ -260,14 +270,16 @@ _journeysHours: {
 	alerts: list.Concat([
 		[for s in _slis for b in _journeysBurns
 		let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64)
-		let limit = "\(factor) * \(s.budget)" {
+		let limit = "\(factor) * \(s.budget)"
+		let seen = "\(strings.Replace(s.count, "$W", b.long, -1)) >= \(s.floor)"
+		let judged = [if s.floor > 1 {" and \(seen)"}, ""][0] {
 			alert:    "Journey\(_journeysTitle[s.kind])Burn\(b.name)"
 			hours:    b.hours
 			journey:  s.journey
 			owner:    s.owner
 			severity: b.severity
 			for:      "2m"
-			expr:     "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)"
+			expr:     "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)\(judged)"
 			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J_window) in \(b.long))"
 		}],
 		// A journey no run reaches reads as no data, never as healthy: a

@@ -240,3 +240,28 @@ unstartedKept: _k.collector.transforms["reduce-invited"].merge_strategies.unstar
 unstartedAborts: strings.Contains(_k.collector.transforms.ended.source, "if .started != true && .unstarted == false { abort }") & true
 // A moment's tens of milliseconds read as a number: finer buckets below 50 ms.
 finerBuckets: _j.collector.sinks.metrics.buckets[0:4] & [0.005, 0.01, 0.025, 0.05]
+
+// A journey's burnFloor gates its burn alerts on the long window's run count: a
+// journey with 1-3 runs a day must not page on one slow or refused run
+// (PRONTO-2961), and one with runs enough still pages. The default (1) leaves
+// every expression as it was (fastPages above holds it exactly).
+_floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {burnFloor: 20, slo: latency: {percent: 95, under: "5s"}}}
+_flooredAlert: {for a in _floored.alerts {"\(a.alert)": a.expr}}
+flooredFast: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnFast"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[1h])) >= 20") & true
+flooredSlow: strings.HasSuffix(_flooredAlert["JourneyAvailabilityBurnSlow"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[3d])) >= 20") & true
+flooredLatency: strings.HasSuffix(_flooredAlert["JourneyLatencyBurnMedium"], " and sum(increase(journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}[6h])) >= 20") & true
+unflooredPlain: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast"].expr, ">=") & false
+// The gate's arithmetic as the operators read it: the ratio over its limit
+// pages only with the floor's runs in the window.
+_burn: [string]: {bad: number, runs: number, limit: number, floor: number, out: bad/runs > limit && runs >= floor}
+// One refused run of one (the 02:31Z / 11:01Z shape): over the limit, under the floor.
+_burn: oneRunQuiet: {bad: 1, runs: 1, limit: 0.0672, floor: 20}
+oneRunQuiet: _burn.oneRunQuiet.out & false
+// Three of three refused: still no page.
+_burn: threeRunsQuiet: {bad: 3, runs: 3, limit: 0.0672, floor: 20}
+threeRunsQuiet: _burn.threeRunsQuiet.out & false
+// Two in 40 (5%) is under the limit; 4 in 40 (10%) is a real burn above the floor.
+_burn: underLimitQuiet: {bad: 2, runs: 40, limit: 0.0672, floor: 20}
+underLimitQuiet: _burn.underLimitQuiet.out & false
+_burn: realBurnFires: {bad: 4, runs: 40, limit: 0.0672, floor: 20}
+realBurnFires: _burn.realBurnFires.out & true
