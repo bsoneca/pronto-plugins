@@ -62,7 +62,7 @@ function flowOf(seed) {
 /** An in-memory Board of the seed: `inboxMade` (default true) makes the inbox project with its three
  * states (else it is absent, or with Plane's own five when `connect` makes it); `items` the inbox's
  * issues `{seq, state, title, html, created}`; `issues` the board's `{seq, name, state, module, priority, bug, feature, hold (the on-hold label), ready, created, parent (a seq), completed, moves}; `order`, `jump` and `childrenAtUmbrella` set the flow's queue` (`ready`
- * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failMovesFor` (the seqs whose stateMoves reject), a move's `from` (the state it left), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
+ * an ISO time it moved into Ready, `moves` more `{state, at}`; the Ready queue's cases) and `comments` `{html, at}` already on it, `cycles` `{name, issues: [seq]}` that cycles()/cycleIssues() answer, `failMoves` (stateMoves rejects), `failMovesFor` (the seqs whose stateMoves reject), `limitAfter` (stateMoves answers a 429 after that many calls), a move's `from` (the state it left), `failLinks` (links rejects), `nows` (the clock of each status run) and `touches` `{after, seq, state, updated, move}` (what happens to an issue after run `after`: its new state, `updated_at` and a move into it `{state, at}`) and `now` the clock comments are stamped with;
  * `modules` its modules; `failOnce` a write method that throws its first call (`issues` instead: the
  * inbox's list of issues, failing as Plane's 500 does, with a body); `failAfter` a method whose first
  * call does its work, writes included, then throws, as a lost answer does. Writes are logged. */
@@ -71,6 +71,7 @@ function boardOf(seed) {
   let failing = seed.failOnce;
   let lost = seed.failAfter;
   let n = 0;
+  let limitCalls = 0;
   const id = (p) => `${p}-${++n}`;
   const projects = [{ id: 'p-acme', name: 'acme', identifier: 'ACME' }];
   const states = { 'p-acme': SPEC.map((s) => ({ id: `s-acme-${s.name}`, name: s.name, group: s.group, color: s.color })) };
@@ -147,6 +148,7 @@ function boardOf(seed) {
     comments: (_p, iid) => (comments[iid] ?? []).map((c) => ({ ...c })),
     setLabels: (p, iid, labels) => { const hit = issues[p].find((i) => i.id === iid); write('setLabels', `${byId(p).identifier}-${hit.sequence_id}`, labels.join(',')); hit.labels = [...labels]; },
     stateMoves: (_p, iid) => {
+      if (seed.limitAfter !== undefined && ++limitCalls > seed.limitAfter) throw new Error('plane GET /activities/?per_page=100: 429 {"error_code":5900,"error_message":"RATE_LIMIT_EXCEEDED"}');
       if (seed.failMoves || (seed.failMovesFor ?? []).includes(Number(iid.replace('i-acme-', '')))) throw new Error('plane GET activities: 500');
       return (moves[iid] ?? []).map((m) => ({ ...m }));
     },
@@ -731,11 +733,12 @@ export async function issueEventRuns(seed, days, runs = 1, opts = {}) {
   const kept = new Map(Object.entries(opts.kept ?? {}));
   const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
   const out = [];
+  const sleeps = [];
   for (let r = 0; r < runs; r++) {
     delete f.served.stateMoves;
     const all = await f.board.issues('p-acme', true);
-    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads);
-    out.push({ events: res.events.map((e) => [e.id, e.from, e.to, e.src.kind, e.facts?.lane ?? null]), unavailable: res.unavailable, activity: f.served.stateMoves ?? 0 });
+    const res = await issueEvents(f.board, ctx, all, new Date(seed.now), days, cache, opts.maxReads, { ms: opts.paceMs ?? 0, sleep: (ms) => { sleeps.push(ms); return Promise.resolve(); }, now: () => 0 });
+    out.push({ events: res.events.map((e) => [e.id, e.from, e.to, e.src.kind, e.facts?.lane ?? null]), unavailable: res.unavailable, activity: f.served.stateMoves ?? 0, sleeps: sleeps.splice(0) });
   }
   return out;
 }

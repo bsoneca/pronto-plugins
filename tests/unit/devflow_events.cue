@@ -490,6 +490,8 @@ _issueBoard: {now: _boardNow, issues: [
 	{seq: 2, name: "b", state: "Implementing", created: "2026-11-05T00:00:00Z", updated: "2026-11-09T00:00:00Z", moves: [{state: "Ready", from: "Backlog", at: "2026-11-08T00:00:00Z"}, {state: "Implementing", from: "Ready", at: "2026-11-09T00:00:00Z"}]},
 	{seq: 3, name: "c", state: "Ready", created: "2026-11-06T00:00:00Z", updated: "2026-11-09T12:00:00Z", moves: [{state: "Ready", from: "Backlog", at: "2026-11-09T12:00:00Z"}]},
 ]}
+// Six issues in the window, each moved into Ready.
+_manyBoard: {now: _boardNow, issues: [for n in list.Range(2, 8, 1) {seq: n, name: "m\(n)", state: "Ready", created: "2026-11-06T00:00:00Z", updated: "2026-11-09T12:00:00Z", moves: [{state: "Ready", from: "Backlog", at: "2026-11-09T12:00:00Z"}]}]}
 _boardEvents: [["ACME-2", "backlog", "ready", "move", "engineer"], ["ACME-2", "ready", "implementing", "move", "engineer"], ["ACME-3", "backlog", "ready", "move", "engineer"]]
 
 cases: {
@@ -537,6 +539,16 @@ cases: {
 	"events: a read that throws names its issue and the others are still returned": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard & {failMovesFor: [3]}, 3, 1]},
 		{pick: ["0.events", "0.unavailable"], expect: [[_boardEvents[0], _boardEvents[1]], ["ACME-3: plane GET activities: 500"]]},
+	]}
+	"events: Plane's 429 stops the reads: the issues left are one summary line, not one each, and no more are asked": {suite: "devflow", steps: [
+		{call: "queue.issueEventRuns", args: [_manyBoard & {limitAfter: 1}, 3, 1]},
+		{pick: ["0.activity", "0.unavailable"], expect: [4, ["5 issues not read: Plane's rate limit (429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute"]], why: "four workers had asked when the first 429 came; the other two issues were not asked"},
+	]}
+	"events: the activity reads start one pace apart whichever worker takes them, and an issue not touched in the window is not read": {suite: "devflow", steps: [
+		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 2, {paceMs: 1300}]},
+		{pick: ["0.sleeps", "0.activity", "1.sleeps", "1.activity"], expect: [[1300], 2, [], 0], why: "ACME-1 was updated before the window: no read; the second read waits 1300 ms; the second run reads none, so it waits for none"},
+		{call: "queue.issueEventRuns", args: [_manyBoard, 3, 1, {paceMs: 1000}]},
+		{pick: ["0.sleeps", "0.activity"], expect: [[1000, 2000, 3000, 4000, 5000], 6]},
 	]}
 	"events: a cached read from before `from` was kept is read again": {suite: "devflow", steps: [
 		{call: "queue.issueEventRuns", args: [_issueBoard, 3, 1, {kept: {"moves:i-acme-2@2026-11-09T00:00:00Z": "[{\"to\":\"s-acme-Ready\",\"at\":\"2026-11-08T00:00:00Z\"}]", "moves:i-acme-3@2026-11-09T12:00:00Z": "[{\"to\":\"s-acme-Ready\",\"at\":\"2026-11-09T12:00:00Z\",\"from\":\"s-acme-Backlog\"}]"}}]},

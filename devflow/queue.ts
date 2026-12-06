@@ -538,34 +538,62 @@ export async function movesOf(board: Board, ctx: Ctx, i: Issue, cache?: ReadCach
   return moves;
 }
 
+/** How `issueEvents` spaces its activity reads: `ms` between the starts of two reads, across all its workers (Plane limits a key to about 60 calls a minute, shared by every
+ * session on the machine, and `contextOf` and the issue list spend some of them: 1300 ms is 46 reads a minute). A test injects `sleep` and `now`. */
+export type Pace = { ms: number; sleep: (ms: number) => Promise<void>; now: () => number };
+export const pace: Pace = { ms: 1300, sleep: (ms) => new Promise((ok) => setTimeout(ok, ms)), now: () => Date.now() };
+
+/** Whether a board error is Plane's rate limit (a 429 that its retries did not get past) or the shared breaker it set, which fails every call at once. */
+const limited = (e: unknown) => /\b429\b|plane unavailable until/.test(String((e as Error)?.message ?? e));
+
 /** The issue events of the last `days` days (events.cue #IssueEvent): each issue updated in them has its moves read (one activity read, none when `cache` keeps it for
- * its `updated_at`; at most 4 at a time and `maxReads` reads in all) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
- * What could not be read or mapped is named in `unavailable`, and the other issues are still read. */
-export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
+ * its `updated_at`; at most 4 at a time, `maxReads` reads in all, and one start every `pace.ms` ms) and replayed to its roles (replay.js issueReplay); the events that fell in the window, oldest first.
+ * An issue not updated in the window is not read. What could not be read or mapped is named in `unavailable`, and the other issues are still read, but for a
+ * rate limit: the first 429 that gets through the board's retries stops the reads, and the issues left are one line (the cache keeps what was read, so a later run goes on). */
+export async function issueEvents(board: Board, ctx: Ctx, all: Issue[], now: Date, days: number, cache?: ReadCache, maxReads = 250, pacing: Pace = pace): Promise<{ events: IssueEvent[]; unavailable: string[] }> {
   if (!board.stateMoves) return { events: [], unavailable: ["this board gives no state moves"] };
   const sinceMs = now.getTime() - days * DAY;
   const unavailable: string[] = [];
   const events: IssueEvent[] = [];
   let reads = 0;
+  let next = 0;
+  let stopped = false;
+  let left = 0;
   await pool(all.filter((i) => Date.parse(i.updated_at ?? "") >= sinceMs), 4, async (i) => {
     const key = ctx.key(i);
     try {
       let moves = keptMoves(i, cache);
       if (!moves) {
+        if (stopped) {
+          left++;
+          return;
+        }
         if (reads >= maxReads) {
           unavailable.push(`${key}: not read (this run's ${maxReads} activity reads are used; the cache keeps what was read, so run again)`);
           return;
         }
         reads++;
+        // The next read starts `ms` after the one before it, whichever worker takes it.
+        const at = Math.max(pacing.now(), next);
+        next = at + pacing.ms;
+        if (at > pacing.now()) await pacing.sleep(at - pacing.now());
+        if (stopped) {
+          left++;
+          return;
+        }
         moves = await movesOf(board, ctx, i, cache);
       }
       const r = issueReplay({ key, createdAt: i.created_at ?? "", state: i.state, ...(ctx.lanes ? { lane: ctx.laneOf(i) } : {}), moves }, (id: string) => ctx.roleAt(id));
       events.push(...(r.events as IssueEvent[]));
       unavailable.push(...r.notes);
     } catch (e) {
-      unavailable.push(`${key}: ${safe((e as Error).message)}`);
+      if (limited(e)) {
+        stopped = true;
+        left++;
+      } else unavailable.push(`${key}: ${safe((e as Error).message)}`);
     }
   });
+  if (left) unavailable.push(`${left} issues not read: Plane's rate limit (429, or the breaker it set) stopped the reads, and the cache keeps what was read, so run again in a minute`);
   return { events: events.filter((e) => Date.parse(e.at) >= sinceMs).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || cmp(a.id, b.id)), unavailable };
 }
 

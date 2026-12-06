@@ -109,6 +109,8 @@ export class Plane implements Board {
         await giveToken(token);
       }
       if (tripsBreaker(failure)) await Deno.writeTextFile(`${dir}/down-until`, String(Date.now() + 30_000)).catch(() => {});
+      // A 429 is the key's limit, shared by every session on the machine: new calls wait it out (what Plane says, else a minute, at most 2) instead of asking again at once.
+      else if (failure === 429) await Deno.writeTextFile(`${dir}/down-until`, String(Date.now() + Math.min(retryAfter ?? 60_000, 120_000))).catch(() => {});
       if (ok) {
         if (!text) return null;
         try {
