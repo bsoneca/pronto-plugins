@@ -3,7 +3,7 @@
 // is still shown (the caller exits 1). Nothing a stranger wrote is printed but ids that were matched against a pattern
 // (a session, a key, a repository); `safe` strips any control character from them all the same.
 import { cmd } from "../intents/shell.ts";
-import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi } from "./flow.js";
+import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi, stuckOf } from "./flow.js";
 import { prFacts, type PrFacts } from "./prs.ts";
 import type { DevFlow } from "./spec.ts";
 
@@ -256,4 +256,34 @@ export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: fal
   } catch {
     return { read: false };
   }
+}
+
+/** Why an issue that holds a slot is stuck, or that it is not, the one rule `status`, `why` and the MCP server's `why` share (the caller decides whether the issue holds a slot). `urls` are its links in order; `pr`
+ * reads one pull request (`prStateOf`) and `lastCommit` the newest commit of a branch naming a key. The links are walked in order: the first open pull request of a repository of `repos` decides, through flow.js `stuckOf`; a pull request of
+ * `repos` that could not be read, met before that one, makes the cause unknown (`known` false), and one after it does not matter; when none is open and one outside `repos` is linked, the cause is unknown, and that repository is never asked
+ * of gh; else `stuckOf`'s own causes with no pull request. */
+export async function stuckCause(
+  issue: { key: string; state: string; since: string; urls: string[] },
+  io: { repos: string[]; pr: (url: string) => Promise<Awaited<ReturnType<typeof prStateOf>>>; lastCommit: (key: string) => Promise<string | null> },
+  now: Date,
+  hours: number,
+): Promise<{ stuck: { key: string; state: string; age: string; why: string } | null; cause: string; known: boolean }> {
+  const unknown = (what: string) => ({ stuck: null, cause: `unknown (${what})`, known: false });
+  let outside: { repo: string; n: number } | undefined;
+  let open: { ci: "pass" | "fail" | "pending"; auto: boolean } | null = null;
+  for (const ref of prRefs(issue.urls)) {
+    if (!io.repos.includes(ref.repo)) {
+      outside ??= ref;
+      continue;
+    }
+    const r = await io.pr(`https://github.com/${ref.repo}/pull/${ref.n}`);
+    if (!r.read) return unknown(`PR ${ref.repo}#${ref.n} not read`);
+    if (r.pr) {
+      open = r.pr;
+      break;
+    }
+  }
+  if (!open && outside) return unknown(`PR ${outside.repo}#${outside.n} is outside the flow's repositories: not read`);
+  const stuck = stuckOf({ key: issue.key, state: issue.state, since: issue.since, pr: open, commit: open ? null : await io.lastCommit(issue.key) }, now, hours);
+  return { stuck, cause: stuck ? stuck.why : "not stuck", known: true };
 }

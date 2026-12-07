@@ -511,7 +511,7 @@ cases: {
 		{use: "r"},
 		{get: "results.1.data", holds: {cause: "stuckOf does not apply: Backlog holds no slot", stuck: "n/a"}},
 		{use: "r"},
-		{get: "results.2.data", holds: {cause: "unknown (PR acme/app#7 unavailable)", stuck: "n/a"}},
+		{get: "results.2.data", holds: {cause: "unknown (PR acme/app#7 not read)", stuck: "n/a", prs: [{pr: "acme/app#7", unavailable: "not read"}]}},
 		{use: "r"},
 		{get: "results"},
 		{call: "queue.jsonHas", args: ["$", "secret-branch"], expect: false},
@@ -652,7 +652,7 @@ cases: {
 		{map: {pick: ["isError", "text"]}, expect: [[true, "target is owner/repo#n or an issue key like PRONTO-12"], [true, "why: unavailable (Error (HTTP 404))"]]},
 		{call: "queue.historyCutRuns", expect: {kept: 50, cut: 70, first: "70", last: "119", fits: [50, false], none: null}},
 	]}
-	"board.ts: why <KEY> run as a process on an Implementing issue with no pull request answers, not 'before initialization': lastCommit is a declaration, called before the line it stands on runs": {suite: "devflow", steps: [
+	"board.ts: why <KEY> run as a process, the way a session runs it, on an Implementing issue with no pull request answers (it once read a const before its line had run)": {suite: "devflow", steps: [
 		{call: "queue.whyIssueCli", args: ["PRONTO-1"]},
 		{keep: "r"},
 		{get: "code", expect: 0},
