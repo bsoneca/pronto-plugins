@@ -960,3 +960,84 @@ echo '10 prio=normal head gate' > '${tmp}/pool/queue/'$(printf '%015d' $(( $(dat
     })(),
   };
 }
+
+// slot.ts's release hold (PRONTO-974, an external review round): the four things the hold read wrongly, each on real folders.
+// A pool of another account (as readForeign reads it, self -1): a release record of this process and a ticket of it, in a temp folder.
+async function foreignPool(sh, tmp, { holder = true, ticket = false, owner = "x DATE release private-label-1" } = {}) {
+  const pool = `${tmp}/pool`;
+  await sh(`mkdir -p '${pool}/queue' && chmod 755 '${pool}' '${pool}/queue'`);
+  if (holder) {
+    await sh(`mkdir -p '${pool}/job-${Deno.pid}' && cd '${pool}/job-${Deno.pid}' && echo ${Deno.pid} > pid && echo '${owner}' > owner && echo "${Deno.pid} 3 prio=release" > weight && chmod 755 . && chmod 644 pid owner weight`);
+  }
+  if (ticket) await sh(`echo "3 prio=release private-label-2" > '${pool}/queue/${Date.now()}-${Deno.pid}' && chmod 644 '${pool}/queue/'*`);
+  return pool;
+}
+export async function holdRead() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const own = Number(await sh("id -u"));
+  const tmp = await sh("mktemp -d");
+  try {
+    // The age of a holding release is its pid file's, written once at admission, never its weight file's: a release's sampler rewrites
+    // that as its memory changes. The reader is called 3 h on, with a 1 h cap, the weight rewritten 10 minutes before that.
+    const pool = await foreignPool(sh, tmp);
+    const later = Date.now() + 3 * 3600_000;
+    const rewritten = (later - 600_000) / 1000;
+    await Deno.utime(`${pool}/job-${Deno.pid}/weight`, rewritten, rewritten);
+    const rewrittenWeightHolds = (await slot.readForeign(pool, own, -1, later, 1)) !== undefined;
+    const withinCapHolds = (await slot.readForeign(pool, own, -1, later, 12)) !== undefined;
+    // What a wait names of a release of another account: its pid and a fixed label, never the label its owner gave it.
+    const holder = await slot.readForeign(pool, own, -1, Date.now(), 12);
+    await sh(`rm -rf '${pool}/job-${Deno.pid}'`);
+    await foreignPool(sh, tmp, { holder: false, ticket: true });
+    const waiting = await slot.readForeign(pool, own, -1, Date.now(), 12);
+    // Its tickets are read before its holders, in every read: a release that moves from one to the other is seen as at least one.
+    await sh(`rm -f '${pool}/queue/'*`);
+    await foreignPool(sh, tmp, { ticket: true });
+    const records = await slot.readForeignRecords(pool, own, -1, false, false);
+    return {
+      rewrittenWeightHolds, withinCapHolds,
+      holderWhat: holder?.what, waitingWhat: waiting?.what, pidsSaid: holder?.pid === Deno.pid && waiting?.pid === Deno.pid,
+      order: records?.map((r) => r.ticket ? "ticket" : "holder"),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// Whether a release is real is read again at each ask (releaseReal): a process that is gone between two polls is no release at the second,
+// whatever the first said.
+export async function releaseAsked() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const p = new Deno.Command("sleep", { args: ["120"] }).spawn();
+  try {
+    await new Promise((r) => setTimeout(r, 1200));
+    const written = Date.now();
+    const first = await slot.releaseReal(p.pid, written);
+    p.kill("SIGKILL"); await p.status;
+    const second = await slot.releaseReal(p.pid, written);
+    return { first, second };
+  } finally { try { p.kill("SIGKILL"); } catch { /* gone */ } }
+}
+// The claim end to end, in a pool where a live release holds 10 of 15 (a sleeper, its record written once) and nothing but the hold could keep a
+// weight-1 claim waiting (STACK_HOLD_LOAD tiny, so the room beside a release is never offered): it waits while the release is within its hours cap
+// (killed after 5 s: not 0), and runs (0) once the pid file is older than the cap although the record's weight was rewritten just now, as a sampler does.
+export async function holdAge() {
+  const tmp = await sh("mktemp -d");
+  const procs = [];
+  try {
+    const holder = new Deno.Command("sleep", { args: ["120"] }).spawn(); procs.push(holder);
+    await sh(`mkdir -p '${tmp}/pool/queue' && chmod 755 '${tmp}/pool' '${tmp}/pool/queue'`);
+    await new Promise((r) => setTimeout(r, 1500));
+    await sh(`mkdir -p '${tmp}/pool/slot-1' && cd '${tmp}/pool/slot-1' && echo ${holder.pid} > pid && echo 'x DATE release holder' > owner && echo '${holder.pid} 10 prio=release' > weight && chmod 755 . && chmod 644 pid owner weight`);
+    const run = async (env) => {
+      const c = new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "hold probe", "--", "true"],
+        clearEnv: true, env: { PATH: Deno.env.get("PATH") ?? "", HOME: tmp, STACK_POOL: `${tmp}/pool`, STACK_BUDGET: "15", STACK_HOLD_LOAD: "0.001", STACK_RESERVE: "0", ...env }, stdout: "null", stderr: "null" }).spawn();
+      const t = setTimeout(() => { try { c.kill("SIGTERM"); } catch { /* done */ } }, 5000);
+      const code = (await c.status).code; clearTimeout(t);
+      return code;
+    };
+    const within = await run({});
+    // Past the cap (0.0028 h, 10 s) since the pid file was written, the weight rewritten now.
+    await new Promise((r) => setTimeout(r, 6000));
+    await sh(`echo '${holder.pid} 10 prio=release' > '${tmp}/pool/slot-1/weight'`);
+    const past = await run({ STACK_RELEASE_HOLD_MAX: "0.0028" });
+    return { withinHolds: within !== 0, pastRuns: past === 0 };
+  } finally { for (const p of procs) { try { p.kill("SIGKILL"); } catch { /* gone */ } } await sh(`rm -rf '${tmp}'`); }
+}

@@ -1052,3 +1052,55 @@ cases: "the cores a run teaches are the peak of its 10 s moving average, capped 
 		{get: "noPeakUsesAverage", expect: 3.46},
 	]
 }
+
+// slot.ts's release hold (PRONTO-974, an external review round).
+cases: "a release's age is its pid file's, so a memory sampler rewriting its record never extends the hours cap (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "rewrittenWeightHolds", expect: false, why: "a record whose pid file is older than the cap holds no more, whatever its weight's mtime says"},
+		{use: "r"},
+		{get: "withinCapHolds", expect: true, why: "and one within the cap still holds"},
+	]
+}
+cases: "another account's release is named in a wait by its pid and a fixed label, never the label its owner gave it (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "holderWhat", expect: "another account's release", why: "a holding release: not its owner file's text"},
+		{use: "r"},
+		{get: "pidsSaid", expect: true, why: "the pid is what says which"},
+		{use: "r"},
+		{get: "waitingWhat", expect: "another account's release", why: "a waiting release: not its ticket's text"},
+	]
+}
+cases: "another account's pool is read tickets first, so a release moving from ticket to holder is seen (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "order", expect: ["ticket", "holder"], why: "the writer publishes its holder, then removes its ticket: a reader that scans holders first misses one that moves between its two scans"},
+	]
+}
+cases: "whether a release is real is asked again at every poll, never kept (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.releaseAsked"},
+		{keep: "r"},
+		{get: "first", expect: true, why: "a live process that started before the write is a release"},
+		{use: "r"},
+		{get: "second", expect: false, why: "gone before the next poll, it is none: a pid another process took must not go on holding on the first verdict"},
+	]
+}
+cases: "a claim waits for a release within its hours cap and runs once its pid file is past it, however lately its record was rewritten (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdAge"},
+		{keep: "r"},
+		{get: "withinHolds", expect: true, why: "a live release written just now holds a weight-1 claim (no room beside it is offered)"},
+		{use: "r"},
+		{get: "pastRuns", expect: true, why: "past the cap, with the weight file rewritten a second ago, it no longer holds, so the claim runs"},
+	]
+}
