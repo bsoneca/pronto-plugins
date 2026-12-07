@@ -304,7 +304,7 @@ import (
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
 // PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
-// brawl-chess-db sat 61 min on it (2026-12-05). A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
+// a database could wait that long on it. A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
 // The cap on a tenant's switchoverDelay is CloudNativePG's own default, which the API server fills into every stored Cluster (#TenantClusterDefaults), so it cannot be lower.
 #TenantMaxSwitchoverSeconds:  3600
 #SwitchoverDelaySeconds:      120
@@ -672,7 +672,7 @@ import (
 }
 
 // PRONTO-2624: a generator-backed ExternalSecret (dataFrom[].sourceRef.generatorRef) is frozen once it exists. A re-apply that touches its labels, annotations or spec makes
-// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03, the `studio` namespace itself).
+// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (the publisher's own namespace).
 // Cluster-wide, not tenant-only: it names no namespace, because what it matches (an UPDATE of an ExternalSecret that already has a generatorRef) is the same in a tenant's namespace and in
 // an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
 // subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, applied once per node, with the node.
@@ -875,6 +875,10 @@ import (
 	interval:        =~"^[0-9]+s$" | *"30s"
 }
 
+// A public host as DNS and a certificate take it: lowercase RFC 1123 labels, at least two (a bare name routes nowhere), no trailing dot,
+// a last label that is not all digits (it would read as an IPv4 address), at most 253 characters.
+#PublicHost: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$" & !~"\\.[0-9]+$" & strings.MaxRunes(253)
+
 // #Release is an app on the node.
 #Release: {
 	// The app's name: its compose project's, and the release's own Kubernetes names.
@@ -882,7 +886,8 @@ import (
 	// A pull request's or the rc's own copy of the app, in a namespace of its own beside the
 	// release's (`--preview=rc`, the engine passes `-t preview=<name>`).
 	// Never `production`, nor `metal` (it would name production's SOPS file), and its host (below) never production's: a preview must not take the live host.
-	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production" & !="metal")
+	// Nor `release` or `check`: they are the image tags production's release and `--check --build` push, so a preview of either name would overwrite production's tag. Nor `prod` or `live`, which read as production's.
+	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production" & !="metal" & !="release" & !="check" & !="prod" & !="live")
 	// The kubectl context of the node, and how its API is reached: an ssh tunnel from the
 	// Mac, a free local port of the release's own to the node's 127.0.0.1:<remotePort>.
 	context: string & !=""
@@ -916,11 +921,14 @@ import (
 	// Public hosts: production's, and each preview's that has one. A preview without one is served
 	// at <namespace>.<domainSuffix>, which nothing routes to.
 	hosts: {
-		production: string & !=""
-		[string]:   string
+		production: #PublicHost
+		[string]:   #PublicHost
 	}
-	// A preview named like a host of `hosts` that is production's own is refused (the conflict is the error).
-	_previewHostIsNotProduction: true & [if preview != "" if hosts[preview] != _|_ {hosts[preview] != hosts.production}, true][0]
+	// A preview whose resolved host is production's is refused (the conflict is the error): its own `hosts` entry, or the default
+	// <namespace>.<domainSuffix> when it has none, and its origin, which may be set apart from the host. A tenant's release is the
+	// operator's: its host is the tenant's, and a preview of it is refused by the engine with its own message.
+	_previewHostIsNotProduction: true & [if preview != "" if !_publisher {host != hosts.production}, true][0]
+	_previewOriginIsNotProduction: true & [if preview != "" if !_publisher {origin != "https://\(hosts.production)"}, true][0]
 	// A tenant's release (`tenant.namespace`): the one a namespace's publisher makes, in the namespace its provisioner made.
 	_publisher: [if tenant != _|_ if tenant.namespace != _|_ {true}, false][0]
 	if _publisher {
@@ -998,7 +1006,7 @@ import (
 	blobs?:         #Blobs
 	metricsExport?: #MetricsExport
 	// The door (caddy) proxies to https upstreams past the cluster (a Caddyfile's `reverse_proxy https://...`: Bonk's umami and errors
-	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc, 2026-12-03): true adds
+	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc): true adds
 	// `<app>-caddy-egress`, caddy's TCP 443 to the internet and nothing private, link-local or the metadata address.
 	doorEgress: *false | bool
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
@@ -1373,8 +1381,8 @@ import (
 		}],
 		// A sign-in broker past the cluster (Node.auth.oidc's ISSUER or INTERNAL, Bonk's id.bonkchess.com): auth fetches its discovery
 		// and keys, but upstream's backends policy gives auth no egress past the cluster, so the fetch is refused and Google's start answers
-		// 500 (the rc's preview, 2026-12-03 18:46 BRT). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
-		// address, under the name of production's live policy (PRONTO-6's, made by hand on 2026-11-09), which this adopts.
+		// 500 (the rc's preview). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
+		// address, under the name of production's live policy (PRONTO-6's, made by hand), which this adopts.
 		[if release.auth != _|_ if release.auth.oidc != _|_ if !publisher
 			if len([for k, _ in release.auth.oidc if k =~ "^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$" {k}]) > 0 {
 			apiVersion: "networking.k8s.io/v1"

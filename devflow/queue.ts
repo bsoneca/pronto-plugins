@@ -6,10 +6,11 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, waitsRelease } from "./flow.js";
+import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
 import { type prStateOf, safe, stuckCause } from "./now.ts";
+import { move as hookMove } from "./hook.ts";
 import { cmp, issueReplay } from "./replay.js";
 import { FIX_FIRST_PREFIX } from "./fixfirst.js";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
@@ -252,6 +253,49 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
   const mod = (await board.modules(ctx.project)).find((m) => m.name === f.app);
   if (mod) await board.addToModule(ctx.project, mod.id, [made.id]);
   return { key: ctx.key(made), state: nameOf(ctx.flow.roles, place.role as Role), module: mod ? f.app : null };
+}
+
+/** What `wait` reads of GitHub, so a unit case can answer for it: the name of the repository the board serves (owner/name), whether a
+ * pull request is merged, and whether a linked one is still open. A failed read throws, with gh's own words. */
+export interface Gh {
+  repo(): Promise<string>;
+  merged(url: string): Promise<boolean>;
+  open(url: string): Promise<boolean>;
+}
+
+/** An issue whose fix merged under another issue's pull request (flow.js waitPlan): an Implementing flip issue
+ * waits for the release holding it (the merged pull request linked, the wait label put on, made on first use,
+ * and a comment saying what it waits for); any other moves as its own merge would have, and the hooks finish it.
+ * The lines it says; a refusal throws. */
+export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: Gh): Promise<string[]> {
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(url)) throw new Error("wait needs --pr <the fix's pull request address>");
+  const { flow, project } = ctx;
+  const issue = await board.issue(k);
+  const role = ctx.roleAt(issue.state);
+  if (!url.startsWith(`https://github.com/${await gh.repo()}/pull/`)) throw new Error(`${url} is not a pull request of the repository this board serves`);
+  const merged = await gh.merged(url);
+  const n = `#${/\d+$/.exec(url)![0]}`;
+  const links = (await board.links(project, issue.id)).map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));
+  const open = (await Promise.all(links.map((u) => gh.open(u)))).some(Boolean);
+  const mods = (await board.modulesByIssue(project)).get(issue.id) ?? [];
+  const done = doneAt(flagOf(issue.description_html), mods, [...flow.infra, ...flow.design]);
+  const plan = waitPlan({ key: n, role, flip: flipOf(issue.name) !== null, merged, openPr: open, done, modules: mods, released: flow.released });
+  if (plan.refused) throw new Error(`${k} does not wait: ${plan.refused}`);
+  if (plan.wait && !board.setLabels) throw new Error("this board cannot set an issue's labels");
+  if (!links.includes(url)) await board.link(project, issue.id, url, n);
+  if (plan.wait) {
+    const have = (await board.labels(project)).find((l) => l.name === flow.waitLabel);
+    const label = have ?? await board.createLabel(project, flow.waitLabel, "#f59e0b");
+    await board.setLabels!(project, issue.id, [...new Set([...(issue.labels ?? []), label.id])]);
+    await board.comment(project, issue.id, `<p>waits for the release holding ${esc(n)}</p>`);
+    return [`${k} waits for the release holding ${n}: it holds no slot until then`];
+  }
+  const said = await hookMove({ board, project }, issue, "merged", `${n} merged its fix under another issue (wait --pr)`, flow, mods);
+  if (plan.to === "done") return [said];
+  // A flagged issue goes Done on its flag's next flip; one whose flag is already on for everyone gets no new flip event.
+  return [said, done === "flip"
+    ? `${k} holds no slot; its flag's flip finishes it (if the flag is on for everyone already: hook.ts flipped <repo> <app> <flag>)`
+    : `${k} holds no slot; its app's next release finishes it`];
 }
 
 export type ReadyStatus = {

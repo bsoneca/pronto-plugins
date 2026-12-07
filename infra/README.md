@@ -14,6 +14,8 @@ infra/
   tofu.cue      #Plan: the state and a backend in, OpenTofu JSON (plan.tofu) out
   host.cue      the files written into the operator's folder (#Host)
   say.cue.txt   the verbs written there: setup, generate, lint, verify@infra, release@infra
+  plugin.nu     a folder's copy of it fetches this plugin at its plugin.pin (below)
+  plugin_test.nu  its cases, and the verbs' snippets run in folders of their own
   export/       the host's files by tag, for bin/pronto-infra
   tests.cue     the schema's constraints and the export's output, checked by cue vet
   test.nu       every plan of tests.cue and the example, exported whole and run through tofu validate
@@ -38,6 +40,16 @@ and the project that holds the bucket. `setup` makes the bucket (versioned, unif
 public access prevented) when it is not there. A backend another stack made (`existing: true` in the backend) is only read: `setup` fails when the bucket cannot be read, and never creates or changes it. `bin/pronto-infra` writes `state.cue`, `cue.mod/module.cue` and
 the `saytw` launcher once and leaves them yours; it rewrites `.say.cue`, `.mise.toml` and
 `.gitignore` each run.
+
+## A folder that pins the plugin
+
+A folder that cannot use a CUE registry keeps `plugin.pin` (a full commit id of this repository), `plugin.nu` (a copy of [`plugin.nu`](plugin.nu)) and
+a git-ignored `cue.mod/pkg/`. After a checkout, and after a change of the pin, run `./saytw --script tools.nu nu plugin.nu` in the folder: it fetches
+the pinned commit (and nothing else), checks it got that commit, and writes the copy and `.say.cue`. `setup`, `generate` and `lint` fetch nothing: they
+stop with that command when the copy is missing. `verify@infra` and `release@infra` run `plugin.nu check` first, which fetches the commit again and
+refuses on any difference in `.say.cue`, `plugin.nu` or the copy, on an unreachable network, and on a `plugin.nu` beside no `plugin.pin` or older than this one
+(copy this file over it). A folder with neither file is as it was. The check protects the git-ignored copy (and refuses a copy under `cue.mod/gen` or `cue.mod/usr`, which CUE merges into it); the committed files (`.say.cue`, `plugin.nu`, `plugin.pin`) are protected by review. The export of the plan is written to `tofu/main.tf.json` whole or not at all; a folder's own
+committed generated files should be written the same way (the snippet `_export` in `say.cue.txt`).
 
 ## The state
 

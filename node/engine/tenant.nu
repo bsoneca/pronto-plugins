@@ -4,6 +4,7 @@
 # data plane. The checks here are the ones the operator's release makes with cluster-wide reads, made with the rights a publisher has.
 # It imports nothing of the release (release.nu imports it).
 
+use scratch.nu
 use tunnel.nu
 use build.nu [stamp]
 
@@ -1101,7 +1102,7 @@ export def with-registry-forward [push_kubeconfig: string, body: closure]: nothi
 		if ($running | is-empty) { error make {msg: "the node's registry has no pod to push to"} }
 		let pod = {stdout: ($running | first | get metadata.name), stderr: "", exit_code: 0}
 		let local = (tunnel free-ports 1 | first)
-		let log = (mktemp -t registry-forward.XXXXXX | str trim)
+		let log = (mktemp --tmpdir-path (scratch temp-dir) registry-forward.XXXXXX | str trim)
 		let started = (^sh -c $"kubectl port-forward -n pronto-registry 'pod/($pod.stdout | str trim)' '($local):5000' >'($log)' 2>&1 & echo $!" | complete)
 		if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 		let pid = ($started.stdout | str trim | into int)

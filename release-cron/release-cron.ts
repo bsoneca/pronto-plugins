@@ -17,7 +17,7 @@
 // watches changed since the last run that released; else `./saytw verify@local`, then `./saytw release@gcp`
 // on that tree, then production confirmed; one line in the log. An app whose release.cue names
 // GCP.rehearsal has its rehearsal in the cloud, inside release@gcp (a Cloud Run job against the rc
-// preview): the run then takes no slot and runs nothing heavy here, and records the job's minutes and cost. No step has a time limit: a stuck one
+// preview): the run then takes no slot and runs nothing heavy here, and records the job's minutes and cost. No step has a time limit (but the rehearsal's optional ceiling, PRONTO-990): a stuck one
 // is seen in the log (a line every 5 min while it runs), never killed; a lock keeps two from overlapping. Every run is measured: its
 // steps, and inside them the rehearsal's and the release's phases, for `report`.
 // A run holds the machine while it works: ~/.cache/pronto/release-active (RELEASE_ACTIVE names another),
@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -200,7 +200,30 @@ if (verb === "status") {
   console.log(sh("tail", ["-n", "12", `${state}/release-cron.log`]).out);
   Deno.exit(0);
 }
-const jsonl = (f: string) => { try { return Deno.readTextFileSync(f).split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+// A JSON-lines file as its records (cron.js jsonlParse): no file is no records. A line that cannot be read is said once per process (not once per read),
+// skipped, and never read as a record; every one seen is kept in `damagedByFile` for the bisect to tell. A file that cannot be read at all is no records and
+// said so once per process, unless `strict`, which throws for the caller to stop on.
+type Damaged = { line: number; why: string; text: string };
+const damagedByFile = new Map<string, Map<string, Damaged>>();
+const damagedSaid = new Set<string>();
+const readJsonl = (f: string, shape = "object", strict = false) => {
+  let text = "";
+  try { text = Deno.readTextFileSync(f); } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return jsonlParse("");
+    if (strict) throw e;
+    if (!damagedSaid.has(f)) { damagedSaid.add(f); console.log(`release-cron: WARNING ${f} could not be read (${e}): treated as having no records`); }
+    return jsonlParse("");
+  }
+  const r = jsonlParse(text, shape);
+  for (const d of r.damaged) {
+    const k = `${f}:${d.line}:${d.text}`;
+    if (!damagedByFile.has(f)) damagedByFile.set(f, new Map());
+    damagedByFile.get(f)!.set(`${d.line}:${d.text}`, d);
+    if (!damagedSaid.has(k)) { damagedSaid.add(k); console.log(`release-cron: WARNING ${f}:${d.line} is not a record (${d.why}): ${d.text}\nrelease-cron: that line is skipped and decides nothing; the ${r.records.length} readable records are kept. Remove or repair it.`); }
+  }
+  return r;
+};
+const jsonl = (f: string, shape = "object", strict = false) => readJsonl(f, shape, strict).records;
 // The lock: a directory (made or not, atomically) holding the run's pid, taken by a run. A lock whose holder is gone is
 // taken over; one whose holder lives is busy: launchd never overlaps its own job, and this keeps a run started by hand from overlapping it.
 const lockPath = `${state}/lock`;
@@ -251,7 +274,7 @@ const takeLock = (): { got: true } | { got: false; pid: number } => {
 };
 // Gives the lock back (cron.js lockRelease): a lock this run holds and cannot remove throws.
 const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
-if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`))); Deno.exit(0); }
+if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`, "runs"))); Deno.exit(0); }
 if (verb === "uninstall") {
   // Whichever scheduler installed it: its files say.
   if (exists(`${units}.timer`)) {
@@ -319,8 +342,9 @@ if (verb === "bisect") {
   const bwt = `${share}/bisect-wt`;
   Deno.mkdirSync(dir, { recursive: true });
   const say = (s: string) => console.log(`bisect: ${s}`);
-  const runs = jsonl(`${state}/runs.jsonl`);
-  const bisects = jsonl(`${dir}/bisects.jsonl`);
+  const runsR = readJsonl(`${state}/runs.jsonl`, "runs");
+  const runs = runsR.records;
+  const bisects = jsonl(`${dir}/bisects.jsonl`, "bisects");
   // The oldest failed run since the last release not yet bisected: each failed run of a streak is
   // bisected in its turn, on the verdicts the ones before it settled, so a culprit the next run fails on too shows twice.
   const since = runs.slice(runs.findLastIndex((r) => r.outcome === outcomes.released) + 1);
@@ -373,14 +397,32 @@ if (verb === "bisect") {
   const list: Merge[] = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", `${green.commit}..${failed.commit}`]).split("\n"));
   say(`${failed.started} failed on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}); last release ${green.commit.slice(0, 8)}; ${list.length} merges between`);
   const home_ = (f: string) => `${home}/.cache/pronto/${f}`;
-  // The bisect's own verdict ledger is read strictly: only no file is no verdicts; a line that cannot be read stops the
-  // bisect (unrecorded), rather than dropping every verdict before it.
+  // The bisect's own verdict ledger (PRONTO-991): only no file is no verdicts, and a file that cannot be read at all is the machine's and stops the
+  // bisect (unrecorded). A line that cannot be read is said, skipped and told (below): the verdicts that can be read are kept, and a damaged
+  // line is neither good nor bad (cron.js jsonlParse).
+  let lastLedger = jsonlParse("", "verdict");
   const ledger = () => {
     const f = `${dir}/verdicts.v2.jsonl`;
-    let text = "";
-    try { text = Deno.readTextFileSync(f); } catch (e) { if (e instanceof Deno.errors.NotFound) return []; say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
-    return text.split("\n").filter(Boolean).map((l, i) => { try { return JSON.parse(l); } catch (e) { say(`${f}:${i + 1} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); } });
+    try { lastLedger = readJsonl(f, "verdict", true); } catch (e) { say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
+    return lastLedger.records;
   };
+  // Every damaged line any of the bisect's files showed, told through `notify` once per set of lines (damage-told.jsonl keeps the sets told): the
+  // automatic bisect has no terminal, so its log lines are not enough. Called before the first early exit, and again before the result.
+  const damageList = () => [...damagedByFile].flatMap(([f, m]) => [...m.values()].map((d) => ({ file: f.replace(`${home}/`, "~/"), line: d.line, why: d.why })));
+  const tellDamage = () => {
+    const all = damageList();
+    if (!all.length || dry || quiet) return;
+    const key = JSON.stringify(all);
+    if (jsonl(`${dir}/damage-told.jsonl`).some((x) => x.key === key)) return;
+    tellNote(notify, `release-cron (${app}) bisect: ${all.length} damaged line(s) were skipped and decide nothing: ${all.map((d) => `${d.file}:${d.line} (${d.why})`).join("; ")}. The readable records were kept. Remove or repair the lines.`, `release-cron-damaged-${app}.md`, `release-cron ${app}: damaged lines in the bisect's files`);
+    ledgerAppend(`${dir}/damage-told.jsonl`, { key, at: new Date().toISOString() });
+  };
+  ledger();
+  tellDamage();
+  // A runs.jsonl line damaged after the last release this run read may have been a newer release: from the older one the bisect would blame a commit
+  // a later release already fixed. Nobody is named and nothing is recorded; the next readable release clears it.
+  { const greenLine = runsR.lines[runs.indexOf(green)]; const bad = damageAfter(greenLine, runsR.damaged) ? runsR.damaged.find((d) => d.line > greenLine) : undefined;
+    if (bad) { say(`${state}/runs.jsonl:${bad.line} is damaged after the last release read (${green.commit.slice(0, 8)}, line ${greenLine}): it may have been a newer release, so no commit is named and run ${failed.started} stays unbisected until a readable release follows`); unlock(); Deno.exit(0); } }
   const evidence = () => ({ strict: releaseModes(cron.rehearsal?.command), rehearsals: jsonl(home_(`rehearsals/${app}.jsonl`)), releases: gcpName ? jsonl(home_(`releases/${gcpName}.jsonl`)) : [], ledger: ledger() });
   const known: Record<string, string> = {};
   const settle = () => { const ev = evidence(); for (const c of list) known[c.sha] ??= "unknown"; for (const c of list) if (known[c.sha] === "unknown") known[c.sha] = verdict(c.sha, sig, ev); known[list.at(-1)!.sha] = "bad"; };
@@ -398,7 +440,7 @@ if (verb === "bisect") {
     const unknown = (what: string): never => {
       const why = `${what}: which failures a flag decides is unknown, the bisect stops, no commit named`;
       say(why);
-      Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why }) + "\n", { append: true });
+      ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why });
       unlock(); Deno.exit(0);
     };
     if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, failed.commit]);
@@ -421,14 +463,14 @@ if (verb === "bisect") {
   const never = undecidable(sig, text, specs, Deno.loadavg()[0], navigator.hardwareConcurrency, (failed.flaked as string[] | undefined) ?? []);
   if (never) {
     say(never);
-    if (!dry) Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why: never }) + "\n", { append: true });
+    if (!dry) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why: never });
     unlock(); Deno.exit(0);
   }
   settle();
   // Before each check: yield to a run, or stop when a later run released or main went green for it.
   const halt = () => {
     const h = runHolder();
-    const after = jsonl(`${state}/runs.jsonl`).slice(at + 1).find((r) => r.outcome === outcomes.released && r.commit);
+    const after = jsonl(`${state}/runs.jsonl`, "runs").slice(at + 1).find((r) => r.outcome === outcomes.released && r.commit);
     fetchOrigin(repo, runRef(app).args, 120);
     const since = (sh("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H", `${failed.commit}..${mainRefOf(app)}`], undefined, {}, 60).out ?? "").split("\n").filter(Boolean).reverse();
     return stopsBisect(h, starter, h > 0 && sh("kill", ["-0", String(h)]).ok, after?.commit ?? null, fixedBy(since, sig, evidence()));
@@ -436,7 +478,7 @@ if (verb === "bisect") {
   // A yield is not recorded: the next bisect takes the same failed run up, on the verdicts kept.
   const stop = (why: string, record: "yes" | "no" = "yes") => {
     say(why);
-    if (record !== "no" && !/yields/.test(why)) Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why }) + "\n", { append: true });
+    if (record !== "no" && !/yields/.test(why)) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why });
     unlock(); Deno.exit(0);
   };
   const fromRecords = list.filter((c) => known[c.sha] !== "unknown").length;
@@ -445,7 +487,7 @@ if (verb === "bisect") {
   if (!dry) { const h = halt(); if (h) stop(h); }
   // The check runs the old commits' code as this account, which a keyless rehearsal exists to keep from it: records only, nothing run.
   if (keyless || badAs) stop(`PRONTO_REHEARSE_AS is set: the bisect would run old commits' code as the release account, so it is skipped; no commit named`);
-  const verdicts = (sha: string, v: string) => Deno.writeTextFileSync(`${dir}/verdicts.v2.jsonl`, JSON.stringify({ commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() }) + "\n", { append: true });
+  const verdicts = (sha: string, v: string) => ledgerAppend(`${dir}/verdicts.v2.jsonl`, { commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() });
   // The failing check on a commit's tree: ONLY the failed scenarios, slowed as the rehearsal runs
   // them, in its own process group, with no time limit (a line every 5 minutes says it is still running).
   // A signal stops the check's group (TERM, then KILL after 30 s) and gives the lock back first, so a
@@ -534,10 +576,10 @@ if (verb === "bisect") {
     // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
     // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
     const inconclusive = (why: string): never => {
-      Deno.writeTextFileSync(`${dir}/inconclusive.jsonl`, JSON.stringify({ of: failed.started, commit: sha, why, at: new Date().toISOString() }) + "\n", { append: true });
-      // Read strictly: a ledger that cannot be read stops the bisect, recorded, rather than counting as no attempts.
+      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
+      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
       let tries: { of?: string }[];
-      try { tries = Deno.readTextFileSync(`${dir}/inconclusive.jsonl`).split("\n").filter(Boolean).map((l) => JSON.parse(l)); }
+      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
       catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
       if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
       say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
@@ -600,7 +642,9 @@ if (verb === "bisect") {
     for (let s = step; "test" in s && plan.length < 8; s = next(list, copy)) { const t = s.test as { sha: string; pr: number | null }; plan.push(`${t.sha.slice(0, 8)}${t.pr ? ` (#${t.pr})` : ""}`); copy[t.sha] = "bad"; }
     say(`records cover ${fromRecords} of ${list.length}; would run the check (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "whole"}, SLOW=1) on ${plan[0]} first, about ${Math.ceil(Math.log2(list.length))} checks at most (if each said bad: ${plan.join(", ")})`);
   }
-  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}) };
+  // A damaged verdict line could be newer evidence for a commit this result rests on (a lost "good" leaves an older "bad" standing): nobody is named, nothing recorded.
+  if ("culprit" in step) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v2.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones); nothing recorded`, "no"); }
+  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damageList().length ? { damaged: damageList() } : {}) };
   if ("culprit" in step) {
     const c = step.culprit as { sha: string; pr: number | null; branch: string | null; subject: string };
     Object.assign(result, { culprit: c.sha, pr: c.pr, branch: c.branch, subject: c.subject });
@@ -623,9 +667,10 @@ if (verb === "bisect") {
     const msg = `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisecting main since the last release ${green.commit.slice(0, 8)} names ${(result.culprit as string).slice(0, 8)}, PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} ${info.title}. ${ran} checks run, ${fromRecords} commits settled by records. Bisect only reports; nothing is reverted. Log: ${state}/runs/${failed.started}.log`;
     result.notified = tellPr(slug, notify, result.pr as number, info, msg, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, `PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} broke release-cron ${app}`);
   }
-  Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify(result) + "\n", { append: true });
+  tellDamage();
+  ledgerAppend(`${dir}/bisects.jsonl`, result);
   // In runs.jsonl beside the runs, for `report`; its own outcome, which no rule of the schedule reads.
-  Deno.writeTextFileSync(`${state}/runs.jsonl`, JSON.stringify({ app, started: local(Date.now()), steps: {}, outcome: outcomes.bisect, commit: failed.commit, detail: { bisect: result } }) + "\n", { append: true });
+  ledgerAppend(`${state}/runs.jsonl`, { app, started: local(Date.now()), steps: {}, outcome: outcomes.bisect, commit: failed.commit, detail: { bisect: result } });
   say(bisectLine(result as Parameters<typeof bisectLine>[0]));
   unlock();
   Deno.exit(0);
@@ -717,7 +762,7 @@ if (verb === "install") {
     sh("launchctl", ["bootout", `gui/${uid}/${label}`]);
     must("launchctl", ["bootstrap", `gui/${uid}`, agent]);
   }
-  console.log(`${label}: a run ${cron.gap} min after the last release, checked every ${cron.poll} min, from ${wt} (main ${head.slice(0, 8)}); no step has a time limit`);
+  console.log(`${label}: a run ${cron.gap} min after the last release, checked every ${cron.poll} min, from ${wt} (main ${head.slice(0, 8)}); ${cron.rehearsal.ceiling ? `the rehearsal's ceiling is ${cron.rehearsal.ceiling} min after its slot, no other step has a time limit` : "no step has a time limit"}`);
   Deno.exit(0);
 }
 if (verb !== "run") throw new Error(`${verb}: run, install, uninstall, pause, resume, status, report or bisect`);
@@ -737,7 +782,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -779,11 +824,11 @@ const tellFlaked = () => {
     const ledger = `${state}/flaked.jsonl`;
     const merged = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", "-200", head]).split("\n"));
     const touched = Object.fromEntries(flaked.map((name) => [name, Object.fromEntries(merged.map((m: { sha: string }) => [m.sha, sh("git", ["--git-dir", repo, "diff", "--name-only", `${m.sha}^1`, m.sha, "--", `${appRel}/tests/scenarios/${name}.cue`]).out !== ""]))]));
-    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger))) {
+    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger, "flaked"))) {
       const info = prInfo(slug, f.pr);
       const msg = `release-cron (${app}): the scenario ${f.scenario} (added or last changed by PR #${f.pr}${f.branch ? `, ${f.branch}` : ""}) flaked, and passed only on its one rerun. Fix it at its cause: the rerun is never a fix. Log: ${state}/runs/${started}.log`;
       const told = tellPr(slug, cron.notify, f.pr, info, msg, `release-cron-flaked-${f.scenario.replace(/[^0-9A-Za-z-]/g, "")}.md`, `scenario ${f.scenario} (PR #${f.pr}) flaked in release-cron ${app}`);
-      if (told.includes("comment")) Deno.writeTextFileSync(ledger, JSON.stringify({ ...f, told, at: local(Date.now()) }) + "\n", { append: true });
+      if (told.includes("comment")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
     }
   } catch (e) { say(`flaked scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
 };
@@ -803,7 +848,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   }
   const l = line(run);
   Deno.writeTextFileSync(`${state}/release-cron.log`, l + "\n", { append: true });
-  Deno.writeTextFileSync(`${state}/runs.jsonl`, JSON.stringify(run) + "\n", { append: true });
+  ledgerAppend(`${state}/runs.jsonl`, run);
   // `last`: the end, the gap, the commit it failed on or "-" (retry, cron.js) and the commit it tried (behind, cron.js).
   if (spaced(outcome)) Deno.writeTextFileSync(`${state}/last`, `${Date.now()} ${(run.gap as number | undefined) ?? 60} ${lastFields(outcome, run.commit as string | undefined).join(" ")}`);
   say(l);
@@ -905,7 +950,7 @@ function judged(failed: string, head: string): string | null {
     if (!fetched.ok) throw gitFailed("git fetch", fetched);
     const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
     if (!diff.ok) throw gitFailed("git diff", diff);
-    const run = jsonl(`${state}/runs.jsonl`).reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
+    const run = jsonl(`${state}/runs.jsonl`, "runs").reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
     const text = (() => { try { return run ? Deno.readTextFileSync(`${state}/runs/${run.started}.log`) : ""; } catch { return ""; } })();
     const sig = signature(run?.why, text, run?.cause as string | undefined), flaked = flakedNames(text);
     const names = sig.names.filter((n) => !flaked.includes(n));
@@ -967,12 +1012,12 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if ([...wrappedLive.values()].some((n) => n > 0)) stopWrapped();
     for (const pgid of groups) stop(pgid, STOP_GRACE);
     for (const t = Date.now();;) {
-      const s = signalStep(groups.some(alive), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
+      const s = signalStep(groups.some(reachable), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
       if (s === "done") break;
-      if (s === "kill") for (const pgid of groups) if (alive(pgid)) send(pgid, "KILL");
+      if (s === "kill") for (const pgid of groups) if (reachable(pgid)) killAll(pgid);
       await new Promise((r) => setTimeout(r, 1000));
     }
-    for (const [pgid, tag] of children) if (tag !== "preview" && alive(pgid)) send(pgid, "KILL");
+    for (const [pgid, tag] of children) if (tag !== "preview" && reachable(pgid)) killAll(pgid);
     end(outcomes.stopped, signal, 130);
   });
 }
@@ -980,27 +1025,107 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // A child and everything it started, stopped by a signal: sayt makes a process group of
 // its own, so the tree is read from ps (every descendant of the child) and each process and group
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
-const table = () => sh("ps", ["-axo", "pid=,ppid=,pgid="], undefined, {}, 30).out.split("\n").map((l) => l.trim().split(/\s+/).map(Number));
-const tree = (root: number) => {
-  const rows = table(), pids = new Set([root]);
-  for (let grew = true; grew;) { grew = false; for (const [pid, ppid] of rows) if (pids.has(ppid) && !pids.has(pid)) { pids.add(pid); grew = true; } }
-  const groups = new Set(rows.filter(([pid]) => pids.has(pid)).map(([, , pgid]) => pgid));
-  return { pids: [...pids].filter((p) => rows.some(([q]) => q === p)), groups: [...groups] };
+type Proc = { pid: number; ppid: number; pgid: number; start: string };
+// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is. A read that fails (`ps` exits nonzero, or lists nothing, not even this
+// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on. Run in UTC and the C locale: the start time
+// `ps` prints is local time in the locale's words, and a change of the machine's zone or language between two readings must not make a process look like another.
+const procs = (): Proc[] | null => {
+  for (let i = 0; i < 3; i++) {
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, 30);
+    if (!o.ok) continue;
+    const rows = o.out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+    if (rows.some((r) => r.pid === Deno.pid)) return rows;
+  }
+  return null;
 };
+// The children that have ended (waited for), until the next child spawned with that pid: from then on a pid is free for any process, whose tree must never be read as the child's nor be
+// signalled. A child that has not ended holds its pid, whatever its start time looks like.
+const rootEnded = new Set<number>();
+const rootIs = (root: number) => !rootEnded.has(root);
+// The processes of `rows` that are one of `roots` or descend from one.
+const descendants = (roots: number[], rows: Proc[]) => {
+  const pids = new Set(roots);
+  for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
+  return rows.filter((r) => pids.has(r.pid));
+};
+const treeOf = (root: number, rows: Proc[]) => rootIs(root) ? descendants([root], rows) : [] as Proc[];
+// The pids and groups of a child's tree now; empty when ps cannot be read.
+const tree = (root: number) => { const rows = procs(); const mine = rows === null ? [] : treeOf(root, rows); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
+const signalTree = (mine: Proc[], sig: string) => {
+  for (const g of new Set(mine.map((r) => r.pgid))) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
+  for (const r of mine) sh("kill", [`-${sig}`, String(r.pid)], undefined, {}, 10);
+};
+// With ps unreadable a child that has not ended is signalled by its own group (it made one: its pid is its group, and the pid is its own until it is waited for); an ended one is not signalled.
 const send = (root: number, sig: string) => {
-  const t = tree(root);
-  for (const g of t.groups) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
-  for (const p of t.pids) sh("kill", [`-${sig}`, String(p)], undefined, {}, 10);
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(root)) sh("kill", [`-${sig}`, "--", `-${root}`], undefined, {}, 10); return; }
+  signalTree(treeOf(root, rows), sig);
 };
-const alive = (root: number) => tree(root).pids.length > 0;
+// Unreadable counts as alive for a child that has not ended: nothing is known to be gone.
+const alive = (root: number) => { const rows = procs(); return rows === null ? !rootEnded.has(root) : treeOf(root, rows).length > 0; };
 const HEARTBEAT = 5 * 60_000;
-const killers = new Map<number, ReturnType<typeof setTimeout>>();
-// `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure gets more, so its own teardown
+// `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure or its ceiling gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
+// The tree is read before TERM and again every 250 ms while the grace runs: a child that ignores TERM and outlives its parent is re-parented, so the tree read
+// after would no longer reach it. A child that is gone is one whose pid and start time are no longer there (`stillThere`): a pid taken again is never signalled.
+// `blind`: a reading failed while the stop was under way, so what it holds may lack processes that exist: the run waits for the grace to end (`unknown`) before it believes nothing is left.
+const reaches = new Map<number, { before: Proc[]; at: number; grace: number; blind: boolean }>();
+const samplers = new Map<number, ReturnType<typeof setInterval>>();
+// Added to the child's reading: the processes now in its tree and those that descend from a process already read and still there (one that outlived its parent and started more).
+const remember = (pgid: number) => {
+  const r = reaches.get(pgid);
+  if (!r) return;
+  const rows = procs();
+  if (rows === null) { r.blind = true; return; }
+  const roots = stillThere(r.before, rows).map((q) => q.pid);
+  if (rootIs(pgid)) roots.push(pgid);
+  for (const q of descendants(roots, rows)) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
+};
+// The processes of the child read before its stop that are still there (every one when ps cannot be read).
+const survivors = (pgid: number) => stillThere(reaches.get(pgid)?.before, procs());
+const unknown = (pgid: number) => { const r = reaches.get(pgid); return !!r?.blind && Date.now() < r.at + r.grace; };
+const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0 || unknown(pgid);
+// KILL: what the child's root still shows, then its group while it is the child's (the root is still the child or one of the processes read is in it: the kernel gives
+// no pid to another process while a group holds it, but a process that took the pid after the group ended could make a group of its own), then the processes read, by pid and start time.
+// With ps unreadable only a child that has not ended is killed, by its group.
+const killAll = (pgid: number) => {
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10); return; }
+  signalTree(treeOf(pgid, rows), "KILL");
+  const left = stillThere(reaches.get(pgid)?.before, rows);
+  if (rows.some((r) => r.pgid === pgid) && (rootIs(pgid) || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+  for (const r of left) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
+};
+const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
+  // A child that child() has finished with has nothing to stop, and its pid may be another process's. One whose root has ended but whose output is still waited for is still in `children`:
+  // its stop is recorded, since that bounds the wait (settle, the pipes).
+  if (!children.has(pgid)) return;
+  // A second stop (a signal while the ceiling's is under way) replaces the first's timers, and keeps what it read.
+  clearTimeout(killers.get(pgid));
+  clearInterval(samplers.get(pgid));
+  const old = reaches.get(pgid);
+  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace, blind: old?.blind ?? false });
+  remember(pgid);
   send(pgid, "TERM");
-  killers.set(pgid, setTimeout(() => { if (alive(pgid)) send(pgid, "KILL"); }, grace));
+  samplers.set(pgid, setInterval(() => remember(pgid), 250));
+  killers.set(pgid, setTimeout(() => { clearInterval(samplers.get(pgid)); killAll(pgid); }, grace));
 }
+// After a child's root has ended and its pipes closed: what was read before its stop is waited for until it is gone or the grace is over, and KILLed then, so no process
+// of it is left when the run goes on (the lock goes after this). The grace is read each time round: a second stop sets a new one.
+const settle = async (pgid: number) => {
+  for (let killed = false;;) {
+    const r = reaches.get(pgid);
+    if (!r) return;
+    if (!survivors(pgid).length && !unknown(pgid)) return;
+    if (Date.now() >= r.at + r.grace + (killed ? 3000 : 0)) { if (killed) return; killAll(pgid); killed = true; }
+    await new Promise((x) => setTimeout(x, 250));
+  }
+};
+// The rehearsal's newest output lines, kept as evidence when the run ends as hung.
+const outputTail: string[] = [];
+// How long the pipes of a stopped child are waited for after its grace: what outlived its KILL's reach must not hold the run, and so its lock, for ever.
+const PIPES_WAIT = 10_000;
 // Every running child that carries `tag` stopped (the loser of the rehearsal and preview's race).
 const stopTagged = (tag: string, grace?: number) => { if ((wrappedLive.get(tag) ?? 0) > 0) stopWrapped(); for (const [pgid, t] of children) if (t === tag) stop(pgid, grace); };
 async function child(cmd: string, args: string[], cwd: string, env: Record<string, string>, watch: (l: string) => void = () => {}, tag = "", clearEnv = false, stdinFile = "") {
@@ -1010,24 +1135,63 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   // A file given as stdin (the wrapper's git bundle) is piped in and closed.
   if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
+  rootEnded.delete(p.pid);
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${wrapLabel(cmd, args)}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
+  // The preview's `up` and `down` are never stopped by this driver (a signal's own rule): a log that cannot be written leaves them to finish, their output still read and dropped, and the
+  // error goes up once they have exited. Any other child is stopped when its log fails (below).
+  const undisturbed = tag === "preview" || tag === "down";
+  let logFailed: unknown;
   const relay = async (from: ReadableStream<Uint8Array>) => {
     const dec = new TextDecoder();
     let partial = "";
     for await (const chunk of from) {
-      log(chunk);
+      if (logFailed === undefined) {
+        try { log(chunk); } catch (e) { if (!undisturbed) throw e; logFailed = e; }
+      }
+      if (logFailed !== undefined) continue;
       const lines = (partial + dec.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop()!;
+      if (tag === "rehearsal") { outputTail.push(...lines); outputTail.splice(0, Math.max(0, outputTail.length - 200)); }
       lines.forEach(watch);
     }
   };
-  await Promise.all([relay(p.stdout), relay(p.stderr)]);
-  const { code } = await p.status;
-  clearInterval(beat);
-  clearTimeout(killers.get(p.pid));
-  killers.delete(p.pid);
-  children.delete(p.pid);
+  const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
+  let code = 0, failure: unknown;
+  try {
+    try {
+      // A relay that throws (the log cannot be written) ends the wait at once, with that error, as it did before the pipes were waited for after the status; the child is not left running:
+      // it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first.
+      ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
+    } catch (e) {
+      failure = e;
+      if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
+      stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
+      await p.status.catch(() => {});
+    }
+    rootEnded.add(p.pid);
+    // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
+    // only until its grace and PIPES_WAIT have passed, which is after its KILL.
+    if (failure === undefined) for (;;) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
+      clearTimeout(t);
+      if (closed) break;
+      const s = reaches.get(p.pid);
+      if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+    }
+    await settle(p.pid);
+  } finally {
+    clearInterval(beat);
+    clearTimeout(killers.get(p.pid));
+    clearInterval(samplers.get(p.pid));
+    killers.delete(p.pid);
+    samplers.delete(p.pid);
+    reaches.delete(p.pid);
+    children.delete(p.pid);
+  }
+  if (failure !== undefined) throw failure;
+  if (logFailed !== undefined) throw logFailed;
   return { code };
 }
 
@@ -1053,6 +1217,9 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
   previews++;
   const reachOf = (cmd: string[]) => {
     const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
+    // Marked ended when its status resolves, the mark cleared at spawn: a stop that comes after it has gone never signals what holds its pid.
+    rootEnded.delete(proc.pid);
+    proc.status.then(() => rootEnded.add(proc.pid), () => rootEnded.add(proc.pid));
     return { status: proc.status, stop: async () => { send(proc.pid, "TERM"); await proc.stdin.close().catch(() => {}); } };
   };
   try {
@@ -1094,7 +1261,7 @@ try {
   // Never backwards: a ref older than the commit the last run tried (CD's newest finished ci can be
   // one, when newer runs were cancelled) would meet again what main has since fixed. Not a spaced run.
   // A `last` from before this field names it only for a failed run: runs.jsonl has the other.
-  const tried = lastTried ?? jsonl(`${state}/runs.jsonl`).filter((x) => spaced(x.outcome)).at(-1)?.commit;
+  const tried = lastTried ?? jsonl(`${state}/runs.jsonl`, "runs").filter((x) => spaced(x.outcome)).at(-1)?.commit;
   if (tried && behind(sh("git", ["merge-base", "--is-ancestor", head, tried], wt).ok, head, tried)) end(outcomes.skipped, `${head.slice(0, 8)} is behind ${tried.slice(0, 8)}, which the last run tried`);
   // launchd runs the worktree's script, loaded before the worktree moved to main: when main changed
   // it, this run hands over to main's, which takes the lock and goes on, so a merged fix applies to
@@ -1121,7 +1288,7 @@ try {
     }
   };
   before = target ? servingNow() : whole(JSON.parse(gcloud(["run", "services", "describe", gcp!.service])).status?.traffic);
-  const live = target ? (sh("git", ["cat-file", "-e", `${before}^{commit}`], wt).ok ? before : undefined) : base(jsonl(`${state}/runs.jsonl`), before);
+  const live = target ? (sh("git", ["cat-file", "-e", `${before}^{commit}`], wt).ok ? before : undefined) : base(jsonl(`${state}/runs.jsonl`, "runs"), before);
   step(cron.steps.prepare);
   if (live === head) {
     if (mutates(dry)) run.flagsReleased = await flagsReleased(`${wt}/${appRel}`, true) ?? undefined;
@@ -1179,6 +1346,8 @@ try {
     return { code: agreed };
   };
   // The rehearsal to its verdict: its slot waited for, then the command run. `got`: whether the slot was taken (or none was wanted).
+  // The rehearsal ended for running past releaseCron.rehearsal.ceiling (PRONTO-990): minutes run after its slot, the ceiling, and its last lines.
+  let hung = null as { ranMin: number; ceilingMin: number; lastLines: string[] } | null;
   const rehearsalRun = async () => {
     let got = !wantSlot;
     // When the claim began and when the slot admitted it (no slot wanted: at once), for a beside run's `slot` (besideTimes).
@@ -1201,6 +1370,22 @@ try {
         if (ours && holds(owner, holdDir, cron.rehearsal.holder) && owner.startsWith(`${pid} `)) { got = true; admitted = Date.now(); step(cron.steps.slot); active("rehearse"); say(`slot taken: ${e.name}`); return; }
       }
     }, 5000);
+    // The ceiling (releaseCron.rehearsal.ceiling, none unless the app sets it): the rehearsal's running time after its slot, added up a tick at a time with each
+    // tick counted at twice its length at most (cron.js ranAfter), so a sleep or a clock jump is not time run. Past it the rehearsal's own process tree is ended, as
+    // a signal ends it, with the grace its teardown gets; the run then ends as `hung`. A wait for the slot (or a preview beside it) is not running time.
+    const ceilingMin = own && !dry ? cron.rehearsal.ceiling : undefined;
+    const tickMs = ceilingMin ? ceilingTick(ceilingMin) : 0;
+    let ran = 0, tickAt = Date.now();
+    const ceiling = ceilingMin ? setInterval(() => {
+      const now = Date.now(), dt = now - tickAt;
+      tickAt = now;
+      if (!got || hung) return;
+      ran = ranAfter(ran, dt, tickMs);
+      if (ran < ceilingMin * 60_000) return;
+      hung = { ranMin: Math.round(ran / 6000) / 10, ceilingMin, lastLines: hungTail(outputTail) };
+      say(`the rehearsal has run ${hung.ranMin} min since its slot, past its ceiling of ${ceilingMin} min: ending its process tree; its last lines are kept in the run's record`);
+      stopTagged("rehearsal", TEARDOWN_GRACE);
+    }, tickMs) : undefined;
     // STACK_PRIORITY=release puts its claim at the head of the pool's line, ahead of every claim a
     // pull request's gate or a launch is waiting with (tests/slot.ts).
     // The rehearsal's own output names the new-feature scenarios it passed on and the ones that flaked on their one retry.
@@ -1213,6 +1398,7 @@ try {
     const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
     const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);
+    clearInterval(ceiling);
     // Every check passed already for this tree: the rehearsal took no slot and waited for none.
     if (!got && gate.code === 0) { got = true; admitted = began; step(cron.steps.slot); active("rehearse"); }
     return { gate, got, began, admitted };
@@ -1275,6 +1461,8 @@ try {
     outcome = rehearsalResult!;
   } else outcome = await rehearsalRun();
   const { gate, got } = outcome;
+  // A rehearsal ended for its ceiling is no verdict of the tree, whatever its exit: it follows the no-verdict path (nothing released, never bisected) under its own cause, with the last lines it printed kept in the record.
+  if (hung) { if (own && !dry && !beside) step(cron.steps.rehearse); run.hung = { ranMin: hung.ranMin, ceilingMin: hung.ceilingMin, exit: gate.code, lastLines: hung.lastLines }; const f = failureOf("hung", { ranMin: hung.ranMin, ceilingMin: hung.ceilingMin, downFailed }); tellNote(cron.notify, `release-cron (${app}): ${f.why} (${head.slice(0, 8)}); the rehearsal's last lines are in the run's record (hung.lastLines).`, `release-cron-hung-${app}.md`, `release-cron ${app}: a rehearsal outran its ceiling`); end(outcomes.failed, f.why, 1, f.cause); }
   // Exit 3 before its slot (a ledger key it could not read, a start mark it could not write) is no verdict as well.
   // So is a rehearsal stopped by a signal (130, or killed: 128 and above), the machine's doing, not the tree's.
   // And a rehearsal its wrapper timed out (124, timeout(1): Studio's integrate@k8s).
@@ -1371,7 +1559,7 @@ try {
     try {
       const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], wt);
       const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
-      const green = jsonl(`${state}/runs.jsonl`).filter((r) => r.outcome === outcomes.released && r.commit).at(-1)?.commit as string | undefined;
+      const green = jsonl(`${state}/runs.jsonl`, "runs").filter((r) => r.outcome === outcomes.released && r.commit).at(-1)?.commit as string | undefined;
       const list = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", `${green ?? head}..${head}`]).split("\n"));
       const has = (sha: string, name: string) => sh("git", ["--git-dir", repo, "ls-tree", "--name-only", sha, `${appRel}/tests/scenarios/${name}.cue`]).out !== "" || sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", name, sha, "--", `${appRel}/tests/scenarios`]).ok;
       const ledger = `${state}/new-feature.jsonl`;
@@ -1379,11 +1567,11 @@ try {
         const c = introducedBy(list, Object.fromEntries(list.map((m: { sha: string }) => [m.sha, has(m.sha, name)])), has(green, name));
         return c?.pr ? [{ scenario: name, pr: c.pr, branch: c.branch }] : [];
       }) : [];
-      for (const f of untold(found, jsonl(ledger))) {
+      for (const f of untold(found, jsonl(ledger, "flaked"))) {
         const info = prInfo(slug, f.pr);
         const msg = `release-cron (${app}) released ${head.slice(0, 8)} on stable features, although the new scenario ${f.scenario} (added by PR #${f.pr}${f.branch ? `, ${f.branch}` : ""}) fails: a release is not held by a new feature's own scenarios. Fix it or take it out. Log: ${state}/runs/${started}.log`;
         const told = tellPr(slug, cron.notify, f.pr, info, msg, `release-cron-new-feature-${f.scenario.replace(/[^0-9A-Za-z-]/g, "")}.md`, `new scenario ${f.scenario} (PR #${f.pr}) fails in release-cron ${app}`);
-        if (told.includes("comment")) Deno.writeTextFileSync(ledger, JSON.stringify({ ...f, told, at: local(Date.now()) }) + "\n", { append: true });
+        if (told.includes("comment")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
       }
     } catch (e) { say(`new-feature scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
   }

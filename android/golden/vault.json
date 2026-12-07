@@ -23,5 +23,5 @@
   "android/app/src/test/resources/android_cases.json": "0f4d05f5517c553e75c7ec3c095784ea83717623b98d246a8c05ec23f194e380",
   "android/build.gradle.kts": "6749b91704cd87e83f19518decb4b889d6f879c36f2d2a145fe8610f6149074d",
   "android/gradle.properties": "8b60c3ad6f99f448bda8afb0e7e3b2f9f967624262f2ca123e5e5dcf159f5b46",
-  "android/settings.gradle.kts": "e411832affdd1fd5ac3808328b44f4780d3f6ae43c54a1f30e99d550b2171b97"
+  "android/settings.gradle.kts": "06a9d85102fa06463793fa7a655f0fe11153f28e5efce72e657bccba6ca91c6d"
 }

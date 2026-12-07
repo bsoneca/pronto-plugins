@@ -21,9 +21,8 @@
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
 import { type Board, esc } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, keyOf, nameOf, roleOf, waitPlan } from "./flow.js";
-import { move as hookMove } from "./hook.ts";
-import { contextOf, file as fileIssue, idleNow, issueEvents, pull as pullIssue, type ReadCache, start as startIssue, status } from "./queue.ts";
+import { keyOf, nameOf, roleOf } from "./flow.js";
+import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, start as startIssue, status, wait as waitIssue } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { callerDirOf, repoDirOf } from "./caller.ts";
 import { alertLines, watchAlerts } from "./alerts.ts";
@@ -519,43 +518,23 @@ async function file() {
   console.log(`${r.key} filed in ${r.state}${r.module ? `, module ${r.module}` : ` (no module ${f.app})`}`);
 }
 
-/** An issue whose fix merged under another issue's pull request (flow.js waitPlan): an Implementing flip issue
- * waits for the release holding it (the merged pull request linked, the wait label put on, made on first use,
- * and a comment saying what it waits for); any other moves as its own merge would have, and the hooks finish it. */
+/** `wait`'s reads of GitHub (queue.ts wait, which checks the pull request is of the repository `gh repo view` names). */
 async function wait(k: string, url: string) {
   k = own(k);
-  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(url)) throw new Error("wait needs --pr <the fix's pull request address>");
-  const issue = await board.issue(k);
-  const states = await board.states(project);
-  const role = roleOf(flow!.roles, states.find((s) => s.id === issue.state)?.name ?? "");
-  const mine = await cmd("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: repo });
-  if (!mine.ok || !url.startsWith(`https://github.com/${mine.out.trim()}/pull/`)) throw new Error(`${url} is not a pull request of the repository this board serves`);
-  const pr = await cmd("gh", ["pr", "view", url, "--json", "state"]);
-  if (!pr.ok) throw new Error(`gh pr view ${url}: ${pr.err.trim().split("\n")[0]}`);
-  const n = `#${/\d+$/.exec(url)![0]}`;
-  const links = (await board.links(project, issue.id)).map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));
-  const open = (await Promise.all(links.map(openPr))).some((p) => p !== null);
-  const mods = (await board.modulesByIssue(project)).get(issue.id) ?? [];
-  const done = doneAt(flagOf(issue.description_html), mods, [...flow!.infra, ...flow!.design]);
-  const plan = waitPlan({ key: n, role, flip: flipOf(issue.name) !== null, merged: JSON.parse(pr.out).state === "MERGED", openPr: open, done, modules: mods });
-  if (plan.refused) throw new Error(`${k} does not wait: ${plan.refused}`);
-  if (plan.wait && !board.setLabels) throw new Error("this board cannot set an issue's labels");
-  if (!links.includes(url)) await board.link(project, issue.id, url, n);
-  if (plan.wait) {
-    if (!board.setLabels) throw new Error("this board cannot set an issue's labels");
-    const have = (await board.labels(project)).find((l) => l.name === flow!.waitLabel);
-    const label = have ?? await board.createLabel(project, flow!.waitLabel, "#f59e0b");
-    await board.setLabels(project, issue.id, [...new Set([...(issue.labels ?? []), label.id])]);
-    await board.comment(project, issue.id, `<p>waits for the release holding ${esc(n)}</p>`);
-    console.log(`${k} waits for the release holding ${n}: it holds no slot until then`);
-    return;
-  }
-  console.log(await hookMove({ board, project }, issue, "merged", `${n} merged its fix under another issue (wait --pr)`, flow!, mods));
-  if (plan.to === "done") return;
-  // A flagged issue goes Done on its flag's next flip; one whose flag is already on for everyone gets no new flip event.
-  console.log(done === "flip"
-    ? `${k} holds no slot; its flag's flip finishes it (if the flag is on for everyone already: hook.ts flipped <repo> <app> <flag>)`
-    : `${k} holds no slot; its app's next release finishes it`);
+  const gh: Gh = {
+    repo: async () => {
+      const mine = await cmd("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: repo });
+      if (!mine.ok) throw new Error(`gh repo view: ${mine.err.trim().split("\n")[0]}`);
+      return mine.out.trim();
+    },
+    merged: async (u) => {
+      const pr = await cmd("gh", ["pr", "view", u, "--json", "state"]);
+      if (!pr.ok) throw new Error(`gh pr view ${u}: ${pr.err.trim().split("\n")[0]}`);
+      return JSON.parse(pr.out).state === "MERGED";
+    },
+    open: async (u) => (await openPr(u)) !== null,
+  };
+  for (const line of await waitIssue(board, await contextOf(board, flow!, project), k, url, gh)) console.log(line);
 }
 
 /** Why an issue is where it is: its state and age (as status says them), which stuckOf cause applies (now.ts stuckCause, the rule `status` and the MCP server use too: the first open pull request of the flow's repositories decides,

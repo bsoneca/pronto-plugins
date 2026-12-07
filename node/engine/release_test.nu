@@ -10,6 +10,7 @@ const engine_dir = path self .
 
 use std/assert
 use tunnel.nu
+use scratch.nu
 use rollback.nu
 use release.nu [cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
@@ -286,6 +287,11 @@ def main [] {
 	test_a_tenant_may_not_ask_for_door_egress
 	test_a_release_patches_a_recreate_strategy_before_its_apply
 	test_a_failed_rollout_undoes_only_the_changed_deployments
+	test_a_rollback_to_a_revision_the_history_lacks_fails_with_that_message
+	test_the_database_put_back_is_waited_for_and_said
+	test_a_configmap_read_fails_on_its_own_switch
+	test_scratch_files_go_under_the_runners_temp_folder
+	test_no_scratch_file_is_made_outside_the_runners_temp_folder
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
 	test_a_rejected_dry_run_writes_nothing_of_the_release
@@ -404,6 +410,8 @@ def main [] {
 	test_a_template_accepted_before_its_revision_moves_is_rolled_back
 	test_the_registry_restarts_after_its_collection_when_it_caches_blobs
 	test_the_prune_outcome_is_recorded_in_the_release_configmap
+	test_the_prunes_bookkeeping_never_fails_a_live_release
+	test_settling_the_maintenance_frees_only_what_the_prune_may_free
 	test_a_database_image_without_pg_major_is_an_explicit_error
 	test_adopt_applies_server_side_and_forced
 	test_schema_from_copies_the_live_schema_once_and_reads_only
@@ -642,7 +650,7 @@ def assert-never-settles [w: record, says: string] {
 	assert equal (cluster-applies $w | where not dry | get image) ["reg/aprende-database:17@sha256:old"] $says
 }
 
-# PRONTO-2918: brawl-chess-db's image switchover waited 61 min (2026-12-05) on CloudNativePG's default switchoverDelay (3600 s).
+# PRONTO-2918: an image switchover waited out CloudNativePG's default switchoverDelay (3600 s).
 def switchover-cluster [fields: record]: nothing -> record {
 	{metadata: {name: "aprende-db"}, spec: ({instances: 3, primaryUpdateMethod: "switchover", imageName: "reg/db:old", postgresql: {parameters: {max_connections: "200"}}} | merge $fields)}
 }
@@ -880,6 +888,32 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 	let undone = (calls $w | where {|c| $c | str starts-with "rollout undo" })
 	assert equal $undone ["rollout undo deployment/aprende-crud -n aprende --to-revision=3" "rollout undo deployment/aprende-electric -n aprende --to-revision=3" "rollout undo deployment/aprende-auth -n aprende --to-revision=3"]
 	assert (not ((calls $w) | any {|c| $c | str contains "ConfigMap/pronto-release" })) "a failed release records nothing"
+	rm -rf $w.dir
+}
+
+def test_a_rollback_to_a_revision_the_history_lacks_fails_with_that_message [] {
+	print "test rollout undo --to-revision N fails when N is not in the Deployment's history, and puts it back as a new revision when it is..."
+	let w = (sandbox)
+	"4" | save -f ($w.state | path join revision aprende-crud)
+	mkdir ($w.state | path join history)
+	"1 2 4" | save -f ($w.state | path join history aprende-crud)
+	let r = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 3}] aprende | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	let out = ($r.stdout | lines | last | from json)
+	assert equal $out.undone []
+	assert (has ($out.failed | first | get why) "unable to find specified revision 3 in history") $r.stdout
+	"1 3 4" | save -f ($w.state | path join history aprende-crud)
+	let ok = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 3}] aprende | to json --raw"))
+	let good = ($ok.stdout | lines | last | from json)
+	assert equal [$good.undone $good.failed] [["aprende-crud"] []]
+	assert equal (open --raw ($w.state | path join revision aprende-crud)) "5" "a rollback is a new revision"
+	assert equal (open --raw ($w.state | path join history aprende-crud) | str trim) "1 4 5" "the revision rolled back to leaves the history as the new one is added"
+	let again = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 3}] aprende | to json --raw"))
+	assert (has (($again.stdout | lines | last | from json).failed | first | get why) "unable to find specified revision 3 in history") $again.stdout
+	assert equal (open --raw ($w.state | path join revision aprende-crud)) "5" "a refused undo changes nothing"
+	let direct = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 5, generation: 0}] aprende | to json --raw"))
+	assert equal (($direct.stdout | lines | last | from json).undone) ["aprende-crud"] "undo to the current revision is a no-op that exits 0"
+	assert equal (open --raw ($w.state | path join revision aprende-crud)) "5" "and moves nothing"
 	rm -rf $w.dir
 }
 
@@ -2190,6 +2224,55 @@ def test_a_failed_read_is_never_taken_for_absent [] {
 	rm -rf $w.dir
 }
 
+def test_the_database_put_back_is_waited_for_and_said [] {
+	print "test after the image is put back the release waits for the old image and says whether the database came back on it, or that the old pod is still stopping, or that it is unknown, and puts nothing back when the image did not change..."
+	let old = "reg/aprende-database:17@sha256:old"
+	let cases = [
+		{name: ready, stuck: true, says: $"; the database is back on ($old)", waits: 2}
+		{name: timeout, stuck: false, says: $"; it did not come back on ($old) either: cluster/aprende-db has no ready primary on ($old)", waits: 2}
+		{name: stopping, state: stuck_after_patch, says: $"; ($old) was put back in the spec, and the old database pod is still stopping: the operator has not finished restarting onto it", waits: 2}
+		{name: lease, state: lease_steal_on_patch, says: $"; ($old) was put back in the spec, but whether the database came back on it is unknown: ", waits: 1}
+	]
+	for case in $cases {
+		let w = (sandbox)
+		for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+		$old | save -f ($w.state | path join previous_image)
+		match ($case.name) {
+			"ready" => { "reg/stuck" | save -f ($w.state | path join stuck_image) }
+			"timeout" => { "" | save -f ($w.state | path join noprimary) }
+			_ => { "" | save -f ($w.state | path join noprimary); "" | save -f ($w.state | path join $case.state) }
+		}
+		let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+		let r = (in-world $w -c (script $w $body))
+		assert ($r.exit_code != 0)
+		assert (has $r.stderr "has no ready primary on") $"($case.name): ($r.stderr)"
+		assert (has $r.stderr $case.says) $"($case.name): ($r.stderr)"
+		assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 1 $case.name
+		rm -rf $w.dir
+	}
+	# the image the Cluster already had: the wait timed out on it, and there is nothing to put back, 
+	let w = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+	"" | save -f ($w.state | path join noprimary)
+	"reg/other:1" | save -f ($w.state | path join previous_image)
+	let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+	let first = (in-world $w -c (script $w $body))
+	assert ($first.exit_code != 0)
+	let image = (open --raw ($w.state | path join new_image) | str trim)
+	rm -rf $w.dir
+	let same = (sandbox)
+	for n in [crud electric auth caddy] { "3" | save -f ($same.state | path join revision $"aprende-($n)") }
+	"" | save -f ($same.state | path join noprimary)
+	$image | save -f ($same.state | path join previous_image)
+	let again = (in-world $same -c (script $same (with-node $same "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")))
+	assert ($again.exit_code != 0)
+	assert (has $again.stderr "which is the image it had before: there is nothing to put back") $again.stderr
+	assert (not (has $again.stderr "putting back")) $again.stderr
+	assert (not (has $again.stderr "came back")) $again.stderr
+	assert equal (calls $same | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0
+	rm -rf $same.dir
+}
+
 def test_serving_prints_the_recorded_commit [] {
 	print "test --serving prints the recorded commit (empty when none), writes nothing, and a failed read fails..."
 	let w = (sandbox)
@@ -2203,10 +2286,49 @@ def test_serving_prints_the_recorded_commit [] {
 	assert equal (writes $w) []
 	let both = (in-world $w $release_nu --app $w.app --serving --check)
 	assert ($both.exit_code != 0) "--serving goes with no other flag"
-	"" | save -f ($w.state | path join read_fail_cluster)
+	"" | save -f ($w.state | path join read_fail_configmap)
 	let bad = (in-world $w $release_nu --app $w.app --serving)
 	assert ($bad.exit_code != 0) "a failed read fails"
 	rm -rf $w.dir
+}
+
+def test_a_configmap_read_fails_on_its_own_switch [] {
+	print "test read_fail_cluster fails the database's read and not the pronto-release record's, read_fail_configmap the record's..."
+	let w = (sandbox)
+	"abc123def" | save -f ($w.state | path join serving_sha)
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w $release_nu --app $w.app --serving)
+	assert equal $r.exit_code 0 $r.stderr
+	assert (has $r.stdout "serving abc123def") $r.stdout
+	rm -f ($w.state | path join read_fail_cluster)
+	"" | save -f ($w.state | path join read_fail_configmap)
+	let bad = (in-world $w $release_nu --app $w.app --serving)
+	assert ($bad.exit_code != 0) "a failed read of the record fails --serving"
+	rm -rf $w.dir
+}
+
+def test_scratch_files_go_under_the_runners_temp_folder [] {
+	print "test the release's scratch files go under RUNNER_TEMP when the runner has one, else the system's temp folder..."
+	let d = (mktemp -d -t runner-temp.XXXXXX | str trim)
+	assert equal (with-env {RUNNER_TEMP: $d} { scratch temp-dir }) $d
+	let f = (with-env {RUNNER_TEMP: $d} { mktemp --tmpdir-path (scratch temp-dir) node-tunnel.XXXXXX | str trim })
+	assert ($f | str starts-with $d) $f
+	assert equal (with-env {RUNNER_TEMP: null} { scratch temp-dir }) $nu.temp-dir
+	assert equal (with-env {RUNNER_TEMP: ""} { scratch temp-dir }) $nu.temp-dir
+	# the folder goes into `sh -c`: a relative path, a quote, a backtick or a newline is refused, not used
+	for bad in ["relative/dir" "/tmp/it's" "/tmp/a\"b" "/tmp/a`b" "/tmp/a\nb"] {
+		let r = (try { with-env {RUNNER_TEMP: $bad} { scratch temp-dir } | to json --raw } catch {|e| $e.msg })
+		assert ($r | str contains "RUNNER_TEMP must be an absolute path") $"($bad | to json --raw): ($r)"
+	}
+	rm -rf $d
+}
+
+def test_no_scratch_file_is_made_outside_the_runners_temp_folder [] {
+	print "test every mktemp of the release and its tunnel (but the dump command, which runs on the node) names the runner's temp folder, so its cleanup reaps what a killed release left..."
+	for f in [release.nu tunnel.nu runtime.nu render.nu push.nu tenant.nu] {
+		let bad = (open --raw ($engine_dir | path join $f) | lines | where {|l| ($l =~ 'mktemp') and not ($l | str trim | str starts-with '#') and not ($l =~ 'tmpdir-path \(') and not ($l | str starts-with 'export const db_dump_client') })
+		assert equal $bad [] $"($f) makes a scratch file in the system's temp folder"
+	}
 }
 
 def test_a_failed_deployment_read_is_neither_unchanged_nor_changed [] {
@@ -3850,6 +3972,73 @@ def test_the_prune_outcome_is_recorded_in_the_release_configmap [] {
 	assert (has $p '"pruned":"true"') $p
 	assert (has $p '"prune_error":""') $p
 	rm -rf $w.dir
+}
+
+def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
+	print "test a failure of the prune's bookkeeping (outcome, lock, lease, API) ends a live release with status 3, a failure of its own record still fails it, a hung tunnel is reopened once (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e pruneBookkeeping --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
+		let run = (in-world $w $release_nu --app $w.app)
+		let failure = (try {
+			let out = $"($run.stdout)\n($run.stderr)"
+			let why = $"($c.name) \(($c.spec.why)\): exit ($run.exit_code)\n($out)"
+			assert equal $run.exit_code $c.spec.exit $why
+			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
+			for t in $c.spec.silent { assert (not (has $out $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) $c.spec.sshStarts $"($c.name): ssh processes started"
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
+			# the release's own record carries `at` (record-release); a patch of the outcome alone does not
+			assert equal (($data | get -o at | default "") | is-not-empty) $c.spec.recordWritten $"($c.name): the release's own record"
+			let outcome = ($data | get -o pruned | default "")
+			assert equal $outcome $c.spec.outcome $"($c.name): the prune's outcome in the record"
+			assert equal ((calls $w) | any {|k| $k | str contains "<- Lease/registry-gc-lock" }) $c.spec.pruneRan $"($c.name): the prune ran"
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone $"($c.name): the collector's lock is gone"
+			# the kubeconfig each call used: the outcome's write ran with another than the release's own after a reopen
+			let used = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json })
+			let own = ($used | where {|k| ($k.args | str join " ") =~ "get lease registry-gc-lock" } | get -o 0.as | default "")
+			let last = ($used | where {|k| ($k.args | str join " ") =~ "patch configmap pronto-release.*pruned" } | get -o 0.as | default $own)
+			assert equal ($last != $own) $c.spec.newKubeconfig $"($c.name): the bookkeeping's kubeconfig is a new one"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
+	print "test settle-maintenance deletes the release's lease, records the outcome, frees the collector's lock after a failed prune, and leaves a lock another holds or one the prune kept (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e settle --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		let holder = (if $c.spec.lock == "other" { "collector-bbbbbbbb" } else { "collector-aaaaaaaa" })
+		let lease = "registry-lease-aprende-abcdef"
+		let make = $"let ns = \($node.build.registry.namespace\); def lease [name: string, who: string] { {apiVersion: 'coordination.k8s.io/v1', kind: 'Lease', metadata: {name: $name, namespace: $ns}, spec: {holderIdentity: $who, renewTime: '2026-01-01T00:00:00.000000Z', leaseDurationSeconds: 600}} | to json | ^kubectl create -f - | ignore }; "
+		let lock_step = (if $c.spec.lock != "" { $"lease registry-gc-lock '($holder)'; " } else { "" })
+		let lease_step = (if $c.spec.lease { $"lease '($lease)' '($lease)'; " } else { "" })
+		let failure = (if $c.spec.failure == null { "null" } else { $"'($c.spec.failure)'" })
+		let call = $"print \(settle-maintenance $node '(if $c.spec.lease { $lease } else { '' })' 'collector-aaaaaaaa' ($failure) '($c.spec.pending)'\)"
+		let run = (in-world $w -c (script $w $"(inputs $w) ($make)($lock_step)($lease_step)($call)"))
+		let problem = (try {
+			assert equal $run.exit_code 0 $"($run.stdout)\n($run.stderr)"
+			if $c.spec.notes == "" { assert equal ($run.stdout | str trim) "" $"the answer: ($run.stdout)" } else { assert (has $run.stdout $c.spec.notes) $"the answer has ($c.spec.notes): ($run.stdout)" }
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone "the collector's lock"
+			assert equal (not ($w.state | path join lease $lease | path exists)) $c.spec.leaseGone "the release's lease"
+			let data = (open --raw ($w.state | path join cm pronto-release) | from json | get data)
+			assert equal ($data | get -o pruned | default "") $c.spec.outcome "the outcome in the record"
+			null
+		} catch {|e| $e.msg })
+		if $problem != null { $failed = ($failed | append $"($c.name): ($problem | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
 }
 
 def test_untracked_secret_looking_files_are_not_staged [] {

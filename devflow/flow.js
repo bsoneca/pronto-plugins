@@ -283,12 +283,15 @@ export function waitsRelease(role, name, labels, waitId) {
 /** What `wait --pr` does with an issue whose fix merged under another issue's pull request (`key` its "#n"):
  * an Implementing flip issue waits for the release holding it ({wait: true}, PRONTO-666); any other issue
  * moves as its own merge would have ({to: <role>}, moveFor "merged", PRONTO-1050), so the release and flip
- * hooks finish it; else {refused: why}. `done` is doneAt's answer, `modules` the issue's. */
-export function waitPlan({ key, role, flip, merged, openPr, done, modules }) {
+ * hooks finish it; else {refused: why}. `done` is doneAt's answer, `modules` the issue's, `released` the flow's
+ * modules release-cron releases (schema.cue `released`): a flagless issue whose release is what finishes it
+ * (done "release") must be in one of them. An issue that ends at its merge (infra, design, plugins) or at its
+ * flag's flip needs no such module. */
+export function waitPlan({ key, role, flip, merged, openPr, done, modules, released }) {
   if (!merged) return { refused: `${key} is not merged` };
   if (openPr) return { refused: "it has an open pull request" };
   if (flip) return role === "implementing" ? { wait: true } : { refused: "only an Implementing flip waits" };
-  if (done === "release" && !(modules ?? []).length) return { refused: "it is in no app's module, so no release would finish it" };
+  if (done === "release" && !(modules ?? []).some((m) => (released ?? []).includes(m))) return { refused: "it is in no module release-cron releases, so no release would finish it" };
   const to = moveFor("merged", role, done);
   if (to) return { to };
   return { refused: role === "cancelled" ? "a cancelled issue is never moved" : rank(role) < 0 ? "its state plays no role in the flow" : `it is ${role} already` };

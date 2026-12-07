@@ -182,6 +182,61 @@ cases: "a step keeps its kind's optional field and is refused a field neither it
 	]
 }
 
+// A gesture's narrower type for a common field, and the steps the schema holds beside it (PRONTO-1037). The test gestures are
+// `tap: {tap: string, by: "a" | "b"}` and `note: {note: string, why?: "x"}`.
+cases: "a gesture that narrows a common field holds a step's own value to it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{tap: "x", by: "b"}], expect: null, why: "a value inside the gesture's set is kept"},
+		{call: "harness.stepRefused", args: [{tap: "x", by: "c"}], matches: "_checked\\.0\\.common\\.by", why: "a value outside it passed while the step's `by` was held only to the common string"},
+		{call: "harness.stepRefused", args: [{tap: "x"}], matches: "_checked\\.0\\.missing\\.by: .*a tap step needs by", why: "a narrowed field written required is required of the step"},
+		{call: "harness.stepRefused", args: [{together: [{tap: "x", by: "c"}]}], matches: "_checked\\.1\\.common\\.by", why: "a step inside `together` is held to it too"},
+		{call: "harness.stepRefused", args: [{note: "n", why: "y"}], expect: null, why: "the limit the comment states: a narrowed field written optional is not held"},
+		{call: "harness.stepRefused", args: [{note: "n", why: "x"}], expect: null},
+		{call: "harness.stepRefused", args: [{must: "n", by: "c"}], expect: null, why: "the limit the comment states: a narrowed field written `by!:` is not held either"},
+		{call: "harness.stepRefused", args: [{must: "n"}], expect: null},
+	]
+}
+cases: "a narrowed common field other than by is held too": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{wait: "x", timeout: 3}], matches: "_checked\\.0\\.common\\.timeout", why: "a value outside the gesture's set for `timeout`"},
+		{call: "harness.stepRefused", args: [{wait: "x", timeout: 5}], expect: null},
+	]
+}
+cases: "a narrowed common field is held three levels down in together and any": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{together: [{any: [{together: [{tap: "x", by: "c"}]}]}]}], matches: "_checked\\.3\\.common\\.by", why: "the deepest level the schema holds"},
+		{call: "harness.stepRefused", args: [{together: [{any: [{together: [{tap: "x", by: "b"}]}]}]}], expect: null},
+	]
+}
+cases: "steps inside together and any are held to their kind at their depth": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{together: [{play: "e2e4", bogus: 1}]}], matches: "_checked\\.1\\.shape\\.bogus: field not allowed", why: "a stray field one level down"},
+		{call: "harness.stepRefused", args: [{any: [{together: [{play: "e2e4", bogus: 1}]}]}], matches: "_checked\\.2\\.shape\\.bogus: field not allowed", why: "and two levels down"},
+		{call: "harness.stepRefused", args: [{together: [{play: "e2e4", by: "a"}]}], expect: null, why: "a clean one is kept"},
+	]
+}
+cases: "an http step keeps its poll, a repeat is refused one, and a step of common fields alone has no kind": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{http: {path: "/", expect: {status: 200}}, poll: true}], expect: null, why: "`poll` is the http kind's own"},
+		{call: "harness.stepRefused", args: [{repeat: {click: "#a"}, until: {see: "#b"}, max: 3, poll: true}], matches: "_checked\\.0\\.shape\\.poll: field not allowed", why: "and no other kind's"},
+		{call: "harness.stepRefused", args: [{open: "/", by: "a", timeout: 5, why: "w", flag: "f", unless: "u", with: "w", fresh: true, ifKept: "k", on: "local", blobs: "write"}], expect: null, why: "every common field beside a kind"},
+		{call: "harness.stepRefused", args: [{by: "a", timeout: 5, why: "w"}], matches: "_checked\\.0\\.kinds: .*exactly one kind, this one has 0", why: "common fields are no kind"},
+	]
+}
+cases: "a step the schema refuses is said as one line that names the step": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{tap: "x", by: "c"}], matches: "^scenarios\\.t\\._checked[^\\n]*$", why: "a value outside a narrowed set, said as one line"},
+		{call: "harness.stepRefused", args: [{tap: "x"}], matches: "^scenarios\\.t\\._checked[^\\n]*$", why: "the line that names the `_checked` path, with none of cue's following lines"},
+		{call: "harness.stepRefused", args: [{play: "e2e4", bogus: 1}], matches: "^scenarios\\.t\\._checked[^\\n]*$"},
+	]
+}
+
 // A scenario green at its last run, then main moves only a sibling's brief.md that Studio reads, then a by-hand run on main:
 // its diff against main is empty, so the diff path asks siblingsMoved with the digest the green run recorded (bsoneca/pronto#1555).
 cases: "a by-hand run after a sibling file the app reads moved on main runs the scenario, though no diff concerns it": {
@@ -437,6 +492,51 @@ cases: "a production step of the flag a flip tests runs and asks nothing": {
 	suite: "harness"
 	steps: [
 		{call: "harness.gate", args: [{on: "production", flag: "f"}, {place: "production", flip: "f"}], expect: {run: true, asked: []}},
+	]
+}
+
+// Where a run is (gate.ts's placeOf), asked by a step's `on`, the deployed-app skip and the database step (PRONTO-987). Only the names a stack on this
+// machine is reached by are local; a bare name is deployed (a Docker check-online run at `caddy` skips its `on: "local"` steps and uses the deployed lane count).
+cases: "a run is at hand only at localhost, *.localhost, 127.0.0.1 and [::1]; any other host is deployed, and a tester's run is production": {
+	suite: "harness"
+	steps: [
+		{call: "harness.placeOf", args: ["localhost", false], expect: "local"},
+		{call: "harness.placeOf", args: ["127.0.0.1", false], expect: "local"},
+		{call: "harness.placeOf", args: ["[::1]", false], expect: "local"},
+		{call: "harness.placeOf", args: ["app.localhost", false], expect: "local"},
+		{call: "harness.placeOf", args: ["caddy", false], expect: "deployed", why: "a bare name is not known to be this machine: the Docker check-online door"},
+		{call: "harness.placeOf", args: ["prod", false], expect: "deployed", why: "any bare name"},
+		{call: "harness.placeOf", args: ["[2001:db8::5]", false], expect: "deployed", why: "a public IPv6 literal"},
+		{call: "harness.placeOf", args: ["[::ffff:7f00:1]", false], expect: "deployed", why: "an IPv4-mapped IPv6 address (how a URL spells [::ffff:127.0.0.1])"},
+		{call: "harness.placeOf", args: ["localhost.", false], expect: "deployed", why: "a trailing dot is another name"},
+		{call: "harness.placeOf", args: ["localhost.example.com", false], expect: "deployed", why: "localhost is only its own last label"},
+		{call: "harness.placeOf", args: ["pr-12.preview.example.com", false], expect: "deployed"},
+		{call: "harness.placeOf", args: ["10.0.0.5", false], expect: "deployed", why: "an address that is not this machine's loopback is no stack at hand"},
+		{call: "harness.placeOf", args: ["localhost", true], expect: "production", why: "a tester's run is production whatever the host"},
+	]
+}
+cases: "the database step runs where a local step does, and refuses every other host": {
+	suite: "harness"
+	steps: [
+		{call: "harness.databaseRefusal", args: ["https://localhost:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://127.0.0.1:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://[::1]:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://app.localhost:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://caddy:8443/", false], expect: "a database step runs at hand, not against https://caddy:8443/", why: "a bare name"},
+		{call: "harness.databaseRefusal", args: ["https://prod/", false], expect: "a database step runs at hand, not against https://prod/", why: "any bare name"},
+		{call: "harness.databaseRefusal", args: ["https://[2001:db8::5]/", false], expect: "a database step runs at hand, not against https://[2001:db8::5]/", why: "a public IPv6 literal"},
+		{call: "harness.databaseRefusal", args: ["https://[::ffff:127.0.0.1]/", false], expect: "a database step runs at hand, not against https://[::ffff:127.0.0.1]/", why: "an IPv4-mapped IPv6 address"},
+		{call: "harness.databaseRefusal", args: ["https://localhost./", false], expect: "a database step runs at hand, not against https://localhost./", why: "a trailing dot"},
+		{call: "harness.databaseRefusal", args: ["https://localhost.example.com/", false], expect: "a database step runs at hand, not against https://localhost.example.com/"},
+		{call: "harness.databaseRefusal", args: ["https://pr-12.preview.example.com/", false], expect: "a database step runs at hand, not against https://pr-12.preview.example.com/", why: "a deployed preview is no stack at hand"},
+		{call: "harness.databaseRefusal", args: ["https://app.example.com/", true], expect: "a database step runs at hand, not against https://app.example.com/", why: "never production"},
+		{call: "harness.databaseRefusal", args: ["https://localhost:33001/", true], expect: "a database step runs at hand, not against https://localhost:33001/", why: "a tester's run is production even at a loopback name"},
+	]
+}
+cases: "the database step's psql is given the stack's own connection, and PGSERVICE, PGSERVICEFILE and PGHOSTADDR of the parent are gone": {
+	suite: "harness"
+	steps: [
+		{call: "harness.psqlSeen", expect: ["PGDATABASE=app", "PGHOST=127.0.0.1", "PGPASSWORD=pw", "PGPORT=33005", "PGUSER=postgres"], why: "a stand-in psql prints its PG* environment: the parent's PGHOST, PGPORT, PGSERVICE, PGSERVICEFILE and PGHOSTADDR (each overrides or redirects PGHOST) leave no trace"},
 	]
 }
 

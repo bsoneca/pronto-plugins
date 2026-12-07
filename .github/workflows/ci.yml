@@ -51,6 +51,19 @@ jobs:
           rm "$dir/caddy.tar.gz"
           test -x "$dir/caddy"
           echo "$dir" >> "$GITHUB_PATH"
+      - name: No personal mailbox address in a tracked file (the repository is public)
+        run: |
+          sh .github/scripts/no-personal-mail.sh --self-test
+          sh .github/scripts/no-personal-mail.sh
+      - name: No personal mailbox as author or committer of the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --no-tags --unshallow origin; fi
+          git fetch -q --no-tags origin "$HEAD_SHA"
+          sh .github/scripts/no-personal-mail.sh --commits "$BASE_SHA" "$HEAD_SHA"
       - name: Vet each host
         run: |
           sayt --script tools.nu cue vet -c ./native
@@ -94,6 +107,12 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/fetchref_test.sh
           # the owner's pause latch and the private pause each stop a run, neither clearing the other; a cd.cue naming another app refuses: PRONTO-2544, PRONTO-3185
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/latch_test.sh
+          # a line of the bisect's verdict ledger that cannot be read is reported and skipped, never a stop; an append after a torn tail starts a line of its own: PRONTO-991
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/ledger_test.sh
+          # the driver type-checks laid out as an app's copy is (deno check): PRONTO-992
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/typecheck_test.sh
+          # a rehearsal past its ceiling is ended as hung (a heartbeat, a frozen driver and a child that ignores TERM included); a slot wait, a sleep and no ceiling are not: PRONTO-990
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/hung_test.sh
           sayt --script tools.nu cue vet -c ./prod-watch
           sayt --script tools.nu cue vet -c -t package=check ./prod-watch/export
           sayt --script tools.nu cue vet -c ./status
@@ -263,6 +282,35 @@ jobs:
         run: sayt --script tools.nu cue fmt --check ./infra ./examples/infra ./infra/export
       - name: Test journeys
         run: sayt --script tools.nu nu journeys/test.nu
+      # The collector's cases run with the Vector the journeys host pins (0.59.0), the release binary checked against its published digest and put on the PATH
+      # like caddy. CI fails, not skips, where it is missing.
+      - name: Test the journeys collector (vector test)
+        env:
+          VECTOR_VERSION: 0.59.0
+          VECTOR_SHA256: fb15878d1cd68445e0658792a8fa7ccf02ae8a353c6cc5d6fe867b171993e19f
+        run: |
+          dir="$RUNNER_TEMP/vector-path"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/vector.tar.gz" "https://github.com/vectordotdev/vector/releases/download/v$VECTOR_VERSION/vector-$VECTOR_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$VECTOR_SHA256  $dir/vector.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/vector.tar.gz" -C "$dir" --strip-components=3 ./vector-x86_64-unknown-linux-gnu/bin/vector
+          rm "$dir/vector.tar.gz"
+          test -x "$dir/vector"
+          PATH="$dir:$PATH" sayt --script tools.nu nu journeys/collector_test.nu
+      # promtool, from the release the journeys host pins (v3.5.0): only its binary is kept, the tarball checked against its published digest. CI fails, not skips, where it is missing.
+      - name: Test the journeys alerts (promtool test rules)
+        env:
+          PROMETHEUS_VERSION: 3.5.0
+          PROMETHEUS_SHA256: e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
+        run: |
+          dir="$RUNNER_TEMP/promtool-path"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/prometheus.tar.gz" "https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION/prometheus-$PROMETHEUS_VERSION.linux-amd64.tar.gz"
+          echo "$PROMETHEUS_SHA256  $dir/prometheus.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/prometheus.tar.gz" -C "$dir" --strip-components=1 "prometheus-$PROMETHEUS_VERSION.linux-amd64/promtool"
+          rm "$dir/prometheus.tar.gz"
+          test -x "$dir/promtool"
+          PATH="$dir:$PATH" sayt --script tools.nu nu journeys/promtool_test.nu
       - name: Test perf
         run: sayt --script tools.nu nu perf/test.nu
       - name: Test analytics
@@ -431,8 +479,31 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
+      # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
+      # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
+      # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
+      # is the one tests/unit.ts reads: every name ending in .cue, a dot file too (dotglob).
       - name: Test the intents (tests/unit/*.cue)
-        run: for s in stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+        run: |
+          cases="$RUNNER_TEMP/unit-cases.json"
+          rm -f "$cases"
+          shopt -s dotglob
+          files=$(LC_ALL=C ls -d tests/unit/*.cue)
+          cue vet -c $files
+          cue export $files -e '{c: cases, j: jobs}' --out json > "$cases"
+          test -s "$cases"
+          chmod a-w "$cases"
+          export UNIT_CASES_FROM="$cases"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal registries graph ads"
+          # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
+          want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
+          have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
+          if [ "$want" != "$have" ]; then
+            echo "the suites the cases name differ from this step's list plus api:" >&2
+            diff <(echo "$want") <(echo "$have") >&2 || true
+            exit 1
+          fi
+          for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)

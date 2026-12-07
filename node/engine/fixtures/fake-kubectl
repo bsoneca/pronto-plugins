@@ -4,11 +4,11 @@
 # release makes. Nothing here reaches a cluster.
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
-# bumps it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
+# bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), stuck_after_patch (once the Cluster's image is patched the old pod is Terminating past its grace), lease_steal_on_patch (the Lease is taken over by the patch), new_image (the image the last apply set: what new_pod_stopping's pod runs), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
 # bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
-# (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace and
-# read_fail_cluster (any read of a namespace, or of the database Cluster, fails as an API error), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
+# (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace,
+# read_fail_cluster and read_fail_configmap (any read of a namespace, of the database Cluster, or of a ConfigMap, fails as an API error: each its own), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
 # read_fail_deployment (a Deployment's name whose read fails), patch_fail (a patch of the database Cluster is refused), inuse (an image the pods name), cm_race_once (the same, once), cm_race (the record is rewritten between a read and a patch), strict_cm (a patch of a missing record is NotFound), lease_delete_fail (deleting a release's Lease is refused), lock_delete_fail (deleting the lock by precondition is refused), lock_taken_over (a lock's resourceVersion moves between a read and a delete), lock_stolen_at_gc (the same, once the garbage collection begins), gc_sleep (a count: the garbage collection takes that many seconds, unless the collector's kill finds its process in the fake /proc), gc_fail (the garbage collection's exec ends non-zero at once with no word of the script, as a dropped stream does), gc_exit (it ends non-zero with the script's last word: the script ran and ended), pod_gone (the kill and the count find the registry's pod NotFound), gc_zombie (its process stays in the fake /proc after it ends: a kill that does not take), gc_unkillable (the collection has no process the kill finds), gc_other (another collector's collection runs in the pod too), registry_pending (the registry Deployment's restart-pending annotation: what an annotate leaves), lock_aged_at_du (the lock's last renewal is past its hold when the registry's size is read, holder unchanged), lock_stolen_at_du (another collector takes the registry-gc-lock over when the registry's size is read before its collection), no_repositories (the registry has none yet), find_fail (the registry's upload scan fails), lease_patch_fail_from (the Nth patch of a Lease and every one after fails), lease_patch_fail_once (only the Nth patch of a Lease fails), lease_patch_notfound_from (the Lease is gone from the Nth patch on: NotFound), lease_patch_slow (a count: a patch of the registry-gc-lock Lease lands after that many seconds), lease_patch_fail (a patch of a Lease fails), db_fail (psql and pg_dump in a database pod fail), exec_short (a count: that many reads in a database pod lose the end of their output, closing line included, as kubectl exec does for a slow client), exec_short_dump (the same, only for pg_dump), exec_drop_dump (a count: that many pg_dump reads are cut and kubectl exits 1 with its own error), exit_late (a count: that many pg_dump reads end with kubectl exiting 1 after the whole output), dump_fail (pg_dump fails: its closing line carries status 1), dump_binary (a pg_dump's output ends in bytes that are not UTF-8), pack_flip, pack_cut, pack_text (a count each: that many dumps arrive with their closing line and a payload with a character changed, cut on a base64 boundary, or not base64), exec_short_write (the same, only for a write: a stdin with an \\echo), stdin_cut (the copy's stream is cut before its \\echo: psql never reaches it), db_tables/<ns> (how many tables that namespace's database has: none by default), no_cluster/<ns> (no database Cluster there), pg_major/<ns> (the Postgres major the Cluster there runs, a number: status.pgDataImageInfo.majorVersion), schema_from/<ns> (the namespace the schema was copied from: what an annotate of pronto.dev/schema-from leaves), lease_conflict (a replace of a Lease finds it modified), lease_steal_job (the first Job read finds the same), lease_get_fail (a read of the pronto-release Lease fails), lease_ns_missing (creating that Lease before its Namespace is applied is NotFound), lease_steal (the first rollout status finds the release's pronto-release Lease taken over by another release). `--ignore-not-found` answers an absent
 # object with nothing and exit 0, as kubectl does.
 #
@@ -183,6 +183,10 @@ if verb == "delete" and "--raw" in args:
         fail(f'Error from server (NotFound): leases.coordination.k8s.io "{name}" not found')
     if exists("lock_delete_fail"):
         fail("Error from server (Forbidden): leases.coordination.k8s.io is forbidden")
+    # lock_delete_fail_once: only the first delete of the lock fails (the call before the API is reached again)
+    if exists("lock_delete_fail_once") and name == "registry-gc-lock":
+        os.remove(d + "/lock_delete_fail_once")
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
     cur = json.load(open(lease_path(name)))
     pre = objs[0].get("preconditions", {}) if objs else {}
     if exists("lock_taken_over"):
@@ -258,6 +262,21 @@ if verb == "patch" and len(args) > 2 and args[1] == "deployment":
 if verb == "patch":
     if exists("patch_fail") and len(args) > 1 and args[1].startswith("cluster.postgresql"):
         fail("Error from server (Forbidden): patch is forbidden")
+    # a patch that sets the Cluster's image is what the operator restarts the primary onto: it runs that image from then on (`stuck_image`, an
+    # image the primary runs until then, is the new one failing to come up)
+    if len(args) > 1 and args[1].startswith("cluster.postgresql") and "--dry-run=server" not in args:
+        try:
+            img = json.loads(opt("-p")).get("spec", {}).get("imageName")
+        except (ValueError, TypeError):
+            img = None
+        if img:
+            open(d + "/cluster_image", "w").write(img)
+            open(d + "/patched", "w").write("")
+            # lease_steal_on_patch: another release takes the Lease over just after the image is patched (the put-back's own wait then finds it lost)
+            if exists("lease_steal_on_patch"):
+                steal()
+            if exists("stuck_image"):
+                os.remove(d + "/stuck_image")
     if len(args) > 1 and args[1].startswith("cluster.postgresql") and exists("live_clusters"):
         # the admission policy judges the whole object a patch makes (a Deny binding): the live Cluster's postgresUID stays unless the patch sets it, and only 999 is approved
         name = args[1].split("/")[1]
@@ -271,6 +290,9 @@ if verb == "patch":
             fail('Error from server (NotFound): configmaps "pronto-release" not found')
         o = json.load(open(p)) if os.path.exists(p) else {"metadata": {"name": "pronto-release", "labels": {}, "annotations": {}}, "data": {}}
         body = json.loads(opt("-p"))
+        # record_prune_fail: the write of the prune's outcome (not the release's own record, an apply) never lands
+        if exists("record_prune_fail") and "pruned" in body.get("data", {}):
+            fail("Unable to connect to the server: net/http: TLS handshake timeout")
         want = body.get("metadata", {}).get("resourceVersion")
         if exists("cm_race") and want is not None:
             server_stamp(o)  # another release wrote the record after it was read
@@ -297,6 +319,9 @@ if verb == "apply":
     if not dry:
         for o in objs:
             kind, name = o.get("kind"), o["metadata"]["name"]
+            # record_release_fail: the release's own record (which revision serves) cannot be written
+            if kind == "ConfigMap" and name == "pronto-release" and exists("record_release_fail"):
+                fail("Error from server (Forbidden): configmaps \"pronto-release\" is forbidden")
             if kind == "Namespace":
                 open(d + "/namespaces/" + name, "w").write(json.dumps(o.get("metadata", {}).get("labels", {})))
             if kind == "Deployment" and "replicas" in o.get("spec", {}) and read("no_replicas") != name:
@@ -309,6 +334,11 @@ if verb == "apply":
                 # revision annotation has not caught up
                 if read("revision_lag") != name:
                     open(p, "w").write(str(rev + 1))
+                    # the revisions the Deployment has had, as its ReplicaSets keep them: what `rollout undo --to-revision` may name
+                    os.makedirs(d + "/history", exist_ok=True)
+                    hp = d + "/history/" + name
+                    hist = open(hp).read().split() if os.path.exists(hp) else ([str(rev)] if rev > 0 else [])
+                    open(hp, "w").write(" ".join(hist + [str(rev + 1)]))
                 os.makedirs(d + "/generation", exist_ok=True)
                 g = d + "/generation/" + name
                 gen = int(open(g).read()) if os.path.exists(g) else 1
@@ -320,6 +350,7 @@ if verb == "apply":
                 json.dump(cmo, open(d + "/cm/" + name, "w"))
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
+                open(d + "/new_image", "w").write(o["spec"]["imageName"])
                 if "parameters" in o["spec"].get("postgresql", {}):
                     open(d + "/cluster_params_before", "w").write(read("cluster_params"))
                     open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
@@ -329,6 +360,7 @@ if verb == "apply":
                 m = __import__("re").search(r"(?m)^  imageName:\s*(\S+)", o["_raw"])
                 if m:
                     open(d + "/cluster_image", "w").write(m.group(1))
+                    open(d + "/new_image", "w").write(m.group(1))
     for o in objs:
         print(f'{o.get("kind", "").lower()}/{o["metadata"]["name"]} configured')
     sys.exit(0)
@@ -349,6 +381,19 @@ if verb == "port-forward":
     signal.signal(signal.SIGTERM, stop)
     time.sleep(60)
     stop()
+
+# the API's readiness through a tunnel (what the prune's bookkeeping asks first): api_down (it never answers, a tunnel whose ssh lives but is hung),
+# api_down_first (a count: that many answers are lost, then it answers, as through a second tunnel)
+if verb == "get" and args[1:2] == ["--raw"] and args[2] == "/readyz":
+    if exists("api_down_first"):
+        n = int(read("api_down_first", "0"))
+        if n > 0:
+            open(d + "/api_down_first", "w").write(str(n - 1))
+            fail("Unable to connect to the server: net/http: TLS handshake timeout")
+    if exists("api_down"):
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
+    print("ok")
+    sys.exit(0)
 
 # an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
 # `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,
@@ -431,7 +476,7 @@ if verb == "get":
             sys.exit(0)
         fail(f'Error from server (NotFound): leases.coordination.k8s.io "{args[2]}" not found')
     if what == "configmap" or what == "configmaps":
-        if exists("read_fail_cluster"):
+        if exists("read_fail_configmap"):
             fail("Unable to connect to the server: net/http: TLS handshake timeout")
         os.makedirs(d + "/cm", exist_ok=True)
         p = d + "/cm/" + args[2]
@@ -491,14 +536,15 @@ if verb == "get":
             if exists("lease_get_fail_pods"):
                 os.remove(d + "/lease_get_fail_pods")
                 open(d + "/lease_get_fail", "w").close()
-            # new_pod_stopping: an instance on the new image is Terminating inside its grace on every read (replaced again and again)
-            if exists("new_pod_stopping"):
+            # new_pod_stopping: an instance on the new image (the image the last apply set) is Terminating inside its grace on every read (replaced again and again), until the Cluster's image is patched back
+            if exists("new_pod_stopping") and not exists("patched"):
                 import datetime
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": read("new_image", image)}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
             # standby_on_new: another instance already runs the new image (Brawl Chess has three)
             standby = [{"metadata": {"name": "db-2"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}] if exists("standby_on_new") else []
-            if exists("old_pod_stopping"):
+            # stuck_after_patch: once the Cluster's image has been patched (the release putting the old one back), the old pod is Terminating past its grace, as with old_pod_stopping
+            if exists("old_pod_stopping") or (exists("stuck_after_patch") and exists("patched")):
                 import datetime
                 gone = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": gone}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}] + standby})
@@ -519,7 +565,7 @@ if verb == "get":
                 left = int(read("noprimary_reads")) - 1
                 open(d + "/noprimary_reads", "w").write(str(left))
                 out({"items": []})
-            image = read("cluster_image", "none")
+            image = read("stuck_image") if exists("stuck_image") else read("cluster_image", "none")
             out({"items": [{"metadata": {"name": "db-1"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}]})
         if sel == "app=registry":
             # the registry's pod, found by its Deployment's selector (its hostname is the node's: it runs on the host's network); two_pods: a rollout's second one
@@ -623,6 +669,21 @@ if verb == "rollout":
     if args[1] == "undo":
         if read("undo_fail") == args[2].split("/")[-1]:
             fail("error: no rollout history found")
+        # --to-revision=N names a revision in the history, else it fails; a rollback is a new revision, as the controller makes it
+        target_rev = next((a.split("=", 1)[1] for a in args if a.startswith("--to-revision=")), None)
+        hp = d + "/history/" + args[2].split("/")[-1]
+        if target_rev is not None and os.path.exists(hp):
+            hist = open(hp).read().split()
+            if target_rev not in hist:
+                fail(f"error: unable to find specified revision {target_rev} in history")
+            # undo to the revision the Deployment is on is a no-op that exits 0
+            if target_rev == read("revision/" + args[2].split("/")[-1]):
+                print(f"{args[2]} skipped rollback (current template already matches revision {target_rev})")
+                sys.exit(0)
+            new_rev = max(int(h) for h in hist) + 1
+            # the revision rolled back to leaves the history as the new one is added (its ReplicaSet becomes the current)
+            open(hp, "w").write(" ".join([h for h in hist if h != target_rev] + [str(new_rev)]))
+            open(d + "/revision/" + args[2].split("/")[-1], "w").write(str(new_rev))
         # the Deployment is back on its earlier revision: its rollout no longer fails
         if read("rollout_fail") == args[2].split("/")[-1]:
             os.remove(d + "/rollout_fail")

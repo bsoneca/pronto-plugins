@@ -45,11 +45,15 @@ const fakeGoogle = async (req: Request) => {
   return new Response("not found", { status: 404 });
 };
 
-const freePort = () => {
-  const l = Deno.listen({ hostname: "127.0.0.1", port: 0 });
-  const port = (l.addr as Deno.NetAddr).port;
-  l.close();
-  return port;
+// Hydra refuses port 0 (serve.<public|admin>.port must be at least 1) and does not log the port it bound, so its two ports are the
+// kernel's, asked for together (so they differ) and given back just before Hydra starts. Another process could take one in between,
+// which Hydra then reports by exiting (the test fails with "hydra never became ready"); nothing in Hydra's interface closes that window.
+// Everything else here listens on port 0 and is read from `addr`.
+const freePorts = (n: number) => {
+  const ls = Array.from({ length: n }, () => Deno.listen({ hostname: "127.0.0.1", port: 0 }));
+  const ports = ls.map((l) => (l.addr as Deno.NetAddr).port);
+  for (const l of ls) l.close();
+  return ports;
 };
 
 // Set by the test that owns Hydra, the front and the fake Google.
@@ -219,14 +223,17 @@ if (MECHA_AUTH) cases.push(["mecha's auth service signs in through Hydra with th
   assertEquals(linked, [{ provider: "google", issuer: ISSUER, sub: await pairwiseSubject(await pairwiseKey(SECRET), A, "google", "alice"), name: "alice Example", picture: "https://lh3.googleusercontent.com/a/alice=s96-c" }]);
 }]);
 
-const HYDRA_PUBLIC_PORT = freePort(), HYDRA_ADMIN_PORT = freePort();
+let HYDRA_PUBLIC_PORT = 0, HYDRA_ADMIN_PORT = 0;
 
 // One test owns Hydra, the front and the fake Google from start to shutdown;
 // each case is a step within it.
 Deno.test({ name: "the broker on Hydra end to end", sanitizeOps: false, sanitizeResources: false }, async (t) => {
   const google = Deno.serve({ port: 0, onListen() {} }, fakeGoogle);
-  const frontPort = freePort();
-  ISSUER = `http://localhost:${frontPort}`;
+  // The front listens first, on a port the system picks, because Hydra is told its address (the issuer); it answers once built, below.
+  let answer: Deno.ServeHandler = () => new Response("starting", { status: 503 });
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen() {} }, (req, info) => answer(req, info));
+  ISSUER = `http://localhost:${server.addr.port}`;
+  [HYDRA_PUBLIC_PORT, HYDRA_ADMIN_PORT] = freePorts(2);
   const hydra = new Deno.Command(Deno.env.get("HYDRA_BIN") ?? "hydra", {
     args: ["serve", "all", "--dev"],
     env: {
@@ -244,7 +251,7 @@ Deno.test({ name: "the broker on Hydra end to end", sanitizeOps: false, sanitize
     keys: async (kid) => (kid === "g1" ? googleJwk : undefined), clientId: "op-client", clientSecret: "op-secret",
   };
   const hydraUrls = { public: `http://127.0.0.1:${HYDRA_PUBLIC_PORT}`, admin: `http://127.0.0.1:${HYDRA_ADMIN_PORT}` };
-  const server = Deno.serve({ port: frontPort, hostname: "127.0.0.1", onListen() {} }, await front({ issuer: ISSUER, secret: SECRET, providers: [provider], hydra: hydraUrls }));
+  answer = await front({ issuer: ISSUER, secret: SECRET, providers: [provider], hydra: hydraUrls });
   try {
     for (let i = 0; ; i++) {
       const ok = await fetch(`${ISSUER}/health`).then(async (r) => (await r.body?.cancel(), r.ok), () => false);

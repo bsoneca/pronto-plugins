@@ -237,6 +237,10 @@ if (!globalThis.__prontoJourneys) {
 // The outcomes a hatch may report, the reporter's own.
 const OUTCOMES = new Set(["ok", "failed", "refused", "invalid"]);
 
+// A write that failed with the browser offline is the reader's connection, not the app: the collector
+// counts it as an `offline` move, outside the SLI.
+const offlineFlag = (outcome) => (outcome === "failed" && globalThis.navigator?.onLine === false ? { offline: true } : {});
+
 const formName = (form) => form.id || form.dataset.gesture || [form.dataset.action, form.dataset.entity].filter(Boolean).join("-") || "form";
 
 export default function mount(screen, { signal }) {
@@ -250,13 +254,17 @@ export default function mount(screen, { signal }) {
 		clearTimeout(gesture.timer);
 		pending = pending.filter((g) => g !== gesture);
 		const ms = Math.round(performance.now() - gesture.start);
-		emit({ type: "gesture", screen: name, gesture: gesture.name, kind: gesture.kind, outcome, ...(gesture.timed ? { ms } : {}), trace: gesture.trace });
+		emit({ type: "gesture", screen: name, gesture: gesture.name, kind: gesture.kind, outcome, ...offlineFlag(outcome), ...(gesture.timed ? { ms } : {}), trace: gesture.trace });
 		if (outcome === "ok" && gesture.kind === "form") {
 			gesture.lateUntil = performance.now() + LATE_MS;
 			settledForms.push(gesture);
 		}
 	};
 	let settledForms = [];
+	// The terminal writes its error state again on every retry of one failing write. After an error has charged a
+	// form, the next errors charge no form that already said ok until a new submit that writes or a success: one
+	// fault is one charge (a form still waiting is always charged).
+	let formCharged = false;
 
 	const begin = (gestureName, kind, wait, otherwise) => {
 		const gesture = { name: gestureName, kind, start: performance.now(), trace: `00-${hex(16)}-${hex(8)}-01`, timed: kind === "form" };
@@ -275,17 +283,35 @@ export default function mount(screen, { signal }) {
 		state = to;
 		for (const g of [...pending]) {
 			if (g.kind === "form" && to === "success") settle(g, "ok");
-			// A reader's own invalid input settled at submit, before the terminal
-			// moved: what reaches validation-error now is the server's no.
-			else if (to === "validation-error") settle(g, "refused");
-			else if (to === "network-error") settle(g, "failed");
 		}
-		// A write withdrawn after its form said ok: a refusal on that trace.
+		if (to === "success") formCharged = false;
+		// An error charges at most one gesture of each name: the oldest of that name still waiting, or
+		// else its most recent form that said ok (a refusal on that trace, within LATE_MS). So two moves
+		// are not charged for one error, and a click or another form cannot absorb a move's failure.
+		// The terminal does not say which write failed, so another form's error can still charge a move,
+		// a click or form that already finished can take a charge, and with two writes in flight the
+		// error may belong to the other.
 		if (to === "validation-error" || to === "network-error") {
+			const outcome = to === "validation-error" ? "refused" : "failed";
 			const now = performance.now();
 			settledForms = settledForms.filter((g) => g.lateUntil > now);
-			for (const g of settledForms.splice(0)) {
-				emit({ type: "refusal", screen: name, gesture: g.name, outcome: to === "validation-error" ? "refused" : "failed", trace: g.trace });
+			// A form still waiting is always charged (two writes in flight can both fail); only the
+			// late charge of a form that already said ok is skipped once one was charged.
+			const chargeable = pending;
+			const finished = formCharged ? [] : settledForms;
+			const names = new Set([...chargeable.map((g) => g.name), ...finished.map((g) => g.name)]);
+			for (const gestureName of names) {
+				const waiting = chargeable.find((g) => g.name === gestureName);
+				if (waiting) {
+					if (waiting.kind === "form") formCharged = true;
+					settle(waiting, outcome);
+					continue;
+				}
+				let i = settledForms.length - 1;
+				while (settledForms[i].name !== gestureName) i--;
+				const [g] = settledForms.splice(i, 1);
+				formCharged = true;
+				emit({ type: "refusal", screen: name, gesture: g.name, outcome, ...offlineFlag(outcome), trace: g.trace });
 			}
 		}
 	});
@@ -301,6 +327,8 @@ export default function mount(screen, { signal }) {
 			if (typeof form.checkValidity === "function" && !form.checkValidity()) settle(gesture, "invalid");
 			// A navigation is its own effect and its own feedback.
 			else if (form.dataset.action === "navigate") settle(gesture, "ok");
+			// Only a submit that writes can be charged again by a new error.
+			else formCharged = false;
 			return;
 		}
 		const bound = e.target.closest?.(`[data-on-${e.type}]`);
@@ -318,7 +346,7 @@ export default function mount(screen, { signal }) {
 		const d = e.detail ?? {};
 		if (typeof d.gesture !== "string" || !OUTCOMES.has(d.outcome)) return;
 		const ms = Number.isFinite(d.ms) ? Math.round(d.ms) : undefined;
-		emit({ type: "gesture", screen: name, gesture: d.gesture, kind: "hatch", outcome: d.outcome, ...(ms === undefined ? {} : { ms }), trace: `00-${hex(16)}-${hex(8)}-01` });
+		emit({ type: "gesture", screen: name, gesture: d.gesture, kind: "hatch", outcome: d.outcome, ...offlineFlag(d.outcome), ...(ms === undefined ? {} : { ms }), trace: `00-${hex(16)}-${hex(8)}-01` });
 	}, { signal });
 	// Leaving the screen with nothing gone wrong is how many gestures end.
 	const end = () => {

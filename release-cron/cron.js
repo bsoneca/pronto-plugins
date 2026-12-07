@@ -302,7 +302,9 @@ export const report = (runs) => {
 
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
-// with PATH and the variables in `env`.
+// with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
+// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish.
+const EXIT_TIMEOUT = 420;
 export const plist = ({ label, program, args, poll, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
@@ -314,6 +316,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 	<key>ProgramArguments</key>
 	<array>${[program, ...args].map(str).join("")}</array>
 	<key>StartInterval</key><integer>${poll * 60}</integer>
+	<key>ExitTimeOut</key><integer>${EXIT_TIMEOUT}</integer>
 	<key>EnvironmentVariables</key>
 	<dict>${Object.entries(env).map(([k, v]) => `<key>${esc(k)}</key>${str(v)}`).join("")}</dict>
 	<key>StandardOutPath</key>${str(log)}
@@ -395,10 +398,24 @@ export const androidWhy = (code, names) => `${causes.androidFailed} (exit ${code
 // timeout) or 128 and above (a signal, the machine's doing). Such a run is never bisected.
 export const noVerdictExit = (code) => code === 3 || code === 124 || code >= 128;
 
+// --- A rehearsal past its ceiling (PRONTO-990). ---
+// An app may set `rehearsal.ceiling` (minutes, schema.cue): the most the rehearsal runs after it holds its slot. The running time is added up a tick
+// at a time, and a tick counts for at most twice the tick's length (`ranAfter`), so a sleeping machine or a clock that jumped does not count as time run.
+export const ranAfter = (ran, elapsedMs, tickMs) => ran + Math.max(0, Math.min(elapsedMs, 2 * tickMs));
+// The tick's length in ms for a ceiling in minutes: 5 s, shorter for a ceiling under 50 s (only the scratch tests set one), 250 ms at the least.
+export const ceilingTick = (ceilingMin) => Math.max(250, Math.min(5000, Math.round(ceilingMin * 60_000 / 10)));
+// Which of the processes read before a stop (`was`: {pid, start} each, `start` as `ps` prints lstart) are still the same processes in `rows` (a fresh read, the
+// same fields): same pid and same start time. A pid another process has taken since is not one of them, and is never signalled. `rows` null is a read that failed
+// (`ps` gave nothing): nothing is known to be gone, so every one of them is still taken as there, until the grace is over.
+/** @template {{pid: number, start: string}} T @param {T[] | undefined | null} was @param {{pid: number, start: string}[] | null} rows @returns {T[]} */
+export const stillThere = (was, rows) => rows === null ? [...(was ?? [])] : (was ?? []).filter((w) => rows.some((r) => r.pid === w.pid && r.start === w.start));
+// The last lines of the rehearsal's output kept as evidence: the newest `n`, each cut to 200 characters.
+export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.slice(0, 200));
+
 // Whether a run says its rehearsal gave no verdict, or was stopped because the preview failed first (preview `when: "beside"`):
 // the bisect skips it, as it does a run a signal stopped. A record with a `cause` is read by that key; an older one by its `why`.
 export const noVerdictRun = (why, cause) =>
-  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
+  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
@@ -408,6 +425,8 @@ export const failureOf = (kind, a) => {
   const down = a.downFailed ?? "";
   if (kind === "beforeSlot") return { why: `${a.noVerdict ? `${causes.noVerdict}: ` : ""}${a.command} ${causes.endedBeforeSlot} (exit ${a.code}): nothing released${down}`, cause: a.noVerdict ? "noVerdict" : "endedBeforeSlot" };
   if (kind === "noVerdict") return { why: `${causes.noVerdict} (exit ${a.code}): nothing released${down}`, cause: "noVerdict" };
+  // A rehearsal the driver ended past its ceiling (`ranMin` minutes run after its slot, `ceilingMin` the ceiling): its tree gave no verdict.
+  if (kind === "hung") return { why: `${causes.hung} (it ran ${a.ranMin} min after its slot, the ceiling is ${a.ceilingMin} min) and was ended: nothing released${down}`, cause: "hung" };
   if (kind === "rehearsalFailed") return { why: `${causes.rehearsalFailed} (exit ${a.code}): nothing released${down}`, cause: "rehearsalFailed" };
   if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
@@ -540,6 +559,61 @@ export const verdict = (commit, sig, ev) => {
   const own = ledger.filter((r) => r.commit === commit && r.kind === sig.kind && (r.names ?? []).join(",") === (sig.names ?? []).join(",")).map((r) => [r.at, r.verdict]);
   const seen = [...from, ...own].filter(([, v]) => v !== "unknown").sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   return seen.length ? seen.at(-1)[1] : "unknown";
+};
+
+// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v2.jsonl, flaked.jsonl) and the
+// ones it reads of others' (the rehearsals' and releases' records), one record a line (PRONTO-991). A line that cannot be read (an append cut off by a
+// crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line is never read as a record, so it
+// decides nothing. `shape` names what a record of that file must be; `line` is the file's own line number, `text` the line cut to 120 characters.
+const isObject = (r) => r !== null && typeof r === "object" && !Array.isArray(r);
+const isStr = (v) => typeof v === "string" && v !== "";
+const recordShapes = {
+  object: isObject,
+  runs: (r) => isObject(r) && isStr(r.started) && isStr(r.outcome),
+  bisects: (r) => isObject(r) && isStr(r.of),
+  inconclusive: (r) => isObject(r) && isStr(r.of) && isStr(r.commit),
+  flaked: (r) => isObject(r) && isStr(r.scenario),
+  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
+};
+export const jsonlParse = (text, shape = "object") => {
+  const ok = recordShapes[shape];
+  const records = [], lines = [], damaged = [];
+  (text ?? "").split("\n").forEach((l, i) => {
+    if (!l.trim()) return;
+    let rec, why = "";
+    try { rec = JSON.parse(l); why = ok(rec) ? "" : "not a record"; } catch { why = "not JSON"; }
+    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else { records.push(rec); lines.push(i + 1); }
+  });
+  return { records, lines, damaged };
+};
+// The bisect's verdict ledger: only "good" and "bad" are verdicts.
+export const ledgerParse = (text) => { const { records, damaged } = jsonlParse(text, "verdict"); return { verdicts: records, damaged: damaged.map((d) => d.why === "not a record" ? { ...d, why: "not a verdict record" } : d) }; };
+// Whether a damaged line sits after a record (`line`: the record's own line number): what it was may have been a later record, so a decision
+// that rests on the record, and on nothing after it, cannot be made. A runs.jsonl line torn after the last release read may be a newer release.
+export const damageAfter = (line, damaged) => (damaged ?? []).some((d) => d.line > line);
+// Whether a damaged line of the verdict ledger could be newer evidence for a commit the result rests on: any damaged line after the first
+// ledger record (`records`, at `lines`) of this failure's kind and names for one of `shas`. The damaged line's own commit is not known, and the
+// newest verdict of a commit is the one that counts, so an older "bad" may stand for a commit a lost "good" has cleared.
+export const verdictDoubt = (records, lines, damaged, sig, shas) => {
+  const used = records.map((r, i) => (shas.includes(r.commit) && r.kind === sig.kind && (r.names ?? []).join(",") === (sig.names ?? []).join(",") ? lines[i] : null)).filter((l) => l !== null);
+  return used.length > 0 && damageAfter(Math.min(...used), damaged);
+};
+// What an append writes to one of those files: the record's line, after a newline when the file ends in anything but one (`tail`: its last character, "" for
+// none), so a write that was cut off stays one damaged line of its own and the next record is not run into it.
+export const ledgerLine = (tail, record) => `${tail !== "" && tail !== "\n" ? "\n" : ""}${JSON.stringify(record)}\n`;
+// Appends a record to such a file as ledgerLine says, in one write, synced.
+export const ledgerAppend = (file, record) => {
+  let tail = "";
+  try {
+    const r = Deno.openSync(file, { read: true });
+    try {
+      const n = r.statSync().size;
+      if (n > 0) { r.seekSync(n - 1, Deno.SeekMode.Start); const b = new Uint8Array(1); r.readSync(b); tail = String.fromCharCode(b[0]); }
+    } finally { r.close(); }
+  } catch (e) { if (!(e instanceof Deno.errors.NotFound)) tail = "?"; }   // a tail that cannot be read is not known to end a line: the record starts a line of its own
+  const bytes = new TextEncoder().encode(ledgerLine(tail, record));
+  const f = Deno.openSync(file, { append: true, create: true });
+  try { let w = 0; while (w < bytes.length) w += f.writeSync(bytes.subarray(w)); f.syncSync(); } finally { f.close(); }
 };
 
 // The next step of the search over `commits` (oldest first; the commit before them is good, the
@@ -688,6 +762,7 @@ export const flagsReleasedDue = (marker, head) => (marker ?? "").trim() !== head
 // Runs that command, with a limit (`timeoutMs`, 120 s by default), and says how it went: "ok", or "failed (...)" with the exit,
 // its last stderr line, or the time limit; null where the app names none. Whatever happens it returns: a record that cannot be
 // written never changes a run's outcome.
+/** @param {string[] | null} command @param {string} dir @param {{ cwd?: string, env?: Record<string, string>, timeoutMs?: number }} [opts] @returns {Promise<string | null>} */
 export const recordFlagsReleased = async (command, dir, { cwd, env, timeoutMs = 120_000 } = {}) => {
   const argv = flagsReleasedArgv(command, dir);
   if (!argv) return null;

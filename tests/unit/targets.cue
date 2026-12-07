@@ -33,4 +33,19 @@ cases: {
 		{call: "targets.releaseCue", args: ["package myapp\n\ncode: {}\n", "my-app", {project: "example-shared-123", region: "us-central1"}], matches: "name:    \"my-app\""},
 		{call: "targets.releaseCue", args: ["code: {}\n", "nameless", {project: "example-shared-123", region: "us-central1"}], throws: "names no package"},
 	]}
+	// The file is kept import-free as a simple rule: a consumer loads it from a checkout of these plugins under a lock of its own, and a
+	// module outside that lock would fail to load there. `deno info` lists what it names; a computed `import(name)` is not listed.
+	"the release target file imports nothing": {suite: "targets", steps: [
+		{call: "targetsFile.releaseTargetDependencies", expect: [], why: "gcp/release_target.ts names a module: it is kept import-free, because a module outside a consumer's lock would fail to load there; write what it needs in the file, or put the module in the consumer's lock first"},
+	]}
+	// What the check lists: each way of naming a module, and not the text that only looks like one.
+	"the check lists the modules a file names, in code only": {suite: "targets", steps: [
+		{call: "targetsFile.dependenciesOf", args: ["import { a } from \"./a.ts\";\nexport const b = a;\n"], expect: ["./a.ts"], why: "a static import"},
+		{call: "targetsFile.dependenciesOf", args: ["export * from \"./a.ts\";\n"], expect: ["./a.ts"], why: "a re-export"},
+		{call: "targetsFile.dependenciesOf", args: ["import type { A } from \"./a.ts\";\nexport type B = A;\n"], expect: ["./a.ts"], why: "a type-only import"},
+		{call: "targetsFile.dependenciesOf", args: ["export const lazy = () => import(\"./a.ts\");\n"], expect: ["./a.ts"], why: "a lazy import"},
+		{call: "targetsFile.dependenciesOf", args: ["export const lazy = { ...import(\"./a.ts\") };\n"], expect: ["./a.ts"], why: "one inside an object"},
+		{call: "targetsFile.dependenciesOf", args: ["// import \"./a.ts\"\nexport const t = `import \"github.com/x\"\\n${1}`, r = /`import`/;\n"], expect: [], why: "a comment, a template's CUE and a regular expression name no module"},
+		{call: "targetsFile.dependenciesOf", args: ["export const m = import.meta.url;\n"], expect: [], why: "import.meta names no module"},
+	]}
 }

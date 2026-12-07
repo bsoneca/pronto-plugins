@@ -1,7 +1,7 @@
 package unit
 
 // pronto-flags' wait for pickup (flags/live.nu `await-live`): after each write a push asks every flagd for the written value and
-// only then runs its cases or counts a rollback done (2026-11-23, capture_fights: the cases ran when one flagd pod had the value,
+// only then runs its cases or counts a rollback done (the cases ran when one flagd pod had the value,
 // read another that had not, and rolled a correct flip back; the rollback took as long to reach the pods, so the flag was live for
 // everyone for two minutes after a "failed" flip). tests/unit/flags_wait.js runs the real wait in nu on a stub of OFREP whose pods
 // say the old value until their own answer; each poll asks every pod once.

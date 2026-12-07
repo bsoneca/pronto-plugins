@@ -4,7 +4,7 @@
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
 import { flowReadsOf } from '../../devflow/flowread.ts';
-import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
 import { bottlenecks, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
@@ -49,6 +49,7 @@ function flowOf(seed) {
     team: { featureEngineers: 3, ...(seed.team ?? { engineers: 6, sre: 1, architect: 1, product: 1 }) },
     infra: ['infra'],
     design: ['design'],
+    released: seed.released ?? ['aprende'],
     priorities: { P0: { plane: 'urgent' }, P1: { plane: 'high' }, P2: { plane: 'medium' }, P3: { plane: 'low' } },
     queue: { starvingDays: seed.starvingDays ?? 3, mergedDays: 7, order: seed.order ?? 'ready', jump: seed.jump ?? ['P0', 'P1'], childrenAtUmbrella: seed.childrenAtUmbrella ?? false },
     stuckHours: 6,
@@ -89,6 +90,7 @@ function boardOf(seed) {
   const modules = (seed.modules ?? ['aprende']).map((m) => ({ id: `m-${m}`, name: m }));
   const modIssues = {};
   const comments = {};
+  const linked = {};
   const issues = { 'p-acme': [], 'p-sugest': [] };
   const addInbox = (withStates) => {
     projects.push({ id: 'p-sugest', name: 'Suggestions', identifier: 'SUGEST' });
@@ -104,11 +106,12 @@ function boardOf(seed) {
   for (const i of seed.issues ?? []) {
     issues['p-acme'].push({
       id: `i-acme-${i.seq}`, name: i.name ?? `issue ${i.seq}`, sequence_id: i.seq, state: `s-acme-${i.state ?? 'Backlog'}`, priority: i.priority ?? 'none', project: 'p-acme',
-      created_at: i.created, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
+      created_at: i.created, description_html: i.html, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
     });
     moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at, ...(m.from ? { from: `s-acme-${m.from}` } : {}) }))];
     if (i.comments) comments[`i-acme-${i.seq}`] = i.comments.map((c) => ({ ...c }));
     if (i.module) (modIssues[i.module] ??= []).push(`i-acme-${i.seq}`);
+    for (const url of i.links ?? []) (linked[`i-acme-${i.seq}`] ??= []).push({ url });
   }
   for (const i of seed.items ?? []) {
     issues['p-sugest'].push({ id: `i-sugest-${i.seq}`, name: i.title, sequence_id: i.seq, state: `s-sugest-${i.state ?? 'Suggested'}`, priority: 'none', description_html: i.html, created_at: i.created, project: 'p-sugest' });
@@ -170,8 +173,9 @@ function boardOf(seed) {
     },
     links: (_p, iid) => {
       if (seed.failLinks) throw new Error('plane GET links: 500');
-      return (seed.links?.[iid] ?? []).map((url) => ({ url }));
+      return [...(seed.links?.[iid] ?? []).map((url) => ({ url })), ...(linked[iid] ?? []).map((l) => ({ ...l }))];
     },
+    link: (_p, iid, url) => { write('link', iid, url); (linked[iid] ??= []).push({ url }); },
     // The cycle calls are logged too: a case can say that none was made.
     cycles: () => { write('cycles'); return (seed.cycles ?? []).map((c, n) => ({ id: `c-${n}`, name: c.name })); },
     cycleIssues: (_p, c) => { write('cycleIssues'); return issues['p-acme'].filter((i) => (seed.cycles?.[Number(c.slice(2))]?.issues ?? []).includes(i.sequence_id)).map((i) => ({ ...i })); },
@@ -265,6 +269,27 @@ export async function pulls(seed, lane, n, session = undefined) {
   }
   const said = Object.values(f.comments).flat().map((c) => c.html).filter((h) => h.includes('→'));
   return { started, error, said, writes: f.take() };
+}
+
+/** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{repo, repoError, merged, open}` says the repository's name (acme/repo),
+ * the error `gh repo view` fails with, whether the pull request is merged, and which linked ones are still open (`open`, a list of addresses). What it said, the error, the issue's state and
+ * labels afterwards, the addresses linked to it and every write the board logged. */
+export async function waited(seed, key, url, gh = {}) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const fake = { repo: () => (gh.repoError ? Promise.reject(new Error(gh.repoError)) : Promise.resolve(gh.repo ?? 'acme/repo')), merged: () => Promise.resolve(gh.merged ?? true), open: (u) => Promise.resolve((gh.open ?? []).includes(u)) };
+  let lines = [];
+  let error = null;
+  try {
+    lines = await waitIssue(f.board, ctx, key, url, fake);
+  } catch (e) {
+    error = e.message;
+  }
+  const hit = f.issues['p-acme'].find((i) => `ACME-${i.sequence_id}` === key);
+  const state = f.states['p-acme'].find((s) => s.id === hit.state).name;
+  const links = (await f.board.links('p-acme', hit.id)).map((l) => l.url);
+  return { lines, error, state, labels: hit.labels, links, said: (f.comments[hit.id] ?? []).map((c) => c.html), writes: f.take() };
 }
 
 /** `start` of one issue on the seed's board: what it answered and every write the board logged. */

@@ -1052,3 +1052,138 @@ cases: "the cores a run teaches are the peak of its 10 s moving average, capped 
 		{get: "noPeakUsesAverage", expect: 3.46},
 	]
 }
+
+// slot.ts's release hold (PRONTO-974, an external review round).
+cases: "a release's age is its pid file's, so a memory sampler rewriting its record never extends the hours cap (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "rewrittenWeightHolds", expect: false, why: "a record whose pid file is older than the cap holds no more, whatever its weight's mtime says"},
+		{use: "r"},
+		{get: "withinCapHolds", expect: true, why: "and one within the cap still holds"},
+	]
+}
+cases: "another account's release is named in a wait by its pid and a fixed label, never the label its owner gave it (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "holderWhat", expect: "another account's release", why: "a holding release: not its owner file's text"},
+		{use: "r"},
+		{get: "pidsSaid", expect: true, why: "the pid is what says which"},
+		{use: "r"},
+		{get: "waitingWhat", expect: "another account's release", why: "a waiting release: not its ticket's text"},
+	]
+}
+cases: "another account's pool is read tickets first, so a release moving from ticket to holder is seen (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdRead"},
+		{keep: "r"},
+		{get: "order", expect: ["ticket", "holder"], why: "the writer publishes its holder, then removes its ticket: a reader that scans holders first misses one that moves between its two scans"},
+	]
+}
+cases: "whether a release is real is asked again at every poll, never kept (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.releaseAsked"},
+		{keep: "r"},
+		{get: "first", expect: true, why: "a live process that started before the write is a release"},
+		{use: "r"},
+		{get: "second", expect: false, why: "gone before the next poll, it is none: a pid another process took must not go on holding on the first verdict"},
+	]
+}
+cases: "a claim waits for a release within its hours cap and runs once its pid file is past it, however lately its record was rewritten (PRONTO-974)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.holdAge"},
+		{keep: "r"},
+		{get: "withinHolds", expect: true, why: "a live release written just now holds a weight-1 claim (no room beside it is offered)"},
+		{use: "r"},
+		{get: "pastRuns", expect: true, why: "past the cap, with the weight file rewritten a second ago, it no longer holds, so the claim runs"},
+	]
+}
+cases: "a job's command is given the tracked mise config files of its own worktree, when its slot.ts is in that worktree, and nothing else (PRONTO-3175)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.miseTrust"},
+		{keep: "r"},
+		{get: "ownIsTheTrackedFiles", expect: true, why: "run by its own worktree's slot.ts (its path holds a space), the command is given exactly the tracked mise config files: not the folder, not a tracked link to a file outside, not an ignored folder's config, not a config nobody git added, not a tracked file that is no config, not a tracked path replaced by a folder (the untracked config below it)"},
+		{use: "r"},
+		{get: "ownSubSame", expect: true, why: "the same from a folder of the worktree"},
+		{use: "r"},
+		{get: "kept", expect: true, why: "an existing value is kept, in its order, the files after it"},
+		{use: "r"},
+		{get: "twiceNotAgain", expect: true, why: "a file already listed is not listed twice"},
+		{use: "r"},
+		{get: "sharedNothing", expect: "", why: "a slot.ts shared from another checkout, run in this worktree, adds nothing"},
+		{use: "r"},
+		{get: "foreignNothing", expect: "", why: "a shared slot.ts run in another repository adds nothing"},
+		{use: "r"},
+		{get: "foreignUnderMineNothing", expect: "", why: "nor does a worktree's own slot.ts run in another repository"},
+		{use: "r"},
+		{get: "nestedNothing", expect: "", why: "a worktree nested in the one the slot.ts is in is another worktree: nothing"},
+		{use: "r"},
+		{get: "outerNothing", expect: "", why: "our checkout inside a foreign repository, run from that repository's folder: nothing (the worktree slot.ts belongs to is not the one it runs in)"},
+		{use: "r"},
+		{get: "innerNothing", expect: "", why: "a nested repository's own slot.ts run from the outer worktree's top: nothing (the same check as the layout above, the other way round)"},
+		{use: "r"},
+		{get: "gitVarsSame", expect: true, why: "GIT_DIR and GIT_WORK_TREE set from outside do not move the top to a parent"},
+		{use: "r"},
+		{get: "outside", expect: "", why: "outside a git worktree nothing is added"},
+		{use: "r"},
+		{get: "outsideKept", expect: "/keep/one", why: "and an existing value is left as it was"},
+		{use: "r"},
+		{get: "colon", expect: "/keep/one", why: "a config whose path holds the list separator is skipped"},
+		{use: "r"},
+		{get: "homeNothing", expect: "", why: "a worktree that is $HOME is never trusted"},
+	]
+}
+cases: "a --weight job refuses a stack verb of saytw started with no slot, before it claims anything (PRONTO-3245)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stackVerbJob"},
+		{keep: "r"},
+		{get: "integrateCode", expect: 2, why: "integrate@local under --weight, no STACK_SLOT: exit 2"},
+		{use: "r"},
+		{get: "integrateRan", expect: false, why: "the command never ran"},
+		{use: "r"},
+		{get: "integrateSaid", expect: true, why: "the refusal points to deno run -A tests/slot.ts ./saytw integrate@host"},
+		{use: "r"},
+		{get: "launchCode", expect: 2, why: "launch@local is a stack verb too"},
+		{use: "r"},
+		{get: "bareCode", expect: 2, why: "no host is the local stack too"},
+		{use: "r"},
+		{get: "hostHostCode", expect: 2, why: "launch@host starts the stack on the checkout's ports"},
+		{use: "r"},
+		{get: "android", expect: true, why: "integrate@android starts no stack on the checkout's ports: it runs"},
+		{use: "r"},
+		{get: "launchAndroid", expect: true, why: "launch@android runs (the inner slot.ts launch is what the android host runs under)"},
+		{use: "r"},
+		{get: "ios", expect: true, why: "launch@ios runs"},
+		{use: "r"},
+		{get: "journeys", expect: true, why: "launch@journeys runs"},
+		{use: "r"},
+		{get: "gcp", expect: true, why: "integrate@gcp runs"},
+		{use: "r"},
+		{get: "gcpEu", expect: true, why: "a host with a hyphen runs too"},
+		{use: "r"},
+		{get: "nestedNotRefused", expect: true, why: "a nested claim (STACK_SLOT set) is not refused"},
+		{use: "r"},
+		{get: "timedCode", expect: 2, why: "`timeout 60 saytw integrate@local` is looked through"},
+		{use: "r"},
+		{get: "envCode", expect: 2, why: "`env -i A=b saytw launch@local` is looked through"},
+
+		{use: "r"},
+		{get: "envSlotNotRefused", expect: true, why: "`env STACK_SLOT=3` names a slot, so it is a nested claim"},
+		{use: "r"},
+		{get: "verifyCode", expect: 0, why: "verify@local takes its own slot: it runs"},
+		{use: "r"},
+		{get: "verifyRan", expect: true},
+		{use: "r"},
+		{get: "testCode", expect: 0, why: "saytw test starts no stack: it runs"},
+		{use: "r"},
+		{get: "testRan", expect: true},
+	]
+}

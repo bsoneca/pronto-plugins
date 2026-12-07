@@ -36,6 +36,11 @@ export { declaredKeys, siblingsMoved } from "../../harness/files/tests/scenarios
 // A scenario step's gate (harness/files/tests/scenarios/gate.ts) with a flagOn that records what it is asked and answers true.
 import { stepGate } from "../../harness/files/tests/scenarios/gate.ts";
 export { openHref } from "../../harness/files/tests/scenarios/gate.ts";
+// Where a run is, and whether a database step may run there (gate.ts: the one rule the runner's `on` and its database step both ask, PRONTO-987).
+import { databaseRefusal as refusal } from "../../harness/files/tests/scenarios/gate.ts";
+import { psqlEnv } from "../../harness/files/tests/scenarios/gate.ts";
+export { placeOf } from "../../harness/files/tests/scenarios/gate.ts";
+export const databaseRefusal = (url, onProduction) => refusal(url, onProduction) ?? null;
 export async function gate(st, here) {
   const asked = [];
   // `here.off` lists the flags the door answers off.
@@ -71,16 +76,19 @@ export const evaluated = (search, body) => sentOf("POST", true, "/ofrep/v1/evalu
 import { sentOf } from "../../harness/files/tests/scenarios/gate.ts";
 
 // One step of a scenario held to the scenarios' schema (harness/files/tests/scenarios/schema.cue), with a gesture
-// `play: {play: string, refused?: true}` declared as an app declares its own: the schema and the scenario copied to a
-// fresh folder and evaluated by the cue on PATH (CUE, where set). The first line of what cue refused, or null.
+// `play: {play: string, refused?: true}` declared as an app declares its own, and two that narrow a field every step takes
+// (`tap`'s `by` regular, `note`'s `why` optional, `must`'s `by` required with `!`, `wait`'s `timeout`): the schema and the scenario copied to a fresh folder and evaluated by
+// the cue on PATH (CUE, where set). What cue refused, as its first line that names a `_checked` path, else its first line; or null.
 const schema = new URL("../../harness/files/tests/scenarios/schema.cue", import.meta.url).pathname;
 export async function stepRefused(step) {
   const dir = await Deno.makeTempDir();
   try {
     await Deno.copyFile(schema, `${dir}/schema.cue`);
-    await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {play: {play: string, refused?: true}}\nscenarios: t: {accepts: [], actors: {a: {name: "a"}}, steps: [${JSON.stringify(step)}]}\n`);
+    await Deno.writeTextFile(`${dir}/app.cue`, `package scenarios\n#Gestures: {play: {play: string, refused?: true}, tap: {tap: string, by: "a" | "b"}, note: {note: string, why?: "x"}, must: {must: string, by!: "a" | "b"}, wait: {wait: string, timeout: 1 | 5}}\nscenarios: t: {accepts: [], actors: {a: {name: "a"}}, steps: [${JSON.stringify(step)}]}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["eval", "-e", "scenarios.t._checked", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
-    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+    if (r.success) return null;
+    const lines = new TextDecoder().decode(r.stderr).split("\n");
+    return lines.find((l) => l.includes("_checked")) ?? lines[0];
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -405,3 +413,16 @@ export const names = async () => {
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
 export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";
+
+// The database step's psql as scenarios.ts starts it (clearEnv, gate.ts's psqlEnv over the parent's environment), a stand-in psql printing its PG* variables.
+export async function psqlSeen() {
+  const dir = await Deno.makeTempDir();
+  try {
+    const psql = `${dir}/psql`;
+    await Deno.writeTextFile(psql, "#!/bin/sh\nenv | grep '^PG' | sort\n");
+    await Deno.chmod(psql, 0o755);
+    const parent = { PATH: "/usr/bin:/bin", PGHOST: "db.example.com", PGPORT: "5432", PGSERVICE: "svc", PGSERVICEFILE: `${dir}/service`, PGHOSTADDR: "203.0.113.9" };
+    const r = await new Deno.Command(psql, { clearEnv: true, env: psqlEnv(parent, "33005", "app", "pw"), stdout: "piped" }).output();
+    return new TextDecoder().decode(r.stdout).trim().split("\n");
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

@@ -1,7 +1,7 @@
 #!/bin/bash
 # The hard backstop of the cue memory budget: it kills a runaway `cue` so one can never take the
-# machine down. On 2026-11-05 a 128 GB Mac ran out of memory and swap when 21 cue processes
-# (CUE v0.16.1) held 210 GB between them. macOS has no cgroups and does not enforce ulimit -v,
+# machine down. Once a Mac ran out of memory and swap when many cue processes
+# held more than its memory between them. macOS has no cgroups and does not enforce ulimit -v,
 # so nothing stopped them; admission control (the cue memory budget, CUE_MEM_GB, which the cue wrapper
 # claims from before it starts an evaluation) keeps this from happening, and this script catches
 # whatever gets past it: a claim that was too small, an evaluation grown past it.

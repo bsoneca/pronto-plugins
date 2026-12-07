@@ -2,6 +2,7 @@ package refused
 
 import (
 	"list"
+	"strings"
 
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
 )
@@ -65,6 +66,27 @@ sshBareHost:          schema.#Release & _base & {api: ssh: "node.example"}
 previewProduction:       schema.#Release & _base & {preview: "production"}
 previewOnProductionHost: schema.#Release & _base & {preview: "rc", hosts: rc: "app.example.com"}
 previewOwnHost:          schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com"}
+
+// A preview is never named for a tag production's release pushes (`release`, and `check` for --check --build), nor for what reads as production.
+previewRelease: schema.#Release & _base & {preview: "release"}
+previewCheck:   schema.#Release & _base & {preview: "check"}
+previewProd:    schema.#Release & _base & {preview: "prod"}
+previewLive:    schema.#Release & _base & {preview: "live"}
+
+// A public host is lowercase RFC 1123 with at least one dot, production's too.
+hostUppercase:       schema.#Release & _base & {preview: "rc", hosts: rc: "Bonk.Example"}
+hostTrailingDot:     schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com."}
+hostNoDot:           schema.#Release & _base & {preview: "rc", hosts: rc: "rc"}
+hostUnderscore:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc_1.app.example.com"}
+productionUppercase: schema.#Release & _base & {hosts: production: "App.example.com"}
+hostNumericTld:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.123"}
+// 254 characters, and the same at 253 (which holds).
+hostTooLong: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 58) + ".com"}
+hostMaxLength: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 57) + ".com"}
+
+// A preview with no host of its own is served at <namespace>.<domainSuffix>: that is never production's host either, nor is its origin.
+previewDefaultHostIsProduction: schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", preview: "rc", environment: domainSuffix: "example.com", hosts: production: "app-rc.example.com"}
+previewOriginIsProduction:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", origin: "https://app.example.com"}
 
 // A service is only what #Service says: no field it does not know, no reserved variable, no seed out of the app.
 serviceUnknownField:    schema.#Release & _base & {services: billing: {port: 8688, privileged: true}}

@@ -39,13 +39,11 @@
 # drift. --root puts every path under it (for the tests).
 
 use host.nu [sh must]
+use k3s-apply.nu
 
 # host.nu's must, with ssh's own failure (255) kept as its own error for every remote operation: it stops the run, which
 # makes no further login (not to release the lock, not to poll), because a failed login is never retried.
-def kmust [r: record, what: string]: nothing -> string {
-	if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping \(($what)\): ($r.stderr | str trim)"} }
-	must $r $what
-}
+def kmust [r: record, what: string]: nothing -> string { k3s-apply rmust "k3s-kubelet" $r $what }
 
 const here = path self | path dirname
 
@@ -169,15 +167,7 @@ def read-configz [node: string, want: record]: nothing -> record {
 	{state: (if $got == $want { "match" } else { "differs" }), said: ($got | to json --raw)}
 }
 
-# The lock's mtime is its heartbeat: touched on every poll and before each restart, so a live apply is never taken over.
-def beat [node: string, lock: string] {
-	if $lock == "" { return }
-	let r = (sh $node $"touch '($lock)'")
-	# 255 is ssh's own failure: it stops the run (a failed login is never retried, a ban cuts the operator off), the lock is left to expire.
-	if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, stopping: ($r.stderr | str trim)"} }
-	# Any other failure of the touch is a lock that is not being kept alive (a read-only filesystem, a lock taken away): stop.
-	if $r.exit_code != 0 { error make {msg: $"k3s-kubelet: the lock heartbeat failed \(touch exited ($r.exit_code)\), stopping: ($r.stderr | str trim)"} }
-}
+def beat [node: string, lock: string] { k3s-apply beat "k3s-kubelet" $node $lock }
 
 # Reads until it is not unreadable, up to $polls times.
 def read-settled [node: string, want: record, polls: int, pause: duration, lock: string]: nothing -> record {
@@ -262,30 +252,8 @@ export def apply-kubelet [k: record, --check, --node: string = "", --root: strin
 	vet-kubelet $k
 	let config = (kubelet-config $k)
 	if $check { return (apply-locked $k $config "" --check --node $node --root $root --polls $polls --pause $pause) }
-	let lock = $"($root)($file).lock"
-	# Taken over when the node rebooted since (its boot id is in the lock), or when untouched for twice the longest gap between
-	# touches: a restart (180 s) and a read (about 25 s) and a pause. Never under 10 minutes.
-	let gap = (180 + 25 + ($pause / 1sec))
-	let takeover = ([10 (($gap * 2 / 60) | math ceil)] | math max)
-	let boot = "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"
-	let acquire = $"mkdir -p '($root)($dir)/config.yaml.d' || exit 3; if ! mkdir '($lock)' 2>/dev/null; then b=$\(cut -d' ' -f1 '($lock)/owner' 2>/dev/null\); cur=($boot); if { [ -n \"$b\" ] && [ \"$b\" != \"$cur\" ]; } || [ -n \"$\(find '($lock)' -maxdepth 0 -mmin +($takeover) 2>/dev/null\)\" ]; then mv '($lock)' '($lock).old.'$$ 2>/dev/null && mkdir '($lock)' || exit 1; rm -rf '($lock).old.'$$; else exit 1; fi; fi; echo \"($boot) $\(date -u +%FT%TZ\)\" >'($lock)/owner'"
-	let got = (sh $node $acquire)
-	if $got.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed, nothing changed: ($got.stderr | str trim)"} }
-	if $got.exit_code == 3 { error make {msg: $"k3s-kubelet: cannot create ($root)($dir)/config.yaml.d on the node, nothing changed: ($got.stderr | str trim)"} }
-	if $got.exit_code != 0 {
-		print --stderr $"k3s-kubelet: another apply holds ($lock) \(taken over after a reboot, or ($takeover) minutes untouched\): nothing changed"
-		return {code: 1}
-	}
-	let r = (try { apply-locked $k $config $lock --node $node --root $root --polls $polls --pause $pause } catch {|e|
-		# Both are said: what stopped the run, and, when the lock could not be released either, that, with its path.
-		# After a failed login no second one is made to release the lock (a failed login is never retried): it expires.
-		if ($e.msg | str starts-with "k3s-kubelet: ssh failed") { error make {msg: $"($e.msg); the lock ($lock) is left to expire"} }
-		let rel = (sh $node $"rm -rf '($lock)'")
-		let also = if $rel.exit_code != 0 { $"; releasing the lock ($lock) also failed \(exit ($rel.exit_code)\): ($rel.stderr | str trim)" } else { "" }
-		error make {msg: $"($e.msg)($also)"}
-	})
-	kmust (sh $node $"rm -rf '($lock)'") $"releasing the lock ($lock)" | ignore
-	$r
+	# One lock for every apply that restarts k3s (k3s-apply.nu), the registries' too.
+	k3s-apply with-lock "k3s-kubelet" $node $root $"($root)($dir)/config.yaml.d" $pause $"($root)($dir)/config.yaml.d/max-pods.yaml.pending" $"($root)($dir)/registries.yaml.pending" "registries.nu" {|lock| apply-locked $k $config $lock --node $node --root $root --polls $polls --pause $pause }
 }
 
 def apply-locked [k: record, config: string, lock: string, --check, --node: string = "", --root: string = "", --polls: int = 60, --pause: duration = 2sec]: nothing -> record {
@@ -329,42 +297,11 @@ def apply-locked [k: record, config: string, lock: string, --check, --node: stri
 	# What the kubelet reported before anything was written: when it already runs these args, a change to the file's text needs
 	# no restart.
 	mut before = ""
-	# Settled: the marker goes first, synced, then the backup and the scratch files. A run that dies in between leaves a backup with
-	# no marker (the next unmarked install removes it), never a marker (above all a rollback's) whose backup is gone, which every
-	# later apply would try to restore from.
-	let settle = $"rm -f '($pending)' && sync && rm -f '($prev)' '($tmp)' '($prev).tmp' '($pending).tmp' && sync"
-	let restart = {||
-		beat $node $lock
-		let r = (sh $node "timeout 180 systemctl restart k3s")
-		if $r.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed while restarting k3s, stopping: ($r.stderr | str trim)"} }
-		if $r.exit_code != 0 { print --stderr $"k3s-kubelet: the restart failed \(($r.exit_code)\): ($r.stderr | str trim)" } else { print "k3s restarted" }
-		$r.exit_code == 0
-	}
-
-	# The only node: a config this run (or an earlier unchecked one) wrote and the kubelet did not take is put back, by a
-	# copy beside it and a rename, with the backup kept until the kubelet is known to answer. The marker first records that the
-	# rollback began (rollback-had or rollback-none, synced), so a run that finds it, because this one died after the restore and
-	# before the restart, finishes the rollback and verifies the previous config before it installs anything. A marker that says
-	# none of had, none or a rollback stops here, with everything kept.
-	let rollback = {||
-		let back = (sh $node $"case \"$\(cat '($pending)' 2>/dev/null\)\" in had|rollback-had) k=rollback-had ;; none|rollback-none) k=rollback-none ;; *) echo 'the pending marker holds none of had, none, rollback-had, rollback-none' >&2; exit 1 ;; esac; echo $k >'($pending).tmp' && sync && mv -f '($pending).tmp' '($pending)' && sync && case $k in rollback-had) cp -p '($prev)' '($tmp)' && sync && mv -f '($tmp)' '($live)' && sync ;; rollback-none) rm -f '($live)' && sync ;; esac")
-		if $back.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed while putting the previous file back, stopping: ($back.stderr | str trim)"} }
-		if $back.exit_code != 0 {
-			print --stderr $"k3s-kubelet: the previous file could not be put back: ($back.stderr | str trim); ($pending) is kept"
-			return {code: 1}
-		}
-		let restarted = (do $restart)
-		if $restarted {
-			let r = (read-settled $node $want $polls $pause $lock)
-			if $r.state != "unreadable" {
-				kmust (sh $node $settle) $"removing ($pending) and ($prev) after the rollback" | ignore
-				print --stderr "k3s-kubelet: put the previous file back and restarted k3s"
-				return {code: 1}
-			}
-		}
-		print --stderr $"k3s-kubelet: the previous file is back but k3s did not restart or the kubelet does not answer; ($pending) and ($prev) are kept: apply again once k3s is up"
-		{code: 1}
-	}
+	# Settled, restart and rollback are k3s-apply.nu's, as the registries' are: the marker goes first, then the backup; a restart is under a
+	# timeout; a rollback puts the previous file back by a rename, restarts k3s and checks the kubelet answers.
+	let settle = (k3s-apply settle-script $live)
+	let restart = (k3s-apply restarter "k3s-kubelet" $node $lock)
+	let rollback = (k3s-apply roll-backer "k3s-kubelet" "kubelet" $node $live $"($root)($dir)/registries.yaml.pending" "registries.nu" $restart {|| (read-settled $node $want $polls $pause $lock).state != "unreadable" })
 	# An interrupted rollback is finished before anything else: no new install, no check of the config that was rejected.
 	if $marked and not $check and ($phase | str starts-with "rollback") {
 		print "an earlier rollback did not finish: finishing it"
@@ -451,13 +388,9 @@ def apply-locked [k: record, config: string, lock: string, --check, --node: stri
 		}
 		if not (preflight $node $k $root) { return {code: 1} }
 		$changed = true
-		# The backup and the marker are made first, each by a temporary file, synced, then renamed (so either is absent or whole,
-		# never partial), the backup before the marker, and only when no earlier run left them (its backup is the good one); a run
-		# that fails before the rename removes what it made. The new file is synced before the rename.
-		# Before the rename any failure leaves the live file as it was and removes what this run made. Once the rename has
-		# happened the new file is live: a failed sync then (exit 4) keeps the marker and the backup, and the run stops, for the
-		# next one to verify or roll back.
-		let install = $"made=0; undo\(\) { rm -f '($tmp)' '($prev).tmp' '($pending).tmp'; [ \"$made\" != 1 ] || rm -f '($pending)' '($prev)'; }; mkdir -p '($live | path dirname)' || exit 1; rm -f '($prev).tmp' '($pending).tmp'; if ! test -e '($pending)'; then rm -f '($prev)' && made=1 || { undo; exit 1; }; if test -e '($live)'; then cp -p '($live)' '($prev).tmp' && sync && mv -f '($prev).tmp' '($prev)' && k=had || { undo; exit 1; }; else k=none; fi; echo $k >'($pending).tmp' && sync && mv -f '($pending).tmp' '($pending)' && sync || { undo; exit 1; }; fi; rm -f '($tmp)' && tee '($tmp)' >/dev/null && sync && [ \"$\(sha256sum '($tmp)' | cut -d' ' -f1\)\" = ($sum) ] || { undo; exit 1; }; mv -f '($tmp)' '($live)' || { undo; exit 1; }; sync || { echo 'the new file is installed but sync failed' >&2; exit 4; }"
+		# The backup, the marker, the write and the rename are k3s-apply.nu's install: the new file is written from this script's input and
+		# checked by its sha256 before the rename.
+		let install = (k3s-apply install-script $live $"rm -f '($tmp)' && tee '($tmp)' >/dev/null && sync && [ \"$\(sha256sum '($tmp)' | cut -d' ' -f1\)\" = ($sum) ]")
 		let w = (sh $node $install $config)
 		if $w.exit_code == 255 { error make {msg: $"k3s-kubelet: ssh failed while writing the file, stopping: ($w.stderr | str trim)"} }
 		if $w.exit_code == 4 {

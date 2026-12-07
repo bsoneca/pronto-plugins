@@ -87,12 +87,31 @@ export function hasBind(caddyfile: string): boolean {
   return lines.every((l, i) => !isSite(l) || lines[i + 1] === BIND) && lines.every((l) => l === BIND || !/^\s*["'`]?bind["'`]?(\s|$)/.test(l));
 }
 
+/**
+ * Replaces a file's text in one rename: a reader (a gate beside a stack's generate) never sees it half-written, and a write
+ * that fails leaves the old file whole. The new text goes to a file in a new private folder beside the old one (a name nobody
+ * can have planted a link at) that starts as a copy of the old file (so it keeps its mode), then takes its place; the folder is
+ * removed on every path. A link to a file is followed as a write through it would: the file it names is replaced.
+ */
+async function replace(path: string, text: string) {
+  const to = await Deno.realPath(path);
+  const dir = await Deno.makeTempDir({ dir: to.slice(0, to.lastIndexOf("/")), prefix: ".door." });
+  try {
+    const tmp = `${dir}/new`;
+    await Deno.copyFile(to, tmp);
+    await Deno.writeTextFile(tmp, text);
+    await Deno.rename(tmp, to);
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
+}
+
 /** Puts the guard into the app's docker/Caddyfile, written only when its text changes. */
 export async function route(app: string) {
   const path = `${app}/docker/Caddyfile`;
   const held = await Deno.readTextFile(path);
   const text = guarded(held);
-  if (text !== held) await Deno.writeTextFile(path, text);
+  if (text !== held) await replace(path, text);
 }
 
 if (import.meta.main) {

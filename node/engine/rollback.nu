@@ -28,6 +28,9 @@ export def revisions [names: list<string>, namespace: string]: nothing -> table<
 # moved, or its generation did (a template accepted whose rollout the controller has not begun):
 # {changed: [{name, revision}], failed: [{name, why}]}, a Deployment whose state cannot be read being a failure, not
 # unchanged and not changed.
+# A scale-only change moves a Deployment's generation, so it counts as changed, and `undo` then runs `rollout undo --to-revision` on its
+# current revision (a no-op that exits 0) and waits on `rollout status` for up to 180 s: the Deployment is reported as rolled back and
+# the scale is not undone.
 export def changed [before: table, namespace: string]: nothing -> record {
 	let rows = ($before | where revision > 0 | each {|b|
 		try {

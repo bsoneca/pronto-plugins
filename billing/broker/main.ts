@@ -657,7 +657,7 @@ export async function broker(p: {
           // A sandbox tenant is an app's preview, which is taken down when its run ends: its subscriptions stay in
           // Stripe's sandbox and keep sending events to an address that answers 404 for good. Nothing can take the
           // entitlement, so the event is done: answered 200 and remembered, or Stripe's sandbox endpoint fails on
-          // every one of them until it disables the endpoint (2026-12-08, PRONTO-2887). Not an alert: a preview
+          // every one of them until it disables the endpoint (PRONTO-2887). Not an alert: a preview
           // going away is what previews do. A live tenant never gets this: its 404 stays a loud, never-final refusal.
           console.warn(`billing: sandbox tenant ${t} is gone (${r.why}); ${event.id} is not pushed and is answered done`);
           if (!(await finished(event.id, claimToken))) return json(409, { error: "claim lost", event: event.id });

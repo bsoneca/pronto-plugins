@@ -19,7 +19,7 @@ import { devices, request, type APIRequestContext, type BrowserContext, type CDP
 import { launch as launchBrowser } from "./browser.ts";
 import { gate, slow, slowCpu, slowDown } from "./slow.ts";
 import { early } from "./scenarios/early.ts";
-import { openHref, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
+import { databaseRefusal, openHref, placeOf, psqlEnv, sentOf, stepGate, type Gated } from "./scenarios/gate.ts";
 import { fileFlake as file } from "./scenarios/flakes.ts";
 import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scenarios/verdict.ts";
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
@@ -78,8 +78,6 @@ const liveUrl = flagsSpec?.match(/^flagsLive: url: "(https:\/\/[^"]+)"/m)?.[1];
 if (flagsSpec !== null && /^flagsLive:/m.test(flagsSpec) && !liveUrl) throw new Error("flags_spec.cue names no flagsLive.url");
 const TESTER = Deno.env.get("FLAGS_TESTER");
 const onProduction = !!TESTER || (!!liveUrl && new URL(URL_).hostname === new URL(liveUrl).hostname);
-// Deployed: a dotted host that is not this machine's (a stack's door is localhost or a bare name).
-const deployed = (h: string) => h.includes(".") && !/^(127\.0\.0\.1|\[::1\])$|(^|\.)localhost$/.test(h);
 // The texts a `msg` names, when the app has the file (an app whose texts are its spec's has none).
 const messages = JSON.parse(await Deno.readTextFile(here("../" + spec.messages)).catch(() => "{}")) as Record<string, string>;
 
@@ -420,7 +418,7 @@ export class Run {
 
   async step(st: Step): Promise<unknown> {
     // Its place, a kept value, then its flags (scenarios/gate.ts): a step for another place asks the door nothing.
-    const g = await stepGate(st as Gated, { place: onProduction ? "production" : deployed(new URL(URL_).hostname) ? "deployed" : "local",
+    const g = await stepGate(st as Gated, { place: placeOf(new URL(URL_).hostname, onProduction),
       kept: (k) => this.vars.get(k), flip: TESTER ? Deno.env.get("FLAG") : undefined, blobsReadOnly: Deno.env.get("SCENARIO_BLOBS") === "read" }, flagOn);
     if (g.onHere) this.onHere.add(g.onHere);
     if (g.off) this.skipped.add(g.off);
@@ -572,8 +570,8 @@ export class Run {
       // SQL run as the stack's owner, at hand only: what `pronto-armies push --local` does to a stack, done by a scenario
       // while its page is open (a row the page learns of through its shape). The slot's DATABASE_PG_PORT and the
       // owner's login are the stack's own (.bayt/process-compose.yaml); the database is POSTGRES_DB, else the app's (`database`).
-      const host = new URL(URL_).hostname;
-      if (onProduction || !["localhost", "127.0.0.1"].includes(host)) throw new Error(`a database step runs at hand, not against ${URL_}`);
+      const refused = databaseRefusal(URL_, onProduction);
+      if (refused) throw new Error(refused);
       const port = Deno.env.get("DATABASE_PG_PORT");
       if (!port) throw new Error("a database step needs DATABASE_PG_PORT, which a slot's commands have");
       const db = Deno.env.get("POSTGRES_DB") ?? spec.database;
@@ -587,7 +585,7 @@ export class Run {
       }
       const r = await new Deno.Command(psql, {
         args: ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-c", await this.fill(st.database)],
-        env: { PGHOST: "127.0.0.1", PGPORT: port, PGUSER: "postgres", PGPASSWORD: Deno.env.get("POSTGRES_PASSWORD") ?? "postgres", PGDATABASE: db },
+        clearEnv: true, env: psqlEnv(Deno.env.toObject(), port, db, Deno.env.get("POSTGRES_PASSWORD") ?? "postgres"),
         stdout: "piped", stderr: "piped",
       }).output();
       if (!r.success) throw new Error(`database step failed: ${new TextDecoder().decode(r.stderr).trim()}`);
@@ -1119,7 +1117,7 @@ const wanted = Object.values(spec.scenarios).filter((s) => !only || only.include
 // A scenario that needs a stack's stand-in (`standin`: billing's for Stripe, a model's, or one that signs in
 // with Google through the local broker's) runs where the stand-in is, not on a deployed app, whose broker is
 // the real one: skipped there, not failed. A run that skips every scenario it was asked for has shown nothing.
-const isDeployed = deployed(new URL(URL_).hostname);
+const isDeployed = placeOf(new URL(URL_).hostname, false) === "deployed";
 const needsStandIn = (s: Scenario) => !!s.standin || JSON.stringify(s.steps).includes('"google":');
 const skipped = isDeployed ? wanted.filter(needsStandIn) : [];
 for (const s of skipped) console.log(`- ${s.id}: skipped (needs a stack's stand-in; a laptop's or CI's stack only)`);

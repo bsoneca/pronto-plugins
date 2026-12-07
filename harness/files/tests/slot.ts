@@ -67,7 +67,9 @@
 //   running holders: it skips the tickets of other claims ahead of it, counting older releases only (so
 //   does a claim a release holds, whose own `ahead` is only the releases'). A release counts only
 //   while its process started before its record or ticket was written (a pid reused by another process
-//   is no release) and for STACK_RELEASE_HOLD_MAX hours (else 12) from that write: a hung or stale release
+//   is no release) and for STACK_RELEASE_HOLD_MAX hours (else 12) from that write (a waiting release's ticket, a holding
+//   one's pid file, written once at admission: its record's weight is rewritten as its memory changes, so its mtime says
+//   nothing of age; and the start is read again at every poll, never kept: PRONTO-974): a hung or stale release
 //   stops holding, and the claims it held then fail at STACK_WAIT_MINUTES as before.
 //   A release counts every live release against the budget, whichever pool it holds in (PRONTO-2693, PRONTO-2544): with STACK_RELEASE_HOLD_POOLS set
 //   (comma-separated `<pool path>:<uid>`; or the single pair STACK_RELEASE_HOLD_POOL and STACK_RELEASE_HOLD_UID; ideally pools that release jobs alone write; a pool PR code can
@@ -82,11 +84,12 @@
 //   deadline reset and the same hours cap. It is read-only and follows no link (every dir and file is lstat-ed
 //   and must be a real one of that uid; the file is opened and its handle's dev and ino must be the lstat's),
 //   reads a few KB of it, and writes nothing there. Its process must live and have started no later than the
-//   record, and it reads the release's waiting tickets (queue/, cue-queue/) by the same rules. a uid is
+//   record, and it reads the release's waiting tickets (queue/, cue-queue/) by the same rules, before its holders (a release
+//   publishes its holder, then removes its ticket: read the other way round, one moving between is seen as none). A wait or a
+//   status line names such a release by its pid and a fixed label, never its own (a claim's --what is free text). a uid is
 //   digits and not this account's; none set: no change. Only a weighted claim that is no release reads
 //   it. It is cooperative: it orders honest pull-request jobs, and a job's code can skip its own slot.ts, so it is
-//   no security boundary. Its hours cap can be extended by a release's mem sampler renaming its record, as the
-//   local pool's is.
+//   no security boundary.
 //
 //   This account's own pool (and its queue/, cue-queue/, slot and job dirs) must be a real directory of this uid
 //   that no other account can write, or a claim refuses it and writes nothing (another account could have made
@@ -553,31 +556,27 @@ const peakFile = async (what: string) => {
 };
 const learnedPeak = async (what: string) => Number((await Deno.readTextFile(await peakFile(what)).catch(() => "")).split(" ")[0]) || 0;
 // Whether the release a record or ticket written at `written` names is real: its process `pid` started before
-// the write, and the write is within STACK_RELEASE_HOLD_MAX hours. Asked only of release-marked entries.
-// What ps says of a (pid, write) is asked once per process: a release's ps outcome does not change.
-const started = new Map<string, Promise<boolean>>();
+// the write, and the write is within STACK_RELEASE_HOLD_MAX hours. Asked only of release-marked entries, and read again at
+// every poll, never kept: a release that died without cleaning up may have its pid taken by another process, and a verdict
+// kept from before would go on holding for it (PRONTO-974).
 const warnedPs = new Set<number>();
-const releaseReal = async (pid: number, written: number) => {
+export const releaseReal = async (pid: number, written: number) => {
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
   if (!releaseFresh(written, Date.now(), Number.isFinite(hours) ? hours : 12)) return false;
-  const key = `${pid}:${written}`;
-  if (!started.has(key)) started.set(key, (async () => {
-    let ps: { out: string; ok: boolean; error?: string };
-    try {
-      const r = await new Deno.Command("ps", { args: ["-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C" }, stdout: "piped", stderr: "piped" }).output();
-      ps = { out: new TextDecoder().decode(r.stdout), ok: r.success, error: new TextDecoder().decode(r.stderr).trim() || undefined };
-    } catch (e) {
-      ps = { out: "", ok: false, error: `ps did not run: ${e instanceof Error ? e.message : e}` };
-    }
-    const r = psStart(ps, pid, await alive(pid));
-    if ("gone" in r) return false;
-    if ("unreadable" in r) {
-      if (!warnedPs.has(pid)) { warnedPs.add(pid); say(`${r.unreadable}: counted as a release`); }
-      return true;
-    }
-    return startedBefore(r.at, written);
-  })());
-  return await started.get(key)!;
+  let ps: { out: string; ok: boolean; error?: string };
+  try {
+    const r = await new Deno.Command("ps", { args: ["-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C" }, stdout: "piped", stderr: "piped" }).output();
+    ps = { out: new TextDecoder().decode(r.stdout), ok: r.success, error: new TextDecoder().decode(r.stderr).trim() || undefined };
+  } catch (e) {
+    ps = { out: "", ok: false, error: `ps did not run: ${e instanceof Error ? e.message : e}` };
+  }
+  const r = psStart(ps, pid, await alive(pid));
+  if ("gone" in r) return false;
+  if ("unreadable" in r) {
+    if (!warnedPs.has(pid)) { warnedPs.add(pid); say(`${r.unreadable}: counted as a release`); }
+    return true;
+  }
+  return startedBefore(r.at, written);
 };
 // A holder's pid: 0 only when its pid file is not there (nobody holds it, or it is not written yet). A file that is there but cannot
 // be read says nothing of whether its holder lives, so it fails loudly, never as a dead holder whose claim is reclaimed.
@@ -596,6 +595,30 @@ export const holder = async (name: string) => {
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
 // (tests/rehearse.ts), a scenarios pass's or Premium's.
 export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
+// PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb that starts
+// the app's stack on the checkout's own ports (integrate or launch, with no host, @local or @host) started under it would run that stack
+// with no slot, beside the claim that was meant to bound it. Refused before the claim, unless the job already runs under a slot
+// (STACK_SLOT: a nested claim). Other hosts (@android, @ios, @journeys, @gcp ...) start no such stack and run, verify@local takes its
+// own slot and `saytw test` starts no stack: all stay allowed. `timeout ...` and `env ...` before saytw are looked through.
+// This is a guard against mistakes, not a boundary. It lets through `env -u NAME`, `saytw --verbose integrate`, `mise exec -- saytw ...`,
+// `nice ...`, `sh -c '...'` and any wrapper script.
+export const stackVerbRefusal = (cmd: string[], env: Record<string, string | undefined>): string | undefined => {
+  let i = 0, slotted = !!env.STACK_SLOT;
+  for (;;) {
+    const exe = (cmd[i] ?? "").split("/").pop();
+    if (exe === "timeout") {
+      i++;
+      while ((cmd[i] ?? "").startsWith("-")) i += ["-s", "-k", "--signal", "--kill-after"].includes(cmd[i]) ? 2 : 1;
+      i++;
+    } else if (exe === "env") {
+      i++;
+      while (cmd[i] !== undefined && (cmd[i].startsWith("-") || /^\w+=/.test(cmd[i]))) { if (/^STACK_SLOT=./.test(cmd[i])) slotted = true; i++; }
+    } else break;
+  }
+  return /(^|\/)saytw$/.test(cmd[i] ?? "") && /^(integrate|launch)(@(local|host))?$/.test(cmd[i + 1] ?? "") && !slotted
+    ? `slot: --weight runs ${cmd[i]} ${cmd[i + 1]} with no stack slot: run it under a slot, deno run -A tests/slot.ts ${cmd[i]} ${cmd[i + 1]}`
+    : undefined;
+};
 // What a command run under slot.ts weighs when STACK_WEIGHT names none: a launch, a stack, or, for an
 // integrate@local whose pages will run throttled, the stack and those pages (weights.pass). It mirrors
 // tests/slow.ts: SLOW named (not 0 or empty) throttles every scenario's pages, weights.pass; SLOW unset
@@ -885,8 +908,11 @@ const young = (head: { release: boolean; queued: number }, now: number, headWait
 export const releaseHolds = (holding: number, waiting: number) => holding + waiting > 0;
 // What was read of one entry of another account's pool (STACK_HOLD_POOL): a slot-<n> or job-<pid> record (its weight
 // file) or a ticket in queue/ or cue-queue/. The kind of its dir and of its file as lstat saw them ("dir", "file",
-// "symlink", "other"), their uids and modes, the pid, the file's text, when it was written (a record's mtime, a
+// "symlink", "other"), their uids and modes, the pid, the file's text, when it was written (a record's pid file's mtime, a
 // ticket's name's ms), whether the pid is alive, when its process started (ms; 0 unknown), and what it names.
+// What another account's release is called in a wait or a status line: never its own label, which is its owner's free text (a claim's --what) and would
+// reach this account's logs (PRONTO-974: a PR job's Actions log). Its pid says which.
+export const foreignWhat = "another account's release";
 export type ForeignRecord = { ticket: boolean; dirKind: string; dirUid: number; dirMode: number; fileKind: string; fileUid: number; fileMode: number; pid: number; text: string; written: number; alive: boolean; started: number; what: string };
 // A ticket's text is a release's when its weight is above 0 and its priority field says so, as the claim's own scan
 // reads it (parseTicket: "<weight>[ nested=1][ mem=<GB> cores=<n>] prio=release <what>"), or, written by a copy of
@@ -975,9 +1001,10 @@ export const startOf = async (pid: number, live: boolean): Promise<number> => {
 };
 // The live release in the pool `dir` of account `want` (never this account, `self`), read-only: its slot and job records and
 // the tickets waiting in its queue/ and cue-queue/ (a release holds while it waits too, PRONTO-894).
-// `strict` (a release's read, PRONTO-2693): the tickets are read before the holders, so a release that moves from one to the other
-// (its writer publishes the holder, then removes the ticket) is seen as at least one; and a pool that exists but cannot be listed
-// throws, never reads as empty. A pool that is absent, or not this uid's, still reads as none.
+// The tickets are read before the holders, in every read (a release's, PRONTO-2693, and a gate's, PRONTO-974), so a release that moves from
+// one to the other (its writer publishes the holder, then removes the ticket) is seen as at least one.
+// `strict` (a release's read): a pool that exists but cannot be listed throws, never reads as empty. A pool that is absent, or not this uid's,
+// still reads as none.
 export const readForeignRecords = async (dir: string, want: number, self: number | null, strict = false, ordinary = false): Promise<ForeignRecord[] | undefined> => {
   if (want === self || Deno.build.os === "windows") return undefined;
   try {
@@ -999,13 +1026,12 @@ export const readForeignRecords = async (dir: string, want: number, self: number
           if (!f) continue;
           const pid = Number(m[2]), live = await alive(pid);
           if (!releaseTicketOf(f.text)) continue;
-          const [w, ...rest] = f.text.trim().split(" ");
           records.push({ ticket: true, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: f.kind, fileUid: f.uid, fileMode: f.mode, pid, text: f.text, written: Number(m[1]), alive: live,
-            started: await startOf(pid, live), what: rest.filter((x) => !/^(nested=1|release=1|prio=(release|normal)|beside=1|mem=.*|cores=.*)$/.test(x)).join(" ").slice(0, 200) || `weight ${w}` });
+            started: await startOf(pid, live), what: foreignWhat });
         }
       }
     };
-    if (strict) await tickets();
+    await tickets();
     let entries: Deno.DirEntry[];
     try { entries = [...Deno.readDirSync(dir)]; } catch (e) { if (strict) throw e; return undefined; }
     for (const e of entries) {
@@ -1020,10 +1046,9 @@ export const readForeignRecords = async (dir: string, want: number, self: number
       const pid = Number(pidFile.text.trim());
       if (!Number.isInteger(pid) || pid <= 0 || !(ordinary ? weightedOf(weight.text, pid) : releaseOf(weight.text, pid))) continue;
       const live = await alive(pid);
-      records.push({ ticket: false, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: weight.kind, fileUid: weight.uid, fileMode: weight.mode, pid, text: weight.text, written: weight.mtime, alive: live,
-        started: await startOf(pid, live), what: owner.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().split(" ").slice(2).join(" ").slice(0, 200) });
+      records.push({ ticket: false, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: weight.kind, fileUid: weight.uid, fileMode: weight.mode, pid, text: weight.text, written: pidFile.mtime, alive: live,
+        started: await startOf(pid, live), what: foreignWhat });
     }
-    if (!strict) await tickets();
     return records;
   } catch (e) {
     if (strict && !(e instanceof Deno.errors.NotFound)) throw new Error(`${dir} could not be read: ${e instanceof Error ? e.message : e}`, { cause: e });
@@ -1434,7 +1459,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
             }
           }
           const isRelease = releaseOf(await Deno.readTextFile(`${pool}/${e.name}/weight`).catch(() => ""), pid)
-            && await releaseReal(pid, (await Deno.stat(`${pool}/${e.name}/weight`).catch(() => undefined))?.mtime?.getTime() ?? 0);
+            && await releaseReal(pid, (await Deno.stat(`${pool}/${e.name}/pid`).catch(() => undefined))?.mtime?.getTime() ?? 0);
           if (isRelease) releasing.push({ what: (await Deno.readTextFile(`${pool}/${e.name}/owner`).catch(() => "")).trim().split(" ").slice(2).join(" "), pid });
           holders.push({ ...w, job: m[1] === "job", release: isRelease, pid });
         }
@@ -2517,6 +2542,63 @@ export function ownSys(): RealSys {
   return realSys;
 }
 
+// PRONTO-3175: mise refuses a worktree's .mise.toml until it is trusted, in the record format of the mise that reads it, and the
+// mises a run can reach (the shims flap between versions) disagree on that record. MISE_TRUSTED_CONFIG_PATHS is read the same by
+// every mise, so the command a run launches is given the tracked mise config files of its own worktree through it, for that process
+// tree. It writes nothing to mise's trust store or config. The rule is narrow on purpose, because a mise config can run code:
+//  - only when this slot.ts is itself inside that worktree (real paths), so the repository whose code already runs is the one trusted;
+//    a slot.ts shared from another checkout, run in some other repository or worktree (a clone, a nested worktree), adds nothing;
+//  - files, never the folder: the files git tracks (index mode 100644 or 100755, so no link) that mise reads as config, so an ignored
+//    folder, a link to a file elsewhere or a nested repository gains nothing; a new config must be `git add`ed first;
+//  - git is asked without the inherited GIT_* variables and with fsmonitor off, and the top must hold a .git of its own, so neither a
+//    variable nor a core.worktree can move the top to a parent; never `/`, $HOME or a folder holding it; a path with ":" is skipped.
+// Setting the variable replaces mise's own trusted_config_paths setting for that command (mise reads one or the other), and the user's
+// config is not read here: a folder trusted only there is not trusted under a command that was given files. Nothing is set, and
+// so nothing hidden, when there is no file to add.
+const real = (p: string): string | undefined => { try { return Deno.realPathSync(p); } catch { return undefined; } };
+const MISE_CONFIG = /(^|\/)(\.?mise\.toml|\.?mise\.[^/]+\.toml|\.tool-versions|\.config\/mise\.toml|\.config\/mise\/.+\.toml|\.mise\/.+\.toml)$/;
+export function worktreeConfigs(cwd: string, self = real(decodeURIComponent(new URL(import.meta.url).pathname)), home = Deno.env.get("HOME")): string[] {
+  if (!self || new URL(import.meta.url).protocol !== "file:") return [];
+  const env = Object.fromEntries(Object.entries(Deno.env.toObject()).filter(([k]) => !k.startsWith("GIT_")));
+  const git = (dir: string, ...args: string[]) => {
+    try {
+      const o = new Deno.Command("git", { args: ["-C", dir, "-c", "core.fsmonitor=false", ...args], clearEnv: true, env, stdout: "piped", stderr: "null", stdin: "null" }).outputSync();
+      return o.code === 0 ? new TextDecoder().decode(o.stdout) : undefined;
+    } catch { return undefined; }
+  };
+  const top = real(git(cwd, "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "");
+  if (!top || top === "/" || !real(`${top}/.git`)) return [];
+  const h = home ? real(home) : undefined;
+  if (h && (top === h || h.startsWith(top + "/"))) return [];
+  if (!self.startsWith(top + "/")) return [];
+  // The worktree this slot.ts belongs to must be the one it runs in: a checkout of ours inside a foreign repository, run from that
+  // repository's folder, is inside its top but is not it.
+  if (real(git(self.slice(0, self.lastIndexOf("/")), "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "") !== top) return [];
+  const listed = git(top, "ls-files", "-s", "-z", "--full-name", "--", ":/");
+  if (!listed) return [];
+  const files: string[] = [];
+  for (const e of listed.split("\0")) {
+    const m = /^(100644|100755) [0-9a-f]+ 0\t(.+)$/s.exec(e);
+    if (!m || !MISE_CONFIG.test(m[2])) continue;
+    const f = `${top}/${m[2]}`;
+    // A plain file reached through no link, whatever the index says of it now: a folder put in its place is no config.
+    if (f.includes(":") || real(f) !== f || !Deno.lstatSync(f).isFile) continue;
+    files.push(f);
+  }
+  return files;
+}
+// The value of MISE_TRUSTED_CONFIG_PATHS with `files` added: what was there kept, in its order, and no file twice.
+export function trustedWith(existing: string | undefined, files: string[]): string | undefined {
+  const kept = (existing ?? "").split(":").filter(Boolean);
+  const have = new Set(kept.map((e) => real(e) ?? e));
+  const add = files.filter((f) => !have.has(f));
+  return add.length ? [...kept, ...add].join(":") : existing;
+}
+const withTrust = (env: Record<string, string>, cwd: string): Record<string, string> => {
+  const v = trustedWith(env.MISE_TRUSTED_CONFIG_PATHS, worktreeConfigs(cwd));
+  return v === env.MISE_TRUSTED_CONFIG_PATHS || v === undefined ? env : { ...env, MISE_TRUSTED_CONFIG_PATHS: v };
+};
+
 export type OwnOpts = {
   what?: string;
   // How long the root has, once it is told to stop, before it is killed (ms; 120 s as every wait for a child here).
@@ -2585,7 +2667,7 @@ async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string
 // reaped last. A passing root that left processes running still passes: each is said, as "left running by <what>".
 export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResult> {
   const what = opts.what ?? defaultWhat(cmd);
-  const env = { ...Deno.env.toObject(), ...opts.env };
+  const env = withTrust({ ...Deno.env.toObject(), ...opts.env }, opts.cwd ?? Deno.cwd());
   // Off on Linux until it has been run there: the ci of PR 381 broke the cue wrapper's end-to-end cases on it (stdout lost, nested
   // wrappers looping), which could not be reproduced on a Mac. The command runs as a plain child, as it did before the owner.
   // The leak PRONTO-684 is about is macOS's.
@@ -2883,6 +2965,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     console.error('usage: deno run -A tests/slot.ts --weight <n> [--mem <GB>] [--cores-claim <n>] [--wait-out <file>] [--mem-learn <file>] --what "<label>" -- <command...>');
     Deno.exit(2);
   }
+  const refused = stackVerbRefusal(cmd, Deno.env.toObject());
+  if (refused) { console.error(refused); Deno.exit(2); }
   const what = opts.includes("--what") ? opt("--what") : defaultWhat(cmd);
   // Before the command runs (waiting in the line) a signal only gives the claim back; once it runs, its owner (ownRun) ends it.
   let slot: Slot | undefined, owned = false;

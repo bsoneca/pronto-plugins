@@ -12,7 +12,7 @@ import { dirname, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
 // Every cue call below, and every child process, runs the cue this repo pins (.mise.toml), never a
-// bare `cue` on PATH: on 2026-12-06 a devflow case under Homebrew's cue 0.18 grew to 31 GB and
+// bare `cue` on PATH: a devflow case under Homebrew's cue 0.18 grew without bound and
 // nearly took the machine down. CI and callers that set CUE keep control; unset, resolve the pin
 // (mise's install, else `mise which cue` reporting that version), through the machine's memory
 // budget wrapper when it exists. Self-contained: every app's copy of this file is the same.
@@ -51,6 +51,8 @@ const files = [...Deno.readDirSync(dir)].filter((f) => f.name.endsWith(".cue")).
 // The parent evaluates the cases once, vet and export side by side, and hands them to its child
 // (and to each share's child) in a scratch file: the child runs this file's top level again and
 // must not evaluate the CUE a second time (UNIT_CASES_FROM).
+// Whoever sets UNIT_CASES_FROM (ci does, once for all its suites) must run `cue vet -c` over the same files first:
+// with it set, this file reads the export as it is and vets nothing.
 const casesFrom = Deno.env.get("UNIT_CASES_FROM");
 let exportedText: string;
 if (casesFrom) exportedText = Deno.readTextFileSync(casesFrom);

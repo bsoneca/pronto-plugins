@@ -4,6 +4,7 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
+use scratch.nu
 use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
@@ -48,7 +49,7 @@ def compose-exec [dir: string, tenant: bool, args: list<string>]: nothing -> rec
 		}
 	}
 	if ($found | is-empty) { return (do $run) }
-	let config = (mktemp -d -t node-compose.XXXXXX | str trim)
+	let config = (mktemp -d --tmpdir-path (scratch temp-dir) node-compose.XXXXXX | str trim)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf (nearest-on-path $found $env.PATH) ($config | path join cli-plugins docker-compose)
 	try {
@@ -190,7 +191,7 @@ export def oidc-secrets [compose: record, dir: string]: nothing -> record {
 # The release's manifests as a list of objects: `cue export -e nodeManifests` over release.cue and
 # the data. An engine constraint that fails (the schema's `violations`) is CUE's error, here.
 export def objects [cue_path: string, data: record, preview: string, --tenant: string = "", --host: string = ""]: nothing -> list {
-	let f = (mktemp -t node-data.XXXXXX.json | str trim)
+	let f = (mktemp --tmpdir-path (scratch temp-dir) node-data.XXXXXX.json | str trim)
 	$data | to json | save -f $f
 	let r = (do { cd ($cue_path | path dirname); ^cue export --expression nodeManifests --out json ...(tags $preview $tenant $host) ($cue_path | path basename) $f } | complete)
 	rm -f $f

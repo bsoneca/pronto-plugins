@@ -49,19 +49,82 @@ import (
 	// How long without a single run reads as the journey measuring nothing
 	// (JourneyNoData): an hour for a journey readers take all day, longer for
 	// one they take rarely. `false` is for a journey too rare to say: one a
-	// handful of readers take a few times a month (a Premium review, a Shop
-	// purchase) has no quiet spell that is not just its normal, and a journey
+	// few readers take only now and then has no quiet spell that is not just its normal, and a journey
 	// never run is silent on the first evaluation however long the window, so
 	// its NoData would mail the operator at once and stay open. Its SLO still
 	// burns on the runs it does get.
 	quiet: *"1h" | false | =~"^[1-9][0-9]*(m|h|d)$"
 	// The fewest runs the quietest of the week-ago windows must hold
-	// (`_journeysDrop`) for JourneyTrafficDrop to judge today's: below it the
-	// baseline is a quiet spell, whose half is noise. 200 in 3 hours keeps
-	// every journey of Bonk Chess but play-a-game (the next busiest takes
-	// about 40 runs a day) from ever paging; a journey with many readers at
-	// any hour can raise it, a rare one has too few runs to page.
+	// (`_journeysDrop`) for JourneyDropWithArrivals to page on today's: below it
+	// the baseline is a quiet spell, whose half is noise. 200 in 3 hours keeps
+	// every journey but the busiest from ever paging; a journey with many
+	// readers at any hour can raise it, a rare one has too few runs to page.
 	dropFloor: *200 | int & >0
+	// The counter of readers arriving, as a PromQL selector with no range
+	// (for example `perf_loads_total`). With it the journey has a traffic ticket
+	// (JourneyTrafficDrop: 24 h of arrivals under half of a day 1 and 2 weeks
+	// ago) and two pages: when runs fell while arrivals held
+	// (JourneyDropWithArrivals) and when readers arrived and no run finished
+	// (JourneyArrivedNoRun). Without it the journey has no traffic alert at all:
+	// runs alone cannot tell few readers sent here from readers who cannot start.
+	// Arrivals are app-wide, so name them on the one journey that stands for the
+	// app's traffic, not on every journey (one ticket for one fact). A metric name
+	// with optional matchers, nothing else (no range, no arithmetic): add a matcher
+	// (`perf_loads_total{namespace="<the app's>"}`: the counter has no `app` label, so
+	// check that the selector returns series, as a matcher on a label it lacks matches
+	// nothing and silences all three alerts) when several apps share a metrics scope,
+	// or one app's arrivals are summed with another's and a drop can hide. A
+	// browser-reported counter is blind in an outage (its pages report nothing):
+	// uptime, the synthetic runs and the burns are what cover that. The three
+	// arrivals alerts read it with `increase()`, which
+	// misses a load that arrives after a gap: the series reappears with its running
+	// value and has no earlier sample in the window, so the load reads 0. The
+	// difference is small and all in quiet hours. So they read arrivals low in a
+	// quiet hour: JourneyArrivedNoRun may stay silent on a few real arrivals (its
+	// floor is read low), JourneyDropWithArrivals may read arrivals as fallen, and a
+	// day's sum is a few loads short. The limits were checked against the policy's
+	// own expression, the counter's `sum(increase(...[window]))`, not the
+	// per-series count.
+	arrivals: *"" | =~_journeysArrivals
+	// The fewest the burn alerts' long window must hold of what their ratio
+	// reads — good and bad runs, or timed moments — before they judge it: below
+	// it one failed or slow run is the whole ratio (a journey of a few runs a
+	// day paged the fast and medium burns several times in a day on a single slow
+	// or refused run, PRONTO-2961). 1 is every
+	// journey as before (an availability burn also needs a run in its denominator, `> 0`: it
+	// reads `increase()`, which can be a fraction); a journey with few
+	// runs sets the count its budget can be read from.
+	burnFloor: *1 | int & >0
+	// The fewest bad runs the availability burns' long window must hold before they
+	// judge it: below it one or two failures are the whole ratio. 1 is every
+	// journey as before. A journey with many runs whose failures are rare and its
+	// own sets the count a real fault would pass.
+	burnBad: *1 | int & >0
+	// How long the Medium availability burn stays open after its condition last held ("3h",
+	// whole hours, 1h to 18h), or "" for no hold (the default: every expression is unchanged).
+	// For a journey whose failures are intermittent and few: the 6 h ratio hovers at its limit
+	// while the 30 min window clears between failures, so one intermittent fault opened many
+	// alerts (taking Cloud Monitoring's own close, 270 s after the condition was last met; more
+	// if an alert closed at once). The hold wraps
+	// only the Medium availability burn, not the latency one, as
+	// `max_over_time((<condition>)[<hold>:1m])`: the first opening is not delayed, and the alert
+	// closes `hold` after the last bad minute (plus that close), so one fault is one alert. The
+	// cost: a fault that has really ended pages for up to `hold` longer. And the policy's 2 m
+	// duration no longer filters a single true minute: that minute is held for `hold` and opens
+	// the alert (the held alert opens at the same minute as the unheld one when its first
+	// episode already lasts two minutes, so the hold adds no opening of its own then). Fast and Slow are untouched. Its look-back is the burn's 6 h plus the hold, at
+	// most 24 h, so the 25 h of a 60 s evaluation holds with the 2 m retest to spare; its subquery
+	// is unconfirmed in Google's documentation
+	// (https://docs.cloud.google.com/monitoring/promql/promql-in-alerting), so the first apply
+	// checks it.
+	burnHold: *"" | =~"^([1-9]|1[0-8])h$"
+	// What a server's "no" is. "fault" (the default, as before): a refused move is
+	// a bad run. "player": it is the player's own (an illegal move, an expired turn),
+	// counted as a `refused` run outside the SLI, and JourneyRefused pages when
+	// most attempts are refused. A move that fails (the network, a 5xx) is bad
+	// either way. With "fault", the late refusals a form reports after it said ok
+	// now count too (PRONTO-3231).
+	refusals: *"fault" | "player"
 	// Whether a moment that arrives with no open run of this journey is counted
 	// as an `unstarted` run. `false` is for a journey whose later moment is one
 	// readers make all day outside it (a game's move, which a lobby or a room
@@ -84,18 +147,16 @@ _journeysWindows: {
 	[for i, w in all if !list.Contains(list.Slice(all, 0, i), w) {w}]
 }
 
-// JourneyTrafficDrop's numbers, once. Runs are bursty (play-a-game swings from
-// 0 to 839 in 3 hours, and has whole hours with none in the afternoon), so
+// JourneyDropWithArrivals's numbers (and the ticket's weeks), once. Runs are bursty (a busy journey swings from
+// none to hundreds in 3 hours, and has whole hours with none), so
 // the rate is read over `window`, long enough to ride a burst out, and held
 // against the same window `weeks` ago, never a single one: a week that ran
-// twice the usual (11-18..24 did, 1,100-1,670 runs a day against 557-726)
-// would page for a fortnight of normal traffic, so the alert judges only when
+// twice the usual would page for a fortnight of normal traffic, so the alert judges only when
 // EVERY one of the `weeks` has data (a count of the tagged weeks equals their
 // number): a journey with one week of history would be held to that week alone,
 // which may be the busy one. The baseline is the MINIMUM of
-// those weeks, the conservative pick: a median of three still paged 19 times in a
-// week of data (3h window, 0.5, checked every 5 minutes), the minimum of two weeks
-// evaluated hourly 3 times (3 incidents in 8 days), and a real drop below half
+// those weeks, the conservative pick: a median of three still paged
+// on ordinary bursts, and the minimum of two weeks evaluated hourly far less, and a real drop below half
 // of even the quietest recent week is a drop whichever week is taken.
 // Two weeks, not three: the look-back is 14 days and 3 hours (339 h), inside
 // Cloud Monitoring's 1 hour evaluation tier (`_journeysTiers`); a third week
@@ -108,7 +169,47 @@ _journeysDrop: {
 	window: "3h"
 	ratio:  0.5
 	weeks:  [1, 2]
+	// JourneyDropWithArrivals: arrivals held when the arrivals in `window` are at
+	// least `held.ratio` of the least of the same window `weeks` ago, which
+	// itself held `held.floor`. A drop of runs with the arrivals fallen alongside is
+	// the app's traffic, not a fault, and does not page (PRONTO-3213).
+	held: {ratio: 0.5, floor: 10}
+	// JourneyTrafficDrop, the ticket: the last `daily.window` of arrivals against the
+	// least of the same window `weeks` ago, under `daily.ratio` of it, once that least
+	// held `daily.floor` arrivals. A whole day holds the same hours on both sides, so
+	// a night cannot open or close it. A lasting drop closes it after about a week:
+	// the low days become the one-week baseline, so a ticket open for a week has done
+	// its job. It reads arrivals, not runs: the same 24 h test on runs opened often,
+	// because a day's runs are a few heavy players and swing widely from day to day.
+	daily: {window: "24h", ratio: 0.5, floor: 100}
+	// JourneyArrivedNoRun: `floor` arrivals and no run in `window`, held for
+	// `hold`. A release's rollout can leave arrivals with no run
+	// for a while, so a hold of 2 h pages on a lasting stop and a rollout pages
+	// nothing. In an outage arrivals and runs both read 0, so it does not hold:
+	// uptime and the synthetic runs page within minutes.
+	arrived: {window: "12h", floor: 30, hold: "2h"}
 }
+
+// JourneyRefused's numbers, for a journey whose `refusals` are the player's own: a refused run is
+// no fault, so no burn reads it, but nearly every attempt refused is a server saying no to
+// everyone (a rule shipped wrong, an expired token everywhere). Over `window` the share of
+// attempts (good, bad and refused runs) that were refused, once there were `floor` attempts;
+// the page is a short window and a high share, the ticket a day and half. The floors are the
+// design's (20 in an hour, 10 in a day), not backtested: a busy journey has many attempts a day,
+// but a rare one has few, so a higher floor would leave the ticket useless for it; the page's
+// 20 in an hour is out of a rare journey's reach on most days. No refused run was ever
+// recorded before this alert (the collector counted them bad or dropped them), so neither is
+// calibrated against past refusals. The limits are a judgement.
+// `late_refused` exists only for a journey with a single moment, so for one with several, online-match among them,
+// both alerts see on-time refusals alone: a late refusal of its last move is not counted, whatever the floor.
+_journeysRefused: {
+	page:   {window: "1h", ratio: 0.8, floor: 20}
+	ticket: {window: "24h", ratio: 0.5, floor: 10}
+}
+
+// What `arrivals` may be: a metric name with optional matchers, no range and no arithmetic.
+// The matchers are `label op "value"` pairs, each value quoted, so a brace or a bracket in a value is no escape.
+_journeysArrivals: "^[a-zA-Z_:][a-zA-Z0-9_:]*(\\{ *([a-zA-Z_][a-zA-Z0-9_]*(=~|!~|!=|=)\"([^\"\\\\]|\\\\.)*\" *(, *[a-zA-Z_][a-zA-Z0-9_]*(=~|!~|!=|=)\"([^\"\\\\]|\\\\.)*\" *)*,? *)?\\})?$"
 
 // How often Cloud Monitoring evaluates a PromQL alerting policy, by how far
 // back its query looks (`hours`): up to 25 h every 30 s (60 s kept here), up to
@@ -149,6 +250,7 @@ _journeysHours: {
 	let J_idleMs = _idleMs
 	let J_known = _known
 	let J_app = app
+	let J_arrivedFloor = arrivedFloor
 	let J_buckets = buckets
 	let J_errors = errors
 	let J_limit = limit
@@ -178,6 +280,10 @@ _journeysHours: {
 	// One budget window for the app's journeys, so the dashboard reads one
 	// series per journey.
 	window: *"28d" | =~"^[1-9][0-9]*d$"
+	// JourneyArrivedNoRun's floor: the loads in its window that no run follows, before
+	// it pages. One number for the app, the default for any that sets none: an app with
+	// more page loads than plays needs a higher floor.
+	arrivedFloor: *_journeysDrop.arrived.floor | int & >0
 	// How many events one session may post per window before the collector
 	// drops the rest. The door caps each batch's size; this caps their rate,
 	// which the door's stock Caddy cannot. A keydown gesture is an event per
@@ -222,13 +328,24 @@ _journeysHours: {
 	// never failed has no bad series, and reads 0 rather than no data.
 	_slis: [for n, j in J_spec for s in [
 		{
-			kind:   "availability"
+			kind: "availability"
+			// What counts against it: a bad run, a failure the form reported after it said ok
+			// (`late_failed`, its run already good) and, where a refusal is a fault, a late
+			// refusal. Those two are in no denominator: their run was counted good.
+			let badMatch = [if j.refusals == "fault" {"bad|late_failed|late_refused"}, "bad|late_failed"][0]
+			bad:    "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"\(badMatch)\"}[$W]))"
+			count:  "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[$W]))"
 			budget: (100 - j.slo.availability) / 100
 			// `self` here is this one-line struct, not the definition's: it resolves on cue 0.16.1 and 0.18.0 (the definition's own fields are read through the top-level lets above).
-			errors: {let W = self, w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=\"bad\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
+			errors: {let W = self, w: string, expr: "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"\(badMatch)\"}[\(W.w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}[\(W.w)]))"}
 		},
 		if j.slo.latency != _|_ {
-			kind: "latency"
+			kind:  "latency"
+			// What the ratio reads, the timed moments: a run's count differs
+			// from it both ways (a refused run records no timing, a run of
+			// several moments records each), so the floor reads the ratio's
+			// own denominator (PRONTO-2974).
+			count: "sum(increase(journey_moment_seconds_count{journey=\"\(n)\"}[$W]))"
 			le:   (_journeysLe & {in: j.slo.latency.under}).out
 			// Prometheus 3 ingests a whole-second boundary as "3.0", an older
 			// exporter as "3": the matcher takes either.
@@ -240,6 +357,9 @@ _journeysHours: {
 	] {
 		journey: n
 		owner:   j.owner
+		floor:   j.burnFloor
+		minBad:  j.burnBad
+		hold:    j.burnHold
 		s
 	}]
 
@@ -261,14 +381,22 @@ _journeysHours: {
 	alerts: list.Concat([
 		[for s in _slis for b in _journeysBurns
 		let factor = strconv.FormatFloat(math.Round(b.spend*_days*24/b.hours*1000)/1000, 103, -1, 64)
-		let limit = "\(factor) * \(s.budget)" {
+		let limit = "\(factor) * \(s.budget)"
+		let seen = "\(strings.Replace(s.count, "$W", b.long, -1)) >= \(s.floor)"
+		let heldBad = [if s.kind == "availability" && s.minBad > 1 {" and \(strings.Replace(s.bad, "$W", b.long, -1)) >= \(s.minBad)"}, ""][0]
+		// An availability ratio needs a run in its denominator: a late failure whose ok was lost is
+		// bad over nothing, +Inf, which would fire.
+		let minRuns = [if s.floor > 1 {" and \(seen)"}, if s.kind == "availability" {" and \(strings.Replace(s.count, "$W", b.long, -1)) > 0"}, ""][0]
+		let judged = minRuns + heldBad
+		let held = s.hold != "" && b.name == "Medium" && s.kind == "availability"
+		let condition = "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)\(judged)" {
 			alert:    "Journey\(_journeysTitle[s.kind])Burn\(b.name)"
-			hours:    b.hours
+			hours:    [if held {b.hours + (_journeysHours & {in: s.hold}).out}, b.hours][0]
 			journey:  s.journey
 			owner:    s.owner
 			severity: b.severity
 			for:      "2m"
-			expr:     "(\(_ratio["\(s.journey)/\(s.kind)/\(b.long)"])) > \(limit) and (\(_ratio["\(s.journey)/\(s.kind)/\(b.short)"])) > \(limit)"
+			expr:     [if held {"max_over_time((\(condition))[\(s.hold):1m])"}, condition][0]
 			summary:  "\(s.journey) is spending its \(s.kind) budget at \(factor)× (\(strconv.FormatFloat(b.spend*100, 103, -1, 64))% of \(J_window) in \(b.long))"
 		}],
 		// A journey no run reaches reads as no data, never as healthy: a
@@ -289,21 +417,48 @@ _journeysHours: {
 			expr:     "(sum(increase(journey_runs_total{journey=\"\(n)\"}[\(j.quiet)])) or vector(0)) == 0"
 			summary:  "\(n) has reported no run for \(j.quiet): its SLO is measuring nothing"
 		}],
-		// A partial drop in traffic burns no budget: a page that never loads
-		// reports nothing (2026-11-24, half of Bonk Chess's requests hung for
-		// 26 minutes), and NoData waits out `quiet`. So the run count over
-		// `_journeysDrop.window` is held against the least of the same window
-		// 1 and 2 weeks ago (why the least, and why that long: see
-		// `_journeysDrop`), and falling below `ratio` of it pages, once that
-		// baseline held `dropFloor` runs and every one of the weeks has data
-		// (each is tagged `week` so `or` keeps all; a week with no series is
-		// no week of zero runs, and one with a week missing is not judged at
-		// all, see `_journeysDrop`). No run today reads 0, not no data, so a
-		// total drop pages too.
-		[for n, j in J_spec {
-			// Good and bad runs only: they close when the run ends, while an
-			// abandoned one closes after `idle`, so during an outage the runs
-			// begun before it would keep the count up for that long.
+		// A slow loss of readers burns no budget and moves no run ratio: NoData waits
+		// out `quiet`. So the journey's arrivals over the last
+		// `_journeysDrop.daily.window` are held against the least of the same window
+		// 1 and 2 weeks ago, and falling below `ratio` of it is a ticket,
+		// once that least held `floor` arrivals and every one of the weeks has data
+		// (each is tagged `week` so `or` keeps all; a week with no series is no week
+		// of zero, and one with a week missing is not judged at all). A ticket,
+		// because arrivals alone say fewer readers arrived, not that anything
+		// broke: the pages are JourneyDropWithArrivals and JourneyArrivedNoRun. A
+		// whole day compares the same hours on both sides, so the night neither
+		// opens it nor closes it (the 3 h run count with a floor opened an incident and
+		// closed it overnight while no run had come back, PRONTO-3213). A lasting drop closes it after about a week: the low
+		// days become the baseline. Short or partial load failures (a page that
+		// hangs for a while) cannot halve a day's sum: the uptime checks and the
+		// synthetic runs are what catch them. A journey with no `arrivals` has no
+		// traffic ticket: runs alone are too bursty to hold to a day (see `_journeysDrop`).
+		[for n, j in J_spec if j.arrivals != "" {
+			let w = _journeysDrop.daily.window
+			let a = j.arrivals
+			let now = "(sum(increase(\(a)[\(w)])) or vector(0))"
+			let weeks = strings.Join([for k in _journeysDrop.weeks {"label_replace(sum(increase(\(a)[\(w)] offset \(k*7)d)), \"week\", \"\(k)\", \"\", \"\")"}], " or ")
+			let before = "min(\(weeks))"
+			let have = "count(\(weeks)) == \(len(_journeysDrop.weeks))"
+			let ratio = strconv.FormatFloat(_journeysDrop.daily.ratio, 103, -1, 64)
+			alert:    "JourneyTrafficDrop"
+			hours:    list.Max(_journeysDrop.weeks)*7*24 + (_journeysHours & {in: w}).out
+			journey:  n
+			owner:    j.owner
+			severity: "ticket"
+			for:      "2m"
+			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(_journeysDrop.daily.floor) and \(have)"
+			summary:  "\(n): arrivals in the last \(w) are under \(strconv.FormatFloat(_journeysDrop.daily.ratio*100, 103, -1, 64))% of the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: fewer arrivals reported: check the ads, then the page and the perf collector"
+		}],
+		// Runs fell while readers kept arriving: the page. The runs half is held to
+		// `dropFloor` (a baseline under it is a quiet spell),
+		// and arrivals held is the same window's arrivals at least `held.ratio`
+		// of the least of the same window `weeks` ago, which held `held.floor`
+		// and has every week's data. When arrivals held it pages; when arrivals fell
+		// with the runs it does not. It keeps the runs
+		// baseline and its floor of 200, so it can still close overnight the way the
+		// old runs alert did, when the baseline slides under the floor.
+		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.window
 			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
 			let now = "(sum(increase(\(runs)[\(w)])) or vector(0))"
@@ -311,14 +466,58 @@ _journeysHours: {
 			let before = "min(\(weeks))"
 			let have = "count(\(weeks)) == \(len(_journeysDrop.weeks))"
 			let ratio = strconv.FormatFloat(_journeysDrop.ratio, 103, -1, 64)
-			alert:    "JourneyTrafficDrop"
+			let a = j.arrivals
+			let arrNow = "(sum(increase(\(a)[\(w)])) or vector(0))"
+			let arrWeeks = strings.Join([for k in _journeysDrop.weeks {"label_replace(sum(increase(\(a)[\(w)] offset \(k*7)d)), \"week\", \"\(k)\", \"\", \"\")"}], " or ")
+			let arrBefore = "min(\(arrWeeks))"
+			let arrHave = "count(\(arrWeeks)) == \(len(_journeysDrop.weeks))"
+			let held = strconv.FormatFloat(_journeysDrop.held.ratio, 103, -1, 64)
+			alert:    "JourneyDropWithArrivals"
 			hours:    list.Max(_journeysDrop.weeks)*7*24 + (_journeysHours & {in: w}).out
 			journey:  n
 			owner:    j.owner
 			severity: "page"
 			for:      "2m"
-			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(j.dropFloor) and \(have)"
-			summary:  "\(n) has run under \(strconv.FormatFloat(_journeysDrop.ratio*100, 103, -1, 64))% as often in the last \(w) as the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: readers are not getting through"
+			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(j.dropFloor) and \(have) and \(arrNow) >= \(held) * \(arrBefore) and \(arrBefore) >= \(_journeysDrop.held.floor) and \(arrHave)"
+			summary:  "\(n) has run under \(strconv.FormatFloat(_journeysDrop.ratio*100, 103, -1, 64))% as often in the last \(w) as the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago while readers kept arriving: they arrive and cannot play"
+		}],
+		// Readers arrived and no run finished: the page. `arrivedFloor`
+		// arrivals and no run in `arrived.window`, held `arrived.hold`. No
+		// baseline, but an arrivals floor: it closes when a run finishes, or when 12 h
+		// of arrivals fall under `arrivedFloor`, even if play is still broken. It pages about 14 h
+		// after play breaks: 12 h is the time for the last finished run to leave the
+		// window, plus the 2 h hold. `increase()` reads a fraction on an idle counter (0.1), so
+		// "no run" is under half a run.
+		[for n, j in J_spec if j.arrivals != "" {
+			let w = _journeysDrop.arrived.window
+			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
+			let a = j.arrivals
+			alert:    "JourneyArrivedNoRun"
+			hours:    (_journeysHours & {in: w}).out
+			journey:  n
+			owner:    j.owner
+			severity: "page"
+			for:      _journeysDrop.arrived.hold
+			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(J_arrivedFloor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
+			summary:  "\(n): \(J_arrivedFloor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
+		}],
+		// A journey whose refusals are the player's own is not burned by them; most of its
+		// attempts refused is the server saying no to everyone (see `_journeysRefused`).
+		[for n, j in J_spec if j.refusals == "player"
+		for t in [{alert: "JourneyRefused", severity: "page", l: _journeysRefused.page}, {alert: "JourneyRefusedDay", severity: "ticket", l: _journeysRefused.ticket}] {
+			let w = t.l.window
+			let all = "sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad|refused\"}[\(w)]))"
+			// `late_refused` too: a move refused after the optimistic ok is a refused attempt whose run is
+			// already in `good`, so it is in the denominator already.
+			let refused = "(sum(increase(journey_runs_total{journey=\"\(n)\",outcome=~\"refused|late_refused\"}[\(w)])) or vector(0))"
+			alert:    t.alert
+			hours:    (_journeysHours & {in: w}).out
+			journey:  n
+			owner:    j.owner
+			severity: t.severity
+			for:      "2m"
+			expr:     "\(refused) / \(all) > \(strconv.FormatFloat(t.l.ratio, 103, -1, 64)) and \(all) >= \(t.l.floor)"
+			summary:  "\(n): over \(strconv.FormatFloat(t.l.ratio*100, 103, -1, 64))% of the last \(w)'s attempts were refused: the server is saying no to the players"
 		}],
 	])
 
@@ -341,7 +540,7 @@ _journeysHours: {
 	// slow burn's 3 days, a rare journey's quiet), so those fire on the first
 	// evaluation that holds, their long window being slow to move anyway, and
 	// evaluates them as often as the look back's tier allows (`_journeysTiers`).
-	_seconds: {"2m": "120s", "15m": "900s"}
+	_seconds: {"2m": "120s", "15m": "900s", "2h": "7200s"}
 	alertPolicies: [for a in alerts {
 		name:          "\(J_app)-\(a.journey)-\(strings.ToLower(strings.TrimPrefix(a.alert, "Journey")))"
 		displayName:   "\(J_title): \(a.journey) \(a.alert)"
@@ -505,12 +704,14 @@ _journeysHours: {
 				source: strings.Join(list.Concat([
 					["if .type != \"gesture\" && .type != \"refusal\" { abort }",
 						"m = (string(.screen) ?? \"\") + \".\" + (string(.gesture) ?? \"\")",
-						"bad = .outcome == \"refused\" || .outcome == \"failed\"",
-						"base = { \"session\": .session, \"trace\": .trace, \"moment\": m, \"outcome\": .outcome, \"bad\": bad, \"late\": .type == \"refusal\" }",
+						"o = string(.outcome) ?? \"\"",
+						"if o == \"failed\" && .offline == true { o = \"offline\" }",
+						"if !includes([\"ok\", \"failed\", \"refused\", \"invalid\", \"offline\"], o) { abort }",
+						"base = { \"session\": .session, \"trace\": .trace, \"moment\": m, \"outcome\": o, \"late\": .type == \"refusal\" }",
 						"if is_integer(.ms) || is_float(.ms) { base.seconds = to_float!(.ms) / 1000.0 }",
 						"out = []"],
 					[for k in _mark {
-						"if m == \"\(k.moment)\" { out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J_spec[k.journey].unstarted), \"closed\": bad || (\(k.last) && .outcome == \"ok\") })) }"
+						"if m == \"\(k.moment)\" { v = if o == \"offline\" { \"offline\" } else if o == \"failed\" { \"bad\" } else if o == \"refused\" { \"\([if J_spec[k.journey].refusals == "player" {"refused"}, "bad"][0])\" } else { \"ok\" }; out = push(out, merge(base, { \"journey\": \"\(k.journey)\", \"step\": \(k.step), \"started\": \(k.step == 0), \"unstarted\": \(J_spec[k.journey].unstarted), \"single\": \(len(J_spec[k.journey].moments) == 1), \"refusals\": \"\(J_spec[k.journey].refusals)\", \"verdict\": v, \"closed\": v != \"ok\" || (\(k.last) && o == \"ok\") })) }"
 					}],
 					["if length(out) == 0 { abort }", ". = out"],
 				]), "\n")
@@ -527,7 +728,7 @@ _journeysHours: {
 					group_by:         ["session"]
 					ends_when:        ".closed == true"
 					expire_after_ms:  J_idleMs[n]
-					merge_strategies: {journey: "retain", closed: "retain", bad: "retain", outcome: "retain", step: "max", late: "discard", started: "discard", unstarted: "discard"}
+					merge_strategies: {journey: "retain", closed: "retain", verdict: "retain", outcome: "retain", step: "max", late: "discard", started: "discard", unstarted: "discard", single: "discard", refusals: "discard"}
 				}
 			}
 			ended: {
@@ -543,9 +744,13 @@ _journeysHours: {
 				// rather than a silence. A journey whose `unstarted` is false counts
 				// none: there such a run is a moment readers make outside it.
 				source: """
-					if .late == true { abort }
-					if .started != true && .unstarted == false { abort }
-					.run = if .started != true { "unstarted" } else if .closed != true { "abandoned" } else if .bad == true { "bad" } else { "good" }
+					if .late == true {
+						if .single != true || (.verdict != "bad" && .verdict != "refused") { abort }
+						.run = if .outcome == "refused" { "late_refused" } else { "late_failed" }
+					} else {
+						if .started != true && .unstarted == false { abort }
+						.run = if .started != true { "unstarted" } else if .closed != true { "abandoned" } else if .verdict == "bad" { "bad" } else if .verdict == "refused" { "refused" } else if .verdict == "offline" { "offline" } else { "good" }
+					}
 					"""
 			}
 			run_metrics: {
@@ -638,8 +843,8 @@ _journeysHours: {
 	_event: {
 		session: "s"
 		trace:   "00-t-s-01"
-		type:    "gesture"
-		outcome: "ok"
+		type:    *"gesture" | string
+		outcome: *"ok" | string
 		ms:      40
 		...
 	}
@@ -653,15 +858,84 @@ _journeysHours: {
 				conditions:   [{type: "vrl", source: ".journey == \"\(k.journey)\" && .step == \(k.step) && .started == \(k.step == 0) && .unstarted == \(J_spec[k.journey].unstarted) && .closed == \(k.last) && .seconds == 0.04"}]
 			}]
 		}],
+		// How a reduced run is named: the verdict of its last moment (ok, bad, refused or
+		// offline), whether it closed, began at its first moment, or was opened by a late
+		// refusal of a single-moment journey (PRONTO-3231).
 		[for c in [
-			{name: "a run from its first moment to its last ok is good", fields: {started: true, closed: true, bad: false}, run: "good"},
-			{name: "a run closed by a refused or failed moment is bad", fields: {started: true, closed: true, bad: true}, run: "bad"},
-			{name: "a run idle past its window is abandoned", fields: {started: true, closed: false, bad: false}, run: "abandoned"},
-			{name: "a run begun past its first moment is unstarted", fields: {started: false, closed: true, bad: false}, run: "unstarted"},
+			{name: "a run from its first moment to its last ok is good", fields: {started: true, closed: true, verdict: "ok", outcome: "ok"}, run: "good"},
+			{name: "a run closed by a failed moment is bad", fields: {started: true, closed: true, verdict: "bad", outcome: "failed"}, run: "bad"},
+			{name: "a refused move of a journey that counts refusals as faults is bad", fields: {started: true, closed: true, verdict: "bad", outcome: "refused", refusals: "fault"}, run: "bad"},
+			{name: "a refused move of a journey whose refusals are the player's own is refused, outside the SLI", fields: {started: true, closed: true, verdict: "refused", outcome: "refused", refusals: "player"}, run: "refused"},
+			{name: "a move that failed while the browser was offline is offline, outside the SLI", fields: {started: true, closed: true, verdict: "offline", outcome: "offline"}, run: "offline"},
+			{name: "a run idle past its window is abandoned", fields: {started: true, closed: false, verdict: "ok", outcome: "ok"}, run: "abandoned"},
+			{name: "a run begun past its first moment is unstarted", fields: {started: false, closed: true, verdict: "ok", outcome: "ok"}, run: "unstarted"},
+			{name: "a late failure of a single-moment journey is late_failed: its run is already good", fields: {late: true, single: true, started: true, closed: true, verdict: "bad", outcome: "failed"}, run: "late_failed"},
+			{name: "a late refusal of a single-moment journey is late_refused", fields: {late: true, single: true, started: true, closed: true, verdict: "refused", outcome: "refused"}, run: "late_refused"},
 		] {
 			name:    c.name
-			inputs:  [{insert_at: "ended", type: "log", log_fields: c.fields & {journey: "j", late: false}}]
+			inputs:  [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: *false | bool, single: *false | bool, refusals: *"fault" | "player"} & c.fields}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".run == \"\(c.run)\""}]}]
+		}],
+		// A late refusal opens no run of a journey with several moments, and none that went offline.
+		[for c in [
+			{name: "a late failure of a journey with several moments opens no run", fields: {late: true, single: false, started: false, closed: true, verdict: "bad", outcome: "failed"}},
+			{name: "a late failure while offline opens no run", fields: {late: true, single: true, started: true, closed: true, verdict: "offline", outcome: "offline"}},
+		] {
+			name:            c.name
+			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j"} & c.fields}]
+			no_outputs_from: ["ended"]
+		}],
+		// Each journey through the moments transform and the reduce, as an app's own spec has it.
+		// A single moment: a failure the form reports late is a late_failed run of that journey, one
+		// that went offline is offline, a late refusal under "player" is late_refused.
+		[for n, j in J_spec if len(j.moments) == 1
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name: "\(n): a late failure is a late_failed run, and only of this journey's own single moment"
+			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {type: "refusal", outcome: "failed", screen: p[0], gesture: p[1]}}]
+			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"late_failed\""}]}]
+		}],
+		[for n, j in J_spec if len(j.moments) == 1
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name: "\(n): a failure while the browser was offline is an offline run, not a bad one"
+			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "failed", offline: true, screen: p[0], gesture: p[1]}}]
+			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"offline\""}]}]
+		}],
+		// A beacon is anyone's: an event whose outcome the reporter never sends is dropped, not read as ok.
+		[for n, j in J_spec
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name:            "\(n): an event with an outcome the reporter never sends is no moment"
+			inputs:          [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "forged", screen: p[0], gesture: p[1]}}]
+			no_outputs_from: ["moments"]
+		}],
+		[for n, j in J_spec if len(j.moments) == 1
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name: "\(n): a refused move on time counts as its refusals setting says (\(j.refusals))"
+			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "refused", screen: p[0], gesture: p[1]}}]
+			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"\([if j.refusals == "player" {"refused"}, "bad"][0])\""}]}]
+		}],
+		// Several moments: a failure the form reports late closes a run that is open, as an
+		// on-time one does, and opens none when no run is open (a bot game's move is no
+		// failure of online-match).
+		[for n, j in J_spec if len(j.moments) > 1
+		let first = strings.SplitN(j.moments[0], ".", 2)
+		let last = strings.SplitN(j.moments[len(j.moments)-1], ".", 2) {
+			name: "\(n): a late failure closes its open run as bad"
+			inputs: [
+				{insert_at: "moments", type: "log", log_fields: _event & {screen: first[0], gesture: first[1]}},
+				{insert_at: "moments", type: "log", log_fields: _event & {type: "refusal", outcome: "failed", screen: last[0], gesture: last[1]}},
+			]
+			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"bad\""}]}]
+		}],
+		// A late failure with no run open opens none. Where a single-moment journey shares that last moment
+		// its own late_failed run is an output of the same transform, so the case is for a spec where none does
+		// (`_lateMulti`), and an output of any kind fails it.
+		[for n, j in J_spec if len(j.moments) > 1
+		let lastMoment = j.moments[len(j.moments)-1]
+		let last = strings.SplitN(lastMoment, ".", 2)
+		if len([for m, k in J_spec if len(k.moments) == 1 && k.moments[0] == lastMoment {m}]) == 0 {
+			name:            "\(n): a late failure with no run open opens none"
+			inputs:          [{insert_at: "moments", type: "log", log_fields: _event & {type: "refusal", outcome: "failed", screen: last[0], gesture: last[1]}}]
+			no_outputs_from: ["ended"]
 		}],
 		[for c in [
 			{
@@ -782,16 +1056,12 @@ _journeysHours: {
 			outputs: [{extract_from: "errors_clean", conditions: [{type: "vrl", source: c.check}]}]
 		}],
 		[{
-			name:            "a run a late refusal opened is no run"
-			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: true, started: false, closed: true, bad: true}}]
-			no_outputs_from: ["ended"]
-		}, {
 			name:            "a run begun past its first moment is no run of a journey that counts no unstarted"
-			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: false, unstarted: false, closed: true, bad: false}}]
+			inputs:          [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: false, unstarted: false, closed: true, verdict: "ok", outcome: "ok"}}]
 			no_outputs_from: ["ended"]
 		}, {
 			name:    "a run from its first moment is a run of a journey that counts no unstarted"
-			inputs:  [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: true, unstarted: false, closed: true, bad: false}}]
+			inputs:  [{insert_at: "ended", type: "log", log_fields: {journey: "j", late: false, started: true, unstarted: false, closed: true, verdict: "ok", outcome: "ok"}}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".run == \"good\""}]}]
 		}, {
 			name:            "a gesture that is no moment of any journey is dropped"
@@ -923,7 +1193,7 @@ _journeysHours: {
 					datasource: ds
 					gridPos:    {x: 16, y: top + 6, w: 8, h: 8}
 					fieldConfig: defaults: unit: "short"
-					targets: [{refId: "A", expr: "sum by (moment, outcome) (increase(journey_moments_total{\(sel),outcome=~\"refused|failed\"}[1h]))", legendFormat: "{{moment}} {{outcome}}", interval: "1h"}]
+					targets: [{refId: "A", expr: "sum by (moment, outcome) (increase(journey_moments_total{\(sel),outcome=~\"refused|failed|offline\"}[1h]))", legendFormat: "{{moment}} {{outcome}}", interval: "1h"}]
 				},
 			]
 		}])
