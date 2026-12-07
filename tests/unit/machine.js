@@ -1240,9 +1240,9 @@ export async function releaseGateEnv() {
   if (!m) return { found: false };
   const dir = await Deno.makeTempDir();
   try {
-    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} all=${SCENARIOS_ALL-unset} only=${ONLY-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
+    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} all=${SCENARIOS_ALL-unset} only=${ONLY-unset} absent=${ONLY_ABSENT-unset} queue=${SCENARIOS_QUEUE-unset} tester=${FLAGS_TESTER-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
     await Deno.chmod(`${dir}/saytw`, 0o755);
-    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "1", SCENARIOS_ALL: "1", ONLY: "x", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
+    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "1", SCENARIOS_ALL: "1", ONLY: "x", ONLY_ABSENT: "pass", SCENARIOS_QUEUE: "/q", FLAGS_TESTER: "t", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
     return { found: true, said: new TextDecoder().decode(o.stdout).trim().split("\n") };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }

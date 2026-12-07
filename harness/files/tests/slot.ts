@@ -637,12 +637,15 @@ export const commandWeight = (args: string[], env: Record<string, string | undef
 };
 // What becomes of a passing local gate's tree: stamped as passed, or not, and what is said (PRONTO-1092). The stamp lets a release skip its own slowed gate for that tree, so it must mean that the scenarios the
 // release slows were slowed, as hard, and that every one ran: not with SLOW off (`0`, empty) or below the release's own (4,300: `1,0`), not with SCENARIOS_ALL and SLOW unset (every scenario unslowed, by design), not
-// with ONLY set (one scenario is not a full pass), not for a tree that moved during the run or has no key. `before` and `after` are the tree's key before and after the run ("" when it has none).
+// with ONLY set, even empty (one scenario is not a full pass), not with ONLY_ABSENT, SCENARIOS_QUEUE, SCENARIO_BLOBS or any FLAG* (FLAGS_TESTER and the rest) set (the run was narrowed, shared, read-only or a flag's), not for a tree that moved during the run or has no key.
+// Only the environment this process holds is seen: a SLOW (or any of these) that the app's mise config sets for the command is not. `before` and `after` are the tree's key before and after the run ("" when it has none).
 export const gateStamp = (env: Record<string, string | undefined>, before: string, after: string): { stamp: boolean; say: string } => {
   const pair = (env.SLOW ?? "").split(",").map(Number);
   const slowed = env.SLOW === undefined ? !env.SCENARIOS_ALL
     : env.SLOW === "1" || (pair.length === 2 && pair.every(Number.isFinite) && pair[0] >= 4 && pair[1] >= 300);
-  if (env.ONLY) return { stamp: false, say: `ONLY is set (${env.ONLY}): one scenario is not a full pass, so the pass is not recorded` };
+  if (env.ONLY !== undefined) return { stamp: false, say: `ONLY is set (${env.ONLY}): one scenario is not a full pass, so the pass is not recorded` };
+  const narrowed = ["ONLY_ABSENT", "SCENARIOS_QUEUE", "SCENARIO_BLOBS", ...Object.keys(env).filter((k) => k.startsWith("FLAG") && env[k] !== undefined)].find((k) => env[k] !== undefined);
+  if (narrowed) return { stamp: false, say: `${narrowed} is set: this run is not the whole gate as a release runs it, so the pass is not recorded` };
   if (!slowed) return { stamp: false, say: `${env.SLOW === undefined ? "SCENARIOS_ALL runs every scenario unslowed" : `SLOW is ${env.SLOW === "" ? "empty" : env.SLOW}, below the release's 4,300`}, so the slowed scenarios were not slowed as a release slows them: the pass is not recorded; unset SLOW (and SCENARIOS_ALL) to record it` };
   if (!before) return { stamp: false, say: "the tree has no key (the runtime keeps no ledger, or it cannot be read): the pass is not recorded" };
   if (before !== after) return { stamp: false, say: "the tree changed during the run: the pass is not recorded" };

@@ -1252,6 +1252,9 @@ cases: "a local gate's pass is stamped only for a tree whose slowed scenarios we
 		{call: "machine.stampChoice", args: [{SLOW:"4,299"}], expect: {stamp: false, said: "SLOW is 4,299, below the release's 4,300"}, why: "a pair under the release's latency"},
 		{call: "machine.stampChoice", args: [{SCENARIOS_ALL:"1"}], expect: {stamp: false, said: "SCENARIOS_ALL runs every scenario unslowed"}, why: "SCENARIOS_ALL with SLOW unset runs every scenario unslowed, by design: no pass of the slowed gate"},
 		{call: "machine.stampChoice", args: [{ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "one scenario is not a full pass"},
+		{call: "machine.stampChoice", args: [{ONLY:""}], expect: {stamp: false, said: "ONLY is set ()"}, why: "an empty ONLY is still set: with ONLY_ABSENT=pass it runs no scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",SCENARIOS_QUEUE:"/q"}], expect: {stamp: false, said: "SCENARIOS_QUEUE is set"}, why: "a shared queue: this run did not run every scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",FLAGS_TESTER:"t"}], expect: {stamp: false, said: "FLAGS_TESTER is set"}, why: "a flag's run"},
 		{call: "machine.stampChoice", args: [{SLOW:"1",ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "slowed, but narrowed"},
 		{call: "machine.stampChoice", args: [{}, "k1", "k2"], expect: {stamp: false, said: "the tree changed during the run"}, why: "a tree that moved is not stamped"},
 		{call: "machine.stampChoice", args: [{}, "", ""], expect: {stamp: false, said: "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}, why: "no key, no stamp"},
@@ -1264,6 +1267,6 @@ cases: "the release's local pre-gate runs the gate without the caller's SLOW (PR
 		{keep: "r"},
 		{get: "found", expect: true, why: "the gate's command is where the test looks for it"},
 		{use: "r"},
-		{get: "said", expect: ["slow=unset all=unset only=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW, SCENARIOS_ALL or ONLY does not reach the gate"},
+		{get: "said", expect: ["slow=unset all=unset only=unset absent=unset queue=unset tester=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE or FLAGS_TESTER does not reach the gate"},
 	]
 }

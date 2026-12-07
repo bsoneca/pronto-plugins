@@ -1076,11 +1076,11 @@ def local-gate [app_dir: string] {
 	print $"gcp: (stamp) the rc gate's drivers on a local stack first \(integrate@local; --no-local-gate skips it\)"
 	release-record note {localGate: "ran"}
 	release-record mark gate start
-	# SLOW, SCENARIOS_ALL and ONLY are the gate's own (unset: the local gate slows the scenarios that measure a race, and runs every one), never the caller's: an exported SLOW=0, SLOW=1
+	# SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE, SCENARIO_BLOBS and the flag tester's (FLAG, FLAGS_TESTER, FLAGS_TESTER_CREDENTIAL) are the gate's own (unset: the local gate slows the scenarios that measure a race, and runs every one), never the caller's: an exported SLOW=0, SLOW=1
 	# with SCENARIOS_ALL, or an ONLY must not change the pass this release then stamps. The verdict is the exit the shell prints as the stream's last line, not what the pipe
 	# raises: a gate with no `gate-exit 0` line failed, whatever else happened.
 	let out = (try {
-		^sh -c '( cd "$1" && env -u SLOW -u SCENARIOS_ALL -u ONLY INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
+		^sh -c '( cd "$1" && env -u SLOW -u SCENARIOS_ALL -u ONLY -u ONLY_ABSENT -u SCENARIOS_QUEUE -u SCENARIO_BLOBS -u FLAG -u FLAGS_TESTER -u FLAGS_TESTER_CREDENTIAL INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
 	} catch {|e| [$"@@gate-exit pipe: ($e.msg)"] })
 	let verdict = ($out | where {|l| $l starts-with "@@gate-exit " } | last 1 | get -o 0 | default "@@gate-exit none")
 	release-record mark gate end
