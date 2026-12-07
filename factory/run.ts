@@ -11,14 +11,17 @@ import {
   checkAttemptLimit,
   checkPublish,
   effectiveCap,
+  gitleaksConfigWithFactoryRules,
   hasReleaseHold,
   lastPushedHead,
   needsSecurityReview,
   parseClaudeResult,
   parseNulPaths,
   parseReviewVerdict,
+  redactSecrets,
   sanitizeReviewBody,
   shouldEvict,
+  textContainsSecret,
   validateTranscriptEntry,
 } from "./run.js";
 import { dockerContextName } from "./vm.js";
@@ -222,8 +225,32 @@ async function readContainerCompute(context: string, container: string, volume: 
   return { oom, cpuSec, gibSec };
 }
 
-/** Runs step 5 (Publish): pulls bundle from volume, fetches with hooks off, checks `.github/` on NUL-delimited unquoted paths,
- * runs gitleaks with trusted config and ignore overrides disabled, pushes via GIT_ASKPASS, opens/updates PR. */
+/** Fetches authoritative `refs/heads/main` from `repoDir`'s `origin` remote into an isolated bare repo inside `tmpDir`
+ * and creates `outBundle` from that exact `main` commit (never the caller's feature-branch HEAD or a stale local `main`). */
+export async function prepareBaseBundle(repoDir: string, outBundle: string, tmpDir: string): Promise<{ baseSha: string; seedDir: string }> {
+  const urlRes = await runCmd("git", ["-C", repoDir, "remote", "get-url", "origin"]);
+  if (!urlRes.ok || !urlRes.stdout.trim()) {
+    throw new Error(`could not read origin URL from ${repoDir}: ${urlRes.stderr.trim()}`);
+  }
+  const originUrl = urlRes.stdout.trim();
+  const seedDir = join(tmpDir, "seed.git");
+  const init = await runCmd("git", ["init", "--bare", seedDir]);
+  if (!init.ok) throw new Error(`git init --bare failed: ${init.stderr.trim()}`);
+  // Opportunistically pre-populate local objects to keep the origin fetch small.
+  await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", repoDir, "refs/remotes/origin/main:refs/heads/main"]).catch(() => {});
+  const fetchOrigin = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", originUrl, "+refs/heads/main:refs/heads/main"]);
+  if (!fetchOrigin.ok) throw new Error(`git fetch origin main failed: ${fetchOrigin.stderr.trim()}`);
+  const shaRes = await runCmd("git", ["-C", seedDir, "rev-parse", "refs/heads/main"]);
+  const baseSha = shaRes.stdout.trim();
+  if (!/^[0-9a-f]{40}$/i.test(baseSha)) throw new Error(`unexpected main SHA: ${baseSha}`);
+  const mk = await runCmd("git", ["-C", seedDir, "bundle", "create", outBundle, "refs/heads/main"]);
+  if (!mk.ok) throw new Error(`git bundle create failed: ${mk.stderr.trim()}`);
+  return { baseSha, seedDir };
+}
+
+/** Runs step 5 (Publish): pulls bundle from volume, fetches with hooks off against the authoritative fetched `main` (`baseSha`),
+ * checks `.github/` on NUL-delimited unquoted paths, runs gitleaks (including the Claude OAuth token rule) plus literal token scan
+ * across every outgoing commit, pushes via GIT_ASKPASS, and opens/updates the PR. */
 async function publishWork(opts: {
   context: string;
   runtime: string;
@@ -232,8 +259,10 @@ async function publishWork(opts: {
   branch: string;
   title: string;
   ghRepo: string;
-  repoDir: string;
+  seedDir: string;
+  baseSha: string;
   lastHead: string | null;
+  claudeToken: string;
 }) {
   const tmpDir = Deno.makeTempDirSync({ prefix: "factory-pub-" });
   const helper = `factory-pub-${crypto.randomUUID().slice(0, 8)}`;
@@ -259,8 +288,8 @@ async function publishWork(opts: {
       return { ok: false, exit: 8, reason: "refused non-regular or oversized bundle from container", pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     }
 
-    // Clone with --no-checkout so no untrusted branch file (.gitleaksignore, .gitleaks.toml) ever lands in the working tree.
-    const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", opts.repoDir, cloneDir]);
+    // Clone with --no-checkout from the fetched `seedDir` (never a stale local checkout) so no untrusted branch file ever lands in the working tree.
+    const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", opts.seedDir, cloneDir]);
     if (!cl.ok) return { ok: false, exit: 8, reason: `local clone failed: ${cl.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     const fe = await runCmd("git", ["-C", cloneDir, "-c", "core.hooksPath=/dev/null", "fetch", bundlePath, `${opts.branch}:refs/heads/${opts.branch}`]);
     if (!fe.ok) return { ok: false, exit: 8, reason: `bundle fetch failed: ${fe.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
@@ -268,24 +297,23 @@ async function publishWork(opts: {
     const headRes = await runCmd("git", ["-C", cloneDir, "rev-parse", `refs/heads/${opts.branch}`]);
     const head = headRes.stdout.trim();
     // --no-renames -z ensures non-ASCII paths are unquoted and renames list both source and destination.
-    const diffRes = await runCmd("git", ["-C", cloneDir, "diff", "--no-renames", "-z", "--name-only", `origin/main...refs/heads/${opts.branch}`]);
+    const diffRes = await runCmd("git", ["-C", cloneDir, "diff", "--no-renames", "-z", "--name-only", `${opts.baseSha}...refs/heads/${opts.branch}`]);
     const changedFiles = parseNulPaths(diffRes.stdout);
-    const fullDiffRes = await runCmd("git", ["-C", cloneDir, "diff", `origin/main...refs/heads/${opts.branch}`]);
+    const fullDiffRes = await runCmd("git", ["-C", cloneDir, "diff", `${opts.baseSha}...refs/heads/${opts.branch}`]);
     const diffText = fullDiffRes.ok ? fullDiffRes.stdout : "";
 
-    // Trusted gitleaks config outside the untrusted branch; --diff-merges=first-parent ensures merge commits are scanned too.
+    // Trusted gitleaks config read from authoritative `baseSha` (with Claude OAuth rule appended); scan all outgoing commits including merges.
     const trustedCfg = join(tmpDir, "gitleaks.toml");
-    const repoCfg = join(opts.repoDir, ".gitleaks.toml");
-    try {
-      Deno.copyFileSync(repoCfg, trustedCfg);
-    } catch {
-      Deno.writeTextFileSync(trustedCfg, "[extend]\nuseDefault = true\n");
-    }
+    const baseCfgRes = await runCmd("git", ["-C", cloneDir, "show", `${opts.baseSha}:.gitleaks.toml`]);
+    Deno.writeTextFileSync(trustedCfg, gitleaksConfigWithFactoryRules(baseCfgRes.ok ? baseCfgRes.stdout : ""));
     const gl = await runCmd("gitleaks", [
-      "detect", "--source", cloneDir, "--log-opts", `--diff-merges=first-parent origin/main..refs/heads/${opts.branch}`,
+      "detect", "--source", cloneDir, "--log-opts", `--diff-merges=first-parent ${opts.baseSha}..refs/heads/${opts.branch}`,
       "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
     ]);
-    const secretFindings = gl.ok ? 0 : 1;
+    // Also scan every outgoing commit patch + message for the literal sandbox Claude token and Claude OAuth/API patterns.
+    const logRes = await runCmd("git", ["-C", cloneDir, "log", "--diff-merges=first-parent", "-p", "--format=%B", `${opts.baseSha}..refs/heads/${opts.branch}`]);
+    const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [opts.claudeToken]);
+    const secretFindings = gl.ok && !literalLeak ? 0 : 1;
 
     // Ignore fork PRs (isCrossRepository) that happen to share the branch name.
     const prList = await runCmd("gh", ["pr", "list", "-R", opts.ghRepo, "--head", opts.branch, "--state", "open", "--json", "number,isCrossRepository"]);
@@ -310,13 +338,14 @@ async function publishWork(opts: {
 
     let prNumber: number | null = existing;
     if (gate.action === "create") {
+      const safeTitle = redactSecrets(`${opts.key}: ${opts.title}`, [opts.claudeToken]);
       const prCreate = await runCmd("gh", [
         "pr", "create", "-R", opts.ghRepo,
         "--base", "main", "--head", opts.branch,
-        "--title", `${opts.key}: ${opts.title}`,
+        "--title", safeTitle,
         "--body", `Automated factory run for ${opts.key}.\n\nHead: \`${head}\``,
       ]);
-      if (!prCreate.ok) return { ok: false, exit: 8, reason: `gh pr create failed: ${prCreate.stderr.trim()}`, pr: null, head, pushedHead: head, changedFiles, diffText };
+      if (!prCreate.ok) return { ok: false, exit: 8, reason: redactSecrets(`gh pr create failed: ${prCreate.stderr.trim()}`, [opts.claudeToken]), pr: null, head, pushedHead: head, changedFiles, diffText };
       const m = /\/pull\/(\d+)/.exec(prCreate.stdout);
       prNumber = m ? Number(m[1]) : null;
     }
@@ -392,20 +421,20 @@ async function runOpusReview(opts: {
   passes.push({ role: "code", n: opts.reviewN, costUsd: codeRes.costUsd, session: codeRes.session, passed: codeVerdict.passed, reason: codeVerdict.reason });
 
   let secPassed = false;
-  let body = `### Factory Opus Code Review (${opts.headSha.slice(0, 8)})\n\n${sanitizeReviewBody(codeRes.text)}`;
+  let body = `### Factory Opus Code Review (${opts.headSha.slice(0, 8)})\n\n${redactSecrets(sanitizeReviewBody(codeRes.text), [opts.claudeToken])}`;
   if (securityRequired) {
     const secN = opts.reviewN + 1;
     const secRes = await runPass("security", secN);
     const secVerdict = parseReviewVerdict(secRes.text, opts.headSha);
     secPassed = secVerdict.passed;
     passes.push({ role: "security", n: secN, costUsd: secRes.costUsd, session: secRes.session, passed: secPassed, reason: secVerdict.reason });
-    body += `\n\n### Factory Opus Security Review\n\n${sanitizeReviewBody(secRes.text)}`;
+    body += `\n\n### Factory Opus Security Review\n\n${redactSecrets(sanitizeReviewBody(secRes.text), [opts.claudeToken])}`;
   }
   const verdict = parseReviewVerdict(codeRes.text, opts.headSha, { securityRequired, securityPassed: secPassed });
   if (verdict.passed && verdict.marker) {
     body += `\n\n${verdict.marker}`;
   }
-  await runCmd("gh", ["pr", "comment", String(opts.prNumber), "-R", opts.ghRepo, "--body", body]);
+  await runCmd("gh", ["pr", "comment", String(opts.prNumber), "-R", opts.ghRepo, "--body", redactSecrets(body, [opts.claudeToken])]);
   return { passed: verdict.passed, passes };
 }
 
@@ -552,17 +581,16 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     const gwStart = await runCmd("docker", ["--context", context, "start", gwName]);
     if (!gwStart.ok) throw new Error(`gateway container start failed: ${gwStart.stderr.trim()}`);
 
+    const mainBundle = join(tmpDir, "main.bundle");
+    const base = await prepareBaseBundle(repoDir, mainBundle, tmpDir);
     if (mode === "implement") {
-      const bundle = join(tmpDir, "main.bundle");
-      const mkBundle = await runCmd("git", ["-C", repoDir, "bundle", "create", bundle, "HEAD"]);
-      if (!mkBundle.ok) throw new Error(`git bundle create failed: ${mkBundle.stderr.trim()}`);
       const seedName = `factory-seed-${crypto.randomUUID().slice(0, 8)}`;
       await runCmd("docker", [
         "--context", context, "create", "--name", seedName,
         "-v", `${volName}:/work`, cfg.job.image,
-        `cd /work && rm -rf /work/repo && git clone /tmp/main.bundle /work/repo && cd /work/repo && git checkout -B ${slugBranch} && mkdir -p /work/claude`,
+        `cd /work && rm -rf /work/repo && git clone /tmp/main.bundle /work/repo && cd /work/repo && git checkout -B ${slugBranch} main && mkdir -p /work/claude`,
       ]);
-      await runCmd("docker", ["--context", context, "cp", bundle, `${seedName}:/tmp/main.bundle`]);
+      await runCmd("docker", ["--context", context, "cp", mainBundle, `${seedName}:/tmp/main.bundle`]);
       const seeded = await runCmd("docker", ["--context", context, "start", "-a", seedName]);
       await runCmd("docker", ["--context", context, "rm", "-f", seedName]);
       if (!seeded.ok) throw new Error(`volume seed failed: ${seeded.stderr.trim()}`);
@@ -663,7 +691,10 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
       exitCode = 8;
       reason = "publish failed";
       const lastHead = lastPushedHead(prior);
-      const pub = await publishWork({ context, runtime: cfg.job.containerRuntime, volume: volName, key, branch: slugBranch, title: issueInfo.title, ghRepo, repoDir, lastHead });
+      const pub = await publishWork({
+        context, runtime: cfg.job.containerRuntime, volume: volName, key, branch: slugBranch,
+        title: issueInfo.title, ghRepo, seedDir: base.seedDir, baseSha: base.baseSha, lastHead, claudeToken,
+      });
       prNumber = pub.pr;
       headSha = pub.head;
       pushedHead = pub.pushedHead;
@@ -692,7 +723,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
           recordAttempt(rdb, {
             key, n: p.n, kind: "review", started: new Date().toISOString(), ended: new Date().toISOString(),
             cap_usd: cfg.caps.review, claude_cost_usd: p.costUsd, session: p.session,
-            exit: p.passed ? 0 : 1, reason: p.passed ? null : (p.reason ?? `${p.role} review failed`),
+            exit: p.passed ? 0 : 1, reason: p.passed ? null : redactSecrets(p.reason ?? `${p.role} review failed`, [claudeToken]),
             pr: prNumber, head: headSha,
           });
         }
@@ -711,7 +742,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     recordAttempt(rdb, {
       key, n: attemptN, kind: mode, started, ended: new Date().toISOString(),
       cap_usd: capDecision.cap, claude_cost_usd: costUsd, session,
-      exit: exitCode, reason, pr: prNumber, head: headSha, pushed_head: pushedHead,
+      exit: exitCode, reason: reason ? redactSecrets(reason, [claudeToken]) : null, pr: prNumber, head: headSha, pushed_head: pushedHead,
       cpu_sec: cpuSec, gib_sec: gibSec,
     });
     rdb.close();

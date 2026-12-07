@@ -95,6 +95,16 @@ cases: {
 			{kind: "review", head: "3333333333333333333333333333333333333333", pushed_head: "3333333333333333333333333333333333333333", exit: 0},
 		]], expect: "1111111111111111111111111111111111111111"},
 	]}
+	"factory run: Claude OAuth tokens are detected and redacted across diffs, reviews and errors": {suite: "factory", steps: [
+		{call: "factoryjob.textContainsSecret", args: ["CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-fakeTestToken1234567890", []], expect: true},
+		{call: "factoryjob.textContainsSecret", args: ["leaked custom-literal-secret-999", ["custom-literal-secret-999"]], expect: true},
+		{call: "factoryjob.textContainsSecret", args: ["normal code diff without secrets", ["custom-literal-secret-999"]], expect: false},
+		{call: "factoryjob.redactSecrets", args: ["Found sk-ant-oat01-fakeTestToken1234567890 and custom-literal-secret-999", ["custom-literal-secret-999"]], expect: "Found [REDACTED] and [REDACTED]"},
+		{call: "factoryjob.gitleaksConfigWithFactoryRules", args: [""], matches: "claude-oauth-token"},
+	]}
+	"factory run: prepareBaseBundle seeds from fetched origin/main, never a feature-branch HEAD or stale local main": {suite: "factory", steps: [
+		{call: "factoryrun.seedBundleUsesOriginMain", holds: {matchesOriginMain: true, clonedMatchesOriginMain: true, hasWip: false}},
+	]}
 	"factory run: validateTranscriptEntry accepts only regular .jsonl files with safe relative paths": {suite: "factory", steps: [
 		{call: "factoryjob.validateTranscriptEntry", args: ["proj/s-1.jsonl", {isFile: true, isSymlink: false}], holds: {ok: true}},
 		{call: "factoryjob.validateTranscriptEntry", args: ["proj/s-1.jsonl", {isFile: true, isSymlink: true}], holds: {ok: false}},

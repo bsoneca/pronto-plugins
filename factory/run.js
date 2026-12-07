@@ -228,6 +228,43 @@ export function sanitizeReviewBody(text) {
   return cur.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;").trim();
 }
 
+const CLAUDE_TOKEN_PATTERN = /sk-ant-(?:oat|api)\d+-[A-Za-z0-9_-]{16,}/g;
+
+/** Redacts any literal secret in `extraSecrets` as well as Claude OAuth/API tokens (`sk-ant-oat...`, `sk-ant-api...`) from outbound text.
+ * @param {string | null | undefined} text
+ * @param {string[]} [extraSecrets]
+ */
+export function redactSecrets(text, extraSecrets = []) {
+  let out = String(text ?? "");
+  const literals = extraSecrets
+    .filter((s) => typeof s === "string" && s.length >= 8)
+    .sort((a, b) => b.length - a.length);
+  for (const s of literals) {
+    out = out.replaceAll(s, "[REDACTED]");
+  }
+  return out.replace(CLAUDE_TOKEN_PATTERN, "[REDACTED]");
+}
+
+/** Returns whether `text` contains any literal secret in `extraSecrets` or a Claude OAuth/API token (`sk-ant-oat...`, `sk-ant-api...`).
+ * @param {string | null | undefined} text
+ * @param {string[]} [extraSecrets]
+ */
+export function textContainsSecret(text, extraSecrets = []) {
+  const s = String(text ?? "");
+  for (const lit of extraSecrets) {
+    if (typeof lit === "string" && lit.length >= 8 && s.includes(lit)) return true;
+  }
+  return /sk-ant-(?:oat|api)\d+-[A-Za-z0-9_-]{16,}/.test(s);
+}
+
+/** Appends a gitleaks rule for Claude OAuth tokens (`sk-ant-oat...`, missed by default gitleaks rules) onto the trusted base config.
+ * @param {string} [baseToml]
+ */
+export function gitleaksConfigWithFactoryRules(baseToml = "") {
+  const base = String(baseToml ?? "").trim() || "[extend]\nuseDefault = true";
+  return `${base}\n\n[[rules]]\nid = "claude-oauth-token"\ndescription = "Claude Code OAuth token"\nregex = '''sk-ant-oat[0-9a-zA-Z_-]{16,}'''\n`;
+}
+
 /** Parses an Opus review response requiring an exact `VERDICT: PASS` or `VERDICT: FAIL` as the last non-empty line,
  * and produces the exact marker on PASS. Refuses to emit a marker if a security review was required and did not pass. */
 export function parseReviewVerdict(text, headSha, { securityRequired = false, securityPassed = false } = {}) {

@@ -2,7 +2,7 @@
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
-import { isReleaseHeld } from '../../factory/run.ts';
+import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
 
@@ -189,6 +189,63 @@ export async function releasePoolCheck() {
     const liveQueue = await isReleaseHeld(dir);
 
     return { liveHolder, deadHolder, normalHolder, liveQueue };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Proves `prepareBaseBundle` fetches authoritative `origin/main` even when the caller checkout is on a feature branch with WIP and a stale local `main`. */
+export async function seedBundleUsesOriginMain() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-base-' });
+  const env = {
+    ...Deno.env.toObject(),
+    GIT_AUTHOR_NAME: 'Dev',
+    GIT_AUTHOR_EMAIL: 'dev@example.test',
+    GIT_COMMITTER_NAME: 'Dev',
+    GIT_COMMITTER_EMAIL: 'dev@example.test',
+  };
+  const git = (cwd, args) => {
+    const o = new Deno.Command('git', { args: ['-C', cwd, ...args], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!o.success) throw new Error(`git ${args.join(' ')} failed: ${new TextDecoder().decode(o.stderr)}`);
+    return new TextDecoder().decode(o.stdout).trim();
+  };
+  try {
+    const origin = `${dir}/origin.git`;
+    const upstream = `${dir}/upstream`;
+    const caller = `${dir}/caller`;
+    const outTmp = `${dir}/out`;
+    const cloned = `${dir}/cloned`;
+    Deno.mkdirSync(origin, { recursive: true });
+    Deno.mkdirSync(outTmp, { recursive: true });
+    git(origin, ['init', '--bare', '-b', 'main']);
+
+    new Deno.Command('git', { args: ['clone', origin, upstream], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm1\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm1']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+
+    // Caller clones at M1 (local main stays stale at M1) and switches HEAD to an unrelated WIP branch
+    new Deno.Command('git', { args: ['clone', origin, caller], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    git(caller, ['checkout', '-b', 'wip/other']);
+    Deno.writeTextFileSync(`${caller}/wip.txt`, 'unrelated wip\n');
+    git(caller, ['add', 'wip.txt']);
+    git(caller, ['commit', '-m', 'unrelated wip']);
+
+    // Upstream advances origin/main to M2
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm2\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm2']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+    const m2Sha = git(upstream, ['rev-parse', 'HEAD']);
+
+    const bundlePath = `${outTmp}/main.bundle`;
+    const { baseSha } = await prepareBaseBundle(caller, bundlePath, outTmp);
+    new Deno.Command('git', { args: ['clone', bundlePath, cloned], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const clonedHead = git(cloned, ['rev-parse', 'HEAD']);
+    let hasWip = true;
+    try { Deno.statSync(`${cloned}/wip.txt`); } catch { hasWip = false; }
+    return { matchesOriginMain: baseSha === m2Sha, clonedMatchesOriginMain: clonedHead === m2Sha, hasWip };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
