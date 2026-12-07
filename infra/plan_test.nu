@@ -173,7 +173,14 @@ def main [] {
 			if $a.1 == "buckets" and $a.2 == "describe" { $describe } else { {exit_code: 0, stdout: "", stderr: ""} }
 		}
 	}
-	let missing = {exit_code: 1, stdout: "", stderr: "ERROR: 404 gs://b bucket does not exist."}
+	let missing = {exit_code: 1, stdout: "", stderr: "ERROR: (gcloud.storage.buckets.describe) gs://b not found: 404.\n"}
+	# Words the old check took for an absent bucket: each is a refusal of something else, so nothing may be created.
+	let look_alikes = [
+		"ERROR: (gcloud.storage.buckets.describe) HTTPError 403: The billing account for the owning project does not exist."
+		"ERROR: (gcloud.storage.buckets.describe) HTTPError 403: Cloud Storage API has not been used in project 404 before or it is disabled."
+		"ERROR: (gcloud.storage.buckets.describe) gs://other-bucket not found: 404."
+		"ERROR: (gcloud.storage.buckets.describe) gs://b: NOT_FOUND: the project was deleted."
+	]
 	let denied = {exit_code: 1, stdout: "", stderr: "ERROR: 403 caller does not have storage.buckets.get access"}
 	let calls = {|d| if ($d | path join gcloud.log | path exists) { open --raw ($d | path join gcloud.log) | lines | each {|l| $l | split row " " | get 2} } else { [] } }
 	let d = fresh
@@ -182,8 +189,23 @@ def main [] {
 	let d = fresh
 	state-bucket $be --gcloud (do $gc $d $missing)
 	check "a bucket that is not there is made and versioned" ((do $calls $d) == ["describe" "create" "update"])
+	for said in $look_alikes {
+		let d = fresh
+		check $"a refusal that only looks like an absent bucket is not a reason to create: ($said | str substring 0..90)" ((refuses {|| state-bucket $be --gcloud (do $gc $d {exit_code: 1, stdout: "", stderr: $said})} "could not be looked up") and (do $calls $d) == ["describe"])
+	}
 	let d = fresh
 	check "a lookup denied is not a reason to create" ((refuses {|| state-bucket $be --gcloud (do $gc $d $denied)} "not created") and (do $calls $d) == ["describe"])
+	# A creation that fails stops the verb with gcloud's words, and the bucket is never versioned after it.
+	let failing = {|d: string, verb: string|
+		{|a|
+			$"($a | str join ' ')\n" | save --append ($d | path join gcloud.log)
+			if $a.1 == "buckets" and $a.2 == "describe" { $missing } else if $a.2 == $verb { {exit_code: 1, stdout: "", stderr: "ERROR: HTTPError 409: Your previous request to create the named bucket succeeded and you already own it."} } else { {exit_code: 0, stdout: "", stderr: ""} }
+		}
+	}
+	let d = fresh
+	check "a bucket whose creation fails stops with gcloud's words, and is not versioned" ((refuses {|| state-bucket $be --gcloud (do $failing $d "create")} "storage buckets create gs://b") and (do $calls $d) == ["describe" "create"])
+	let d = fresh
+	check "a bucket whose versioning fails stops with gcloud's words" ((refuses {|| state-bucket $be --gcloud (do $failing $d "update")} "storage buckets update gs://b --versioning failed") and (do $calls $d) == ["describe" "create" "update"])
 	let d = fresh
 	check "an existing backend that cannot be read stops, and is never created" ((refuses {|| state-bucket ($be | merge {existing: true}) --gcloud (do $gc $d $missing)} "existing backend") and (do $calls $d) == ["describe"])
 	let d = fresh

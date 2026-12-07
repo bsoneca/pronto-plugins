@@ -6,10 +6,11 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, stuckOf, waitsRelease } from "./flow.js";
+import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, waitsRelease } from "./flow.js";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
-import { safe } from "./now.ts";
+import { type prStateOf, safe, stuckCause } from "./now.ts";
+import { move as hookMove } from "./hook.ts";
 import { cmp, issueReplay } from "./replay.js";
 import { FIX_FIRST_PREFIX } from "./fixfirst.js";
 import { inboxStatus, suggestionLines } from "./suggestions.ts";
@@ -254,6 +255,49 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
   return { key: ctx.key(made), state: nameOf(ctx.flow.roles, place.role as Role), module: mod ? f.app : null };
 }
 
+/** What `wait` reads of GitHub, so a unit case can answer for it: the name of the repository the board serves (owner/name), whether a
+ * pull request is merged, and whether a linked one is still open. A failed read throws, with gh's own words. */
+export interface Gh {
+  repo(): Promise<string>;
+  merged(url: string): Promise<boolean>;
+  open(url: string): Promise<boolean>;
+}
+
+/** An issue whose fix merged under another issue's pull request (flow.js waitPlan): an Implementing flip issue
+ * waits for the release holding it (the merged pull request linked, the wait label put on, made on first use,
+ * and a comment saying what it waits for); any other moves as its own merge would have, and the hooks finish it.
+ * The lines it says; a refusal throws. */
+export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: Gh): Promise<string[]> {
+  if (!/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(url)) throw new Error("wait needs --pr <the fix's pull request address>");
+  const { flow, project } = ctx;
+  const issue = await board.issue(k);
+  const role = ctx.roleAt(issue.state);
+  if (!url.startsWith(`https://github.com/${await gh.repo()}/pull/`)) throw new Error(`${url} is not a pull request of the repository this board serves`);
+  const merged = await gh.merged(url);
+  const n = `#${/\d+$/.exec(url)![0]}`;
+  const links = (await board.links(project, issue.id)).map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));
+  const open = (await Promise.all(links.map((u) => gh.open(u)))).some(Boolean);
+  const mods = (await board.modulesByIssue(project)).get(issue.id) ?? [];
+  const done = doneAt(flagOf(issue.description_html), mods, [...flow.infra, ...flow.design]);
+  const plan = waitPlan({ key: n, role, flip: flipOf(issue.name) !== null, merged, openPr: open, done, modules: mods, released: flow.released });
+  if (plan.refused) throw new Error(`${k} does not wait: ${plan.refused}`);
+  if (plan.wait && !board.setLabels) throw new Error("this board cannot set an issue's labels");
+  if (!links.includes(url)) await board.link(project, issue.id, url, n);
+  if (plan.wait) {
+    const have = (await board.labels(project)).find((l) => l.name === flow.waitLabel);
+    const label = have ?? await board.createLabel(project, flow.waitLabel, "#f59e0b");
+    await board.setLabels!(project, issue.id, [...new Set([...(issue.labels ?? []), label.id])]);
+    await board.comment(project, issue.id, `<p>waits for the release holding ${esc(n)}</p>`);
+    return [`${k} waits for the release holding ${n}: it holds no slot until then`];
+  }
+  const said = await hookMove({ board, project }, issue, "merged", `${n} merged its fix under another issue (wait --pr)`, flow, mods);
+  if (plan.to === "done") return [said];
+  // A flagged issue goes Done on its flag's next flip; one whose flag is already on for everyone gets no new flip event.
+  return [said, done === "flip"
+    ? `${k} holds no slot; its flag's flip finishes it (if the flag is on for everyone already: hook.ts flipped <repo> <app> <flag>)`
+    : `${k} holds no slot; its app's next release finishes it`];
+}
+
 export type ReadyStatus = {
   queue: Record<string, { key: string; title: string; age: string; readyAt: string | null; jump: boolean; priority: string | null; starving: boolean }[]>;
   starving: { key: string; age: string }[];
@@ -440,7 +484,7 @@ export function openLines(s: OpenStatus, flow: DevFlow): string[] {
 }
 
 /** What status asks of its caller: the git and gh probes (a pull request's ci and auto-merge from its
- * address, null when it is not open or cannot be read; the newest commit on a branch naming a key), the
+ * address as now.ts `prStateOf` says it: not read, or read and open with its ci and auto-merge, or read and not open; the newest commit on a branch naming a key), the
  * inbox's project, the clock, the cache kept between runs and where lines go. */
 export interface StatusIO {
   now: () => Date;
@@ -448,7 +492,7 @@ export interface StatusIO {
   inbox?: string;
   /** The summary line `flow` wrote last and when (an ISO time), or null: status prints it and makes no board call for it. */
   flowLine?: () => { line: string; at: string } | null;
-  pr: (url: string) => Promise<{ ci: "pass" | "fail" | "pending"; auto: boolean } | null>;
+  pr: (url: string) => Promise<Awaited<ReturnType<typeof prStateOf>>>;
   lastCommit: (key: string) => Promise<string | null>;
   print: (line: string) => void;
 }
@@ -494,21 +538,24 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
   const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
   const idle = claims.ok ? pairIdle(idleSessions(claims.value, now), queues) : [];
   for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
-  // Issues holding a slot (Implementing, or in Review) that no work is moving (flow.js stuckOf). A
-  // board that cannot list an issue's links fails the phase: it is not "no pull request".
+  // Issues holding a slot (Implementing, or in Review) that no work is moving (now.ts stuckCause, the rule `why` says too). A
+  // board that cannot list an issue's links fails the phase: it is not "no pull request". A pull request that cannot be read,
+  // or lies outside the flow's repositories, leaves the cause unknown: said, and counted among the failures, never "no PR".
   // A flip waiting for its release holds no slot and no work moves it: it is not stuck.
   const held = all.filter((i) => ["implementing", "review"].includes(ctx.roleAt(i.state) ?? "") && !waits(ctx, i));
-  const stuck = await phase("stuck", async () => (await Promise.all(held.map(async (i) => {
-    let pr = null;
-    for (const l of await board.links(project, i.id)) {
-      if (!/\/pull\/\d+/.test(l.url)) continue;
-      pr = await io.pr(l.url);
-      if (pr) break;
-    }
-    const k = ctx.key(i);
-    return stuckOf({ key: k, state: ctx.stateName(i.state), since: i.updated_at ?? "", pr, commit: pr ? null : await io.lastCommit(k) }, now, flow.stuckHours);
-  }))).filter((s) => s !== null));
-  for (const l of stuck.ok ? stuck.value.map(stuckLine) : [stuck.error]) io.print(l);
+  const stuck = await phase("stuck", async () => await Promise.all(held.map(async (i) => {
+    const key = ctx.key(i);
+    const urls = (await board.links(project, i.id)).map((l) => l.url);
+    return { key, ...await stuckCause({ key, state: ctx.stateName(i.state), since: i.updated_at ?? "", urls }, { repos: flow.prs.repos, pr: io.pr, lastCommit: io.lastCommit }, now, flow.stuckHours) };
+  })));
+  const stuckAll = stuck.ok ? stuck.value : [];
+  const unknown = stuckAll.filter((s) => !s.known).map((s) => ({ key: s.key, cause: s.cause }));
+  if (unknown.length) failures++;
+  for (const s of stuckAll) {
+    if (s.stuck) io.print(stuckLine(s.stuck));
+    else if (!s.known) io.print(`stuck: ${s.cause.replace(/^unknown/, `unknown for ${s.key}`)}`);
+  }
+  if (!stuck.ok) io.print(stuck.error);
   const merged = await phase("merged", () => mergedStatus(board, ctx, all, now, { cache: io.cache }));
   io.cache.save(live);
   io.print(merged.ok ? mergedLine(merged.value, flow) : merged.error);
@@ -534,7 +581,8 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
       merged: merged.ok ? merged.value : bad(merged),
       issues: open.issues,
       backlog: open.backlog,
-      stuck: stuck.ok ? stuck.value : bad(stuck),
+      stuck: stuck.ok ? stuckAll.flatMap((s) => (s.stuck ? [s.stuck] : [])) : bad(stuck),
+      stuckUnknown: stuck.ok ? unknown : bad(stuck),
       ...(suggestions ? { suggestions } : {}),
     },
   };
