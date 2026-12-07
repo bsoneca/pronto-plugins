@@ -67,7 +67,9 @@
 //   running holders: it skips the tickets of other claims ahead of it, counting older releases only (so
 //   does a claim a release holds, whose own `ahead` is only the releases'). A release counts only
 //   while its process started before its record or ticket was written (a pid reused by another process
-//   is no release) and for STACK_RELEASE_HOLD_MAX hours (else 12) from that write: a hung or stale release
+//   is no release) and for STACK_RELEASE_HOLD_MAX hours (else 12) from that write (a waiting release's ticket, a holding
+//   one's pid file, written once at admission: its record's weight is rewritten as its memory changes, so its mtime says
+//   nothing of age; and the start is read again at every poll, never kept: PRONTO-974): a hung or stale release
 //   stops holding, and the claims it held then fail at STACK_WAIT_MINUTES as before.
 //   A release counts every live release against the budget, whichever pool it holds in (PRONTO-2693, PRONTO-2544): with STACK_RELEASE_HOLD_POOLS set
 //   (comma-separated `<pool path>:<uid>`; or the single pair STACK_RELEASE_HOLD_POOL and STACK_RELEASE_HOLD_UID; ideally pools that release jobs alone write; a pool PR code can
@@ -82,11 +84,12 @@
 //   deadline reset and the same hours cap. It is read-only and follows no link (every dir and file is lstat-ed
 //   and must be a real one of that uid; the file is opened and its handle's dev and ino must be the lstat's),
 //   reads a few KB of it, and writes nothing there. Its process must live and have started no later than the
-//   record, and it reads the release's waiting tickets (queue/, cue-queue/) by the same rules. a uid is
+//   record, and it reads the release's waiting tickets (queue/, cue-queue/) by the same rules, before its holders (a release
+//   publishes its holder, then removes its ticket: read the other way round, one moving between is seen as none). A wait or a
+//   status line names such a release by its pid and a fixed label, never its own (a claim's --what is free text). a uid is
 //   digits and not this account's; none set: no change. Only a weighted claim that is no release reads
 //   it. It is cooperative: it orders honest pull-request jobs, and a job's code can skip its own slot.ts, so it is
-//   no security boundary. Its hours cap can be extended by a release's mem sampler renaming its record, as the
-//   local pool's is.
+//   no security boundary.
 //
 //   This account's own pool (and its queue/, cue-queue/, slot and job dirs) must be a real directory of this uid
 //   that no other account can write, or a claim refuses it and writes nothing (another account could have made
@@ -553,31 +556,27 @@ const peakFile = async (what: string) => {
 };
 const learnedPeak = async (what: string) => Number((await Deno.readTextFile(await peakFile(what)).catch(() => "")).split(" ")[0]) || 0;
 // Whether the release a record or ticket written at `written` names is real: its process `pid` started before
-// the write, and the write is within STACK_RELEASE_HOLD_MAX hours. Asked only of release-marked entries.
-// What ps says of a (pid, write) is asked once per process: a release's ps outcome does not change.
-const started = new Map<string, Promise<boolean>>();
+// the write, and the write is within STACK_RELEASE_HOLD_MAX hours. Asked only of release-marked entries, and read again at
+// every poll, never kept: a release that died without cleaning up may have its pid taken by another process, and a verdict
+// kept from before would go on holding for it (PRONTO-974).
 const warnedPs = new Set<number>();
-const releaseReal = async (pid: number, written: number) => {
+export const releaseReal = async (pid: number, written: number) => {
   const hours = Number(Deno.env.get("STACK_RELEASE_HOLD_MAX") ?? 12);
   if (!releaseFresh(written, Date.now(), Number.isFinite(hours) ? hours : 12)) return false;
-  const key = `${pid}:${written}`;
-  if (!started.has(key)) started.set(key, (async () => {
-    let ps: { out: string; ok: boolean; error?: string };
-    try {
-      const r = await new Deno.Command("ps", { args: ["-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C" }, stdout: "piped", stderr: "piped" }).output();
-      ps = { out: new TextDecoder().decode(r.stdout), ok: r.success, error: new TextDecoder().decode(r.stderr).trim() || undefined };
-    } catch (e) {
-      ps = { out: "", ok: false, error: `ps did not run: ${e instanceof Error ? e.message : e}` };
-    }
-    const r = psStart(ps, pid, await alive(pid));
-    if ("gone" in r) return false;
-    if ("unreadable" in r) {
-      if (!warnedPs.has(pid)) { warnedPs.add(pid); say(`${r.unreadable}: counted as a release`); }
-      return true;
-    }
-    return startedBefore(r.at, written);
-  })());
-  return await started.get(key)!;
+  let ps: { out: string; ok: boolean; error?: string };
+  try {
+    const r = await new Deno.Command("ps", { args: ["-o", "lstart=", "-p", String(pid)], env: { LC_ALL: "C" }, stdout: "piped", stderr: "piped" }).output();
+    ps = { out: new TextDecoder().decode(r.stdout), ok: r.success, error: new TextDecoder().decode(r.stderr).trim() || undefined };
+  } catch (e) {
+    ps = { out: "", ok: false, error: `ps did not run: ${e instanceof Error ? e.message : e}` };
+  }
+  const r = psStart(ps, pid, await alive(pid));
+  if ("gone" in r) return false;
+  if ("unreadable" in r) {
+    if (!warnedPs.has(pid)) { warnedPs.add(pid); say(`${r.unreadable}: counted as a release`); }
+    return true;
+  }
+  return startedBefore(r.at, written);
 };
 // A holder's pid: 0 only when its pid file is not there (nobody holds it, or it is not written yet). A file that is there but cannot
 // be read says nothing of whether its holder lives, so it fails loudly, never as a dead holder whose claim is reclaimed.
@@ -885,8 +884,11 @@ const young = (head: { release: boolean; queued: number }, now: number, headWait
 export const releaseHolds = (holding: number, waiting: number) => holding + waiting > 0;
 // What was read of one entry of another account's pool (STACK_HOLD_POOL): a slot-<n> or job-<pid> record (its weight
 // file) or a ticket in queue/ or cue-queue/. The kind of its dir and of its file as lstat saw them ("dir", "file",
-// "symlink", "other"), their uids and modes, the pid, the file's text, when it was written (a record's mtime, a
+// "symlink", "other"), their uids and modes, the pid, the file's text, when it was written (a record's pid file's mtime, a
 // ticket's name's ms), whether the pid is alive, when its process started (ms; 0 unknown), and what it names.
+// What another account's release is called in a wait or a status line: never its own label, which is its owner's free text (a claim's --what) and would
+// reach this account's logs (PRONTO-974: a PR job's Actions log). Its pid says which.
+export const foreignWhat = "another account's release";
 export type ForeignRecord = { ticket: boolean; dirKind: string; dirUid: number; dirMode: number; fileKind: string; fileUid: number; fileMode: number; pid: number; text: string; written: number; alive: boolean; started: number; what: string };
 // A ticket's text is a release's when its weight is above 0 and its priority field says so, as the claim's own scan
 // reads it (parseTicket: "<weight>[ nested=1][ mem=<GB> cores=<n>] prio=release <what>"), or, written by a copy of
@@ -975,9 +977,10 @@ export const startOf = async (pid: number, live: boolean): Promise<number> => {
 };
 // The live release in the pool `dir` of account `want` (never this account, `self`), read-only: its slot and job records and
 // the tickets waiting in its queue/ and cue-queue/ (a release holds while it waits too, PRONTO-894).
-// `strict` (a release's read, PRONTO-2693): the tickets are read before the holders, so a release that moves from one to the other
-// (its writer publishes the holder, then removes the ticket) is seen as at least one; and a pool that exists but cannot be listed
-// throws, never reads as empty. A pool that is absent, or not this uid's, still reads as none.
+// The tickets are read before the holders, in every read (a release's, PRONTO-2693, and a gate's, PRONTO-974), so a release that moves from
+// one to the other (its writer publishes the holder, then removes the ticket) is seen as at least one.
+// `strict` (a release's read): a pool that exists but cannot be listed throws, never reads as empty. A pool that is absent, or not this uid's,
+// still reads as none.
 export const readForeignRecords = async (dir: string, want: number, self: number | null, strict = false, ordinary = false): Promise<ForeignRecord[] | undefined> => {
   if (want === self || Deno.build.os === "windows") return undefined;
   try {
@@ -999,13 +1002,12 @@ export const readForeignRecords = async (dir: string, want: number, self: number
           if (!f) continue;
           const pid = Number(m[2]), live = await alive(pid);
           if (!releaseTicketOf(f.text)) continue;
-          const [w, ...rest] = f.text.trim().split(" ");
           records.push({ ticket: true, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: f.kind, fileUid: f.uid, fileMode: f.mode, pid, text: f.text, written: Number(m[1]), alive: live,
-            started: await startOf(pid, live), what: rest.filter((x) => !/^(nested=1|release=1|prio=(release|normal)|beside=1|mem=.*|cores=.*)$/.test(x)).join(" ").slice(0, 200) || `weight ${w}` });
+            started: await startOf(pid, live), what: foreignWhat });
         }
       }
     };
-    if (strict) await tickets();
+    await tickets();
     let entries: Deno.DirEntry[];
     try { entries = [...Deno.readDirSync(dir)]; } catch (e) { if (strict) throw e; return undefined; }
     for (const e of entries) {
@@ -1020,10 +1022,9 @@ export const readForeignRecords = async (dir: string, want: number, self: number
       const pid = Number(pidFile.text.trim());
       if (!Number.isInteger(pid) || pid <= 0 || !(ordinary ? weightedOf(weight.text, pid) : releaseOf(weight.text, pid))) continue;
       const live = await alive(pid);
-      records.push({ ticket: false, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: weight.kind, fileUid: weight.uid, fileMode: weight.mode, pid, text: weight.text, written: weight.mtime, alive: live,
-        started: await startOf(pid, live), what: owner.text.replace(/[\u0000-\u001f\u007f]/g, " ").trim().split(" ").slice(2).join(" ").slice(0, 200) });
+      records.push({ ticket: false, dirKind: d.kind, dirUid: d.uid, dirMode: d.mode, fileKind: weight.kind, fileUid: weight.uid, fileMode: weight.mode, pid, text: weight.text, written: pidFile.mtime, alive: live,
+        started: await startOf(pid, live), what: foreignWhat });
     }
-    if (!strict) await tickets();
     return records;
   } catch (e) {
     if (strict && !(e instanceof Deno.errors.NotFound)) throw new Error(`${dir} could not be read: ${e instanceof Error ? e.message : e}`, { cause: e });
@@ -1434,7 +1435,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
             }
           }
           const isRelease = releaseOf(await Deno.readTextFile(`${pool}/${e.name}/weight`).catch(() => ""), pid)
-            && await releaseReal(pid, (await Deno.stat(`${pool}/${e.name}/weight`).catch(() => undefined))?.mtime?.getTime() ?? 0);
+            && await releaseReal(pid, (await Deno.stat(`${pool}/${e.name}/pid`).catch(() => undefined))?.mtime?.getTime() ?? 0);
           if (isRelease) releasing.push({ what: (await Deno.readTextFile(`${pool}/${e.name}/owner`).catch(() => "")).trim().split(" ").slice(2).join(" "), pid });
           holders.push({ ...w, job: m[1] === "job", release: isRelease, pid });
         }
