@@ -86,24 +86,37 @@ flagd: document: {
 	}
 }
 
-// Opting in to upstream pronto's built-in flags (flagsUpstream: true, written in flags_spec.cue) adds three
-// things and changes nothing else: flags.flagd.json beside program.cue, in the form upstream's `validate`
-// takes (flagd.upstream.document); the dev tier's defaults (`meta: tiers: dev: flags`), from `local`, since
-// upstream evaluates for no host; and the shim in flags.sql (below), which reads the store pronto_flags.use_store()
-// names, `live` until it is changed. The variants are on and off for a boolean flag, default and local
-// otherwise. An override changes only a flag's default variant, so a rule never ends in a literal one: a flag
-// with `accounts` and a `local` value gets a rule with no else, which reads null (the default variant) for anyone
-// else. A client flag with `accounts` is refused (flagd.upstream.refused, which flags.nu stops on): upstream would
-// send those ids to every page.
+// Opting in to upstream pronto's built-in flags (`flagsUpstream: true`, in a root .cue file of the app's own: an app that
+// generates flags_spec.cue puts it beside that, not in it) adds three things and changes nothing else:
+// flags.flagd.json beside program.cue, in the form upstream's `validate` takes (flagd.upstream.document); the dev tier's
+// defaults, from `local`, since upstream evaluates for no host, in the app's own `code` (`code: meta: tiers: dev: flags`,
+// where upstream's #App reads them); and the shim in flags.sql (below), which reads the store pronto_flags.use_store()
+// names, `live` until it is changed. Written against upstream v1.34.1 (pronto_flags.definitions, resolved and seed, with
+// value_overrides); v1.33.0 is not supported. Until it opts in an app has `flagd.upstream: null`.
+// The variants are on and off for a boolean flag, default and local otherwise. An override changes only a flag's default
+// variant, so a rule never ends in a literal one: a server flag whose `local` differs from its default, with `accounts`,
+// gets a rule with no else, which reads null (the default variant) for anyone else. `accounts` matter only there. A client
+// flag with such `accounts` is refused (flagd.upstream.refused, which flags.nu stops on): upstream would send those ids to
+// every page.
 flagsUpstream?: true
 
 _flagsUpstream: {
 	for k, f in flags {
 		"\(k)": {
 			_bool: (f.default & bool) != _|_
+			// Whether `local` says anything: it differs from the default.
+			_split: *false | bool
+			if f.local != _|_ {
+				if f.local != f.default {_split: true}
+			}
+			// Whether `accounts` say anything: they name who reads the local value.
+			_acct: *false | bool
+			if _split {
+				if f.accounts != _|_ {_acct: true}
+			}
 			// The variant a value is named by.
 			if _bool {
-				variants:       {on: true, off: false}
+				variants: {on: true, off: false}
 				defaultVariant: [if f.default {"on"}, "off"][0]
 				_local: *"off" | string
 				if f.local != _|_ {
@@ -122,33 +135,37 @@ _flagsUpstream: {
 	}
 }
 
-if flagsUpstream != _|_ {
-	flagd: upstream: {
-		document: {
-			"$schema": "https://flagd.dev/schema/v0/flags.json"
-			"flags": {
-				for k, f in flags {
-					"\(k)": {
-						state:          "ENABLED"
-						variants:       _flagsUpstream[k].variants
-						defaultVariant: _flagsUpstream[k].defaultVariant
-						if f.client {metadata: flagSetId: _flagsClientSet}
-						if f.local != _|_ && f.accounts != _|_ && !f.client {
-							targeting: {"if": [{"in": [{"var": "targetingKey"}, f.accounts]}, _flagsUpstream[k]._local]}
-						}
+_flagsUpstreamOut: {
+	document: {
+		"$schema": "https://flagd.dev/schema/v0/flags.json"
+		"flags": {
+			for k, f in flags {
+				"\(k)": {
+					state:          "ENABLED"
+					variants:       _flagsUpstream[k].variants
+					defaultVariant: _flagsUpstream[k].defaultVariant
+					if f.client {metadata: flagSetId: _flagsClientSet}
+					if _flagsUpstream[k]._acct && !f.client {
+						targeting: {"if": [{"in": [{"var": "targetingKey"}, f.accounts]}, _flagsUpstream[k]._local]}
 					}
 				}
 			}
 		}
-		// What the dev tier reads as each flag's default: its local value, where it differs from the default.
-		tier: {
-			for k, f in flags if f.local != _|_ && _flagsUpstream[k]._local != _flagsUpstream[k].defaultVariant {
-				"\(k)": _flagsUpstream[k]._local
-			}
-		}
-		refused: [for k, f in flags if f.client && f.accounts != _|_ {k}]
 	}
-	meta: tiers: dev: flags: flagd.upstream.tier
+	// What the dev tier reads as each flag's default: its local value, where it differs from the default.
+	tier: {
+		for k, f in flags if _flagsUpstream[k]._split {
+			"\(k)": _flagsUpstream[k]._local
+		}
+	}
+	refused: [for k, f in flags if f.client && _flagsUpstream[k]._acct {k}]
+}
+
+// The export the generate rule reads (exports of flagupstream): null where the app did not opt in.
+flagd: upstream: [if flagsUpstream != _|_ {_flagsUpstreamOut}, null][0]
+
+if flagsUpstream != _|_ {
+	code: meta: tiers: dev: flags: _flagsUpstreamOut.tier
 }
 
 // The flags in the app's database too, for what the database decides by them (a feature's writes
@@ -315,7 +332,7 @@ flagd: sql: """
 	-- a malformed rule, a database error) raises: it is never answered with the default.
 	DROP FUNCTION IF EXISTS pronto_flags.flag_read(text, uuid, boolean);
 	CREATE OR REPLACE FUNCTION pronto_flags.\(_flagsReadName)(flag text, player uuid) RETURNS jsonb
-	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	DECLARE d jsonb; h text; f jsonb; v jsonb;
 	BEGIN
 	  SELECT l.doc, l.host INTO d, h FROM pronto_flags.live l;
@@ -350,7 +367,7 @@ flagd: sql: """
 
 	-- Written by `pronto-flags push`, its restore and rollback (flagsLive.database), and by fill_local().
 	CREATE OR REPLACE FUNCTION pronto_flags.put(doc jsonb, host text) RETURNS void
-	LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	  INSERT INTO pronto_flags.live (one, doc, host, at) VALUES (true, doc, host, now())
 	  ON CONFLICT (one) DO UPDATE SET doc = excluded.doc, host = excluded.host, at = excluded.at
 	$f$;
@@ -358,7 +375,7 @@ flagd: sql: """
 
 	-- A test database holds the flags baked into the image, at hand's host; any other database, nothing here.
 	CREATE OR REPLACE FUNCTION pronto_flags.fill_local() RETURNS void
-	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	BEGIN
 	  IF EXISTS (SELECT 1 FROM pronto_flags.at_hand) THEN
 	    PERFORM pronto_flags.put('\(_flagsDocQuoted)'::jsonb, '\(_flagsLocal[0])');
@@ -397,7 +414,7 @@ _flagsShimReadSql: """
 	-- player, or no targeting, it is the effective default variant's value, read here without upstream's evaluator
 	-- (what that answers too); otherwise upstream's pronto_flags.resolved(), which the player's id is the subject of.
 	CREATE OR REPLACE FUNCTION pronto_flags.flag_read_upstream(flag text, player uuid) RETURNS jsonb
-	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	DECLARE r record;
 	BEGIN
 	  SELECT (u.definition -> 'variants' || u.value_overrides) -> coalesce(u.override_variant, u.deployment_default) AS v,
@@ -409,7 +426,7 @@ _flagsShimReadSql: """
 	END $f$;
 	-- The readers' one door: flag_value, flag_on and flag_on_strict read through it, as before.
 	CREATE OR REPLACE FUNCTION pronto_flags.flag_read(flag text, player uuid) RETURNS jsonb
-	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $f$
 	BEGIN
 	  IF (SELECT s.store FROM pronto_flags_switch.chosen s) = 'upstream'
 	     AND to_regclass('pronto_flags.definitions') IS NOT NULL
@@ -423,18 +440,30 @@ _flagsShimReadSql: """
 
 _flagsShimToolsSql: """
 
-	-- Every flag in both stores, with no subject and for each of the subjects given: the rows where they differ, flags only one
-	-- store has included. A store that raises is a difference too, its message the value. Only the owner calls it.
+	-- Every flag in both stores, for no subject, for each of the subjects given, and for every account either store's rules name
+	-- (each uuid in the live document, and in upstream's definitions and evaluators): the rows where they differ, flags only
+	-- one store has included. A store that raises is a difference too, its message the value. A rule that buckets (fractional)
+	-- names no one, so sampled players go in subjects. Only the owner calls it.
 	CREATE OR REPLACE FUNCTION pronto_flags.compare_stores(subjects uuid[] DEFAULT '{}')
 	RETURNS TABLE (flag text, subject uuid, live_value jsonb, upstream_value jsonb, difference text)
-	LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $f$
-	DECLARE keys_live text[]; keys_up text[] := '{}'; ready boolean; k text; s uuid; who uuid[] := ARRAY[NULL::uuid] || coalesce(subjects, '{}'::uuid[]);
+	LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE keys_live text[]; keys_up text[] := '{}'; named text[]; ready boolean; k text; s uuid; who uuid[];
 	        a jsonb; b jsonb; ea boolean; eb boolean;
 	BEGIN
 	  SELECT coalesce(array_agg(x), '{}') INTO keys_live FROM pronto_flags.live l,
 	    jsonb_object_keys(CASE WHEN jsonb_typeof(l.doc -> 'flags') = 'object' THEN l.doc -> 'flags' ELSE '{}'::jsonb END) x;
+	  SELECT coalesce(array_agg(DISTINCT v #>> '{}'), '{}') INTO named FROM pronto_flags.live l,
+	    jsonb_path_query(l.doc, '$.** ? (@.type() == "string")') v
+	    WHERE v #>> '{}' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 	  ready := to_regclass('pronto_flags.definitions') IS NOT NULL AND to_regprocedure('pronto_flags.resolved(text,text)') IS NOT NULL;
-	  IF ready THEN SELECT coalesce(array_agg(u.key), '{}') INTO keys_up FROM pronto_flags.definitions u; END IF;
+	  IF ready THEN
+	    SELECT coalesce(array_agg(u.key), '{}') INTO keys_up FROM pronto_flags.definitions u;
+	    SELECT coalesce(array_agg(DISTINCT v #>> '{}'), '{}') || named INTO named FROM pronto_flags.definitions u,
+	      jsonb_path_query(jsonb_build_array(u.definition, u.evaluators), '$.** ? (@.type() == "string")') v
+	      WHERE v #>> '{}' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+	  END IF;
+	  SELECT ARRAY[NULL::uuid] || coalesce(array_agg(DISTINCT x), '{}') INTO who
+	    FROM unnest(coalesce(subjects, '{}'::uuid[]) || named::uuid[]) x WHERE x IS NOT NULL;
 	  FOR k IN SELECT DISTINCT x FROM unnest(keys_live || keys_up) x ORDER BY x LOOP
 	    FOREACH s IN ARRAY who LOOP
 	      a := NULL; b := NULL; ea := false; eb := false;
@@ -462,10 +491,12 @@ _flagsShimToolsSql: """
 	END $f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.compare_stores(uuid[]) FROM PUBLIC;
 
-	-- Chooses the store the readers read. `live` always works; `upstream` is refused while the stores differ for no subject and for
-	-- the subjects given (compare_stores), or while upstream's objects are missing. Only the owner calls it.
+	-- Chooses the store the readers read. `live` always works, and takes no lock. `upstream` is refused while upstream's objects are
+	-- missing, or while the comparison (compare_stores, for the subjects given and every account the rules name) has a difference;
+	-- it locks both stores against writes first, so none lands between the comparison and the switch, and the comparison's
+	-- snapshot, taken by the statement after the lock, holds everything committed before the lock was granted. Only the owner calls it.
 	CREATE OR REPLACE FUNCTION pronto_flags.use_store(to_store text, subjects uuid[] DEFAULT '{}') RETURNS text
-	LANGUAGE plpgsql SET search_path = pg_catalog AS $f$
+	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
 	DECLARE n bigint; sample text;
 	BEGIN
 	  IF to_store IS NULL OR to_store NOT IN ('live', 'upstream') THEN
@@ -475,10 +506,13 @@ _flagsShimToolsSql: """
 	    IF to_regclass('pronto_flags.definitions') IS NULL OR to_regprocedure('pronto_flags.resolved(text,text)') IS NULL THEN
 	      RAISE EXCEPTION 'pronto_flags: upstream''s flags (pronto_flags.definitions, pronto_flags.resolved) are not in this database';
 	    END IF;
-	    SELECT count(*) INTO n FROM pronto_flags.compare_stores(subjects);
+	    IF current_setting('transaction_isolation') <> 'read committed' THEN
+	      RAISE EXCEPTION 'pronto_flags: the switch compares in a read committed transaction, not %', current_setting('transaction_isolation');
+	    END IF;
+	    LOCK TABLE pronto_flags.live, pronto_flags.definitions IN SHARE MODE;
+	    SELECT count(*), string_agg(format('%s%s: %s', c.flag, coalesce(' for ' || c.subject, ''), c.difference), '; ') FILTER (WHERE c.rn <= 5)
+	      INTO n, sample FROM (SELECT x.*, row_number() OVER () AS rn FROM pronto_flags.compare_stores(subjects) x) c;
 	    IF n > 0 THEN
-	      SELECT string_agg(format('%s%s: %s', c.flag, coalesce(' for ' || c.subject, ''), c.difference), '; ') INTO sample
-	        FROM (SELECT * FROM pronto_flags.compare_stores(subjects) LIMIT 5) c;
 	      RAISE EXCEPTION 'pronto_flags: % differences between the stores, the switch stays: %', n, sample;
 	    END IF;
 	  END IF;

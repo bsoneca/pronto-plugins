@@ -52,4 +52,10 @@ def main [] {
 	let fell = (do $get journeys $dir2)
 	check "a batch that does not evaluate falls back to the rule's own export" ($fell == {n: 2} and (do $evals) == 6)
 	check "and is not tried again in the run" ((do $get adsense $dir2) == {publisher: "pub-1"} and (do $evals) == 7)
+	# The flags plugin's three exports, with the app not opted in to upstream's flags (flagd.upstream is null): one evaluation for all.
+	"package t\n\njourneys: out: {n: 2}\nadsense: publisher: \"pub-1\"\nflagd: {document: {flags: {}}, sql: \"-- sql\", upstream: null}\n" | save --force ($app | path join a.cue)
+	let before = (do $evals)
+	let dir3 = (mktemp --directory)
+	check "an app not opted in to upstream's flags reads null" ((do $get flagupstream $dir3) == null)
+	check "its other exports come from the same evaluation" ((do $get flagsql $dir3) == "-- sql" and (do $get flagd $dir3) == {flags: {}} and (do $evals) == $before + 1)
 }

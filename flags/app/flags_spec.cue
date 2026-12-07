@@ -15,15 +15,10 @@ flags: {
 	// }
 }
 
-// Moving to upstream pronto's built-in flags (docs: flags/README.md, "Upstream's flags"): one line here writes
-// flags.flagd.json beside program.cue, the dev tier's defaults from `local`, and the database's switch between the
-// two stores (live until pronto_flags.use_store() says otherwise). Nothing else of the app changes.
-// flagsUpstream: true
-
-// Moving to upstream pronto's built-in flags (flags/README.md, "Upstream's flags"): one line here writes
-// flags.flagd.json beside program.cue, the dev tier's defaults from `local`, and the database's switch between the
-// two stores (live until pronto_flags.use_store() says otherwise). Nothing else of the app changes.
-// flagsUpstream: true
+// Moving to upstream pronto's built-in flags (flags/README.md, "Upstream's flags"): `flagsUpstream: true`, written in a root
+// .cue file of the app's own (flags_upstream.cue, not here: an app may generate this file), writes flags.flagd.json beside
+// program.cue, the dev tier's defaults from `local` in the app's `code`, and the database's switch between the two stores
+// (live until pronto_flags.use_store() says otherwise). Nothing else of the app changes.
 
 // Where the released app's flags live, once `pronto-flags setup <app-dir>` made it.
 // release.cue hands flagd the object, spelled out since a release reads that file

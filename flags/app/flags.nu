@@ -90,21 +90,13 @@ export def sql [] {
 	$in | from json | save-changed flags/flags.sql
 }
 
-# The app's flags in the form upstream pronto's built-in flags validate (the program's `flagd.upstream.document`),
-# into flags.flagd.json beside program.cue; only where the app opted in (`flagsUpstream: true` in a .cue file of
-# its own), else nothing is evaluated or written. A client flag naming accounts stops it: upstream would send
-# those ids to every page.
+# The app's flags in the form upstream pronto's built-in flags validate (the program's `flagd.upstream`, which `exports of
+# flagupstream` prints), into flags.flagd.json beside program.cue. null, where the app did not opt in (`flagsUpstream: true`),
+# writes nothing. A client flag naming accounts stops it: upstream would send those ids to every page. Opting out leaves
+# the file where it is: delete it by hand.
 export def upstream [] {
-	let opted = (glob **/*.cue --exclude [**/node_modules/** **/.task/** **/.git/** **/.omc/** **/.claude/** **/flags_plugin.cue]
-		| any {|f| (open --raw $f | lines | any {|l| $l =~ '^\s*flagsUpstream:\s*true\s*(//.*)?$' }) })
-	if not $opted { return }
-	let mise = ($env.SAYT_MISE_BIN? | default "mise")
-	let r = (do { ^$mise exec -- cue export . -e flagd.upstream --out json } | complete)
-	if $r.exit_code != 0 {
-		print -e $r.stderr
-		error make {msg: "cue export . -e flagd.upstream failed"}
-	}
-	let up = ($r.stdout | from json)
+	let up = ($in | from json)
+	if $up == null { return }
 	if ($up.refused | is-not-empty) {
 		error make {msg: $"pronto-flags: flagsUpstream cannot carry ($up.refused | str join ', '): a client flag with accounts would send those account ids to every page. Make the flag not client, or drop its accounts."}
 	}

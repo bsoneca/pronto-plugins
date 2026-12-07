@@ -33,12 +33,22 @@ Deno.test("an app whose program names no package is refused", async () => {
   await Deno.remove(app, { recursive: true });
 });
 
-Deno.test("an installed app gets the generate rule and the command for upstream's flags, which write nothing until it opts in", async () => {
+// Upstream's writer, which reads flags.flagd.json and writes program_flags.cue before it evaluates, runs at this priority
+// (upstream's distribution/config.cue, rulemap "pronto"). The plugin's rule must run before it.
+const UPSTREAM_WRITER_PRIORITY = 1;
+
+Deno.test("an installed app gets the rule and the command for upstream's flags, before upstream's writer, writing nothing until it opts in", async () => {
   const app = await Deno.makeTempDir();
   await Deno.writeTextFile(`${app}/program.cue`, "package shop\n");
   await install(app);
-  eq((await Deno.readTextFile(`${app}/pronto/flags.cue`)).includes('"flags-upstream": {"priority":4,"cmds":[{"do":"use ./flags/flags.nu; flags upstream"}]}'), true, "the rule");
+  const rules = await Deno.readTextFile(`${app}/pronto/flags.cue`);
+  const rule = /"flags-upstream": \{"priority":(-?\d+),"cmds":\[\{"do":"([^"]*)"\}\]\}/.exec(rules);
+  eq(rule !== null, true, "the rule");
+  eq(Number(rule![1]) < UPSTREAM_WRITER_PRIORITY, true, "runs before upstream's writer, which reads what it writes");
+  eq(rule![2], "use ./flags/flags.nu; use ./pronto/exports.nu; exports of flagupstream | flags upstream", "reads the shared export");
   eq((await Deno.readTextFile(`${app}/flags/flags.nu`)).includes("export def upstream []"), true, "the command");
-  eq((await Deno.readTextFile(`${app}/flags_spec.cue`)).includes("// flagsUpstream: true"), true, "the opt-in, commented, in the spec");
+  const exportsNu = await Deno.readTextFile(`${app}/pronto/exports.nu`);
+  eq(exportsNu.includes('{name: "flagupstream", expr: "flagd.upstream", rule: "flags"}'), true, "the export is in the shared registry");
+  eq((await Deno.readTextFile(`${app}/flags_spec.cue`)).includes("flags_upstream.cue"), true, "the spec says where the opt-in goes");
   await Deno.remove(app, { recursive: true });
 });
