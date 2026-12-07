@@ -481,10 +481,10 @@ _journeysHours: {
 			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(j.dropFloor) and \(have) and \(arrNow) >= \(held) * \(arrBefore) and \(arrBefore) >= \(_journeysDrop.held.floor) and \(arrHave)"
 			summary:  "\(n) has run under \(strconv.FormatFloat(_journeysDrop.ratio*100, 103, -1, 64))% as often in the last \(w) as the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago while readers kept arriving: they arrive and cannot play"
 		}],
-		// Readers arrived and no run finished: the page. `arrived.floor`
+		// Readers arrived and no run finished: the page. `arrivedFloor`
 		// arrivals and no run in `arrived.window`, held `arrived.hold`. No
 		// baseline, but an arrivals floor: it closes when a run finishes, or when 12 h
-		// of arrivals fall under 30, even if play is still broken. It pages about 14 h
+		// of arrivals fall under `arrivedFloor`, even if play is still broken. It pages about 14 h
 		// after play breaks: 12 h is the time for the last finished run to leave the
 		// window, plus the 2 h hold. `increase()` reads a fraction on an idle counter (0.1), so
 		// "no run" is under half a run.

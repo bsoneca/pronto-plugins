@@ -57,7 +57,8 @@ Then:
    readers take rarely, or `false` for one too rare to say). `arrivals` names the
    counter of readers arriving (`perf_loads_total`) on the one journey that stands
    for the app's traffic; without it a regenerated app has no traffic ticket and
-   no arrivals pages. `refusals: "player"` for a journey whose server "no" is the
+   no arrivals pages. `arrivedFloor: n` (app level, default 30) sets how many loads in 12 h with no run
+   page JourneyArrivedNoRun: an app with more page loads than plays needs a higher one. `refusals: "player"` for a journey whose server "no" is the
    player's own (an illegal move: counted as a `refused` run outside the SLI, read by
    JourneyRefused), the default `"fault"` counts it bad; `burnBad: n` holds the
    availability burns until n runs failed (a journey with many runs whose failures are rare);
