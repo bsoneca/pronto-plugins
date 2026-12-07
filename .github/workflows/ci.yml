@@ -564,6 +564,7 @@ jobs:
           test -f "$PRONTO_FLAGS_RUNTIME/flags/store.sql"
           export UPSTREAM_STORE_SQL="$PRONTO_FLAGS_RUNTIME/flags/store.sql"
           deno lint --no-config flags && deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags
+          sayt --script tools.nu nu flags/test/upstream_live_test.nu
       - name: Test the flags live commands
         run: sayt --script tools.nu nu flags/test/live_test.nu
       - name: Test the flags route with the keys plugin installed
