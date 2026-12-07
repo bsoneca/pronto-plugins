@@ -1237,3 +1237,35 @@ cases: "a plain child gets exactly the environment it is passed: a STACK_CANCEL_
 		{get: "said", expect: "cancel=unset keep=yes", why: "ownRun takes the variable out of the environment it hands runPlain, and the parent's must not bring it back"},
 	]
 }
+cases: "a local gate's pass is stamped unless SLOW is 0 or empty, and SCENARIOS_ALL (unslowed by design) is stamped whatever SLOW says (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stampDecision"},
+		{keep: "r"},
+		{get: "unset", expect: "", why: "SLOW unset: the gate slows the races itself, so the pass is stamped"},
+		{use: "r"},
+		{get: "one", expect: "", why: "SLOW=1 is the release's own slowing"},
+		{use: "r"},
+		{get: "pair", expect: "", why: "so is a named pair"},
+		{use: "r"},
+		{get: "zero", expect: true, why: "SLOW=0: not stamped, and the output says why"},
+		{use: "r"},
+		{get: "empty", expect: true, why: "an empty SLOW is the same"},
+		{use: "r"},
+		{get: "allUnset", expect: "", why: "SCENARIOS_ALL runs every scenario unslowed by design"},
+		{use: "r"},
+		{get: "allZero", expect: "", why: "with SLOW=0 too"},
+		{use: "r"},
+		{get: "allEmpty", expect: "", why: "and with SLOW empty"},
+	]
+}
+cases: "the release's local pre-gate runs the gate without the caller's SLOW (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.releaseGateEnv"},
+		{keep: "r"},
+		{get: "found", expect: true, why: "the gate's command is where the test looks for it"},
+		{use: "r"},
+		{get: "said", expect: ["slow=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW=0 does not reach the gate"},
+	]
+}

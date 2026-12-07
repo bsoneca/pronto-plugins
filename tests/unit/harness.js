@@ -428,17 +428,22 @@ export async function psqlSeen() {
 }
 
 // What tests/slow.ts makes of SLOW (PRONTO-1092): a fresh deno imports it with SLOW as given (null: unset) and no gate variables, and says the `slow` text it exported, or that the import threw.
-export async function slowOf(slowEnv) {
+export async function slowOf(slowEnv, fromGate = false) {
   const dir = await Deno.makeTempDir();
   try {
     const mod = new URL("../../harness/files/tests/slow.ts", import.meta.url).href;
-    await Deno.writeTextFile(`${dir}/m.ts`, `import { slow } from "${mod}";\nconsole.log(JSON.stringify({ slow }));\n`);
+    // From a file named tests/scenarios.ts with INTEGRATE_LOCAL_DRIVERS=all: the local gate, where an unset SLOW is slowed (`gate`).
+    const file = fromGate ? `${dir}/tests/scenarios.ts` : `${dir}/m.ts`;
+    if (fromGate) await Deno.mkdir(`${dir}/tests`);
+    await Deno.writeTextFile(file, `import { slow, gate } from "${mod}";\nconsole.log(JSON.stringify({ slow, gate }));\n`);
     const env = { ...Deno.env.toObject() };
     for (const k of ["SLOW", "SLOW_GATE", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL"]) delete env[k];
     if (slowEnv != null) env.SLOW = slowEnv;
-    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", `${dir}/m.ts`], env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+    if (fromGate) env.INTEGRATE_LOCAL_DRIVERS = "all";
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", file], env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
     const text = (b) => new TextDecoder().decode(b);
-    if (!r.success) return { threw: true, said: text(r.stderr).includes("SLOW is 1 or <cpu>,<latency ms>, not ") };
-    return { threw: false, slow: JSON.parse(text(r.stdout)).slow };
+    if (!r.success) return { threw: true, said: text(r.stderr).includes("SLOW is 0 (off), 1 or <cpu>,<latency ms>, not ") };
+    const o = JSON.parse(text(r.stdout));
+    return { threw: false, slow: o.slow, gate: o.gate };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }

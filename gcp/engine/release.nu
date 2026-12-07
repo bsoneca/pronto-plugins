@@ -1076,10 +1076,11 @@ def local-gate [app_dir: string] {
 	print $"gcp: (stamp) the rc gate's drivers on a local stack first \(integrate@local; --no-local-gate skips it\)"
 	release-record note {localGate: "ran"}
 	release-record mark gate start
-	# The verdict is the exit the shell prints as the stream's last line, not what the pipe
+	# SLOW is the gate's own (unset: the local gate slows the scenarios that measure a race), never the caller's: an exported SLOW=0 must not
+	# turn off the slowing of the pass this release then stamps. The verdict is the exit the shell prints as the stream's last line, not what the pipe
 	# raises: a gate with no `gate-exit 0` line failed, whatever else happened.
 	let out = (try {
-		^sh -c '( cd "$1" && INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
+		^sh -c '( cd "$1" && env -u SLOW INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
 	} catch {|e| [$"@@gate-exit pipe: ($e.msg)"] })
 	let verdict = ($out | where {|l| $l starts-with "@@gate-exit " } | last 1 | get -o 0 | default "@@gate-exit none")
 	release-record mark gate end

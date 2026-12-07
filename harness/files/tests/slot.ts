@@ -635,6 +635,14 @@ export const commandWeight = (args: string[], env: Record<string, string | undef
   if (asked === undefined) return env.INTEGRATE_LOCAL_DRIVERS === "all" && !env.SCENARIOS_ALL ? weights.gate : weights.stack;
   return asked !== "" && asked !== "0" ? weights.pass : weights.stack;
 };
+// Why a passing local gate's tree is not stamped as passed, or "" when it is (PRONTO-1092). The stamp lets a release skip its own
+// slowed gate for that tree, so a pass with SLOW set to 0 or to nothing (slowing off by hand: slow.ts's `gate` does not apply to a set
+// SLOW) is no such pass. SCENARIOS_ALL=1 is unslowed by design (the final gate runs every scenario as fast as it can, docs/queue-and-ci.md),
+// so its pass counts whatever SLOW says.
+export const unstampedWhy = (env: Record<string, string | undefined>) =>
+  (env.SLOW === "0" || env.SLOW === "") && !env.SCENARIOS_ALL
+    ? `SLOW is ${env.SLOW === "" ? "empty" : "0"}, so no scenario was slowed (as the release's own gate slows them): the pass is not recorded; unset SLOW to record it`
+    : "";
 // A holder's record, "<pid> <weight>[ cue mem=<GB> cores=<n>][ in=<holder>]", its holder's only while the
 // pid is the holder's: a holder that wrote none weighs a stack. A cue holder's mem is what it claims (and,
 // as it runs, what it holds when that is more). A record "<pid> <weight> mem=<GB>" (no `cue`) is a cue
@@ -3318,7 +3326,9 @@ if (import.meta.main) {
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {
       const after = await gateSteps.key();
-      if (!before || before !== after) say(`${before ? "the tree changed during the run" : "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}: the pass is not recorded`);
+      const unslowed = unstampedWhy(Deno.env.toObject());
+      if (unslowed) say(unslowed);
+      else if (!before || before !== after) say(`${before ? "the tree changed during the run" : "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}: the pass is not recorded`);
       else if (!await gateSteps.stamp(before)) { say("the pass could not be stamped"); code = 1; }
     }
   }

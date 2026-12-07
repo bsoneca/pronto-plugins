@@ -30,10 +30,12 @@ export const gate = Deno.env.get("SLOW") === undefined && Deno.env.get("INTEGRAT
   && Deno.mainModule.endsWith("/tests/scenarios.ts");
 if (gate) { Deno.env.set("SLOW", "1"); Deno.env.set("SLOW_GATE", "1"); } // the key of a scenario's record says so: a gate's green run of an unthrottled scenario is not a slowed one
 const asked = Deno.env.get("SLOW") ?? "";
+const pair = asked.split(",");
 const [cpu, latency] = asked === "" || asked === "0" ? [0, 0]
   : asked === "1" ? [4, 300]
-  : asked.split(",").map(Number);
-if (asked !== "" && asked !== "0" && !(cpu >= 1 && latency >= 0)) throw new Error(`SLOW is 1 or <cpu>,<latency ms>, not ${asked}`);
+  : pair.map(Number);
+const valid = asked === "" || asked === "0" || asked === "1" || (pair.length === 2 && pair.every((x) => x.trim() !== "") && Number.isFinite(cpu) && Number.isFinite(latency) && cpu >= 1 && latency >= 0);
+if (!valid) throw new Error(`SLOW is 0 (off), 1 or <cpu>,<latency ms>, not ${asked}`);
 
 export const slow = cpu ? `a CPU ${cpu} times slower and ${latency} ms on every request` : "";
 
