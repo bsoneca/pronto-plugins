@@ -24,9 +24,9 @@ node's CrowdSec). The same ssh process carries two more forwards, to the node's 
 (`127.0.0.1:1234`) and its registry (`127.0.0.1:5000`). The registry goes to a free local port, never to 5000, which macOS's
 AirPlay receiver holds. The buildkitd has no authentication, so another process on the Mac must not reach it: its forward is a
 unix socket (mode 0600) in a 0700 folder of the release's own, which keeps out the Mac's other users and whatever speaks only TCP (a process of the same user, another runner's job, can still dial it: that needs a separate account), under `RUNNER_TEMP` or the system's temp folder, which the buildx
-`remote` driver dials as `unix://` and which goes with the tunnel; the socket's path must fit a unix socket's 103 bytes. The API
+`remote` driver dials as `unix://` and which goes with the tunnel; the socket's path must fit a unix socket's 103 bytes and the folder's path holds no `:` or `%` (ssh splits a forward on the one and expands the other); a SIGTERM or SIGKILL of the engine leaves its ssh, log and folder until ssh ends. The API
 (TLS, client credentials) and the registry (crane has no unix socket transport) stay on ports: a local process at the registry cannot
-change what a release deploys (the digests of its own build), but can read every image, delete one (a later pull of it fails) and move tags;
+change what a release deploys (the digests of its own build, unless an app's Dockerfile builds FROM a movable tag in that registry), but can read every image, delete one (a later pull of it fails) and move tags;
 closing that needs registry authentication.
 
 The app pins in its mise the tools the engine runs: `kubectl`, `docker` (the CLI, never a

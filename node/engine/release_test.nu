@@ -72,6 +72,7 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
+[ ! -f "$d/ssh_noise" ] || echo "setsockopt TCP_NODELAY: Operation not supported on socket" >&2
 # a -L whose local end is a socket: listen on it while this ssh lives, as ssh does
 for a in "$@"; do
   case "$a" in
@@ -339,6 +340,8 @@ def main [] {
 	test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel
 	test_a_unix_socket_answers_only_while_something_listens
 	test_the_tunnel_folder_goes_when_the_tunnel_cannot_open
+	test_what_ssh_said_leaves_out_the_socket_forward_s_harmless_line
+	test_a_temp_folder_with_a_colon_or_a_percent_is_refused_before_ssh_starts
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
@@ -1582,6 +1585,42 @@ def test_the_tunnel_folder_goes_when_the_tunnel_cannot_open [] {
 	let toolong = (with-env {PATH: $path, RUNNER_TEMP: $long} { try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg } })
 	assert (has $toolong "too long for a unix socket") $toolong
 	assert (ls $long | is-empty) "the folder of the refused path is removed"
+	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
+	rm -rf $w.dir
+}
+
+def test_what_ssh_said_leaves_out_the_socket_forward_s_harmless_line [] {
+	print "test the ssh message of a dead tunnel leaves out the TCP_NODELAY line every socket connection logs, and says ssh gave no reason when nothing else is left..."
+	let d = (mktemp -d | str trim)
+	let noise = "setsockopt TCP_NODELAY: Operation not supported on socket"
+	let f = ($d | path join log)
+	[$noise $noise] | str join "\n" | save -f $f
+	assert equal (tunnel ssh-said $f) "" "only the harmless line: nothing was said"
+	[$noise "Timeout, server not responding." $noise] | str join "\n" | save -f $f
+	assert equal (tunnel ssh-said $f) "Timeout, server not responding." "the real message stays"
+	assert equal (tunnel ssh-said ($d | path join none)) "" "no log"
+	let w = (sandbox)
+	touch ($w.dir | path join ssh_noise)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| ^kill $fwd.pid; loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }; error make {msg: "forwarding Ping: no such job"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $msg "ssh said: nothing: it gave no reason") $msg
+	assert (not (has $msg "TCP_NODELAY")) $msg
+	rm -rf $d $w.dir
+}
+
+def test_a_temp_folder_with_a_colon_or_a_percent_is_refused_before_ssh_starts [] {
+	print "test a RUNNER_TEMP with a ':' or a '%' (ssh splits a forward on one and expands the other) is refused before ssh starts, and nothing is left in it..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	for ch in [":" "%"] {
+		let t = (^mktemp -d $"/tmp/nt($ch).XXXXXX" | str trim)
+		let msg = (with-env {PATH: $path, RUNNER_TEMP: $t} { try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg } })
+		assert (has $msg "has a ':' or a '%' in it") $msg
+		assert (ls $t | is-empty) $"nothing is left in ($t)"
+		rm -rf $t
+	}
 	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
 	rm -rf $w.dir
 }

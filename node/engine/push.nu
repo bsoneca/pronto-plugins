@@ -1,6 +1,6 @@
 # push.nu: the node engine's build. The images are built by the node's operator buildkitd and pushed by
 # it to the node's own registry (127.0.0.1:5000 as the node names it): `docker buildx bake --push` on the
-# Mac with a buildx `remote` builder at the buildkitd's port, which tunnel.nu forwards over the release's
+# Mac with a buildx `remote` builder at the buildkitd's unix socket, which tunnel.nu forwards over the release's
 # ssh. No Docker daemon is asked: the Mac holds only the docker CLI with its buildx plugin, in a
 # DOCKER_CONFIG of the release's own, so nothing of it is left in ~/.docker.
 #
