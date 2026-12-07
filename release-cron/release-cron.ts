@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerParse, ledgerAppend, jsonlParse, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -201,23 +201,29 @@ if (verb === "status") {
   Deno.exit(0);
 }
 // A JSON-lines file as its records (cron.js jsonlParse): no file is no records. A line that cannot be read is said once per process (not once per read),
-// skipped, and never read as a record. A file that cannot be read at all is no records and said so, unless `strict`, which throws for the caller to stop on.
+// skipped, and never read as a record; every one seen is kept in `damagedByFile` for the bisect to tell. A file that cannot be read at all is no records and
+// said so once per process, unless `strict`, which throws for the caller to stop on.
+type Damaged = { line: number; why: string; text: string };
+const damagedByFile = new Map<string, Map<string, Damaged>>();
 const damagedSaid = new Set<string>();
-const jsonl = (f: string, shape = "object", strict = false) => {
+const readJsonl = (f: string, shape = "object", strict = false) => {
   let text = "";
   try { text = Deno.readTextFileSync(f); } catch (e) {
-    if (e instanceof Deno.errors.NotFound) return [];
+    if (e instanceof Deno.errors.NotFound) return jsonlParse("");
     if (strict) throw e;
-    console.log(`release-cron: WARNING ${f} could not be read (${e}): treated as having no records`);
-    return [];
+    if (!damagedSaid.has(f)) { damagedSaid.add(f); console.log(`release-cron: WARNING ${f} could not be read (${e}): treated as having no records`); }
+    return jsonlParse("");
   }
   const r = jsonlParse(text, shape);
   for (const d of r.damaged) {
     const k = `${f}:${d.line}:${d.text}`;
+    if (!damagedByFile.has(f)) damagedByFile.set(f, new Map());
+    damagedByFile.get(f)!.set(`${d.line}:${d.text}`, d);
     if (!damagedSaid.has(k)) { damagedSaid.add(k); console.log(`release-cron: WARNING ${f}:${d.line} is not a record (${d.why}): ${d.text}\nrelease-cron: that line is skipped and decides nothing; the ${r.records.length} readable records are kept. Remove or repair it.`); }
   }
-  return r.records;
+  return r;
 };
+const jsonl = (f: string, shape = "object", strict = false) => readJsonl(f, shape, strict).records;
 // The lock: a directory (made or not, atomically) holding the run's pid, taken by a run. A lock whose holder is gone is
 // taken over; one whose holder lives is busy: launchd never overlaps its own job, and this keeps a run started by hand from overlapping it.
 const lockPath = `${state}/lock`;
@@ -336,7 +342,8 @@ if (verb === "bisect") {
   const bwt = `${share}/bisect-wt`;
   Deno.mkdirSync(dir, { recursive: true });
   const say = (s: string) => console.log(`bisect: ${s}`);
-  const runs = jsonl(`${state}/runs.jsonl`, "runs");
+  const runsR = readJsonl(`${state}/runs.jsonl`, "runs");
+  const runs = runsR.records;
   const bisects = jsonl(`${dir}/bisects.jsonl`, "bisects");
   // The oldest failed run since the last release not yet bisected: each failed run of a streak is
   // bisected in its turn, on the verdicts the ones before it settled, so a culprit the next run fails on too shows twice.
@@ -391,20 +398,31 @@ if (verb === "bisect") {
   say(`${failed.started} failed on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}); last release ${green.commit.slice(0, 8)}; ${list.length} merges between`);
   const home_ = (f: string) => `${home}/.cache/pronto/${f}`;
   // The bisect's own verdict ledger (PRONTO-991): only no file is no verdicts, and a file that cannot be read at all is the machine's and stops the
-  // bisect (unrecorded). A line that cannot be read is said loudly, once, and skipped: the verdicts that can be read are kept, and a damaged
-  // line is neither good nor bad (cron.js ledgerParse).
-  const damaged = new Map<string, { line: number; why: string }>();
+  // bisect (unrecorded). A line that cannot be read is said, skipped and told (below): the verdicts that can be read are kept, and a damaged
+  // line is neither good nor bad (cron.js jsonlParse).
+  let lastLedger = jsonlParse("", "verdict");
   const ledger = () => {
     const f = `${dir}/verdicts.v2.jsonl`;
-    let text = "";
-    try { text = Deno.readTextFileSync(f); } catch (e) { if (e instanceof Deno.errors.NotFound) return []; say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
-    const r = ledgerParse(text);
-    for (const d of r.damaged) {
-      const k = `${d.line}:${d.text}`;
-      if (!damaged.has(k)) { damaged.set(k, { line: d.line, why: d.why }); say(`WARNING ${f}:${d.line} is not a verdict (${d.why}): ${d.text}\nbisect: that line is skipped and counts for neither good nor bad; the ${r.verdicts.length} readable verdicts are kept. Remove or repair it.`); }
-    }
-    return r.verdicts;
+    try { lastLedger = readJsonl(f, "verdict", true); } catch (e) { say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
+    return lastLedger.records;
   };
+  // Every damaged line any of the bisect's files showed, told through `notify` once per set of lines (damage-told.jsonl keeps the sets told): the
+  // automatic bisect has no terminal, so its log lines are not enough. Called before the first early exit, and again before the result.
+  const damageList = () => [...damagedByFile].flatMap(([f, m]) => [...m.values()].map((d) => ({ file: f.replace(`${home}/`, "~/"), line: d.line, why: d.why })));
+  const tellDamage = () => {
+    const all = damageList();
+    if (!all.length || dry || quiet) return;
+    const key = JSON.stringify(all);
+    if (jsonl(`${dir}/damage-told.jsonl`).some((x) => x.key === key)) return;
+    tellNote(notify, `release-cron (${app}) bisect: ${all.length} damaged line(s) were skipped and decide nothing: ${all.map((d) => `${d.file}:${d.line} (${d.why})`).join("; ")}. The readable records were kept. Remove or repair the lines.`, `release-cron-damaged-${app}.md`, `release-cron ${app}: damaged lines in the bisect's files`);
+    ledgerAppend(`${dir}/damage-told.jsonl`, { key, at: new Date().toISOString() });
+  };
+  ledger();
+  tellDamage();
+  // A runs.jsonl line damaged after the last release this run read may have been a newer release: from the older one the bisect would blame a commit
+  // a later release already fixed. Nobody is named and nothing is recorded; the next readable release clears it.
+  { const greenLine = runsR.lines[runs.indexOf(green)]; const bad = damageAfter(greenLine, runsR.damaged) ? runsR.damaged.find((d) => d.line > greenLine) : undefined;
+    if (bad) { say(`${state}/runs.jsonl:${bad.line} is damaged after the last release read (${green.commit.slice(0, 8)}, line ${greenLine}): it may have been a newer release, so no commit is named and run ${failed.started} stays unbisected until a readable release follows`); unlock(); Deno.exit(0); } }
   const evidence = () => ({ strict: releaseModes(cron.rehearsal?.command), rehearsals: jsonl(home_(`rehearsals/${app}.jsonl`)), releases: gcpName ? jsonl(home_(`releases/${gcpName}.jsonl`)) : [], ledger: ledger() });
   const known: Record<string, string> = {};
   const settle = () => { const ev = evidence(); for (const c of list) known[c.sha] ??= "unknown"; for (const c of list) if (known[c.sha] === "unknown") known[c.sha] = verdict(c.sha, sig, ev); known[list.at(-1)!.sha] = "bad"; };
@@ -624,7 +642,9 @@ if (verb === "bisect") {
     for (let s = step; "test" in s && plan.length < 8; s = next(list, copy)) { const t = s.test as { sha: string; pr: number | null }; plan.push(`${t.sha.slice(0, 8)}${t.pr ? ` (#${t.pr})` : ""}`); copy[t.sha] = "bad"; }
     say(`records cover ${fromRecords} of ${list.length}; would run the check (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "whole"}, SLOW=1) on ${plan[0]} first, about ${Math.ceil(Math.log2(list.length))} checks at most (if each said bad: ${plan.join(", ")})`);
   }
-  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damaged.size ? { damaged: [...damaged.values()] } : {}) };
+  // A damaged verdict line could be newer evidence for a commit this result rests on (a lost "good" leaves an older "bad" standing): nobody is named, nothing recorded.
+  if ("culprit" in step) { ledger(); if (verdictDoubt(lastLedger.records, lastLedger.lines, lastLedger.damaged, sig, list.map((c) => c.sha))) stop(`a damaged line of ${dir}/verdicts.v2.jsonl sits after verdicts this result rests on: it may hold a newer verdict of a commit, so no commit is named (${(step.culprit as { sha: string }).sha.slice(0, 8)} stands as the culprit on the readable ones); nothing recorded`, "no"); }
+  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damageList().length ? { damaged: damageList() } : {}) };
   if ("culprit" in step) {
     const c = step.culprit as { sha: string; pr: number | null; branch: string | null; subject: string };
     Object.assign(result, { culprit: c.sha, pr: c.pr, branch: c.branch, subject: c.subject });
@@ -638,10 +658,6 @@ if (verb === "bisect") {
   // Told, once per culprit: the pull request (a comment) and a session (a notes file the session
   // reads: the author's when the PR body names one, else the lead's), and a macOS notification.
   const prior = bisects;
-  // A damaged ledger line is told once per set of lines, whatever the bisect found.
-  if (damaged.size && !quiet && !prior.some((x) => JSON.stringify(x.damaged) === JSON.stringify(result.damaged))) {
-    tellNote(notify, `release-cron (${app}) bisect: ${damaged.size} line(s) of ${dir}/verdicts.v2.jsonl are not verdicts (line ${[...damaged.values()].map((d) => d.line).join(", ")}) and were skipped; the readable verdicts were kept. Remove or repair them.`, `release-cron-ledger-damaged-${app}.md`, `release-cron ${app}: damaged verdicts in the bisect's ledger`);
-  }
   const said = prior.some((x) => x.culprit && x.culprit === result.culprit && x.notified);
   if (!result.culprit && (result.range || why) && !quiet) {
     result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `The culprit is one of: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;
@@ -651,6 +667,7 @@ if (verb === "bisect") {
     const msg = `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisecting main since the last release ${green.commit.slice(0, 8)} names ${(result.culprit as string).slice(0, 8)}, PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} ${info.title}. ${ran} checks run, ${fromRecords} commits settled by records. Bisect only reports; nothing is reverted. Log: ${state}/runs/${failed.started}.log`;
     result.notified = tellPr(slug, notify, result.pr as number, info, msg, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, `PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} broke release-cron ${app}`);
   }
+  tellDamage();
   ledgerAppend(`${dir}/bisects.jsonl`, result);
   // In runs.jsonl beside the runs, for `report`; its own outcome, which no rule of the schedule reads.
   ledgerAppend(`${state}/runs.jsonl`, { app, started: local(Date.now()), steps: {}, outcome: outcomes.bisect, commit: failed.commit, detail: { bisect: result } });

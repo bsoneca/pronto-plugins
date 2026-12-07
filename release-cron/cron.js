@@ -558,17 +558,27 @@ const recordShapes = {
 };
 export const jsonlParse = (text, shape = "object") => {
   const ok = recordShapes[shape];
-  const records = [], damaged = [];
+  const records = [], lines = [], damaged = [];
   (text ?? "").split("\n").forEach((l, i) => {
     if (!l.trim()) return;
     let rec, why = "";
     try { rec = JSON.parse(l); why = ok(rec) ? "" : "not a record"; } catch { why = "not JSON"; }
-    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else records.push(rec);
+    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else { records.push(rec); lines.push(i + 1); }
   });
-  return { records, damaged };
+  return { records, lines, damaged };
 };
 // The bisect's verdict ledger: only "good" and "bad" are verdicts.
 export const ledgerParse = (text) => { const { records, damaged } = jsonlParse(text, "verdict"); return { verdicts: records, damaged: damaged.map((d) => d.why === "not a record" ? { ...d, why: "not a verdict record" } : d) }; };
+// Whether a damaged line sits after a record (`line`: the record's own line number): what it was may have been a later record, so a decision
+// that rests on the record, and on nothing after it, cannot be made. A runs.jsonl line torn after the last release read may be a newer release.
+export const damageAfter = (line, damaged) => (damaged ?? []).some((d) => d.line > line);
+// Whether a damaged line of the verdict ledger could be newer evidence for a commit the result rests on: any damaged line after the first
+// ledger record (`records`, at `lines`) of this failure's kind and names for one of `shas`. The damaged line's own commit is not known, and the
+// newest verdict of a commit is the one that counts, so an older "bad" may stand for a commit a lost "good" has cleared.
+export const verdictDoubt = (records, lines, damaged, sig, shas) => {
+  const used = records.map((r, i) => (shas.includes(r.commit) && r.kind === sig.kind && (r.names ?? []).join(",") === (sig.names ?? []).join(",") ? lines[i] : null)).filter((l) => l !== null);
+  return used.length > 0 && damageAfter(Math.min(...used), damaged);
+};
 // What an append writes to one of those files: the record's line, after a newline when the file ends in anything but one (`tail`: its last character, "" for
 // none), so a write that was cut off stays one damaged line of its own and the next record is not run into it.
 export const ledgerLine = (tail, record) => `${tail !== "" && tail !== "\n" ? "\n" : ""}${JSON.stringify(record)}\n`;
@@ -581,7 +591,7 @@ export const ledgerAppend = (file, record) => {
       const n = r.statSync().size;
       if (n > 0) { r.seekSync(n - 1, Deno.SeekMode.Start); const b = new Uint8Array(1); r.readSync(b); tail = String.fromCharCode(b[0]); }
     } finally { r.close(); }
-  } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+  } catch (e) { if (!(e instanceof Deno.errors.NotFound)) tail = "?"; }   // a tail that cannot be read is not known to end a line: the record starts a line of its own
   const bytes = new TextEncoder().encode(ledgerLine(tail, record));
   const f = Deno.openSync(file, { append: true, create: true });
   try { let w = 0; while (w < bytes.length) w += f.writeSync(bytes.subarray(w)); f.syncSync(); } finally { f.close(); }
