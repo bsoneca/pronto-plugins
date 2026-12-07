@@ -2661,8 +2661,9 @@ const onStop = (on: (sig: string) => void) => {
   return () => { for (const [s, h] of handlers) Deno.removeSignalListener(s, h); };
 };
 // A command run as a plain child, as before the owner: inside a live run, the outer owner covers what it starts.
-async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string>): Promise<OwnResult> {
-  const c = new Deno.Command(cmd[0], { args: cmd.slice(1), cwd: opts.cwd, env, stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: opts.pgroup }).spawn();
+// `env` is the whole environment (clearEnv): Deno overlays one on the parent's otherwise, and a variable ownRun took out of it (STACK_CANCEL_FILE) would reach the command all the same.
+export async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string>): Promise<OwnResult> {
+  const c = new Deno.Command(cmd[0], { args: cmd.slice(1), cwd: opts.cwd, env, clearEnv: true, stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: opts.pgroup }).spawn();
   opts.onSpawn?.(c.pid);
   if (opts.rootOut) Deno.writeTextFileSync(opts.rootOut, `${c.pid}\n`);
   let stopped = 0;

@@ -1227,3 +1227,13 @@ cases: "a slot granted to a claim that was cancelled meanwhile is given back, an
 		{get: "releasedInAll", expect: 1, why: "a claim with no cancel keeps its slot"},
 	]
 }
+cases: "a plain child gets exactly the environment it is passed: a STACK_CANCEL_FILE the process holds does not reach it": {
+	suite: "machine"
+	steps: [
+		{call: "machine.plainKeepsNoCancel"},
+		{keep: "r"},
+		{get: "code", expect: 0},
+		{use: "r"},
+		{get: "said", expect: "cancel=unset keep=yes", why: "ownRun takes the variable out of the environment it hands runPlain, and the parent's must not bring it back"},
+	]
+}

@@ -94,6 +94,10 @@ releaseCases: {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "rehearsalStopped"}}
 		want: {top: "failed", fixFirst: true, bisects: false}
 	}
+	"a preview that could not be started (its cancel marker): never bisected, no commit blamed": {
+		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "previewNotStarted"}}
+		want: {top: "failed", bisects: false}
+	}
 	"a tree that moved under the run: never bisected": {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "treeMoved"}}
 		want: {top: "failed", bisects: false}
