@@ -17,7 +17,7 @@
 // watches changed since the last run that released; else `./saytw verify@local`, then `./saytw release@gcp`
 // on that tree, then production confirmed; one line in the log. An app whose release.cue names
 // GCP.rehearsal has its rehearsal in the cloud, inside release@gcp (a Cloud Run job against the rc
-// preview): the run then takes no slot and runs nothing heavy here, and records the job's minutes and cost. No step has a time limit: a stuck one
+// preview): the run then takes no slot and runs nothing heavy here, and records the job's minutes and cost. No step has a time limit (but the rehearsal's optional ceiling, PRONTO-990): a stuck one
 // is seen in the log (a line every 5 min while it runs), never killed; a lock keeps two from overlapping. Every run is measured: its
 // steps, and inside them the rehearsal's and the release's phases, for `report`.
 // A run holds the machine while it works: ~/.cache/pronto/release-active (RELEASE_ACTIVE names another),
@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -762,7 +762,7 @@ if (verb === "install") {
     sh("launchctl", ["bootout", `gui/${uid}/${label}`]);
     must("launchctl", ["bootstrap", `gui/${uid}`, agent]);
   }
-  console.log(`${label}: a run ${cron.gap} min after the last release, checked every ${cron.poll} min, from ${wt} (main ${head.slice(0, 8)}); no step has a time limit`);
+  console.log(`${label}: a run ${cron.gap} min after the last release, checked every ${cron.poll} min, from ${wt} (main ${head.slice(0, 8)}); ${cron.rehearsal.ceiling ? `the rehearsal's ceiling is ${cron.rehearsal.ceiling} min after its slot, no other step has a time limit` : "no step has a time limit"}`);
   Deno.exit(0);
 }
 if (verb !== "run") throw new Error(`${verb}: run, install, uninstall, pause, resume, status, report or bisect`);
@@ -782,7 +782,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -995,7 +995,8 @@ const children = new Map<number, string>();
 const wrappedLive = new Map<string, number>();
 const stopWrapped = () => { if (keyless) sh("/usr/bin/sudo", wrapStop(keyless.n, app, Deno.pid), undefined, {}, 60); };
 // The ms a stopped child gets before KILL, and a preview's `down` after them (it is tagged "down", never stopped by a signal).
-const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;
+// RELEASE_CRON_TEARDOWN_GRACE_MS shortens the rehearsal's teardown grace for the scratch tests, which cannot wait five minutes.
+const STOP_GRACE = 60_000, TEARDOWN_GRACE = Number(Deno.env.get("RELEASE_CRON_TEARDOWN_GRACE_MS")) || 300_000;
 // Stopped: every child's group stopped and gone (killed after a minute) before the run ends and its
 // lock goes, so the next run never starts beside what this one started.
 // The lock goes last (signalStep): after the children are gone (bounded) and a preview has finished its `up` and its `down` (not bounded: its remote
@@ -1038,14 +1039,39 @@ const send = (root: number, sig: string) => {
   for (const p of t.pids) sh("kill", [`-${sig}`, String(p)], undefined, {}, 10);
 };
 const alive = (root: number) => tree(root).pids.length > 0;
+// The processes of root's tree with the start time each had, as `ps` reads it: a pid taken again by another process since is never taken for the one that ended.
+const identities = (root: number) => {
+  const rows = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30).out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+  const pids = new Set([root]);
+  for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
+  return { all: rows, mine: rows.filter((r) => pids.has(r.pid)) };
+};
 const HEARTBEAT = 5 * 60_000;
 const killers = new Map<number, ReturnType<typeof setTimeout>>();
 // `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
+// The tree is read before TERM: a child that ignores it and outlives its parent is re-parented, so the tree read after would no longer reach it. After the grace
+// the ones of that reading still alive with the same start time are killed, and the group the child made (its own pgid), and nothing else: a process that left
+// the tree and the group after the reading is out of reach, which the wait for the pipes (PIPES_WAIT) is bounded for.
+const stoppedAt = new Map<number, { at: number; grace: number }>();
 function stop(pgid: number, grace = 60_000) {
+  const before = identities(pgid).mine;
   send(pgid, "TERM");
-  killers.set(pgid, setTimeout(() => { if (alive(pgid)) send(pgid, "KILL"); }, grace));
+  stoppedAt.set(pgid, { at: Date.now(), grace });
+  killers.set(pgid, setTimeout(() => {
+    // What the root started since, while the root still shows it; then the child's own group, as long as anything of it lives (its pgid is then still the child's:
+    // the kernel gives no pid to another process while a group holds it); then the ones read before TERM, by pid and start time.
+    if (alive(pgid)) send(pgid, "KILL");
+    const now = identities(pgid).all;
+    if (now.some((r) => r.pgid === pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+    const started = new Map(now.map((r) => [r.pid, r.start]));
+    for (const r of before) if (started.get(r.pid) === r.start) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
+  }, grace));
 }
+// The rehearsal's newest output lines, kept as evidence when the run ends as hung.
+const outputTail: string[] = [];
+// How long the pipes of a stopped child are waited for after its grace: what outlived its KILL's reach must not hold the run, and so its lock, for ever.
+const PIPES_WAIT = 10_000;
 // Every running child that carries `tag` stopped (the loser of the rehearsal and preview's race).
 const stopTagged = (tag: string, grace?: number) => { if ((wrappedLive.get(tag) ?? 0) > 0) stopWrapped(); for (const [pgid, t] of children) if (t === tag) stop(pgid, grace); };
 async function child(cmd: string, args: string[], cwd: string, env: Record<string, string>, watch: (l: string) => void = () => {}, tag = "", clearEnv = false, stdinFile = "") {
@@ -1064,14 +1090,26 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
       log(chunk);
       const lines = (partial + dec.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop()!;
+      if (tag === "rehearsal") { outputTail.push(...lines); outputTail.splice(0, Math.max(0, outputTail.length - 200)); }
       lines.forEach(watch);
     }
   };
-  await Promise.all([relay(p.stdout), relay(p.stderr)]);
+  const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
   const { code } = await p.status;
+  // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
+  // only until its grace and PIPES_WAIT have passed, which is after its KILL.
+  for (;;) {
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
+    clearTimeout(t);
+    if (closed) break;
+    const s = stoppedAt.get(p.pid);
+    if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+  }
   clearInterval(beat);
   clearTimeout(killers.get(p.pid));
   killers.delete(p.pid);
+  stoppedAt.delete(p.pid);
   children.delete(p.pid);
   return { code };
 }
@@ -1224,6 +1262,8 @@ try {
     return { code: agreed };
   };
   // The rehearsal to its verdict: its slot waited for, then the command run. `got`: whether the slot was taken (or none was wanted).
+  // The rehearsal ended for running past releaseCron.rehearsal.ceiling (PRONTO-990): minutes run after its slot, the ceiling, and its last lines.
+  let hung = null as { ranMin: number; ceilingMin: number; lastLines: string[] } | null;
   const rehearsalRun = async () => {
     let got = !wantSlot;
     // When the claim began and when the slot admitted it (no slot wanted: at once), for a beside run's `slot` (besideTimes).
@@ -1246,6 +1286,22 @@ try {
         if (ours && holds(owner, holdDir, cron.rehearsal.holder) && owner.startsWith(`${pid} `)) { got = true; admitted = Date.now(); step(cron.steps.slot); active("rehearse"); say(`slot taken: ${e.name}`); return; }
       }
     }, 5000);
+    // The ceiling (releaseCron.rehearsal.ceiling, none unless the app sets it): the rehearsal's running time after its slot, added up a tick at a time with each
+    // tick counted at twice its length at most (cron.js ranAfter), so a sleep or a clock jump is not time run. Past it the rehearsal's own process tree is ended, as
+    // a signal ends it, with the grace its teardown gets; the run then ends as `hung`. A wait for the slot (or a preview beside it) is not running time.
+    const ceilingMin = own && !dry ? cron.rehearsal.ceiling : undefined;
+    const tickMs = ceilingMin ? ceilingTick(ceilingMin) : 0;
+    let ran = 0, tickAt = Date.now();
+    const ceiling = ceilingMin ? setInterval(() => {
+      const now = Date.now(), dt = now - tickAt;
+      tickAt = now;
+      if (!got || hung) return;
+      ran = ranAfter(ran, dt, tickMs);
+      if (ran < ceilingMin * 60_000) return;
+      hung = { ranMin: Math.round(ran / 6000) / 10, ceilingMin, lastLines: hungTail(outputTail) };
+      say(`the rehearsal has run ${hung.ranMin} min since its slot, past its ceiling of ${ceilingMin} min: ending its process tree; its last lines are kept in the run's record`);
+      stopTagged("rehearsal", TEARDOWN_GRACE);
+    }, tickMs) : undefined;
     // STACK_PRIORITY=release puts its claim at the head of the pool's line, ahead of every claim a
     // pull request's gate or a launch is waiting with (tests/slot.ts).
     // The rehearsal's own output names the new-feature scenarios it passed on and the ones that flaked on their one retry.
@@ -1258,6 +1314,7 @@ try {
     const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
     const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);
+    clearInterval(ceiling);
     // Every check passed already for this tree: the rehearsal took no slot and waited for none.
     if (!got && gate.code === 0) { got = true; admitted = began; step(cron.steps.slot); active("rehearse"); }
     return { gate, got, began, admitted };
@@ -1320,6 +1377,8 @@ try {
     outcome = rehearsalResult!;
   } else outcome = await rehearsalRun();
   const { gate, got } = outcome;
+  // A rehearsal ended for its ceiling is no verdict of the tree, whatever its exit: it follows the no-verdict path (nothing released, never bisected) under its own cause, with the last lines it printed kept in the record.
+  if (hung) { if (own && !dry && !beside) step(cron.steps.rehearse); run.hung = { ranMin: hung.ranMin, ceilingMin: hung.ceilingMin, exit: gate.code, lastLines: hung.lastLines }; const f = failureOf("hung", { ranMin: hung.ranMin, ceilingMin: hung.ceilingMin, downFailed }); tellNote(cron.notify, `release-cron (${app}): ${f.why} (${head.slice(0, 8)}); the rehearsal's last lines are in the run's record (hung.lastLines).`, `release-cron-hung-${app}.md`, `release-cron ${app}: a rehearsal outran its ceiling`); end(outcomes.failed, f.why, 1, f.cause); }
   // Exit 3 before its slot (a ledger key it could not read, a start mark it could not write) is no verdict as well.
   // So is a rehearsal stopped by a signal (130, or killed: 128 and above), the machine's doing, not the tree's.
   // And a rehearsal its wrapper timed out (124, timeout(1): Studio's integrate@k8s).

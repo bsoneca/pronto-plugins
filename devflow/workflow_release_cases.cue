@@ -86,6 +86,10 @@ releaseCases: {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "noVerdict"}}
 		want: {top: "failed", fixFirst: true, bisects: false}
 	}
+	"a rehearsal ended past its ceiling (hung): failed, never bisected, still fix-first": {
+		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "hung"}}
+		want: {top: "failed", fixFirst: true, bisects: false}
+	}
 	"a rehearsal stopped because the preview failed first: never bisected": {
 		in: {app: "brawl-chess", now: _now, lastEnd: _now, unhandled: true, exit: 1, lastRun: {outcome: "failed", cause: "rehearsalStopped"}}
 		want: {top: "failed", fixFirst: true, bisects: false}

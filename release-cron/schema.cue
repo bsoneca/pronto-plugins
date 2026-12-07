@@ -41,6 +41,9 @@ releaseCron: #Cron
 		command: *["./saytw", "verify@local"] | [...string] | null
 		slot:    *true | bool
 		holder:  *_holder | string
+		// A ceiling on the rehearsal's running time, in minutes (fractions allowed), counted from the moment it holds its slot (PRONTO-990; README, step 3).
+		// Past it the driver ends the rehearsal's process tree and the run fails as `hung`: no verdict, never released, never bisected. Unset: no ceiling.
+		ceiling?: number & >0
 	}
 	// A Mac-side step run after the rehearsal passes and before the preview and the release: the app's phone scenarios on an
 	// emulator. Run in the app's folder; its exit says pass or fail. Skipped, and said in the run's log, where release-cron
@@ -76,6 +79,7 @@ releaseCron: #Cron
 		treeMoved:        "the run's tree moved"
 		androidFailed:    "the android step failed"
 		preReleaseRefused: "the pre-release check refused"
+		hung:              "the rehearsal outran its ceiling"
 	}
 	// The names a run's `outcome` takes in runs.jsonl and release-cron.log, written once here and exported with the causes
 	// (causes.js, the export package): release-cron.ts and cron.js build every outcome from them, and pronto's metrics imports
