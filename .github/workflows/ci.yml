@@ -94,6 +94,10 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/fetchref_test.sh
           # the owner's pause latch and the private pause each stop a run, neither clearing the other; a cd.cue naming another app refuses: PRONTO-2544, PRONTO-3185
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/latch_test.sh
+          # a line of the bisect's verdict ledger that cannot be read is reported and skipped, never a stop; an append after a torn tail starts a line of its own: PRONTO-991
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/ledger_test.sh
+          # the driver type-checks laid out as an app's copy is (deno check): PRONTO-992
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/typecheck_test.sh
           sayt --script tools.nu cue vet -c ./prod-watch
           sayt --script tools.nu cue vet -c -t package=check ./prod-watch/export
           sayt --script tools.nu cue vet -c ./status

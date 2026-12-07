@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerParse, ledgerAppend, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -373,13 +373,20 @@ if (verb === "bisect") {
   const list: Merge[] = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", `${green.commit}..${failed.commit}`]).split("\n"));
   say(`${failed.started} failed on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}); last release ${green.commit.slice(0, 8)}; ${list.length} merges between`);
   const home_ = (f: string) => `${home}/.cache/pronto/${f}`;
-  // The bisect's own verdict ledger is read strictly: only no file is no verdicts; a line that cannot be read stops the
-  // bisect (unrecorded), rather than dropping every verdict before it.
+  // The bisect's own verdict ledger (PRONTO-991): only no file is no verdicts, and a file that cannot be read at all is the machine's and stops the
+  // bisect (unrecorded). A line that cannot be read is said loudly, once, and skipped: the verdicts that can be read are kept, and a damaged
+  // line is neither good nor bad (cron.js ledgerParse).
+  const damaged = new Map<string, { line: number; why: string }>();
   const ledger = () => {
     const f = `${dir}/verdicts.v2.jsonl`;
     let text = "";
     try { text = Deno.readTextFileSync(f); } catch (e) { if (e instanceof Deno.errors.NotFound) return []; say(`${f} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); }
-    return text.split("\n").filter(Boolean).map((l, i) => { try { return JSON.parse(l); } catch (e) { say(`${f}:${i + 1} could not be read (${e}): the bisect stops`); unlock(); Deno.exit(1); } });
+    const r = ledgerParse(text);
+    for (const d of r.damaged) {
+      const k = `${d.line}:${d.text}`;
+      if (!damaged.has(k)) { damaged.set(k, { line: d.line, why: d.why }); say(`WARNING ${f}:${d.line} is not a verdict (${d.why}): ${d.text}\nbisect: that line is skipped and counts for neither good nor bad; the ${r.verdicts.length} readable verdicts are kept. Remove or repair it.`); }
+    }
+    return r.verdicts;
   };
   const evidence = () => ({ strict: releaseModes(cron.rehearsal?.command), rehearsals: jsonl(home_(`rehearsals/${app}.jsonl`)), releases: gcpName ? jsonl(home_(`releases/${gcpName}.jsonl`)) : [], ledger: ledger() });
   const known: Record<string, string> = {};
@@ -445,7 +452,7 @@ if (verb === "bisect") {
   if (!dry) { const h = halt(); if (h) stop(h); }
   // The check runs the old commits' code as this account, which a keyless rehearsal exists to keep from it: records only, nothing run.
   if (keyless || badAs) stop(`PRONTO_REHEARSE_AS is set: the bisect would run old commits' code as the release account, so it is skipped; no commit named`);
-  const verdicts = (sha: string, v: string) => Deno.writeTextFileSync(`${dir}/verdicts.v2.jsonl`, JSON.stringify({ commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() }) + "\n", { append: true });
+  const verdicts = (sha: string, v: string) => ledgerAppend(`${dir}/verdicts.v2.jsonl`, { commit: sha, kind: sig.kind, names: sig.names, verdict: v, at: new Date().toISOString() });
   // The failing check on a commit's tree: ONLY the failed scenarios, slowed as the rehearsal runs
   // them, in its own process group, with no time limit (a line every 5 minutes says it is still running).
   // A signal stops the check's group (TERM, then KILL after 30 s) and gives the lock back first, so a
@@ -600,7 +607,7 @@ if (verb === "bisect") {
     for (let s = step; "test" in s && plan.length < 8; s = next(list, copy)) { const t = s.test as { sha: string; pr: number | null }; plan.push(`${t.sha.slice(0, 8)}${t.pr ? ` (#${t.pr})` : ""}`); copy[t.sha] = "bad"; }
     say(`records cover ${fromRecords} of ${list.length}; would run the check (${sig.names.length ? `ONLY=${sig.names.join(",")}` : "whole"}, SLOW=1) on ${plan[0]} first, about ${Math.ceil(Math.log2(list.length))} checks at most (if each said bad: ${plan.join(", ")})`);
   }
-  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}) };
+  const result: Record<string, unknown> = { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords, ...(why ? { why } : {}), ...(damaged.size ? { damaged: [...damaged.values()] } : {}) };
   if ("culprit" in step) {
     const c = step.culprit as { sha: string; pr: number | null; branch: string | null; subject: string };
     Object.assign(result, { culprit: c.sha, pr: c.pr, branch: c.branch, subject: c.subject });
@@ -614,6 +621,10 @@ if (verb === "bisect") {
   // Told, once per culprit: the pull request (a comment) and a session (a notes file the session
   // reads: the author's when the PR body names one, else the lead's), and a macOS notification.
   const prior = bisects;
+  // A damaged ledger line is told once per set of lines, whatever the bisect found.
+  if (damaged.size && !quiet && !prior.some((x) => JSON.stringify(x.damaged) === JSON.stringify(result.damaged))) {
+    tellNote(notify, `release-cron (${app}) bisect: ${damaged.size} line(s) of ${dir}/verdicts.v2.jsonl are not verdicts (line ${[...damaged.values()].map((d) => d.line).join(", ")}) and were skipped; the readable verdicts were kept. Remove or repair them.`, `release-cron-ledger-damaged-${app}.md`, `release-cron ${app}: damaged verdicts in the bisect's ledger`);
+  }
   const said = prior.some((x) => x.culprit && x.culprit === result.culprit && x.notified);
   if (!result.culprit && (result.range || why) && !quiet) {
     result.notified = tellNote(notify, `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisect: ${why || "no commit left to test"}. ${result.range ? `The culprit is one of: ${list.filter((c) => (result.range as string[]).includes(c.sha)).map((c) => `${c.sha.slice(0, 8)}${c.pr ? ` #${c.pr}${c.branch ? ` ${c.branch}` : ""}` : ""}`).join(", ")}.` : "No commit is blamed: look at what else ran on the machine then."} Log: ${state}/runs/${failed.started}.log`, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, "release-cron bisect") || undefined;

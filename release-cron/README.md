@@ -244,7 +244,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
    (`~/.cache/pronto/releases/`: live is good, a failed rc test run bad) for a release failure, the
    rehearsal records (`~/.cache/pronto/rehearsals/`: passed, failed) for a rehearsal failure, a dirty
    tree none, plus the verdicts earlier bisects ran (`bisect/verdicts.v2.jsonl`, the v2 ledger: a verdict an older rule saved is never
-   read, and a line that cannot be read stops the bisect unrecorded rather than dropping the verdicts before it).
+   read, and a line that cannot be read (an append cut off, two records run together) is said loudly in the bisect's log, told once to `notify`, recorded as `damaged` in the bisect's record and skipped: the verdicts that can be read are kept, and a damaged line is neither good nor bad. An append starts a line of its own after a tail with no newline, so one torn write damages one line only; a ledger file that cannot be read at all still stops the bisect unrecorded).
 3. For the middle merge the records leave unknown, `#Cron.bisect.command` (`./saytw integrate@local`)
    runs in that commit's tree with `ONLY=<the failed scenarios>`, `SCENARIOS_ALL=1` and `SLOW=1`, as a plain claim on the
    machine's slots (the app's `tests/slot.ts`): it waits for release-active like any job, never holds

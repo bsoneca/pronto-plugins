@@ -542,6 +542,39 @@ export const verdict = (commit, sig, ev) => {
   return seen.length ? seen.at(-1)[1] : "unknown";
 };
 
+// The bisect's verdict ledger, bisect/verdicts.v2.jsonl: a line a verdict, {commit, kind, names, verdict, at} (PRONTO-991). A line that cannot be
+// read (an append cut off by a crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line
+// counts for neither good nor bad (only "good" and "bad" are verdicts). `line` is the file's own line number, `text` the line cut to 120 characters.
+const isVerdictRecord = (r) => r !== null && typeof r === "object" && !Array.isArray(r) && typeof r.commit === "string" && r.commit !== "" && typeof r.kind === "string"
+  && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string")));
+export const ledgerParse = (text) => {
+  const verdicts = [], damaged = [];
+  (text ?? "").split("\n").forEach((l, i) => {
+    if (!l.trim()) return;
+    let rec, why = "";
+    try { rec = JSON.parse(l); why = isVerdictRecord(rec) ? "" : "not a verdict record"; } catch { why = "not JSON"; }
+    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else verdicts.push(rec);
+  });
+  return { verdicts, damaged };
+};
+// What an append writes to the ledger: the record's line, after a newline when the file ends in anything but one (`tail`: its last character, "" for
+// none), so a write that was cut off stays one damaged line of its own and the next record is not run into it.
+export const ledgerLine = (tail, record) => `${tail !== "" && tail !== "\n" ? "\n" : ""}${JSON.stringify(record)}\n`;
+// Appends a record to the ledger file as ledgerLine says, in one write, synced.
+export const ledgerAppend = (file, record) => {
+  let tail = "";
+  try {
+    const r = Deno.openSync(file, { read: true });
+    try {
+      const n = r.statSync().size;
+      if (n > 0) { r.seekSync(n - 1, Deno.SeekMode.Start); const b = new Uint8Array(1); r.readSync(b); tail = String.fromCharCode(b[0]); }
+    } finally { r.close(); }
+  } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+  const bytes = new TextEncoder().encode(ledgerLine(tail, record));
+  const f = Deno.openSync(file, { append: true, create: true });
+  try { let w = 0; while (w < bytes.length) w += f.writeSync(bytes.subarray(w)); f.syncSync(); } finally { f.close(); }
+};
+
 // The next step of the search over `commits` (oldest first; the commit before them is good, the
 // last is bad), given each one's verdict (`known`: sha -> good|bad|unknown). Done: the first bad
 // commit after the last good one before it, when they are adjacent; else the commit in the middle
@@ -688,6 +721,7 @@ export const flagsReleasedDue = (marker, head) => (marker ?? "").trim() !== head
 // Runs that command, with a limit (`timeoutMs`, 120 s by default), and says how it went: "ok", or "failed (...)" with the exit,
 // its last stderr line, or the time limit; null where the app names none. Whatever happens it returns: a record that cannot be
 // written never changes a run's outcome.
+/** @param {string[] | null} command @param {string} dir @param {{ cwd?: string, env?: Record<string, string>, timeoutMs?: number }} [opts] @returns {Promise<string | null>} */
 export const recordFlagsReleased = async (command, dir, { cwd, env, timeoutMs = 120_000 } = {}) => {
   const argv = flagsReleasedArgv(command, dir);
   if (!argv) return null;
