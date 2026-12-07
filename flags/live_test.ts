@@ -8,13 +8,16 @@ import { request } from "node:http";
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const dec = new TextDecoder();
 
-// Ports the kernel hands out, never a guess: a fixed range drawn at random sits inside the one outgoing
-// connections take from, and a port found taken makes flagd exit at once.
-function freePorts(n: number): number[] {
-  const ls = Array.from({ length: n }, () => Deno.listen({ hostname: "127.0.0.1", port: 0 }));
-  const ports = ls.map((l) => (l.addr as Deno.NetAddr).port);
-  for (const l of ls) l.close();
-  return ports;
+// The one port flagd cannot be asked to pick: its OFREP port (FLAGD_OFREP_PORT=0 binds one, but flagd logs "listening at 0",
+// not the port it got). The kernel hands it out, never a guess: a fixed range drawn at random sits inside the one outgoing
+// connections take from. Between this listener closing and flagd binding it another process may take it, which flagd then reports
+// by exiting at once (`died`); nothing in flagd's interface closes that window. Its other ports (--port, --management-port,
+// --sync-port) are 0 here: flagd binds any free one, and the tests read none of them.
+function freePort(): number {
+  const l = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const port = (l.addr as Deno.NetAddr).port;
+  l.close();
+  return port;
 }
 // A child process with its stderr kept and its status read once. `died` says why it is gone (so a caller
 // waiting on it fails with the child's own words, not with a connection refused); `stop` is safe on a child
@@ -132,8 +135,8 @@ Deno.test({ name: "flagd serves the live source over the baked file, by account 
   const baked = await cue(dir, "flagd.document");
   await Deno.writeTextFile(`${dir}/baked.json`, JSON.stringify({ ...baked, flags: { ...baked.flags, premium: { ...baked.flags.premium, targeting: undefined } } }));
   await Deno.writeTextFile(`${dir}/live.json`, JSON.stringify(baked));
-  const [port, p1, p2, p3] = freePorts(4);
-  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/baked.json`, "--port", `${p1}`, "--management-port", `${p2}`, "--sync-port", `${p3}`, "--ofrep-sse-enabled=false", "--context-from-header", "X-Pronto-Host=host"],
+  const port = freePort();
+  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/baked.json`, "--port", "0", "--management-port", "0", "--sync-port", "0", "--ofrep-sse-enabled=false", "--context-from-header", "X-Pronto-Host=host"],
     { FLAGD_OFREP_PORT: `${port}`, FLAGD_SOURCES: JSON.stringify([{ uri: `${dir}/live.json`, provider: "file" }]) });
   const ask = async (host: string, account?: string) => {
     for (let i = 0; ; i++) {
@@ -171,13 +174,16 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
     .flatMap((l) => { const m = l.match(/^\t\t"(.*)"$/); return m ? [m[1].replaceAll('\\"', '"')] : []; })
     .filter((l) => !l.startsWith("  # pronto-flags"));
   eq(route.some((l) => l.includes("forward_auth")), true, "the route asks the auth service");
-  const [ofrep, door, auth, p1, p2, p3] = freePorts(6);
-  const authServer = Deno.serve({ port: auth, onListen() {} }, (req) => {
+  // The door listens on a unix socket in the temp folder (`bind unix/`), the auth stand-in on a port the system picks.
+  const ofrep = freePort();
+  const door = `${dir}/door.sock`;
+  const authServer = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, (req) => {
     const m = (req.headers.get("authorization") ?? "").match(/^Bearer tok-([a-z-]+)$/);
     return new Response(null, { status: 204, headers: m ? { "x-pronto-account": m[1] } : {} });
   });
-  await Deno.writeTextFile(`${dir}/Caddyfile`, `{\n  admin off\n  auto_https off\n}\n:${door} {\n${route.join("\n")}\n  handle {\n    respond 404\n  }\n}\n`);
-  const flagdProc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", `${p1}`, "--management-port", `${p2}`, "--sync-port", `${p3}`, "--ofrep-sse-enabled=false",
+  const auth = authServer.addr.port;
+  await Deno.writeTextFile(`${dir}/Caddyfile`, `{\n  admin off\n  auto_https off\n}\n:80 {\n  bind unix/${door}\n${route.join("\n")}\n  handle {\n    respond 404\n  }\n}\n`);
+  const flagdProc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", "0", "--management-port", "0", "--sync-port", "0", "--ofrep-sse-enabled=false",
     "--context-from-header", "X-Pronto-Host=host", "--context-from-header", "X-Pronto-Account=targetingKey"],
     { FLAGD_OFREP_PORT: `${ofrep}` });
   const caddyProc = launch(caddy!, ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
@@ -188,7 +194,7 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
     const body = JSON.stringify({ context: opts.key ? { targetingKey: opts.key } : {} });
     for (let i = 0; ; i++) {
       const [status, text] = await new Promise<[number, string]>((resolve, reject) => {
-        const req = request({ host: "127.0.0.1", port: door, path: "/ofrep/v1/evaluate/flags/premium", method: "POST", headers: {
+        const req = request({ socketPath: door, path: "/ofrep/v1/evaluate/flags/premium", method: "POST", headers: {
           "content-type": "application/json", host: opts.host ?? "shop.example", ...(opts.claim ? { "x-pronto-account": opts.claim } : {}), ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) } },
         (res) => { let t = ""; res.on("data", (c) => t += c); res.on("end", () => resolve([res.statusCode!, t])); });
         req.on("error", reject);
@@ -203,7 +209,7 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   const raw = async (path: string, headers: Record<string, string> = {}, body = "{}"): Promise<[number, Body]> => {
     for (let i = 0; ; i++) {
       const [status, text] = await new Promise<[number, string]>((resolve, reject) => {
-        const req = request({ host: "127.0.0.1", port: door, path, method: "POST", headers: { "content-type": "application/json", host: "shop.example", ...headers } },
+        const req = request({ socketPath: door, path, method: "POST", headers: { "content-type": "application/json", host: "shop.example", ...headers } },
           (res) => { let t = ""; res.on("data", (c) => t += c); res.on("end", () => resolve([res.statusCode!, t])); });
         req.on("error", reject);
         req.end(body);
@@ -251,8 +257,8 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
 Deno.test({ name: "flagd's header context overrides the body's targetingKey unless the header is absent or empty", ignore: !flagd, async fn() {
   const dir = await app(SPEC);
   await Deno.writeTextFile(`${dir}/flags.json`, JSON.stringify(await cue(dir, "flagd.document")));
-  const [port, p1, p2, p3] = freePorts(4);
-  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", `${p1}`, "--management-port", `${p2}`, "--sync-port", `${p3}`, "--ofrep-sse-enabled=false",
+  const port = freePort();
+  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", "0", "--management-port", "0", "--sync-port", "0", "--ofrep-sse-enabled=false",
       "--context-from-header", "X-Pronto-Host=host", "--context-from-header", "X-Pronto-Account=targetingKey"],
     { FLAGD_OFREP_PORT: `${port}` });
   const ask = async (account: string | null, key: string) => {
@@ -280,8 +286,8 @@ Deno.test({ name: "flagd's header context overrides the body's targetingKey unle
 Deno.test({ name: "flagd's flag sets: the client selector reads the client flags alone, no selector reads every flag, an empty one the default set", ignore: !flagd, async fn() {
   const dir = await app(SPEC);
   await Deno.writeTextFile(`${dir}/flags.json`, JSON.stringify(await cue(dir, "flagd.document")));
-  const [port, p1, p2, p3] = freePorts(4);
-  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", `${p1}`, "--management-port", `${p2}`, "--sync-port", `${p3}`, "--ofrep-sse-enabled=false",
+  const port = freePort();
+  const proc = launch(flagd!, ["start", "--uri", `file:${dir}/flags.json`, "--port", "0", "--management-port", "0", "--sync-port", "0", "--ofrep-sse-enabled=false",
       "--context-from-header", "X-Pronto-Host=host", "--context-from-header", "X-Pronto-Account=targetingKey"],
     { FLAGD_OFREP_PORT: `${port}` });
   const ask = async (path: string, headers: Record<string, string> = {}, body: unknown = { context: {} }): Promise<[number, Body]> => {

@@ -297,22 +297,41 @@ export async function hydraPhoneLogin(tenant) {
  * unless `phone` is false, the phone configured: the providers its discovery names once it answers,
  * or what it said if it never did. */
 export async function started(phone = true) {
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const env = { PORT: String(port), BROKER_ISSUER: 'https://id.example.com', BROKER_SECRET: 'a-secret-of-thirty-two-characters!', GOOGLE_CLIENT_ID: 'op-client', GOOGLE_CLIENT_SECRET: 'op-secret', ...(phone ? PHONE_ENV : {}) };
+  // PORT=0: the broker asks the system for a port, and says which in its own "Listening on" line (Deno.serve's), read here.
+  // A number drawn at random from a range could be taken by another process before the broker binds it.
+  const env = { PORT: '0', BROKER_ISSUER: 'https://id.example.com', BROKER_SECRET: 'a-secret-of-thirty-two-characters!', GOOGLE_CLIENT_ID: 'op-client', GOOGLE_CLIENT_SECRET: 'op-secret', ...(phone ? PHONE_ENV : {}) };
   const main = new URL('../../identity/broker/main.ts', import.meta.url).pathname;
   const child = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '--allow-net', '--allow-env', main], env, stdout: 'null', stderr: 'piped' }).spawn();
   try {
-    for (let i = 0; i < 100; i++) {
-      const r = await fetch(`http://127.0.0.1:${port}/.well-known/openid-configuration`).catch(() => null);
-      if (r?.ok) return (await r.json()).providers.map((p) => p.name);
-      await r?.body?.cancel();
-      await new Promise((ok) => setTimeout(ok, 100));
-    }
+    // The line comes once the broker is built and serving; a broker that exits first ends its stderr, and never answered.
+    const port = await listeningPort(child.stderr);
+    if (port === null) return { never: 'answered' };
+    const r = await fetch(`http://127.0.0.1:${port}/.well-known/openid-configuration`).catch(() => null);
+    if (r?.ok) return (await r.json()).providers.map((p) => p.name);
+    await r?.body?.cancel();
     return { never: 'answered' };
   } finally {
     child.kill();
     await child.stderr.cancel();
     await child.status;
+  }
+}
+
+/** The port in Deno.serve's "Listening on http://<host>:<port>/" line of a child's stderr, or null when the stream ends without one. */
+async function listeningPort(stderr) {
+  const reader = stderr.getReader();
+  const dec = new TextDecoder();
+  let seen = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return null;
+      seen += dec.decode(value, { stream: true });
+      const m = /Listening on https?:\/\/[^\s:]+:(\d+)/.exec(seen);
+      if (m) return Number(m[1]);
+    }
+  } finally {
+    reader.releaseLock();
   }
 }
 
