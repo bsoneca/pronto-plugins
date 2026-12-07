@@ -138,7 +138,7 @@ Bisect of a failed release:
 - **culprit**: a merge is named and its pull request told once per culprit (pronto-plugins:release-cron/README.md: "The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`)")
 
 - a culprit is told once on its pull request (pronto-plugins:release-cron/README.md: "Once per culprit.")
-- a rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected (pronto-plugins:release-cron/README.md: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as")
+- a rehearsal that gave no verdict (exit 3, 124 or 128 and above), or one ended past its ceiling as `hung`, ends the run as such and is never bisected (pronto-plugins:release-cron/README.md: "A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as")
 
 Never:
 - reverting a merged pull request, from a bisect or on its own (pronto-plugins:release-cron/README.md: "bisect never reverts a merged")

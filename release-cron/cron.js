@@ -395,10 +395,23 @@ export const androidWhy = (code, names) => `${causes.androidFailed} (exit ${code
 // timeout) or 128 and above (a signal, the machine's doing). Such a run is never bisected.
 export const noVerdictExit = (code) => code === 3 || code === 124 || code >= 128;
 
+// --- A rehearsal past its ceiling (PRONTO-990). ---
+// An app may set `rehearsal.ceiling` (minutes, schema.cue): the most the rehearsal runs after it holds its slot. The running time is added up a tick
+// at a time, and a tick counts for at most twice the tick's length (`ranAfter`), so a sleeping machine or a clock that jumped does not count as time run.
+export const ranAfter = (ran, elapsedMs, tickMs) => ran + Math.max(0, Math.min(elapsedMs, 2 * tickMs));
+// The tick's length in ms for a ceiling in minutes: 5 s, shorter for a ceiling under 50 s (only the scratch tests set one), 250 ms at the least.
+export const ceilingTick = (ceilingMin) => Math.max(250, Math.min(5000, Math.round(ceilingMin * 60_000 / 10)));
+// Which of the processes read before a stop (`was`: {pid, start} each, `start` as `ps` prints lstart) are still the same processes in `rows` (a fresh read, the
+// same fields): same pid and same start time. A pid another process has taken since is not one of them, and is never signalled.
+/** @template {{pid: number, start: string}} T @param {T[] | undefined} was @param {{pid: number, start: string}[]} rows @returns {T[]} */
+export const stillThere = (was, rows) => (was ?? []).filter((w) => (rows ?? []).some((r) => r.pid === w.pid && r.start === w.start));
+// The last lines of the rehearsal's output kept as evidence: the newest `n`, each cut to 200 characters.
+export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.slice(0, 200));
+
 // Whether a run says its rehearsal gave no verdict, or was stopped because the preview failed first (preview `when: "beside"`):
 // the bisect skips it, as it does a run a signal stopped. A record with a `cause` is read by that key; an older one by its `why`.
 export const noVerdictRun = (why, cause) =>
-  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
+  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
@@ -408,6 +421,8 @@ export const failureOf = (kind, a) => {
   const down = a.downFailed ?? "";
   if (kind === "beforeSlot") return { why: `${a.noVerdict ? `${causes.noVerdict}: ` : ""}${a.command} ${causes.endedBeforeSlot} (exit ${a.code}): nothing released${down}`, cause: a.noVerdict ? "noVerdict" : "endedBeforeSlot" };
   if (kind === "noVerdict") return { why: `${causes.noVerdict} (exit ${a.code}): nothing released${down}`, cause: "noVerdict" };
+  // A rehearsal the driver ended past its ceiling (`ranMin` minutes run after its slot, `ceilingMin` the ceiling): its tree gave no verdict.
+  if (kind === "hung") return { why: `${causes.hung} (it ran ${a.ranMin} min after its slot, the ceiling is ${a.ceilingMin} min) and was ended: nothing released${down}`, cause: "hung" };
   if (kind === "rehearsalFailed") return { why: `${causes.rehearsalFailed} (exit ${a.code}): nothing released${down}`, cause: "rehearsalFailed" };
   if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
