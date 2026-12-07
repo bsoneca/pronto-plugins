@@ -2163,6 +2163,9 @@ for (;; await sleep(50)) {
 }
 Deno.exit(code);
 `;
+// deno 2.5.0 rejects -A on eval, and without `--` reads the command's dashes as its own flags.
+export const keeperArgs = (dir: string, url: string, pid: number, start: number | undefined, cmd: string[]): string[] =>
+  ["eval", "--no-config", "--no-lock", KEEPER, "--", dir, url, String(pid), String(start), ...cmd];
 
 // What the owner asks of the machine. The real one is below; the logic above and teardown take any.
 export interface Sys {
@@ -2277,7 +2280,7 @@ export interface RealSys extends Sys {
 // The root of a run: `pid` is what the members are attributed to (macOS) or the supervisor's own child (Linux), and
 // `cmd` the command, whose exit `done` says. On macOS, the kernel re-points the responsible pid of every descendant to
 // itself the moment the process it names exits (measured, 2026-11-20: even while its zombie is held), so the command is
-// not the root: a keeper is (a small perl, disclaimed), the command its child, and the keeper does not exit until
+// not the root: a keeper is (a small deno script, disclaimed), the command its child, and the keeper does not exit until
 // `end()` lets it go, after the members have been listed and stopped. Linux needs none: orphans re-parent to the subreaper.
 export type Root = {
   pid: number; cmd: number; cmdStart?: number;
@@ -2477,7 +2480,7 @@ export function ownSys(): RealSys {
     // ("<code> <signal>"), and leaves when `release` appears.
     Deno.mkdirSync(runsDir(), { recursive: true, mode: 0o755 });
     const dir = Deno.makeTempDirSync({ dir: runsDir(), prefix: "k-" });
-    const pid = spawn([Deno.execPath(), "eval", "--no-config", "--no-lock", KEEPER, "--", dir, import.meta.url, String(Deno.pid), String(row(Deno.pid).start), ...cmd], env, cwd, { pgroup: opts.pgroup });
+    const pid = spawn([Deno.execPath(), ...keeperArgs(dir, import.meta.url, Deno.pid, row(Deno.pid).start, cmd)], env, cwd, { pgroup: opts.pgroup });
     const read = (f: string) => { try { return Deno.readTextFileSync(`${dir}/${f}`).trim(); } catch { return undefined; } };
     const poll = async (f: string, ms: number) => {
       for (const end = Date.now() + ms; Date.now() < end;) {

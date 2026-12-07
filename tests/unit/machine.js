@@ -603,6 +603,32 @@ export async function keeperDecides() {
   };
 }
 
+// The keeper, started as slot.ts starts it, by the deno that runs the suite (ci's is 2.5.0, which rejects -A on eval and reads a
+// command's dashes as its own flags: PRONTO-3220), on any OS: a command that prints its arguments (the dashes among them) and exits 3.
+// The keeper writes `done` ("<code> <signal>") and stays until `release`; a fake slotUrl makes its supervisor check a no-op, and the
+// wait is bounded, the child killed by pid and the folder removed whatever happens.
+export async function keeperStarts() {
+  const { keeperArgs } = await import("../../harness/files/tests/slot.ts");
+  const dir = await sh("mktemp -d");
+  let child;
+  try {
+    child = new Deno.Command(Deno.execPath(), { args: keeperArgs(dir, "file:///none.ts", Deno.pid, 1, ["sh", "-c", 'printf "%s|" "$@"; exit 3', "sh", "--", "-A", "--config"]), stdout: "piped", stderr: "null" }).spawn();
+    const out = child.output();
+    let done = "";
+    for (const end = Date.now() + 20_000; !done && Date.now() < end;) {
+      await new Promise((r) => setTimeout(r, 50));
+      try { done = Deno.readTextFileSync(`${dir}/done`).trim(); } catch { /* not yet */ }
+    }
+    Deno.writeTextFileSync(`${dir}/release`, "x");
+    let timer;
+    const o = await Promise.race([out, new Promise((r) => { timer = setTimeout(r, 10_000); })]).finally(() => clearTimeout(timer));
+    return { done, code: o?.code ?? -1, stdout: o ? decode(o.stdout) : "hung" };
+  } finally {
+    try { if (child) Deno.kill(child.pid, "SIGKILL"); } catch { /* gone */ }
+    await sh(`rm -rf '${dir}'`);
+  }
+}
+
 // PRONTO-892 (Codex on bsoneca/pronto#1520, slot.ts).
 // A job whose reservation record cannot be rewritten while its command runs (the command makes it unreadable, as a full disk or a permission
 // would): the job fails (125), says why, the command is stopped before the job ends, and it does not run to its end. The command holds more
