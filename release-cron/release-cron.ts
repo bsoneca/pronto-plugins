@@ -147,9 +147,14 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
   ? ["-c", "credential.https://github.com.helper=", "-c", 'credential.https://github.com.helper=!f() { test "$1" = get && echo username=x-access-token && echo "password=$GH_TOKEN"; }; f', ...args]
   : args;
 
-// mise, as the shell finds it or sayt's own (which ./saytw installs): a shell or launchd without it on
-// the PATH still finds the app's tools through it.
-const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.12.0/mise`;
+// mise, as the shell finds it or sayt's own (which ./saytw installs, one folder per mise version: the newest that
+// holds a mise): a shell or launchd without it on the PATH still finds the app's tools through it. With neither,
+// `mise` is empty and needMise() stops the run with a message where it is first needed.
+const saytMise = [`${home}/Library/Caches/sayt`, `${home}/.cache/sayt`].flatMap((d) => {
+  try { return [...Deno.readDirSync(d)].filter((e) => /^mise-v\d+(\.\d+)*$/.test(e.name) && exists(`${d}/${e.name}/mise`)).map((e) => ({ v: e.name.slice(6), path: `${d}/${e.name}/mise` })); } catch { return []; }
+}).sort((a, b) => a.v.localeCompare(b.v, "en", { numeric: true })).pop()?.path ?? "";
+const mise = sh("sh", ["-c", "command -v mise"]).out || saytMise;
+const needMise = () => mise || (console.error(`${app}: no mise on the PATH and none of sayt's installed: run ./saytw --help in the app first`), Deno.exit(2));
 
 // pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH (set and non-empty: it must exist, and is made absolute; empty is unset), else
 // .github/cd/publish-driver.sh at the repository's root, run with the app's name (pronto's: it publishes the driver, then `paused`, then `last`, to where the cd accounts read them, so a failure may leave part
@@ -457,7 +462,7 @@ if (verb === "bisect") {
     let files: string[] = [];
     try { files = [...Deno.readDirSync(sdir)].filter((f) => f.name.endsWith(".cue")).map((f) => `${sdir}/${f.name}`).sort(); } catch (e) { unknown(`${sdir} could not be read (${e})`); }
     if (!files.length) unknown(`${sdir} holds no scenarios`);
-    const r = sh(mise, ["x", "--", "cue", "export", ...files, "--out", "json"], `${bwt}/${appRel}`, Deno.env.toObject(), 3600);
+    const r = sh(needMise(), ["x", "--", "cue", "export", ...files, "--out", "json"], `${bwt}/${appRel}`, Deno.env.toObject(), 3600);
     let all: Record<string, { flags?: string[]; slow?: boolean }> | undefined;
     try { all = r.ok ? JSON.parse(r.out).scenarios : undefined; } catch { all = undefined; }
     if (!all) unknown(`the scenarios of ${failed.commit.slice(0, 8)} do not export (${(r.err || r.out).split("\n")[0]})`);
@@ -728,7 +733,7 @@ function config(dir: string) {
   // (`mise which cue` names it), and the wrapper finds the real cue on the PATH mise gives it; called by
   // its path from a run's own PATH, it finds none (seen with an older pronto runtime). Its memory claim is the
   // run's own (STACK_PRIORITY=release), ahead of the pull requests' evaluations in the budget's line.
-  const cue = (args: string[]) => must(mise, ["exec", "--", "cue", ...args], appDir, { STACK_PRIORITY: "release", ...(registry ? { CUE_REGISTRY: registry } : {}) }, 900);
+  const cue = (args: string[]) => must(needMise(), ["exec", "--", "cue", ...args], appDir, { STACK_PRIORITY: "release", ...(registry ? { CUE_REGISTRY: registry } : {}) }, 900);
   // An app with no GCP in its release.cue, or no release.cue (a releaseCron.target of kind command, as Bonk Chess on its
   // node since PRONTO-205), has no Cloud Run release: only its opt-in is read.
   // release.cue is loaded whenever the app has one, for the facts the cron's steps share with it (an app's node, its kubeconfig:
@@ -751,7 +756,7 @@ if (verb === "install") {
   const { cron } = config(wt);
   // The scheduler's environment is bare: the tools the run calls by name are found as the app's mise finds
   // them, and sayt's own mise (which ./saytw installs) is on its PATH for `mise trust`.
-  const path = [...new Set([mise.replace(/\/mise$/, ""), `${home}/.local/share/mise/shims`, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
+  const path = [...new Set([...(mise ? [mise.replace(/\/mise$/, "")] : []), `${home}/.local/share/mise/shims`, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"])].join(":");
   // gcloud's `pronto` configuration, never this Mac's default one, which is the owner's other work
   // and asks to sign in again where launchd cannot answer (integrate@local's check-secrets).
   const env = { PATH: path, HOME: home, ...schedulerEnv(Deno.env.toObject(), Deno.build.os) };

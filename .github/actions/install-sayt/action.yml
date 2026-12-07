@@ -37,10 +37,24 @@ runs:
         "$GITHUB_ACTION_PATH/../../scripts/retry-mise.sh" ./saytw --help > "$RUNNER_TEMP/saytw.log" 2>&1 || { cat "$RUNNER_TEMP/saytw.log"; exit 1; }
         cat "$RUNNER_TEMP/saytw.log"
         # Nothing it fetched is unchecked: no download of its own for what is pinned above, and a
-        # checksum on every tarball mise took.
+        # sha256 on this platform's tarball of both tools mise took (sayt's distribution and nu).
+        # mise 2026.12.0 records each such install's stub, checksums included, in
+        # installs/<tool>/.mise.backend.toml. Both files must exist and carry the checksum on this
+        # runner's platform, and a match on another platform's entry does not count.
         if grep -q '^Downloading:' "$RUNNER_TEMP/saytw.log"; then echo "the launcher downloaded something itself" >&2; exit 1; fi
-        for m in "$HOME"/.local/share/mise/http-tarballs/*/metadata.json; do
-          grep -q '"checksum": "sha256:' "$m" || { echo "no checksum on $m" >&2; cat "$m" >&2; exit 1; }
+        case "$(uname -m)" in x86_64) plat=linux-amd64 ;; aarch64) plat=linux-arm64 ;; *) echo "unknown platform $(uname -m)" >&2; exit 1 ;; esac
+        installs="$HOME/.local/share/mise/installs"
+        for tool in http-sayt-full http-nu; do
+          found=0
+          for m in "$installs/$tool"-*/.mise.backend.toml; do
+            [ -f "$m" ] || continue
+            found=1
+            awk -v want="[opts.platforms.$plat]" '
+              /^\[/ { in_plat = ($0 == want) }
+              in_plat && /^checksum = "sha256:[0-9a-f]+"$/ && length($0) == 84 { ok = 1 }
+              END { exit ok ? 0 : 1 }' "$m" || { echo "no sha256 for $plat in $m" >&2; cat "$m" >&2; exit 1; }
+          done
+          [ "$found" = 1 ] || { echo "no $installs/$tool-*/.mise.backend.toml: mise records its installs elsewhere?" >&2; ls -la "$installs" >&2; exit 1; }
         done
         cp -f "$cache/$SAYT_VERSION/sayt-linux-x64" "$RUNNER_TEMP/sayt-tool/sayt"
         cp -f ./saytw ./saytw.ps1 "$RUNNER_TEMP/sayt-tool/"
