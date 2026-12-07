@@ -309,16 +309,23 @@ def mirror [at: record, text: string] {
 def db-host [at: record]: nothing -> string {
 	if ($at.site? | default "" | is-empty) { "" } else { $at.site | url parse | get host }
 }
+# The call the database runs: put_both where the database has it, else put, so a checkout that does not know the opt-in still
+# writes both stores of a database that has them, and a database without put_both is written exactly as before. The `$` of the
+# document is escaped (\u0024), so no flag value can close the dollar quote.
 def put-call [at: record, text: string]: nothing -> string {
 	let host = (db-host $at)
-	let fn = if ($at.upstream? | default false) { "put_both" } else { "put" }
-	$"SELECT pronto_flags.($fn)\('(sq ($text | from json | to json -r))'::jsonb, '(sq $host)'\);"
+	let doc = (sq ($text | from json | to json -r) | str replace -a '$' '\u0024')
+	$"DO $pf$ DECLARE d jsonb := '($doc)'::jsonb; BEGIN IF to_regprocedure\('pronto_flags.put_both\(jsonb,text\)'\) IS NOT NULL THEN PERFORM pronto_flags.put_both\(d, '(sq $host)'\); ELSE PERFORM pronto_flags.put\(d, '(sq $host)'\); END IF; END $pf$;"
 }
 
 # What the database says beside its answer (put_both's warnings: the stores differ, a flag it could not set), said as ours.
 def database-says [r: record] {
 	for l in ($r.stderr | lines | where {|l| $l | str contains "pronto_flags:" }) { print -e $"flags: WARNING: the database: ($l | str trim)" }
 }
+
+# The command's exit code is not enough (psql run without ON_ERROR_STOP exits 0 on a SQL error, and a wrapper may swallow one):
+# an opted-in app's transaction ends with a SELECT of a token no other statement prints, and the push needs it on stdout.
+def sentinel []: nothing -> string { $"pf-ok-(random uuid)" }
 
 def database [at: record, app: path, text: string] {
 	let cmd = ($at.database? | default "")
@@ -328,21 +335,29 @@ def database [at: record, app: path, text: string] {
 	}
 	if (has-kubeconfig $at) { error make {msg: "flags: flagsLive.database runs the app's command beside a kubeconfig mirror's credential, unjailed: refused; nothing was written"} }
 	refuse-write $"the database through ($cmd)"
-	let r = (do { cd $app; $"(put-call $at $text)\n" | ^sh -c $cmd } | complete)
+	let opted = ($at.upstream? | default false)
+	let token = (sentinel)
+	let sql = if $opted { $"BEGIN;\n(put-call $at $text)\nSELECT '($token)';\nCOMMIT;\n" } else { $"(put-call $at $text)\n" }
+	let r = (do { cd $app; $sql | ^sh -c $cmd } | complete)
 	if $r.exit_code != 0 { error make {msg: $"flags: the database write through ($cmd) failed: ($r.stderr | str trim)"} }
+	if $opted and not ($r.stdout | str contains $token) { error make {msg: $"flags: the database write through ($cmd) exited 0 but did not say it committed \(no confirmation in its output\), so it is taken as failed: ($r.stderr | str trim)"} }
 	database-says $r
 	print $"flags: written to the database through ($cmd), host (db-host $at)"
 }
 
-# Before anything is written anywhere (the bucket is written before the database): the same write, put_both, in a transaction
-# that is rolled back, so a push the database would refuse (what upstream cannot say while the app runs, a difference between the
-# stores where the switch says upstream) is refused here with nothing written. Only for an app that opted in; a dry run
-# asks nothing of the database.
-def database-check [at: record, app: path, text: string] {
+# Before anything is written anywhere (the bucket is written before the database): the write and its restore, put_both of the new
+# text then put_both of the version it replaces, in one transaction that is rolled back, so a push the database would refuse
+# (what upstream cannot say while the app runs, a difference between the stores where the switch says upstream), or one whose
+# restore it would refuse, is refused here with nothing written. `before` is the generation the push replaces ("" or "0": none).
+# Only for an app that opted in; a dry run asks nothing of the database.
+def database-check [at: record, app: path, text: string, before: string = ""] {
 	let cmd = ($at.database? | default "")
 	if not ($at.upstream? | default false) or ($cmd | is-empty) or (dry) or (has-kubeconfig $at) { return }
-	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\nROLLBACK;\n" | ^sh -c $cmd } | complete)
-	if $r.exit_code != 0 { error make {msg: $"flags: the database would refuse this write \(pronto_flags.put_both, rolled back\) through ($cmd): ($r.stderr | str trim); nothing was written"} }
+	let prev = if $before in ["", "0"] { "" } else { try { store-version $at $before } catch { "" } }
+	let token = (sentinel)
+	let restore = if $prev == "" { "" } else { $"(put-call $at $prev)\n" }
+	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\n($restore)SELECT '($token)';\nROLLBACK;\n" | ^sh -c $cmd } | complete)
+	if $r.exit_code != 0 or not ($r.stdout | str contains $token) { error make {msg: $"flags: the database would refuse this write or its restore \(pronto_flags.put_both, rolled back\) through ($cmd): ($r.stderr | str trim); nothing was written"} }
 	database-says $r
 }
 
@@ -530,7 +545,26 @@ def commit [at: record, app: path, text: string, meta: record, from: string, --d
 	let p = (provenance $app $at)
 	let gen = (store-put $at $text ({pushed-by: $p.who, commit: $p.commit, plugin: $p.plugin} | merge $meta) $from)
 	mirror $at $text
-	database $at $app $text
+	# A database that fails after the bucket was written (an app that opted in): a push that turned anything on puts the previous text
+	# back in the bucket and the mirrors, so no store serves the flip the database does not hold; a push that only turned flags off
+	# keeps the off where it landed (an emergency off reaches the bucket and the mirrors whatever the database does). Either way it
+	# fails, and says which store holds what; the same push run again finds the bucket as it was (or the flags already off) and
+	# sends the database write again.
+	try { database $at $app $text } catch {|e|
+		if not ($at.upstream? | default false) or not ($e.msg | str starts-with "flags: the database") { error make {msg: $e.msg} }
+		let off_only = ($old != null and ($reached | is-empty) and ($changes | all {|c| $c.to == false or $c.to == null }))
+		if $off_only {
+			error make {msg: $"flags: the database write failed after the bucket and the mirrors took version ($gen), which only turns flags off \(($names)\): they keep it, the database still holds the flags as before: ($e.msg); push again to write the database"}
+		}
+		let said = if $old == null or $from == "0" { $"the bucket and the mirrors hold version ($gen), which could not be put back \(no version ($from) to read\)" } else {
+			try {
+				let back = (store-put $at (store-version $at $from) {pushed-by: $p.who, stage: database-failed, note: $"the database refused version ($gen)"} $gen)
+				mirror $at (store-version $at $from)
+				$"the bucket and the mirrors hold version ($from)'s flags again, as version ($back); the database holds them as before"
+			} catch {|r| $"the bucket and the mirrors hold version ($gen), which could not be put back: ($r.msg)" }
+		}
+		error make {msg: $"($e.msg); ($said); push again to write the database"}
+	}
 	let when = (now-utc)
 	let line = {
 		at: $when, event: "flags.write", app: ($app | path expand | path basename), target: $at.url, version: $gen, from: $from
@@ -721,7 +755,7 @@ def push-plain [app: path] {
 	let m = (keep-live {flags: {}} (cue-of $app flagd.document) null [] [])
 	for w in $m.written_off { print -e $"flags: WARNING: ($w.flag) is ($w.why)" }
 	let at = (live $app)
-	database-check $at $app ($m.doc | to json)
+	database-check $at $app ($m.doc | to json) "0"
 	write-flags $at $m.doc $app --meta ({stage: all, note: "first push"} | merge (merge-meta $m)) | ignore
 }
 
@@ -900,12 +934,23 @@ def restore [at: record, app: path, to: string, now: string, names: string, why:
 	try { await-live $at (want-of (store-version $at $now | from json) (store-version $at $to | from json)) } catch {|e| print -e $"flags: ERROR: version ($again) holds version ($to)'s flags but a flagd does not say so yet: ($e.msg); check the flagd pods" }
 }
 
+# restore, then the failure that called for it, as the error. A restore the database still refuses ends as an ERROR that says so and
+# names the flags still changed there; "rolled back" is said only of a restore that reached every store.
+def rolled-back-or-fail [at: record, app: path, to: string, now: string, names: string, why: string] {
+	try { restore $at $app $to $now $names $why } catch {|r|
+		if ($r.msg | str starts-with "flags: the database") {
+			error make {msg: $"flags: ERROR: not rolled back: ($names) remain changed in the database: ($r.msg); the push failed because: ($why); `pronto-flags rollback` once the database answers"}
+		}
+		print -e $"flags: WARNING: could not restore version ($to): ($r.msg); `pronto-flags rollback` does"
+	}
+	error make {msg: $"rolled back to version ($to): ($why)"}
+}
+
 # After a write that has no cases to run (or before a watch opens): every flagd must say its new value, else the version read before
 # is written again from `written`, the generation just written, and the push fails. A flag no flagd reads is no flip to leave on.
 def live-or-restore [at: record, app: path, old: record, doc: record, before: string, written: string, names: string] {
 	try { await-live $at (want-of $old $doc) } catch {|e|
-		try { restore $at $app $before $written $names $e.msg } catch {|r| print -e $"flags: WARNING: could not restore version ($before): ($r.msg); `pronto-flags rollback` does" }
-		error make {msg: $"rolled back to version ($before): ($e.msg)"}
+		rolled-back-or-fail $at $app $before $written $names $e.msg
 	}
 }
 
@@ -1103,10 +1148,10 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 	let staged = if ($stages | is-not-empty) { staged-checks $stages $flip $sync $changed $doc $old $keyed } else { null }
 	# The database, asked before anything is written: the document, and a staged push's first stage (a percentage, which upstream's
 	# store cannot say while the app runs, is refused there where the switch says upstream).
-	database-check $at $app ($doc | to json)
+	database-check $at $app ($doc | to json) $before
 	if $staged != null {
 		let early = ($stages | where {|s| $s < 100 })
-		if ($early | is-not-empty) { database-check $at $app ($doc | upsert flags ($doc.flags | upsert $staged.flag (stage-def ($doc.flags | get $staged.flag) $staged.oldv ($early | first))) | to json) }
+		if ($early | is-not-empty) { database-check $at $app ($doc | upsert flags ($doc.flags | upsert $staged.flag (stage-def ($doc.flags | get $staged.flag) $staged.oldv ($early | first))) | to json) $before }
 	}
 	if ($changed | is-empty) {
 		let v = (write-flags $at $doc $app --meta ({stage: all} | merge $kept) --from $before)
@@ -1274,8 +1319,7 @@ def staged-live [at: record, app: path, doc: record, st: record, live: list<reco
 	}
 	let last_gen = $last
 	let restore_all = {|why|
-		try { restore $at $app $before $last_gen $st.flag ($why | lines | first) } catch {|r| print -e $"flags: WARNING: could not restore version ($before): ($r.msg); `pronto-flags rollback` does" }
-		error make {msg: $"rolled back to version ($before): ($why)"}
+		rolled-back-or-fail $at $app $before $last_gen $st.flag ($why | lines | first)
 	}
 	if ($fail | str starts-with "watch-inconclusive") {
 		write-flags $at $last_doc $app --meta ($meta | upsert stage watch-inconclusive | upsert cases inconclusive | upsert reading ($fail | str replace "watch-inconclusive: " "") | upsert before $before) --from $last | ignore
@@ -1292,7 +1336,7 @@ def staged-live [at: record, app: path, doc: record, st: record, live: list<reco
 			if $guard == null { $v } else { watch-flip $at $app $doc $st.flag $before $v ($meta | upsert cases $none) $guard $wrap $none }
 		} else { flip-live $at $app $doc $live $cmds $before $meta --from $last_gen --guard $guard }
 	} catch {|e|
-		if ($e.msg | str starts-with "rolled back to version") or ($e.msg | str starts-with "watch-inconclusive") { error make {msg: $e.msg} }
+		if ($e.msg | str starts-with "rolled back to version") or ($e.msg | str starts-with "flags: ERROR: not rolled back") or ($e.msg | str starts-with "watch-inconclusive") { error make {msg: $e.msg} }
 		do $restore_all $e.msg
 	}
 }
@@ -1331,8 +1375,7 @@ def watch-flip [at: record, app: path, doc: record, names: string, before: strin
 	match $r.verdict {
 		"pass" => { write-flags $at $doc $app --meta ($meta | upsert cases $final | upsert reading $r.text) --from $w }
 		"breach" => {
-			try { restore $at $app $before $w $names $"guardrail breach: ($r.text)" } catch {|e| print -e $"flags: WARNING: could not restore version ($before): ($e.msg); `pronto-flags rollback` does" }
-			error make {msg: $"rolled back to version ($before): guardrail breach: ($r.text)"}
+			rolled-back-or-fail $at $app $before $w $names $"guardrail breach: ($r.text)"
 		}
 		_ => {
 			write-flags $at $doc $app --meta ($meta | upsert stage watch-inconclusive | upsert cases inconclusive | upsert reading $r.text | upsert before $before) --from $w | ignore
@@ -1390,8 +1433,7 @@ def flip-live [at: record, app: path, doc: record, live: list<record>, cmds: rec
 		}
 		$v
 	} catch {|e|
-		try { restore $at $app $before $v ($on | str join "+") ($e.msg | lines | first) } catch {|r| print -e $"flags: WARNING: could not restore version ($before): ($r.msg); `pronto-flags rollback` does" }
-		error make {msg: $"rolled back to version ($before): ($e.msg)"}
+		rolled-back-or-fail $at $app $before $v ($on | str join "+") ($e.msg | lines | first)
 	})
 	if $guard == null { write-flags $at $doc $app --meta ($meta | insert cases passed) --from $ran } else { watch-flip $at $app $doc ($on | str join "+") $before $ran $meta $guard $wrap passed }
 }
@@ -1447,7 +1489,7 @@ export def rollback [app: path, version?: string, --expect: string] {
 	let before = if $live == "" { {flags: {}} } else { store-version $at $live | from json }
 	let target = (store-version $at $to | from json)
 	let text = (current-metadata-text (store-version $at $to) $app)
-	database-check $at $app $text
+	database-check $at $app $text $live
 	let again = (commit $at $app $text {stage: rollback, note: $"rolled back from ($live) to ($to)"} $live --derive-flag)
 	print $"flags: ($at.url) is ($to)'s flags again, as version ($again)"
 	# The flags a rollback turned off are rolled back for the board: their Done issues are Live again.

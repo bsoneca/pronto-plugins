@@ -4,6 +4,7 @@
 // no document; a test database (the marker pronto_flags.at_hand) holds the baked flags at hand's host, and
 // a replay over either changes nothing else. cue comes from PATH, as the plugins tree pins it.
 import { PGlite } from "npm:@electric-sql/pglite@0.3.7";
+import { EVALUATE, MECHA_STUBS, ROLES, STANDIN } from "./test/standin.ts";
 
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const dec = new TextDecoder();
@@ -224,62 +225,9 @@ const cued = async (spec: string, expr: string) => {
   return cache.get(k);
 };
 
-const ROLES = `DO $r$ BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_user') THEN CREATE ROLE app_user; END IF;
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
-END $r$;`;
 
-// The evaluator stand-in. A hook: a test that wants to know it was not asked sets pronto_flags.evaluate_trace.
-const EVALUATE = `
-CREATE OR REPLACE FUNCTION pronto_flags.evaluate(doc jsonb, key text, subject text) RETURNS jsonb LANGUAGE plpgsql AS $e$
-DECLARE f jsonb := doc -> 'flags' -> key; v text; t jsonb; r text;
-BEGIN
-  IF f IS NULL THEN RAISE EXCEPTION 'FLAG_NOT_FOUND: %', key; END IF;
-  IF current_setting('pronto_flags.evaluate_forbidden', true) = 'on' THEN RAISE EXCEPTION 'the evaluator was asked about %', key; END IF;
-  v := f ->> 'defaultVariant'; t := f -> 'targeting';
-  IF subject IS NOT NULL AND t IS NOT NULL AND t <> '{}'::jsonb AND coalesce(f ->> 'state', 'ENABLED') = 'ENABLED' THEN
-    IF t #> '{if,0,in,0,var}' <> '"targetingKey"'::jsonb OR t -> 'if' -> 1 IS NULL THEN RAISE EXCEPTION 'stand-in evaluator: unsupported targeting %', t; END IF;
-    IF (t #> '{if,0,in,1}') @> to_jsonb(subject) THEN r := t #>> '{if,1}'; END IF;
-    IF r IS NOT NULL AND f -> 'variants' ? r THEN v := r; END IF;
-  END IF;
-  RETURN jsonb_build_object('value', f -> 'variants' -> v, 'variant', v);
-END $e$;
-REVOKE ALL ON FUNCTION pronto_flags.evaluate(jsonb, text, text) FROM PUBLIC;
-`;
 
-// Upstream's store as the shim meets it, written for this test: the same names, columns and grants as store.sql's.
-const STANDIN = `
-CREATE SCHEMA IF NOT EXISTS pronto_flags;
-GRANT USAGE ON SCHEMA pronto_flags TO PUBLIC;
-CREATE TABLE IF NOT EXISTS pronto_flags.definitions (
-  key text PRIMARY KEY, definition jsonb NOT NULL, evaluators jsonb NOT NULL, deployment_default text NOT NULL,
-  override_variant text, value_overrides jsonb NOT NULL DEFAULT '{}', removed_in text, changed_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE IF NOT EXISTS pronto_flags.pending_events (id uuid PRIMARY KEY, event jsonb NOT NULL);
-CREATE OR REPLACE FUNCTION pronto_flags.effective(d pronto_flags.definitions) RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $s$
-  SELECT d.definition || jsonb_build_object('variants', (d.definition -> 'variants') || d.value_overrides, 'defaultVariant', coalesce(d.override_variant, d.deployment_default))
-$s$;
-CREATE OR REPLACE FUNCTION pronto_flags.seed(release_id text, document jsonb, defaults jsonb) RETURNS void LANGUAGE sql AS $s$
-  INSERT INTO pronto_flags.definitions (key, definition, evaluators, deployment_default)
-    SELECT key, value, '{}'::jsonb, defaults ->> key FROM jsonb_each(document -> 'flags')
-  ON CONFLICT (key) DO UPDATE SET definition = excluded.definition, deployment_default = excluded.deployment_default
-$s$;
-REVOKE ALL ON FUNCTION pronto_flags.seed(text, jsonb, jsonb) FROM PUBLIC;
-CREATE OR REPLACE FUNCTION pronto_flags.resolved(key text, subject text) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $s$
-DECLARE doc jsonb;
-BEGIN
-  SELECT jsonb_build_object('flags', jsonb_build_object(d.key, pronto_flags.effective(d)), '$evaluators', d.evaluators) INTO doc FROM pronto_flags.definitions d WHERE d.key = resolved.key;
-  IF NOT FOUND THEN RAISE EXCEPTION 'FLAG_NOT_FOUND: %', key; END IF;
-  RETURN pronto_flags.evaluate(doc, key, subject);
-END $s$;
-REVOKE ALL ON FUNCTION pronto_flags.resolved(text, text) FROM PUBLIC;
-`;
 
-// What store.sql needs of mecha, as stubs: its exemption table, its row-level-security procedure.
-const MECHA_STUBS = `
-CREATE SCHEMA IF NOT EXISTS mecha;
-CREATE TABLE IF NOT EXISTS mecha.rls_exempt (tbl text PRIMARY KEY, reason text);
-CREATE OR REPLACE PROCEDURE public.rls_protect(t regclass) LANGUAGE sql AS 'SELECT 1';
-`;
 
 const realStore = Deno.env.get("UPSTREAM_STORE_SQL");
 const FLAVORS = [{ name: "stand-in", real: false }, ...(realStore ? [{ name: "upstream store.sql", real: true }] : [])];
@@ -302,7 +250,14 @@ async function upstreamSeed(pg: PGlite, flavor: { real: boolean }, seeded = true
   const doc = await cued(OPTED, "flagd.upstream.document");
   const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
   await pg.query("SELECT pronto_flags.seed('r1', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
+  await pin(pg);
 }
+// As a push leaves it: every flag the live document names pinned (the switch refuses an unpinned one). Where ours is there.
+const pin = (pg: PGlite) => pg.exec(`DO $x$ BEGIN
+  IF to_regprocedure('pronto_flags.sync_upstream(jsonb,text,boolean,boolean,jsonb)') IS NOT NULL THEN
+    PERFORM pronto_flags.sync_upstream(l.doc, l.host, false, false, '{}'::jsonb) FROM pronto_flags.live l;
+  END IF;
+END $x$`);
 const use = (pg: PGlite, store: string, subjects: string[] = []) => pg.query<{ v: string }>("SELECT pronto_flags.use_store($1, $2::uuid[]) AS v", [store, `{${subjects.join(",")}}`]);
 const diffs = async (pg: PGlite, subjects: string[] = []) =>
   (await pg.query<{ flag: string; subject: string | null; difference: string }>("SELECT flag, subject, difference FROM pronto_flags.compare_stores($1::uuid[]) ORDER BY flag, subject NULLS FIRST", [`{${subjects.join(",")}}`])).rows;
@@ -406,7 +361,7 @@ for (const flavor of FLAVORS) {
     eq(err.startsWith("pronto_flags: 2 differences between the stores, the switch stays: quiet: value differs"), true, `refused, saying which: ${err}`);
     eq(await chosen(pg), "live", "the switch stayed");
     eq(await on(pg, "quiet"), false, "and the readers read live");
-    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = NULL WHERE key = 'quiet'");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = 'off' WHERE key = 'quiet'");
     // A subject-only difference: upstream's rule names OTHER too. No subject is given, and the comparison finds it.
     await pg.query("UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{targeting,if,0,in,1}', $1::jsonb) WHERE key = 'premium'", [JSON.stringify([ME, OTHER])]);
     eq(await diffs(pg), [{ flag: "premium", subject: OTHER, difference: "value differs" }], "the account upstream's rule names, compared though not asked for");
@@ -417,7 +372,7 @@ for (const flavor of FLAVORS) {
     eq(await on(pg, "quiet"), true, "readers now read upstream, an override included");
     eq((await use(pg, "live", [OTHER])).rows[0].v, "live", "back to live, with differences standing");
     eq(await on(pg, "quiet"), false, "readers read live again");
-    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = NULL WHERE key = 'quiet'");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = 'off' WHERE key = 'quiet'");
     // One-sided flags, either way.
     await pg.exec(`SELECT pronto_flags.seed('r2', (SELECT jsonb_build_object('flags', jsonb_object_agg(key, definition) || '{"only_up":{"state":"ENABLED","variants":{"on":true,"off":false},"defaultVariant":"on"}}'::jsonb) FROM pronto_flags.definitions), (SELECT jsonb_object_agg(key, deployment_default) || '{"only_up":"on"}'::jsonb FROM pronto_flags.definitions))`);
     await put(pg, { flags: { ...(await cued(SPEC, "flagd.document")).flags, only_live: { state: "ENABLED", variants: { on: true }, defaultVariant: "on" } } }, "bonk.example");
@@ -541,6 +496,7 @@ for (const flavor of FLAVORS) {
     await put(b, await cued(SPEC, "flagd.document"), "bonk.example");
     eq(await chosen(b), "live", "ours after upstream's: the switch starts at live");
     eq(await readings(b), AS_READ, "readers over upstream's objects already there");
+    await pin(b);
     await use(b, "upstream");
     await b.exec(sql);
     await b.exec(sql);
@@ -604,11 +560,12 @@ Deno.test("an ordinary role's pg_temp domain shadowing a type never runs as the 
   }
 });
 
+
 // ---------------------------------------------------------------------------------------------------------------------
 // put_both: the live document and upstream's overrides in one transaction, for an app that opted in.
 
 const HOST = "bonk.example";
-const flagdDoc = () => cued(SPEC, "flagd.document");
+const flagdDoc = async () => structuredClone(await cued(SPEC, "flagd.document"));
 // The live document with a flag's default set, as live.nu's set-default does, and with a flag turned off in its own way.
 // deno-lint-ignore no-explicit-any
 const withDefault = async (flag: string, v: unknown, base?: any) => { const d = structuredClone(base ?? await flagdDoc()); d.flags[flag].variants.default = v; return d; };
@@ -627,17 +584,18 @@ const warned = async (pg: PGlite, doc: unknown) => {
   await pg.query("SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(doc), HOST], { onNotice: (x: { severity: string; message: string }) => { if (x.severity === "WARNING") n.push(x.message); } } as never);
   return n;
 };
-const row = async (pg: PGlite, key: string) =>
-  (await pg.query<{ override_variant: string | null; value_overrides: unknown }>("SELECT override_variant, value_overrides FROM pronto_flags.definitions WHERE key = $1", [key])).rows[0];
+// The overrides with their keys sorted: jsonb keeps them by length, not by name.
+const row = async (pg: PGlite, key: string) => {
+  const r = (await pg.query<{ override_variant: string | null; value_overrides: Record<string, unknown> }>("SELECT override_variant, value_overrides FROM pronto_flags.definitions WHERE key = $1", [key])).rows[0];
+  return { override_variant: r.override_variant, value_overrides: Object.fromEntries(Object.entries(r.value_overrides).sort(([a], [b]) => a.localeCompare(b))) };
+};
 const liveDoc = async (pg: PGlite) => (await pg.query<{ doc: unknown }>("SELECT doc FROM pronto_flags.live")).rows[0].doc;
-const events = async (pg: PGlite) => (await pg.query<{ event: { properties: Record<string, unknown> } }>("SELECT event FROM pronto_flags.pending_events ORDER BY event -> 'properties' ->> 'flag', event -> 'properties' ->> 'variant' NULLS FIRST")).rows.map((r) => Object.fromEntries(Object.entries(r.event.properties).sort(([a], [b]) => a.localeCompare(b))));
+const failure = (pg: PGlite, doc: unknown) => refused(pg, "SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(doc), HOST]);
+const NEEDS = "; this needs a release";
 
 for (const flavor of FLAVORS) {
   const label = (s: string) => `${s} [upstream: ${flavor.name}]`;
-  const opted = async (seeded = true) => {
-    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string, seeded);
-    return pg;
-  };
+  const opted = (seeded = true) => cued(OPTED, "flagd.sql").then((sql) => shimDb(flavor, sql as string, seeded));
   // Every reader, with the switch on each store, for the flags and players the document names.
   const same = async (pg: PGlite, what: string) => {
     eq(await diffs(pg, [ME, OTHER]), [], `${what}: no difference between the stores`);
@@ -650,57 +608,109 @@ for (const flavor of FLAVORS) {
     return live;
   };
 
-  Deno.test(label("put_both: a flip on and off reaches both stores, whichever the switch says, and a return to the declared default clears the override"), async () => {
+  Deno.test(label("put_both: a flip on and off reaches both stores, whichever the switch says, and a flag is pinned even where it reads its declared default"), async () => {
     const pg = await opted();
+    eq(await row(pg, "quiet"), { override_variant: "off", value_overrides: { off: false } }, "pinned at the seed: the declared default, written");
     await both(pg, await withDefault("quiet", true));
-    eq(await row(pg, "quiet"), { override_variant: "on", value_overrides: {} }, "on: the variant selected");
+    eq(await row(pg, "quiet"), { override_variant: "on", value_overrides: { on: true } }, "on: the variant selected and its value pinned");
     eq((await same(pg, "quiet on")).quiet, true, "quiet reads on");
     await both(pg, await withDefault("ads", false));
-    eq(await row(pg, "ads"), { override_variant: "off", value_overrides: {} }, "off: the variant selected");
+    eq(await row(pg, "ads"), { override_variant: "off", value_overrides: { off: false } }, "off: the variant selected");
     eq((await same(pg, "ads off")).ads, [false, false], "ads reads off");
     await use(pg, "upstream", [ME, OTHER]);
     await both(pg, await withDefault("quiet", false, await withDefault("ads", false)));
-    eq(await row(pg, "quiet"), { override_variant: null, value_overrides: {} }, "back to the declared default: nothing overridden");
+    eq(await row(pg, "quiet"), { override_variant: "off", value_overrides: { off: false } }, "back to the declared default: still pinned, never cleared");
     eq((await same(pg, "quiet back")).quiet, false, "quiet reads off again, with the switch on upstream");
-    await both(pg, await flagdDoc());
-    eq([await row(pg, "ads"), await row(pg, "quiet")], [{ override_variant: null, value_overrides: {} }, { override_variant: null, value_overrides: {} }], "the spec's own document: no override at all");
     await pg.close();
   });
 
   Deno.test(label("put_both: a targeted flag turned fully off overrides the values too, so the account its rule names reads off"), async () => {
     const pg = await opted();
-    const on = await withDefault("premium", true);
-    await both(pg, on);
-    eq(await row(pg, "premium"), { override_variant: "on", value_overrides: {} }, "on for everyone");
+    await both(pg, await withDefault("premium", true));
+    eq(await row(pg, "premium"), { override_variant: "on", value_overrides: { on: true } }, "on for everyone");
     eq((await same(pg, "premium on")).premium, [true, true, true], "everyone");
-    // Off, its accounts still named: the account keeps its local value, as live says.
     await both(pg, await withDefault("premium", false));
-    eq(await row(pg, "premium"), { override_variant: null, value_overrides: {} }, "off by default, the account's rule as declared");
+    eq(await row(pg, "premium"), { override_variant: "off", value_overrides: { off: false, on: true } }, "off by default, the account's variant pinned on");
     eq((await same(pg, "premium off by default")).premium, [false, false, true], "the account still reads on, in both stores");
-    // Fully off: no accounts either. An override of the default variant alone would leave the account on.
     await both(pg, await turnedOff("premium"));
-    eq(await row(pg, "premium"), { override_variant: null, value_overrides: { on: false } }, "fully off: the variant the rule gives its account is overridden by value");
+    eq(await row(pg, "premium"), { override_variant: "off", value_overrides: { off: false, on: false } }, "fully off: the variant the rule gives its account is overridden by value");
     eq((await same(pg, "premium fully off")).premium, [false, false, false], "no one reads on, the account included");
     await use(pg, "upstream", [ME, OTHER]);
     await both(pg, await flagdDoc());
-    eq(await row(pg, "premium"), { override_variant: null, value_overrides: {} }, "the spec again: the value override is cleared");
+    eq(await row(pg, "premium"), { override_variant: "off", value_overrides: { off: false, on: true } }, "the spec again: the account's variant pinned on again");
     eq((await same(pg, "premium as the spec")).premium, [false, false, true], "and the account reads on");
     await pg.close();
   });
 
   Deno.test(label("put_both: a flag that is not boolean overrides its default variant's value; a value of another kind needs a release"), async () => {
     const pg = await opted();
+    eq(await row(pg, "banner"), { override_variant: null, value_overrides: { default: "off" } }, "pinned at the seed");
     await both(pg, await withDefault("banner", "sale"));
     eq(await row(pg, "banner"), { override_variant: null, value_overrides: { default: "sale" } }, "a string flag: its default variant's value");
     eq((await same(pg, "banner sale")).banner, ["sale", "sale"], "both read it");
     await both(pg, await withDefault("banner", "on"));
     eq(await row(pg, "banner"), { override_variant: null, value_overrides: { default: "on" } }, "a value another variant also holds: still the default variant, never a selection");
-    await both(pg, await flagdDoc());
-    eq(await row(pg, "banner"), { override_variant: null, value_overrides: {} }, "back to the declared value: cleared");
     await use(pg, "upstream", [ME, OTHER]);
-    const err = await refused(pg, "SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(await withDefault("banner", 5)), HOST]);
-    eq(err, "pronto_flags: banner: a value of another kind than the declared one cannot be set while the app runs; this needs a release", "a number for a string flag, the switch on upstream");
-    eq(await (await liveDoc(pg) as { flags: { banner: { variants: { default: unknown } } } }).flags.banner.variants.default, "off", "nothing written");
+    eq(await failure(pg, await withDefault("banner", 5)), `pronto_flags: banner: a value of another kind than the declared one cannot be set while the app runs${NEEDS}`, "a number for a string flag, the switch on upstream");
+    eq((await liveDoc(pg) as { flags: { banner: { variants: { default: unknown } } } }).flags.banner.variants.default, "on", "nothing written");
+    await pg.close();
+  });
+
+  Deno.test(label("put_both: a release that changes a declared default moves no pinned flag"), async () => {
+    const pg = await opted();
+    await both(pg, await withDefault("ads", false));
+    const doc = structuredClone(await cued(OPTED, "flagd.upstream.document"));
+    doc.flags.quiet.defaultVariant = "on";
+    doc.flags.ads.defaultVariant = "on";
+    const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
+    await pg.query("SELECT pronto_flags.seed('r2', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
+    eq([await row(pg, "quiet"), await row(pg, "ads")], [{ override_variant: "off", value_overrides: { off: false } }, { override_variant: "off", value_overrides: { off: false } }], "the release left the pins");
+    eq((await same(pg, "after the reseed")).quiet, false, "quiet still reads off in both stores");
+    eq(await diffs(pg, [ME]), [], "no difference");
+    // A flag live names that was never pinned moves with the release: the switch refuses it.
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = NULL, value_overrides = '{}' WHERE key = 'banner'");
+    eq(await refused(pg, "SELECT pronto_flags.use_store('upstream', $1::uuid[])", [`{${ME}}`]), "pronto_flags: banner: not pinned in upstream's store: push the flags (pronto-flags push) before switching", "an unpinned flag refuses the switch");
+    eq(await chosen(pg), "live", "nothing moved");
+    await both(pg, await flagdDoc());
+    eq((await use(pg, "upstream", [ME, OTHER])).rows[0].v, "upstream", "a push pins it, and the switch goes");
+    await pg.close();
+  });
+
+  Deno.test(label("put_both: where the switch says upstream only what this write changes can block it"), async () => {
+    const pg = await opted();
+    const base = await flagdDoc();
+    // A flag only live has, on, and a difference in another flag, both there before the push.
+    const drift = structuredClone(base);
+    drift.flags.lone = { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "on" };
+    await put(pg, drift, HOST);
+    await pg.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
+    const w = await warned(pg, await withDefault("ads", false, drift));
+    eq(w, ["pronto_flags: the stores differ: lone: only in live"], "an emergency off beside a difference that was there: said, never refused");
+    eq((await row(pg, "ads")).override_variant, "off", "and written");
+    // A retired flag: upstream has it, the document does not name it. Left alone, said.
+    const retired = structuredClone(await withDefault("ads", true, drift));
+    delete retired.flags.quiet;
+    const before = await row(pg, "quiet");
+    const w2 = await warned(pg, retired);
+    eq(w2.some((m) => m.includes("quiet: only in upstream")), true, `a flag the document does not name: said: ${w2}`);
+    eq(await row(pg, "quiet"), before, "and left alone upstream");
+    // A flag only live has: off may be pushed, on may not, and its accounts count.
+    const off = structuredClone(base);
+    off.flags.lone = { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "off" };
+    await both(pg, off);
+    const lone = structuredClone(off);
+    lone.flags.lone.defaultVariant = "on";
+    eq(await failure(pg, lone), "pronto_flags: lone: only the live store has this flag, and it cannot be pushed on until a release adds it", "pushed on: refused");
+    const acct = structuredClone(off);
+    acct.flags.lone = { state: "ENABLED", variants: { default: false, local: true }, defaultVariant: "default", targeting: { if: [{ in: [{ var: "targetingKey" }, ["someone"]] }, "local", "default"] } };
+    eq((await failure(pg, acct)).startsWith("pronto_flags: lone: only the live store has this flag, and it cannot be pushed on for an account (someone)"), true, "on for an account: refused");
+    // A change upstream cannot say raises; the same flag already so in live is said when another flag moves.
+    const percent = structuredClone(off);
+    percent.flags.quiet.targeting = { fractional: [["on", 5], ["off", 95]] };
+    eq((await failure(pg, percent)).startsWith("pronto_flags: quiet: a percentage of players cannot be set while the app runs"), true, "a percentage this write adds: refused");
+    await put(pg, percent, HOST);
+    const w3 = await warned(pg, await withDefault("ads", true, percent));
+    eq(w3.some((m) => m.startsWith("pronto_flags: quiet: a percentage")), true, `one that was there: said: ${w3}`);
     await pg.close();
   });
 
@@ -712,32 +722,59 @@ for (const flavor of FLAVORS) {
     const accounts = structuredClone(doc);
     accounts.flags.premium.targeting.if[2].in[1] = [ME, OTHER];
     const fresh = structuredClone(doc);
-    fresh.flags.quiet.targeting = { if: [{ in: [{ var: "targetingKey" }, [OTHER]] }, "default"] };
+    fresh.flags.quiet.targeting = { if: [{ in: [{ var: "targetingKey" }, [OTHER]] }, "local", "default"] };
     const disabled = structuredClone(doc);
     disabled.flags.quiet.state = "DISABLED";
     const cases: [string, unknown, string][] = [
-      ["a percentage", percent, "pronto_flags: quiet: a percentage of players cannot be set while the app runs; this needs a release"],
-      ["a new account list", accounts, "pronto_flags: premium: an account list that upstream's flag does not have cannot be set while the app runs; this needs a release"],
-      ["an account list on a flag upstream has no rule for", fresh, "pronto_flags: quiet: an account list that upstream's flag does not have cannot be set while the app runs; this needs a release"],
-      ["a disabled flag", disabled, "pronto_flags: quiet: a disabled flag cannot be set while the app runs; this needs a release"],
+      ["a percentage", percent, `pronto_flags: quiet: a percentage of players cannot be set while the app runs${NEEDS}`],
+      ["a new account that reads differently", accounts, `pronto_flags: premium: an account list that upstream's flag does not have cannot be set while the app runs${NEEDS}`],
+      ["an account list that reads differently on a flag upstream has no rule for", fresh, `pronto_flags: quiet: an account list that upstream's flag does not have cannot be set while the app runs${NEEDS}`],
+      ["a disabled flag", disabled, `pronto_flags: quiet: a disabled flag cannot be set while the app runs${NEEDS}`],
     ];
+    // An account whose answer is the answer for no one needs no rule: the flag has none here and none is asked of upstream.
+    fresh.flags.quiet.variants = { default: false, local: false };
+    const same_ = structuredClone(doc);
+    same_.flags.quiet = { state: "ENABLED", variants: { default: false, local: false }, defaultVariant: "default", targeting: { if: [{ in: [{ var: "targetingKey" }, [OTHER, "text-id"]] }, "local", "default"] } };
     const before = JSON.stringify(await liveDoc(pg));
     await use(pg, "upstream", [ME, OTHER]);
+    await both(pg, same_);
+    eq((await row(pg, "quiet")).value_overrides, { off: false }, "accounts that read as no one: no rule needed, nothing to say");
+    await both(pg, JSON.parse(before));
+    fresh.flags.quiet.variants = { default: false, local: true };
     for (const [what, d, message] of cases) {
-      eq(await refused(pg, "SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(d), HOST]), message, `${what}: refused, naming the flag`);
-      eq([JSON.stringify(await liveDoc(pg)), await row(pg, "ads")], [before, { override_variant: null, value_overrides: {} }], `${what}: nothing written, ads (which the document also flips) included`);
+      eq(await failure(pg, d), message, `${what}: refused, naming the flag`);
+      eq([JSON.stringify(await liveDoc(pg)), await row(pg, "ads")], [before, { override_variant: "on", value_overrides: { on: true } }], `${what}: nothing written, ads (which the document also flips) included`);
     }
     await use(pg, "live");
     for (const [what, d, message] of cases) {
       const w = await warned(pg, d);
       eq(w.includes(message), true, `${what}: said, where the switch says live: ${w}`);
-      eq([(await liveDoc(pg) as { flags: { ads: { variants: { default: boolean } } } }).flags.ads.variants.default, await row(pg, "ads")], [false, { override_variant: "off", value_overrides: {} }], `${what}: live written, and the flag it can say written`);
+      eq([(await liveDoc(pg) as { flags: { ads: { variants: { default: boolean } } } }).flags.ads.variants.default, (await row(pg, "ads")).override_variant], [false, "off"], `${what}: live written, and the flag it can say written`);
       await both(pg, await flagdDoc());
     }
     await pg.close();
   });
 
-  Deno.test(label("put_both: upstream missing, unseeded or lacking a flag never fails a push where the switch says live; where it says upstream, a difference raises, nothing written"), async () => {
+  Deno.test(label("put_both: every account is asked, one that is not a UUID too, of both stores"), async () => {
+    const pg = await opted();
+    const doc = await flagdDoc();
+    doc.flags.premium.targeting.if[2].in[1] = ["acct-x", "acct-y"];
+    await pg.exec(`UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{targeting,if,0,in,1}', '["acct-x","acct-y"]') WHERE key = 'premium'`);
+    await both(pg, doc);
+    eq((await pg.query("SELECT * FROM pronto_flags.compare_accounts($1::jsonb, $2)", [JSON.stringify(doc), HOST])).rows, [], "both stores answer alike for both accounts");
+    await pg.exec(`UPDATE pronto_flags.definitions SET value_overrides = '{"off":false,"on":false}' WHERE key = 'premium'`);
+    eq((await pg.query("SELECT flag, subject, difference FROM pronto_flags.compare_accounts($1::jsonb, $2)", [JSON.stringify(doc), HOST])).rows, [
+      { flag: "premium", subject: "acct-x", difference: "value differs" },
+      { flag: "premium", subject: "acct-y", difference: "value differs" },
+    ], "a stray override: found for the accounts the readers cannot be asked about");
+    await pg.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
+    const split = structuredClone(doc);
+    split.flags.premium.targeting.if[2].in[1] = ["acct-x"];
+    eq(await failure(pg, split), `pronto_flags: premium: the accounts upstream's rule names read differently in live${NEEDS}`, "upstream's rule groups two accounts live now reads apart: refused");
+    await pg.close();
+  });
+
+  Deno.test(label("put_both: upstream missing, unseeded or lacking a flag never fails a push where the switch says live"), async () => {
     const none = await shimDb(null, await cued(OPTED, "flagd.sql") as string);
     const w = await warned(none, await withDefault("quiet", true));
     eq(w, ["pronto_flags: upstream's flags are not in this database; only the live store was written"], "no upstream objects: said");
@@ -750,26 +787,10 @@ for (const flavor of FLAVORS) {
     await unseeded.close();
     const pg = await opted();
     const extra = await withDefault("quiet", true);
-    extra.flags.lone = { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "off" };
+    extra.flags.lone = { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "on" };
     const w3 = await warned(pg, extra);
-    eq(w3, ["pronto_flags: the stores differ: lone: only in live"], "a flag only live has: said, the write stands");
-    eq(await row(pg, "quiet"), { override_variant: "on", value_overrides: {} }, "its neighbour written");
-    await use(pg, "upstream", [ME, OTHER]).catch(() => {});
-    eq(await chosen(pg), "live", "the switch refuses while the stores differ");
-    await both(pg, await flagdDoc());
-    await pg.query("DELETE FROM pronto_flags.live");
-    await both(pg, extra);
-    await pg.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
-    // A new flag that reads false is no difference where the switch says upstream: an emergency off beside it still goes through.
-    const off = await withDefault("ads", false, extra);
-    await both(pg, off);
-    eq((await row(pg, "ads")).override_variant, "off", "the switch on upstream: a flag only live has, reading false, never holds a flip back");
-    const lone = structuredClone(off);
-    lone.flags.lone.defaultVariant = "on";
-    const before = JSON.stringify(await liveDoc(pg));
-    const err = await refused(pg, "SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(await withDefault("quiet", false, lone)), HOST]);
-    eq(err, "pronto_flags: 1 differences between the stores, nothing was written: lone: only in live", "one that reads on: refused");
-    eq([JSON.stringify(await liveDoc(pg)), (await row(pg, "quiet")).override_variant], [before, "on"], "nothing written, in either store");
+    eq(w3, ["pronto_flags: the stores differ: lone: only in live"], "a flag only live has, on, while the switch says live: said, the write stands");
+    eq(await row(pg, "quiet"), { override_variant: "on", value_overrides: { on: true } }, "its neighbour written");
     await pg.close();
   });
 
@@ -777,10 +798,9 @@ for (const flavor of FLAVORS) {
     const pg = await opted();
     const before = JSON.stringify(await liveDoc(pg));
     await use(pg, "upstream", [ME, OTHER]);
-    // upstream refuses the write itself: a trigger raising on definitions, after live was written.
     await pg.exec(`CREATE FUNCTION pronto_flags.refuse() RETURNS trigger LANGUAGE plpgsql AS $t$ BEGIN RAISE EXCEPTION 'upstream refused'; END $t$;
       CREATE TRIGGER refuse BEFORE UPDATE ON pronto_flags.definitions FOR EACH ROW EXECUTE FUNCTION pronto_flags.refuse()`);
-    eq(await refused(pg, "SELECT pronto_flags.put_both($1::jsonb, $2)", [JSON.stringify(await withDefault("quiet", true)), HOST]), "upstream refused", "refused by upstream's table");
+    eq(await failure(pg, await withDefault("quiet", true)), "upstream refused", "refused by upstream's table");
     eq(JSON.stringify(await liveDoc(pg)), before, "live is as it was: the same transaction");
     await pg.exec("DROP TRIGGER refuse ON pronto_flags.definitions");
     await use(pg, "live");
@@ -788,23 +808,15 @@ for (const flavor of FLAVORS) {
     await pg.close();
   });
 
-  Deno.test(label("put_both: upstream's own receipts, and its client table, as its admin update leaves them"), async () => {
+  Deno.test(label("put_both: changed_at moves and upstream's client table follows; no receipts are written"), async () => {
     const pg = await opted();
     if (flavor.real) await pg.exec(`UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{metadata}', '{"flagSetId":"client"}') WHERE key = 'ads'`);
     await pg.exec("UPDATE pronto_flags.definitions SET changed_at = 'epoch'");
     await both(pg, await turnedOff("premium", await withDefault("ads", false)));
     eq((await pg.query<{ n: number }>("SELECT count(*)::int AS n FROM pronto_flags.definitions WHERE changed_at > 'epoch'")).rows[0].n, 2, "changed_at moves for the two flags changed alone");
-    eq(await events(pg), [
-      { flag: "ads", from: "on", operator: "pronto-flags", override: "off", to: "off" },
-      { cleared: false, flag: "premium", from: true, operator: "pronto-flags", to: false, variant: "on" },
-    ], "a receipt per change, as upstream's admin writes them");
-    await both(pg, await turnedOff("premium", await withDefault("ads", false)));
-    if (flavor.real) eq((await pg.query("SELECT definition -> 'defaultVariant' AS v FROM public.pronto_client_flags WHERE id = 'ads'")).rows, [{ v: "off" }], "the client flag's published row follows the update");
-    eq((await events(pg)).length, 2, "a document that changes nothing adds none");
-    await both(pg, await flagdDoc());
-    eq((await events(pg)).length, 4, "the way back adds its own");
     if (flavor.real) {
-      eq((await pg.query("SELECT definition -> 'defaultVariant' AS v FROM public.pronto_client_flags WHERE id = 'ads'")).rows, [{ v: "on" }], "the client flag's published row, after the way back");
+      eq((await pg.query("SELECT definition -> 'defaultVariant' AS v FROM public.pronto_client_flags WHERE id = 'ads'")).rows, [{ v: "off" }], "the client flag's published row follows the update");
+      eq((await pg.query<{ n: number }>("SELECT count(*)::int AS n FROM pronto_flags.pending_events")).rows[0].n, 0, "no receipt: upstream's audit events are its admin's, not ours");
     }
     await pg.close();
   });
@@ -817,8 +829,8 @@ for (const flavor of FLAVORS) {
     const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
     await pg.query("SELECT pronto_flags.seed('r2', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
     eq([await row(pg, "ads"), await row(pg, "premium"), await row(pg, "banner")], [
-      { override_variant: "off", value_overrides: {} },
-      { override_variant: null, value_overrides: { on: false } },
+      { override_variant: "off", value_overrides: { off: false } },
+      { override_variant: "off", value_overrides: { off: false, on: false } },
       { override_variant: null, value_overrides: { default: "sale" } },
     ], "the release left every override");
     eq(await diffs(pg, [ME, OTHER]), [], "and the stores still agree");
@@ -833,7 +845,8 @@ for (const flavor of FLAVORS) {
     for (
       const sql of [
         "SELECT pronto_flags.put_both('{}'::jsonb, 'localhost')",
-        "SELECT pronto_flags.sync_upstream('{}'::jsonb, 'localhost', true)",
+        "SELECT pronto_flags.sync_upstream('{}'::jsonb, 'localhost', true, false, '{}'::jsonb)",
+        "SELECT pronto_flags.compare_accounts('{}'::jsonb, 'localhost')",
         "SELECT pronto_flags.translate('ads', '{}'::jsonb, 'localhost', '{}'::jsonb, 'on')",
         "SELECT pronto_flags.live_eval('{}'::jsonb, 'ads', 'localhost', NULL)",
         "SELECT pronto_flags.accounts_of('{}'::jsonb)",
@@ -843,3 +856,11 @@ for (const flavor of FLAVORS) {
     await pg.close();
   });
 }
+
+Deno.test("a flag value holding the delimiter of the function body reads back at hand", async () => {
+  const spec = SPEC.replace('banner: {default: "off", local: "on"}', () => 'banner: {default: "o$f$ff", local: "on$f$ $$ \\\\u0024"}');
+  const sql = await exported(spec, "flagd.sql");
+  const pg = await db(sql, true);
+  eq(await value(pg, "banner"), "on$f$ $$ \\u0024", "the local value, as written");
+  await pg.close();
+});
