@@ -31,6 +31,8 @@ export interface DevFlow {
   team: { engineers: number; sre: number; architect: number; product: number; featureEngineers: number };
   infra: string[];
   design: string[];
+  /** The modules release-cron releases (schema.cue `released`). */
+  released: string[];
   architectModel: string;
   /** Where the Ready queue is read, and how long an issue may wait there (schema.cue, queue). */
   queue: { starvingDays: number; mergedDays: number; order?: "ready" | "filed"; jump?: string[]; childrenAtUmbrella?: boolean };
