@@ -8,7 +8,7 @@
 // pass takes the same decisions at the same instants, so what it returns is its input: that identity is the oracle, held by the unit suite and by every `whatIfOf`
 // (the figures of the observed events and of the events replayed at today's value are compared as JSON, tolerance zero). What the replay cannot know is kept as observed
 // and counted, under fixed ids (devflow/stats.cue #WhatIfAssumption).
-import { leadRows, machineStats, nextReady, pctOf, prMachine, releaseState, SAMPLE_FLOOR, staysOf, workflowJson } from "./flow.js";
+import { leadRows, machineStats, nextReady, pctOf, prMachine, reachedPrIds, releaseState, SAMPLE_FLOOR, staysOf, workflowJson } from "./flow.js";
 import { cmp, isRunLine, isSpaced, releaseInAt, releasePrep, releaseReplay } from "./replay.js";
 
 const DAY_MS = 86400000;
@@ -459,6 +459,23 @@ const rawFigures = {
   waitingAt: (w) => w.extra?.waitingAt ?? null,
 };
 
+/** The sources each figure rests on, by the names `missing` uses. An issue figure rests on the pull requests (its PR stage) and on the release lines (the cohort is the issues observed released). */
+const NEEDS = {
+  readyToRelease: ["board", "pullRequests", "releaseLines"],
+  readyToMerge: ["board", "pullRequests", "releaseLines"],
+  gapStage: ["board", "pullRequests", "releaseLines"],
+  readyStage: ["board", "pullRequests", "releaseLines"],
+  prStage: ["board", "pullRequests", "releaseLines"],
+  released: ["board", "pullRequests", "releaseLines"],
+  fixFirstReady: ["board", "pullRequests", "releaseLines"],
+  prToMerge: ["pullRequests"],
+  releaseRuns: ["releaseLines"],
+  releaseRun: ["releaseLines"],
+  waitingGap: ["releaseLines"],
+  restore: ["releaseLines"],
+  restoreOpen: ["releaseLines"],
+};
+
 /** The figures each parameter shows, by name (devflow/stats.cue #WhatIfFigure). */
 const FIGURES = {
   gap: ["readyToRelease", "gapStage", "released", "releaseRun", "waitingGap", "restore"],
@@ -478,11 +495,12 @@ export function figuresOf(param, w) {
 
 /** What a figure is as one number, the samples behind it and whether it is only a lower bound (a restore with a failure not yet restored): a p50 in ms (`#Pct`, or a stage's), a count, or null. */
 function shownOf(v) {
-  if (v === null || v === undefined) return { x: null, n: 0, atLeast: false };
-  if (typeof v === "number") return { x: v, n: v, atLeast: false };
-  if (v.stage) return { x: v.stage.p50, n: v.stage.count, atLeast: v.stage.atLeast === true };
-  if (v.runs !== undefined) return { x: v.runs, n: v.runs, atLeast: false };
-  return { x: v.p50 ?? null, n: v.count ?? 0, atLeast: v.atLeast === true };
+  if (v === null || v === undefined) return { x: null, n: 0, atLeast: false, read: false };
+  if (typeof v === "number") return { x: v, n: v, atLeast: false, read: true };
+  // A time over no sample is none, not 0 (the p50 of nothing is 0 in the figures): `read` tells a source that was read and held nothing from one that was not read.
+  if (v.stage) return { x: v.stage.count > 0 ? v.stage.p50 : null, n: v.stage.count, atLeast: v.stage.atLeast === true, read: true };
+  if (v.runs !== undefined) return { x: v.runs, n: v.runs, atLeast: false, read: true };
+  return { x: (v.count ?? 0) > 0 ? v.p50 ?? null : null, n: v.count ?? 0, atLeast: v.atLeast === true, read: true };
 }
 
 /** The figures that are counts, not times (a time is a p50 in ms). */
@@ -494,10 +512,12 @@ const sign = (ms) => `${ms < 0 ? "-" : "+"}${dur(Math.abs(ms))}`;
 /** The line of a figure's change: `p50 3.1d → 2.6d (-0.5d, n 9)` for a time, `9 → 10` for a count, `≥` before a lower bound, and `too few to compare (n 5, floor 7)` below the sample floor. */
 function sayOf(name, obs, wh, floor) {
   const isCount = COUNT_FIGURES.includes(name);
-  if (obs.x === null || wh.x === null) return "n/a";
+  if (!obs.read || !wh.read) return "n/a";
+  if (obs.x === null && wh.x === null) return "none in the window";
   if (isCount) return `${obs.x} → ${wh.x}`;
   const n = Math.min(obs.n, wh.n);
-  const at = (o) => `${o.atLeast ? "≥ " : ""}${dur(o.x)}`;
+  const at = (o) => (o.x === null ? "none" : `${o.atLeast ? "≥ " : ""}${dur(o.x)}`);
+  if (obs.x === null || wh.x === null) return `p50 ${at(obs)} → ${at(wh)}`;
   const bound = obs.atLeast || wh.atLeast;
   return n < floor ? `p50 ${at(obs)} → ${at(wh)} (too few to compare (n ${n}, floor ${floor}))` : `p50 ${at(obs)} → ${at(wh)} (${bound ? "at least " : ""}${sign(wh.x - obs.x)}, n ${n})`;
 }
@@ -606,12 +626,6 @@ export function releaseCohort(reads, world, eventsOf, win, origin = "observed") 
   return { releaseRun: pctOf(lengths), waitingGap: { ...pctOf(gaps), atLeast: gapsOpen > 0 }, restore: { ...pctOf(restores), open, atLeast: open > 0 }, restoreOpen: open };
 }
 
-/** The pull requests of the cohort: those the links tie to a key of it, whenever they ended, so a pull request merged before the window of an issue released in it is in. */
-function idsOf(reads, keys) {
-  const set = new Set(keys);
-  return Object.entries(reads.links ?? {}).filter(([, l]) => (l?.keys ?? []).some((k) => set.has(k))).map(([id]) => id).sort();
-}
-
 /** The issue cohort, defined once for every figure, side (observed, today's, the what-if's) and parameter: the issues observed released in the window, taken from the observed rows (`leadRows`, UNPINNED: every issue the read holds, over its whole
  * lookback, so one merged before the window and released in it is in) whose `tEnd` is in `[from, to]`, as leadRows' own bound is. Sorted keys. */
 export function issueCohort(obsRows, win) {
@@ -693,7 +707,7 @@ export function whatIfOf(reads, spec, probe = null) {
   const allKeys = [...new Set(issueEvents.map((e) => e.id))];
   const obsRows = reads.issue ? leadRows(issueEvents, reads.prEvents, reads.releaseEvents, reads.links, win, { cohort: allKeys }) : [];
   const keys = issueCohort(obsRows, win);
-  const cohort = { keys, allKeys, obsRows, ids: idsOf(reads, keys), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
+  const cohort = { keys, allKeys, obsRows, ids: reachedPrIds(reads.prEvents, win), fixSet: new Set(reads.queue ? keys.filter((k) => reads.queue.facts[k]?.fixFirst) : []) };
   const bounds = {};
   const add = (k, n) => {
     if (n > 0) bounds[k] = (bounds[k] ?? 0) + n;
@@ -821,6 +835,9 @@ export function whatIfOf(reads, spec, probe = null) {
     }
   } else throw new Error(`no what-if named ${String(param)}`);
 
+  // Sources that were not read, or read in part, whichever figure shows them: a figure over no sample whose source is missing is n/a, not none in the window.
+  if (!reads.prRead || reads.prPartial === true) missing.add("pullRequests");
+  if (!reads.releaseRead) missing.add("releaseLines");
   const obsW = windowOf(reads, observed, cohort, obsExtra);
   const observedFigs = figuresOf(param, obsW);
   const leadVal = valW.issue;
@@ -839,12 +856,18 @@ export function whatIfOf(reads, spec, probe = null) {
     ...Object.keys(observedFigs).filter((name) => JSON.stringify(observedFigs[name]) !== JSON.stringify(todayFigs[name])),
     ...FIGURES[param].filter((name) => Object.hasOwn(pinnedObs, name) && JSON.stringify(pinnedObs[name]) !== JSON.stringify(pinnedToday[name])),
   ])];
-  const exact = differs.length === 0;
   const shownFrom = (figs, pinned, name) => (pinned && Object.hasOwn(pinned, name) ? pinned[name] : figs[name]);
+  const exact = differs.length === 0;
+  // A figure as shown: with no sample and a source it rests on not read (or read in part), it is not read, so n/a and never none in the window.
+  // It is the observed side that says so: a figure with samples shows the what-if's side as it is, so a real zero stays a zero.
+  const unreadFig = (name, obsV) => shownOf(obsV).n === 0 && (NEEDS[name] ?? []).some((src) => missing.has(src));
+  const shownAs = (name, v, obsV) => (unreadFig(name, obsV) ? { x: null, n: 0, atLeast: false, read: false } : shownOf(v));
+  // Nothing was compared at all, shown or only checked (time figures, counts, the runs and outcomes the oracle holds): today's replay matching the observed then checked nothing.
+  const empty = exact && [...FIGURES[param], ...ORACLE_ONLY[param]].every((name) => shownOf(shownFrom(observedFigs, pinnedObs, name)).n === 0);
   const figures = FIGURES[param].map((name) => {
-    const o = shownOf(shownFrom(observedFigs, pinnedObs, name));
+    const o = shownAs(name, shownFrom(observedFigs, pinnedObs, name), shownFrom(observedFigs, pinnedObs, name));
     if (!exact) return { name, observed: o.x, whatif: null, n: [o.n, 0], delta: null, say: "values withheld: today's policy replayed does not give the observed figures" };
-    const v = shownOf(shownFrom(valueFigs, pinnedVal, name));
+    const v = shownAs(name, shownFrom(valueFigs, pinnedVal, name), shownFrom(observedFigs, pinnedObs, name));
     const tooFew = !COUNT_FIGURES.includes(name) && Math.min(o.n, v.n) < SAMPLE_FLOOR;
     return { name, observed: o.x, whatif: v.x, n: [o.n, v.n], delta: o.x === null || v.x === null || tooFew ? null : v.x - o.x, say: sayOf(name, o, v, SAMPLE_FLOOR) };
   });
@@ -856,6 +879,7 @@ export function whatIfOf(reads, spec, probe = null) {
     ...(todayVaries ? { todayVaries: true } : {}),
     value: valueVal,
     exact,
+    ...(empty ? { empty: true } : {}),
     ...(exact ? {} : { differs }),
     partial: missing.size > 0,
     ...(missing.size ? { missing: [...missing].sort() } : {}),
@@ -933,7 +957,7 @@ const printable = (x, n = 40) => String(x).replace(/[^\x20-\x7e]/g, "?").slice(0
 
 /** The lines the terminal prints for a what-if (`#WhatIf`): `what if gap=60 (today 120; exact):`, one line of the figures, and the assumptions. */
 export function whatIfLines(w) {
-  const head = plain(`what if ${printable(whatIfName(w), 80)} (today ${printable(todayName(w), 40)}${w.todayVaries ? ", varies" : ""}; ${w.exact ? "replays today: yes" : `replays today: no, differs in ${(w.differs ?? []).map((x) => printable(x)).join(", ")}`})${w.partial ? ` partial data${w.missing?.length ? ` (${w.missing.map((x) => printable(x)).join(", ")} not read)` : ""}` : ""}:`);
+  const head = plain(`what if ${printable(whatIfName(w), 80)} (today ${printable(todayName(w), 40)}${w.todayVaries ? ", varies" : ""}; ${w.empty === true ? "replays today: not checked (no samples)" : w.exact ? "replays today: yes" : `replays today: no, differs in ${(w.differs ?? []).map((x) => printable(x)).join(", ")}`})${w.partial ? ` partial data${w.missing?.length ? ` (${w.missing.map((x) => printable(x)).join(", ")} not read)` : ""}` : ""}:`);
   if (!w.exact) return [head, "  values withheld: today's policy replayed does not give the observed figures"];
   const only = Number.isInteger(w.releasedOnlyByPolicy) && w.releasedOnlyByPolicy > 0 ? [plain(`  releasedOnlyByPolicy: ${w.releasedOnlyByPolicy} ${w.releasedOnlyByPolicy === 1 ? "issue the policy would also release" : "issues the policy would also release"} (not in the figures)`)] : [];
   const out = [head, plain(`  ${w.figures.map((f) => `${Object.hasOwn(FIGURE_LABELS, f.name) ? FIGURE_LABELS[f.name] : printable(f.name)} ${plain(f.say, 200)}`).join("; ")}`, 2000)];

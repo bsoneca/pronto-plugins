@@ -2,7 +2,7 @@
 // Ready, each for this window and the last, their comparison and the verdict. Built from events only (flow.js, pure) and read by two surfaces, the terminal (`flowTextLines`) and the page
 // (render.js flowHtml), so they cannot differ; a snapshot saved with `--json` renders later with no read at all (`pageFromSnapshot`). Titles, branches, paths and comments never get here:
 // the events and links hold keys, states and times, and everything printed goes through `safe`.
-import { bottlenecks, compareWindows, plural, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys } from "./flow.js";
+import { boardUnread, bottlenecks, compareWindows, plural, doraOf, flowLines, flowStats, flowVerdict, leadStages, machineStats, measureOf, reachedKeys, timeOf, unreadOf } from "./flow.js";
 import { flowHtml } from "./render.js";
 import { whatIfLines } from "./whatif.js";
 import { safe } from "./now.ts";
@@ -88,17 +88,27 @@ const d = (ms: unknown) => {
   const x = typeof ms === "number" && Number.isFinite(ms) ? ms : null;
   return x === null ? "n/a" : x >= DAY ? `${(x / DAY).toFixed(1)}d` : x >= 3600000 ? `${(x / 3600000).toFixed(1)}h` : `${Math.round(x / 60000)}m`;
 };
+/** A figure's time (`p50` or `p85`) as `d` says it: n/a when it is over no sample. */
+const dv = (v: Json, key = "p50") => d(timeOf(v, key));
 const pc = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? `${(x * 100).toFixed(1)}%` : "n/a");
 
 /** The lines `flow` prints: the verdict first, today's lines (the summary and each role), then the blocks of the lead time, the pull requests, the releases, the lanes and the comparison, then what could not be read. */
 export function flowTextLines(s: Json): string[] {
-  const out: string[] = [safe(flowVerdict(s)), ...flowLines(s.stats, s.window).map(safe)];
-  const stateLines = (states: Json, bound: string[] = []) => Object.entries(states ?? {}).map(([k, v]: [string, Json]) => `    ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of time${v.unknownShare ? `, ${pc(v.unknownShare)} unknown${bound.includes(k) ? " (an upper bound)" : ""}` : ""}`);
+  // An unread board has no lines of its own: its stats are empty, and "nothing reached Merged" would say the board was read.
+  const out: string[] = [safe(flowVerdict(s)), ...(boardUnread(s) ? [] : flowLines(s.stats, s.window).map(safe))];
+  const stateLines = (states: Json, bound: string[] = []) => Object.entries(states ?? {}).map(([k, v]: [string, Json]) => `    ${safe(k)}: p50 ${dv(v)} p85 ${dv(v, "p85")}, ${pc(v.share)} of time${v.unknownShare ? `, ${pc(v.unknownShare)} unknown${bound.includes(k) ? " (an upper bound)" : ""}` : ""}`);
   const l = s.lead;
+  const un = unreadOf(s);
   if (l) {
-    out.push(`lead from Ready (${plural(l.count, "issue")}: ${l.released} released, ${l.notReleased} not yet, ${l.noRelease} with no release app, ${l.unlinked} with no linked PR, ${l.unread} with PRs not read; ${l.followUps} follow-up PRs left out):`);
-    out.push(`  Ready to merge p50 ${d(l.toMerge.p50)} p85 ${d(l.toMerge.p85)}; Ready to release p50 ${d(l.toRelease.p50)} p85 ${d(l.toRelease.p85)} (${l.toRelease.count})`);
-    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
+    // A source that was not read is said so, never counted as nothing: no "0 released" without the releases, no "no linked PR" without the pull requests.
+    const counts = [
+      ...(un.pr ? ["what was released is not known"] : un.release ? ["releases not read"] : [`${l.released} released, ${l.notReleased} not yet`]),
+      ...(un.pr ? [] : [`${l.noRelease} with no release app`]),
+      un.pr ? "the pull requests were not read" : `${l.unlinked} with no linked PR, ${l.unread} with PRs not read`,
+    ].join(", ");
+    out.push(`lead from Ready (${plural(l.count, "issue")}: ${counts}${un.pr ? "" : `; ${l.followUps} follow-up PRs left out`}):`);
+    out.push(`  Ready to merge p50 ${dv(l.toMerge)} p85 ${dv(l.toMerge, "p85")}; Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} not read)` : `p50 ${dv(l.toRelease)} p85 ${dv(l.toRelease, "p85")} (${l.toRelease.count})`}`);
+    for (const [k, v] of Object.entries(l.stages) as [string, Json][]) out.push(`  ${safe(k)}: p50 ${dv(v)} p85 ${dv(v, "p85")}, ${pc(v.share)} of lead${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
     for (const [k, v] of Object.entries(l.prStates) as [string, Json][]) out.push(`    pr ${safe(k)}: ${pc(v.share)} of the PR stage${v.unknownShare ? `, ${pc(v.unknownShare)} unknown` : ""}`);
   }
   const b = s.bottlenecks;
@@ -111,15 +121,17 @@ export function flowTextLines(s: Json): string[] {
   const pr = s.machines?.pr;
   if (pr) {
     out.push(`pull requests (${pr.count} finished: ${pr.merged} merged, ${pr.closed} closed, ${pr.perDay}/day${pr.partial ? "; partial: not all were read, so not compared" : ""}):`);
-    out.push(`  to merge p50 ${d(pr.toMerge.p50)} p85 ${d(pr.toMerge.p85)}; went red ${pc(pr.red.share)} (${pr.red.prs}), fixed in p50 ${d(pr.red.fix.p50)} p85 ${d(pr.red.fix.p85)}, ${pr.red.unfixed} closed red`);
+    out.push(`  to merge p50 ${dv(pr.toMerge)} p85 ${dv(pr.toMerge, "p85")}; went red ${pc(pr.red.share)} (${pr.red.prs}), fixed in p50 ${dv(pr.red.fix)} p85 ${dv(pr.red.fix, "p85")}, ${pr.red.unfixed} closed red`);
     out.push(`  Codex rounds p50 ${pr.rounds.p50} p85 ${pr.rounds.p85} max ${pr.rounds.max}: 0:${pr.rounds.dist["0"]} 1:${pr.rounds.dist["1"]} 2:${pr.rounds.dist["2"]} 3+:${pr.rounds.dist["3+"]}, ${pr.rounds.unknown} unknown`);
     out.push(...stateLines(pr.states));
   }
+  if (un.pr) out.push("pull requests: not read");
   const rel = s.machines?.release;
+  if (un.release) out.push("releases: not read");
   if (rel) {
     out.push(`releases (${rel.runs} runs: ${rel.outcomes.released} released, ${rel.outcomes.failed} failed, ${rel.outcomes.stopped} stopped):`);
-    out.push(`  success ${rel.success === null ? "n/a" : pc(rel.success)}; run p50 ${d(rel.run.p50)} p85 ${d(rel.run.p85)}${Object.keys(rel.causes).length ? `; causes ${Object.entries(rel.causes).map(([k, v]) => `${safe(k)} ${v}`).join(", ")}` : ""}`);
-    for (const [k, v] of Object.entries(rel.steps) as [string, Json][]) out.push(`    step ${safe(k)}: p50 ${d(v.p50)} p85 ${d(v.p85)} (${v.count})`);
+    out.push(`  success ${rel.success === null ? "n/a" : pc(rel.success)}; run p50 ${dv(rel.run)} p85 ${dv(rel.run, "p85")}${Object.keys(rel.causes).length ? `; causes ${Object.entries(rel.causes).map(([k, v]) => `${safe(k)} ${v}`).join(", ")}` : ""}`);
+    for (const [k, v] of Object.entries(rel.steps) as [string, Json][]) out.push(`    step ${safe(k)}: p50 ${dv(v)} p85 ${dv(v, "p85")} (${v.count})`);
     out.push(...stateLines(rel.states, ["failed"]));
   }
   const lanes = s.machines?.issue?.lanes;

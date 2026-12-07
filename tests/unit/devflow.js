@@ -896,10 +896,22 @@ export async function flowReadsRun(seed, opts = {}) {
   const f = boardOf(seed);
   const dir = Deno.makeTempDirSync();
   try {
-    const flow = { ...flowOf(seed), prs: { repos: [] } };
+    const flow = { ...flowOf(seed), prs: { repos: opts.repos ?? [] } };
     const kept = new Map();
-    const r = await flowReadsOf({ flow, board: opts.noBoard ? null : f.board, project: 'p-acme', readCache: () => ({ get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} }) }, { days: opts.days ?? 3, now: new Date(seed.now), runs: dir, queue: opts.queue === true });
-    return { issue: r.issue ? { events: r.issue.issueEvents.length, open: r.issue.open } : null, queue: r.queue ? { keys: Object.keys(r.queue.facts), events: r.queue.events.length, today: r.queue.today, unread: r.queue.unread } : null, unavailable: r.unavailable, notes: r.notes, releaseRuns: r.releaseRuns, prRead: r.prRead };
+    // `opts.failing` is a repository whose `gh pr list` fails; every other lists no pull request. The gh is a script in a fresh temporary directory at the head of PATH, for this read only.
+    const path = Deno.env.get('PATH');
+    if (opts.failing) {
+      Deno.writeTextFileSync(`${dir}/gh`, `#!/bin/sh\ncase "$*" in *"--repo ${opts.failing} --state"*) echo "gh: boom" >&2; exit 1;; esac\necho '[]'\n`);
+      Deno.chmodSync(`${dir}/gh`, 0o755);
+      Deno.env.set('PATH', `${dir}:/usr/bin:/bin`);
+    }
+    let r;
+    try {
+      r = await flowReadsOf({ flow, board: opts.noBoard ? null : f.board, project: 'p-acme', readCache: () => ({ get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} }) }, { days: opts.days ?? 3, now: new Date(seed.now), runs: dir, queue: opts.queue === true });
+    } finally {
+      Deno.env.set('PATH', path);
+    }
+    return { issue: r.issue ? { events: r.issue.issueEvents.length, open: r.issue.open } : null, queue: r.queue ? { keys: Object.keys(r.queue.facts), events: r.queue.events.length, today: r.queue.today, unread: r.queue.unread } : null, unavailable: r.unavailable, notes: r.notes, releaseRuns: r.releaseRuns, prRead: r.prRead, prPartial: r.prPartial };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
@@ -1217,7 +1229,7 @@ export function whatIfReads(fix) {
   const runs = fix.runs ?? {};
   const dropKind = fix.dropKind;
   const releaseEvents = Object.entries(runs).flatMap(([app, lines]) => releaseReplay(lines, app, { readAt }).events).filter((e) => e.src.kind !== dropKind).sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: true, prPartial: false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
+  return { now, days: fix.days ?? 7, issue: fix.issueEvents ? { stats: {}, transitions: [], waiting: [], lines: [], open: {}, issueEvents: fix.issueEvents } : null, stateRoles: {}, prEvents: fix.prEvents ?? [], links: fix.links ?? {}, prRead: fix.prRead ?? true, prPartial: fix.prPartial ?? false, prRefused: false, releaseEvents, releaseRuns: runs, releaseRead: Object.keys(runs).length > 0, queue: fix.queue ?? null, dora: null, unavailable: [], notes: [] };
 }
 
 /** `whatIfsOf` on a fixture (`whatIfReads`): what the verb makes of each spec, and what it names unavailable. */
@@ -1281,13 +1293,30 @@ export function snapshotRuns(reads) {
   return snapshotOf({ ...reads, now: new Date(reads.now) });
 }
 
+/** The snapshot's pull request to merge (`machines.pr.toMerge`: p50 and count) over the reads of a what-if fixture (`whatIfReads`): the figure a what-if's `prToMerge` must equal. */
+export function snapshotPrToMerge(fix) {
+  const { p50, count } = snapshotRuns(whatIfReads(fix)).machines.pr.toMerge;
+  return { p50, count };
+}
+
+/** A cue run's stderr without the cue wrapper's own lines (`slot: cue .: weight 0 of 15 ...`, printed on the first run in a checkout): any other line stays. */
+export function cueStderr(text) {
+  return text.split('\n').filter((l) => !l.startsWith('slot: ')).join('\n');
+}
+
+/** The lines `flow` prints for a snapshot that match `re` (a source), for the claims a snapshot must not make. */
+export function textMatching(snapshot, re) {
+  const r = new RegExp(re);
+  return flowTextLines(snapshot).filter((l) => r.test(l));
+}
+
 /** `cue vet` of a snapshot against `#FlowSnapshot` (the CUE binary is `$CUE`): whether it holds, and what it says if it does not. */
 export function vetSnapshot(snapshot) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.writeTextFileSync(`${dir}/s.json`, JSON.stringify(snapshot));
     const r = new Deno.Command(Deno.env.get('CUE') ?? 'cue', { args: ['vet', '-c', './devflow', `${dir}/s.json`, '-d', '#FlowSnapshot'], cwd: new URL('../../', import.meta.url).pathname, stdout: 'piped', stderr: 'piped' }).outputSync();
-    return { ok: r.success, err: new TextDecoder().decode(r.stderr).slice(0, 400) };
+    return { ok: r.success, err: cueStderr(new TextDecoder().decode(r.stderr)).slice(0, 400) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

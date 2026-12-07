@@ -2,7 +2,7 @@
 // bsoneca/pronto's AGENTS.md (`workflowMd`), the check that every quoted source is still in its file
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
-import { flowVerdict, plural } from "./flow.js";
+import { flowVerdict, plural, timeOf, unreadOf } from "./flow.js";
 import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
@@ -336,6 +336,8 @@ export function flowHtml(data, opts = {}) {
     return x >= DAY ? days(x) : x >= 3600000 ? `${(x / 3600000).toFixed(1)}h` : `${Math.round(x / 60000)}m`;
   };
   // Shares to a tenth of a percent: they are kept to 0.001 and add up to exactly 1, so these add up to 100.0%.
+  // A figure `{p50, p85, count}` over no sample is n/a, never 0m.
+  const durV = (v, key = "p50") => dur(timeOf(v, key));
   const sh = (x) => (num(x) === null ? "n/a" : `${(x * 100).toFixed(1)}%`);
   const cnt = (x) => (num(x) === null ? "n/a" : String(Math.round(x)));
   const td = (...cells) => `<tr>${cells.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`;
@@ -410,6 +412,7 @@ export function flowHtml(data, opts = {}) {
     const ms = Number.isFinite(t) ? t : Date.parse(opts.now ?? "");
     return Number.isFinite(ms) ? `as of ${brt(new Date(ms).toISOString()).slice(11)}` : "";
   })();
+  const un = unreadOf(data);
   const verdict = flowVerdict({ window: win, ...data, lead: data.lead ?? null, compare: Array.isArray(data.compare) ? data.compare : [], unavailable: Array.isArray(data.unavailable) ? data.unavailable : [] });
   const unavailable = Array.isArray(data.unavailable) ? data.unavailable : [];
   const banner = unavailable.length ? `<div class="banner"><p>Partial: ${unavailable.length} ${unavailable.length === 1 ? "source" : "sources"} could not be read, so what follows leaves them out.</p><ul>${unavailable.map((u) => `<li>${esc(u)}</li>`).join("")}</ul></div>` : "";
@@ -417,7 +420,7 @@ export function flowHtml(data, opts = {}) {
   const head = `<p class="verdict">${esc(verdict)}</p>${asOf ? `<p class="asof">${esc(asOf)}</p>` : ""}${banner}${noteList}`;
 
   const stateTable = (states, bound = []) => {
-    const rs = entries(states).map(([name, v]) => td(name, dur(v?.p50), dur(v?.p85), sh(v?.share), num(v?.unknownShare) ? `${sh(v.unknownShare)}${bound.includes(name) ? ", an upper bound" : ""}` : "0.0%")).join("");
+    const rs = entries(states).map(([name, v]) => td(name, durV(v), durV(v, "p85"), sh(v?.share), num(v?.unknownShare) ? `${sh(v.unknownShare)}${bound.includes(name) ? ", an upper bound" : ""}` : "0.0%")).join("");
     return rs ? `<table>${th("state", "p50", "p85", "share of time", "unknown")}<tbody>${rs}</tbody></table>` : "<p>No time to show.</p>";
   };
   // A bar of the parts of a whole: `parts` are `[name, share, dashed]`, in order.
@@ -436,10 +439,10 @@ export function flowHtml(data, opts = {}) {
 
   const lead = data.lead && typeof data.lead === "object" ? data.lead : null;
   const STAGES = [["ready", "Ready wait", true], ["work", "work", false], ["pr", "PR states", false], ["gap", "release gap", true], ["run", "release run", false]];
-  let leadSection = "<p>No issue reached Merged, Live or Done in the window.</p>";
+  let leadSection = un.board ? "<p>The board was not read, so there is no lead time.</p>" : "<p>No issue reached Merged, Live or Done in the window.</p>";
   if (lead) {
     const stages = lead.stages ?? {};
-    const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, dur(stages[id]?.p50), dur(stages[id]?.p85), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
+    const rowsL = STAGES.map(([id, name, wait]) => td(`${id} (${name}, ${wait ? "wait" : "work"})`, durV(stages[id]), durV(stages[id], "p85"), sh(stages[id]?.share), sh(stages[id]?.unknownShare))).join("");
     const prParts = entries(lead.prStates).map(([name, v]) => [name, v?.share, false]);
     const prRows = entries(lead.prStates).map(([name, v]) => td(name, sh(v?.share), sh(v?.unknownShare))).join("");
     const dora = data.dora && typeof data.dora === "object" ? data.dora : null;
@@ -447,11 +450,11 @@ export function flowHtml(data, opts = {}) {
     const doraAt = dora ? brt(dora.at) : "";
     const doraBox = dora ? `<div class="box"><h3>pronto DORA (tools/metrics/dashboard.ts), as of ${esc(doraAt.slice(11))}: first commit → merge, merge → served</h3><p class="key">Read beside ours, never mixed into them: the DORA lead time starts at the first commit, ours at Ready.</p>${doraRows ? `<table>${th("app", "first commit → merge", "merge → served", "deploys")}<tbody>${doraRows}</tbody></table>` : "<p>No figure for any app.</p>"}</div>` : "";
     leadSection = `${bar5(STAGES.map(([id, , wait]) => [id, stages[id]?.share, wait]), "share of the lead time in each stage")}
-<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${dur(lead.toMerge?.p50)} p85 ${dur(lead.toMerge?.p85)} (${cnt(lead.toMerge?.count)}); Ready to release p50 ${dur(lead.toRelease?.p50)} p85 ${dur(lead.toRelease?.p85)} (${cnt(lead.toRelease?.count)}).</p>
+<p class="key">Solid: work. Dashed, lighter: wait. Ready to merge p50 ${durV(lead.toMerge)} p85 ${durV(lead.toMerge, "p85")} (${cnt(lead.toMerge?.count)}); Ready to release ${un.release || un.pr ? `n/a (${un.release ? "releases" : "pull requests"} were not read)` : `p50 ${durV(lead.toRelease)} p85 ${durV(lead.toRelease, "p85")} (${cnt(lead.toRelease?.count)})`}.</p>
 <table>${th("stage", "p50", "p85", "share of lead", "unknown")}<tbody>${rowsL}</tbody></table>
 <h3>The PR stage, by state</h3>
 ${prParts.length ? `${bar5(prParts, "share of the PR stage in each state")}<table>${th("state", "share of the PR stage", "unknown")}<tbody>${prRows}</tbody></table>` : "<p>No PR time.</p>"}
-<p class="key">${plural(cnt(lead.count), "issue")}: ${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out.</p>
+<p class="key">${plural(cnt(lead.count), "issue")}: ${un.release || un.pr ? `${un.release ? "the releases were not read" : "the pull requests were not read"}, so what was released is not known` : `${cnt(lead.released)} released, ${cnt(lead.notReleased)} not yet released`}${un.pr ? `${un.release ? "; the pull requests were not read either, so none" : ", and none"} is counted as linked, unlinked or a follow-up (review and merged entries stand for them)` : `, ${cnt(lead.noRelease)} with no release app, ${cnt(lead.unlinked)} with no linked pull request (their review and merged entries stand for it), ${cnt(lead.unread)} whose linked pull requests were not read (the same), and ${cnt(lead.followUps)} follow-up pull requests, opened after their issue merged, left out`}.</p>
 ${doraBox}`;
   }
 
@@ -477,9 +480,9 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
   const whatIfSection = wi.map((w) => {
     const said = (id) => (Object.hasOwn(FIGURE_LABELS, id) ? FIGURE_LABELS[id] : String(id));
     const differs = (Array.isArray(w.differs) ? w.differs : []).map(said).join(", ");
-    const badge = w.exact === true ? "replays today: yes: today's policy replayed gives the observed figures" : `replays today: no, values withheld (${differs || "the figures that differ are not named"})`;
-    const shown = (name, x) => (num(x) === null ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
-    const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed), w.exact === true ? shown(f.name, f.whatif) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
+    const badge = w.empty === true ? "replays today: not checked (no samples)" : w.exact === true ? "replays today: yes: today's policy replayed gives the observed figures" : `replays today: no, values withheld (${differs || "the figures that differ are not named"})`;
+    const shown = (name, x, n) => (num(x) === null || (!COUNT_FIGURES.includes(name) && n === 0) ? "n/a" : COUNT_FIGURES.includes(name) ? cnt(x) : dur(x));
+    const rows = w.figures.filter((f) => f && typeof f === "object").map((f) => td(said(f.name), shown(f.name, f.observed, f.n?.[0]), w.exact === true ? shown(f.name, f.whatif, f.n?.[1]) : "withheld", w.exact === true ? String(f.say ?? "") : "")).join("");
     const bounds = entries(w.bounds).filter(([id, n]) => Object.hasOwn(ASSUMPTION_SAYS, id) && num(n) !== null && n > 0).map(([id, n]) => `<li>${esc(ASSUMPTION_SAYS[id](n, w))}</li>`).join("");
     return `<div class="box"><h3>${esc(`what if ${whatIfName(w)}`)} (today ${esc(w.today === null ? "no cap" : String(w.today))}${w.todayVaries === true ? ", varies" : ""})</h3><p class="banner">${esc(badge)}${w.partial === true ? ` · partial data${Array.isArray(w.missing) && w.missing.length ? ` (${w.missing.map((x) => esc(x)).join(", ")} not read)` : ""}` : ""}</p>
 <table>${th("figure", "observed", "what if", "change")}<tbody>${rows}</tbody></table>${Number.isInteger(w.releasedOnlyByPolicy) && w.releasedOnlyByPolicy > 0 ? `<p class="key">${esc(`releasedOnlyByPolicy: ${w.releasedOnlyByPolicy} ${w.releasedOnlyByPolicy === 1 ? "issue the policy would also release" : "issues the policy would also release"} (not in the figures)`)}</p>` : ""}${bounds ? `<p class="key">Assumed, and counted:</p><ul class="key">${bounds}</ul>` : ""}</div>`;
@@ -488,14 +491,14 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
   const compare = (Array.isArray(data.compare) ? data.compare : []).filter((c) => c && typeof c === "object");
   const NAMES = { readyToMerge: "Ready to merge, p50", prToMerge: "PR creation to merge, p50", redShare: "pull requests that went red", releaseSuccess: "release success" };
   const isShare = (n) => n === "redShare" || n === "releaseSuccess";
-  const compareRows = compare.map((c) => td(NAMES[c.name] ?? String(c.name), isShare(c.name) ? sh(c.cur) : dur(c.cur), isShare(c.name) ? sh(c.prev) : dur(c.prev), `${cnt(c.n?.[0])} vs ${cnt(c.n?.[1])}`, String(c.say ?? ""))).join("");
+  const compareRows = compare.map((c) => td(NAMES[c.name] ?? String(c.name), c.n?.[0] === 0 ? "n/a" : isShare(c.name) ? sh(c.cur) : dur(c.cur), c.n?.[1] === 0 ? "n/a" : isShare(c.name) ? sh(c.prev) : dur(c.prev), `${cnt(c.n?.[0])} vs ${cnt(c.n?.[1])}`, String(c.say ?? ""))).join("");
   const compareSection = compareRows ? `<table>${th("metric", "this window", "last window", "n", "change")}<tbody>${compareRows}</tbody></table>` : "<p>No comparison.</p>";
 
   const pr = data.machines?.pr;
-  let prSection = unavailable.some((u) => /pull request|gh pr|^gh /i.test(String(u))) && !pr ? "<p>Pull requests could not be read.</p>" : "<p>No pull request finished in the window.</p>";
+  let prSection = un.pr ? "<p>Pull requests were not read.</p>" : "<p>No pull request finished in the window.</p>";
   if (pr) {
     const dist = entries(pr.rounds?.dist).map(([k, v]) => td(k, cnt(v))).join("");
-    prSection = `<div class="kpis">${kpi("merged per day", `${cnt(pr.merged)} merged, ${num(pr.perDay) === null ? "n/a" : pr.perDay}/day`)}${kpi("to merge p50 / p85", `${dur(pr.toMerge?.p50)} / ${dur(pr.toMerge?.p85)}`)}${kpi("went red", `${sh(pr.red?.share)} (${cnt(pr.red?.prs)} of ${cnt(pr.count)})`)}${kpi("red fixed p50 / p85", `${dur(pr.red?.fix?.p50)} / ${dur(pr.red?.fix?.p85)}`)}${kpi("Codex rounds p50 / p85 / max", `${cnt(pr.rounds?.p50)} / ${cnt(pr.rounds?.p85)} / ${cnt(pr.rounds?.max)}`)}</div>
+    prSection = `<div class="kpis">${kpi("merged per day", `${cnt(pr.merged)} merged, ${num(pr.perDay) === null ? "n/a" : pr.perDay}/day`)}${kpi("to merge p50 / p85", `${durV(pr.toMerge)} / ${durV(pr.toMerge, "p85")}`)}${kpi("went red", `${sh(pr.red?.share)} (${cnt(pr.red?.prs)} of ${cnt(pr.count)})`)}${kpi("red fixed p50 / p85", `${durV(pr.red?.fix)} / ${durV(pr.red?.fix, "p85")}`)}${kpi("Codex rounds p50 / p85 / max", `${cnt(pr.rounds?.p50)} / ${cnt(pr.rounds?.p85)} / ${cnt(pr.rounds?.max)}`)}</div>
 <p class="key">${pr.partial === true ? "Not every pull request was read, so these figures are not compared with the last window. " : ""}${cnt(pr.closed)} closed unmerged; ${cnt(pr.red?.unfixed)} red stays ended by a close; ${cnt(pr.rounds?.unknown)} merged with no round known.</p>
 <h3>Codex rounds of the merged</h3><table>${th("rounds", "pull requests")}<tbody>${dist}</tbody></table>
 <h3>Time in each state</h3>${stateTable(pr.states)}
@@ -503,11 +506,11 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
   }
 
   const rel = data.machines?.release;
-  let relSection = unavailable.some((u) => /release/i.test(String(u))) && !rel ? "<p>Releases could not be read.</p>" : "<p>No release ran in the window.</p>";
+  let relSection = un.release ? "<p>Releases were not read.</p>" : "<p>No release ran in the window.</p>";
   if (rel) {
     const causes = entries(rel.causes).map(([k, v]) => td(k, cnt(v))).join("");
-    const steps = entries(rel.steps).map(([k, v]) => td(k, dur(v?.p50), dur(v?.p85), cnt(v?.count))).join("");
-    relSection = `<div class="kpis">${kpi("runs", cnt(rel.runs))}${kpi("released / failed / stopped", `${cnt(rel.outcomes?.released)} / ${cnt(rel.outcomes?.failed)} / ${cnt(rel.outcomes?.stopped)}`)}${kpi("success", rel.success === null || rel.success === undefined ? "n/a" : sh(rel.success))}${kpi("run p50 / p85", `${dur(rel.run?.p50)} / ${dur(rel.run?.p85)}`)}</div>
+    const steps = entries(rel.steps).map(([k, v]) => td(k, durV(v), durV(v, "p85"), cnt(v?.count))).join("");
+    relSection = `<div class="kpis">${kpi("runs", cnt(rel.runs))}${kpi("released / failed / stopped", `${cnt(rel.outcomes?.released)} / ${cnt(rel.outcomes?.failed)} / ${cnt(rel.outcomes?.stopped)}`)}${kpi("success", rel.success === null || rel.success === undefined ? "n/a" : sh(rel.success))}${kpi("run p50 / p85", `${durV(rel.run)} / ${durV(rel.run, "p85")}`)}</div>
 <h3>Failed or stopped, by cause</h3>${causes ? `<table>${th("cause", "runs")}<tbody>${causes}</tbody></table>` : "<p>None.</p>"}
 <h3>Time in each step</h3>${steps ? `<table>${th("step", "p50", "p85", "n")}<tbody>${steps}</tbody></table>` : "<p>No step time.</p>"}
 <h3>Time in each state</h3>${stateTable(rel.states, ["failed"])}
@@ -516,7 +519,7 @@ ${table("Waits", "wait")}${table("Work", "work")}${bnRows.some((r) => r.kind ===
 
   const issue = data.machines?.issue;
   const laneRows = entries(issue?.lanes).map(([lane, v]) => td(lane, cnt(v?.done), num(v?.perDay) === null ? "n/a" : String(v.perDay), v?.wip === null || v?.wip === undefined ? "n/a" : cnt(v.wip))).join("");
-  const laneSection = laneRows ? `<table>${th("lane", "done in the window", "per day", "in work now")}<tbody>${laneRows}</tbody></table>` : "<p>No lane figures.</p>";
+  const laneSection = un.board ? "<p>The board was not read.</p>" : laneRows ? `<table>${th("lane", "done in the window", "per day", "in work now")}<tbody>${laneRows}</tbody></table>` : "<p>No lane figures.</p>";
 
   const style = `:root{--bg:#fff;--fg:#1d2330;--mut:#5b6475;--line:#d7dbe3;--work:#2f6fdb;--wait:#9db8ea;--card:#f4f6fa}
 @media (prefers-color-scheme:dark){:root{--bg:#14171f;--fg:#e6e9f0;--mut:#9aa3b5;--line:#2c3342;--work:#6ea0ff;--wait:#3a5a96;--card:#1c212c}}
@@ -550,7 +553,9 @@ ${prSection}
 ${relSection}
 <h2>Lanes</h2>
 ${laneSection}
-<h2>Time in each role</h2>
+${un.board ? `<h2>Time in each role</h2>
+<p>The board was not read, so there are no role times, completed items, waiting issues or lanes${stamp}. Times in BRT.</p>
+` : `<h2>Time in each role</h2>
 <p class="sub">${esc(stats.count)} items reached Merged, Live or Done${stamp}. Times in BRT.</p>
 <div class="kpis">${kpis}</div>
 <h3>p50 of each role</h3>
@@ -562,6 +567,6 @@ ${bar}
 <div class="cfd">${cfd}</div>
 <h2>Oldest in each wait state</h2>
 ${stuck}
-</body></html>
+`}</body></html>
 `;
 }
