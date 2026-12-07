@@ -61,8 +61,8 @@ export def with-builder [work: string, fwd: record, body: closure]: nothing -> a
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
-		let c = (^docker buildx create --name $builder --driver remote $"tcp://127.0.0.1:($fwd.buildkit)" | complete)
-		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd (127.0.0.1:($fwd.buildkit)): ($c.stderr | str trim)"} }
+		let c = (^docker buildx create --name $builder --driver remote $"unix://($fwd.buildkit)" | complete)
+		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd \(socket ($fwd.buildkit)\): ($c.stderr | str trim)"} }
 		try {
 			do $body $builder
 		} finally {

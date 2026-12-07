@@ -21,8 +21,12 @@ Mac (a runner, release-cron), never on the node; kubectl reaches the node's API 
 and closes itself (`tunnel.nu`: a free local port and a kubeconfig of each release's own, so releases running
 at once share nothing; one BatchMode login, never retried, because a failed login gets the Mac banned by the
 node's CrowdSec). The same ssh process carries two more forwards, to the node's operator buildkitd
-(`127.0.0.1:1234`) and its registry (`127.0.0.1:5000`), each to a free local port, never to 5000, which macOS's
-AirPlay receiver holds.
+(`127.0.0.1:1234`) and its registry (`127.0.0.1:5000`). The registry goes to a free local port, never to 5000, which macOS's
+AirPlay receiver holds. The buildkitd has no authentication, so another process on the Mac must not reach it: its forward is a
+unix socket (mode 0600) in a 0700 folder of the release's own, under `RUNNER_TEMP` or the system's temp folder, which the buildx
+`remote` driver dials as `unix://` and which goes with the tunnel; the socket's path must fit a unix socket's 103 bytes. The API
+(TLS, client credentials) and the registry (crane has no unix socket transport) stay on ports: a local process there can at
+most delete from the registry or leave garbage, which fails or slows a release, never changes what it deploys.
 
 The app pins in its mise the tools the engine runs: `kubectl`, `docker` (the CLI, never a
 daemon) with its compose plugin (`aqua:docker/compose`, linked into a docker config of the call's own), `buildx` (`aqua:docker/buildx@0.39.1`, whose binary aqua names `docker-cli-plugin-docker-buildx`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and

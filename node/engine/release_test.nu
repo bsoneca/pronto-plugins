@@ -64,6 +64,7 @@ exit 44
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
+echo "$*" >> "$d/nc.log"
 [ -f "$d/ssh_started" ] || [ -f "$d/state/portforward.pid" ]
 '# | str trim --left | save -f ($d | path join bin nc)
 	r#'
@@ -324,6 +325,7 @@ def main [] {
 	test_a_tenant_runs_no_beforejobs_hook_and_quiesces_nothing
 	test_delete_refuses_the_release_namespace
 	test_tunnel_is_opened_once_and_closed_on_a_failure
+	test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
@@ -1499,15 +1501,38 @@ def test_tunnel_is_opened_once_and_closed_on_a_failure [] {
 	assert (has $log.0 "-N -o BatchMode=yes")
 	assert (has $log.0 "-o ExitOnForwardFailure=yes")
 	assert (has $log.0 "-o IdentitiesOnly=yes -o ConnectTimeout=10")
-	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L [0-9]+:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example')
+	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L \S+/buildkit.sock:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example') "the buildkitd's forward is a socket, the API's and the registry's are ports"
+	assert (has $log.0 "-o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes") "the socket is made 0600"
 	assert (not ($log.0 | str contains "-L 26444:")) "never a port another release may hold"
 	let ports = ($log.0 | parse --regex '-L (?<p>[0-9]+):' | get p)
-	assert equal ($ports | length) 3 "the API, the buildkitd and the registry"
-	assert equal ($ports | uniq | length) 3 "three ports of their own"
+	assert equal ($ports | length) 2 "the API and the registry: the buildkitd has no TCP port"
+	assert equal ($ports | uniq | length) 2 "two ports of their own"
 	assert (not ("5000" in $ports)) "never local port 5000: macOS's AirPlay receiver holds it"
+	assert (not ($log.0 =~ '-L [0-9]+:127.0.0.1:1234')) "the buildkitd is never forwarded to a local TCP port"
 	let pid = (open --raw ($w.dir | path join ssh.pid) | str trim | into int)
 	sleep 300ms
 	assert (not (alive $pid)) "the tunnel is closed"
+	rm -rf $w.dir
+}
+
+def test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel [] {
+	print "test the buildkitd's forward is a socket in a 0700 folder of the release's own, waited on as a socket, and the folder goes on success and on failure..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let seen = (with-env {PATH: $path} {
+		let one = (tunnel with-tunnel $api $build {|fwd| {sock: $fwd.buildkit, mode: (^stat -f %Lp ($fwd.buildkit | path dirname) | str trim), dir_exists: ($fwd.buildkit | path dirname | path exists)} })
+		let two = (try { tunnel with-tunnel $api $build {|fwd| error make {msg: $"failed with ($fwd.buildkit)"} }; "no error" } catch {|e| $e.msg })
+		{one: $one, two: $two}
+	})
+	assert equal $seen.one.mode "700" "the folder is the release's alone"
+	assert ($seen.one.sock | str ends-with "/buildkit.sock")
+	assert ($seen.one.dir_exists) "the folder is there while the tunnel is"
+	assert (not ($seen.one.sock | path dirname | path exists)) "the folder goes with the tunnel"
+	assert (not ($seen.two | str replace "failed with " "" | path dirname | path exists)) "and when the body fails"
+	# wait-open asks the socket with nc -U: a socket that never answers fails the release naming the socket
+	let ncs = (open --raw ($w.dir | path join nc.log) | lines)
+	assert ($ncs | any {|l| $l =~ '^-zU \S+/buildkit.sock$' }) ($ncs | str join "\n")
+	assert ($ncs | all {|l| not ($l =~ '^-z 127.0.0.1 1234$') }) "no TCP port is asked for the buildkitd"
 	rm -rf $w.dir
 }
 
@@ -2481,12 +2506,12 @@ def released [r: record]: nothing -> bool {
 }
 
 def forwarded [w: record]: nothing -> record {
-	let p = (open --raw ($w.dir | path join ssh.log) | lines | first | parse --regex '-L (?<p>[0-9]+):' | get p)
+	let p = (open --raw ($w.dir | path join ssh.log) | lines | first | parse --regex '-L (?<p>[^ :]+):' | get p)
 	{api: $p.0, buildkit: $p.1, registry: $p.2}
 }
 
 def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
-	print "test a release builds through a remote builder on the tunnel's buildkitd port, tags the node registry's names, reads the database's major, and a failed prune ends it with status 3, the release live..."
+	print "test a release builds through a remote builder on the tunnel's buildkitd socket, tags the node registry's names, reads the database's major, and a failed prune ends it with status 3, the release live..."
 	let w = (sandbox)
 	let r = (in-world $w $release_nu --app $w.app)
 	assert (released $r)
@@ -2494,7 +2519,7 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	let docker = (docker-calls $w)
 	let create = ($docker | where {|l| $l | str starts-with "buildx create" })
 	assert equal ($create | length) 2 "one builder for the preflight, one for the build"
-	assert ($create | all {|l| $l =~ $"^buildx create --name node-[a-z0-9]{6} --driver remote tcp://127.0.0.1:($fwd.buildkit)$" }) ($create | str join "\n")
+	assert ($create | all {|l| $l =~ $"^buildx create --name node-[a-z0-9]{6} --driver remote unix://($fwd.buildkit)$" }) ($create | str join "\n")
 	let bake = ($docker | where {|l| $l | str starts-with "buildx bake" })
 	assert equal ($bake | length) 1
 	assert (has $bake.0 "--push --provenance=false")
