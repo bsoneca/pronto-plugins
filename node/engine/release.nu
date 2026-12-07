@@ -1805,6 +1805,44 @@ export def error-text [e: record]: nothing -> string {
 	[$e.msg (if $labels != "" { $": ($labels)" } else { "" }) (if $help != "" { $" \(($help)\)" } else { "" })] | str join ""
 }
 
+# Whether the node's API answers through the KUBECONFIG in the environment: one request, 15 s at most (a tunnel whose ssh lives
+# but is hung answers nothing, and ssh's own check of its process does not see it).
+def api-answers []: nothing -> bool {
+	(^kubectl get --raw /readyz --request-timeout=15s | complete).exit_code == 0
+}
+
+# `body` run where the node's API answers: through the release's own tunnel (the KUBECONFIG in the environment) when it does, else
+# through one new tunnel of its own, opened once. A new tunnel whose API does not answer either fails the call, with no third try.
+def with-answering-api [node: record, body: closure]: nothing -> any {
+	if (api-answers) { return (do $body) }
+	print -e $"node: (stamp) the node's API does not answer through the release's tunnel: opening a new one, once"
+	tunnel with-tunnel $node.api $node.build {|again|
+		let kubeconfig = (tunnel kubeconfig $node.context $again.api)
+		try {
+			with-env {KUBECONFIG: $kubeconfig} {
+				if not (api-answers) { error make {msg: "the node's API does not answer through a new tunnel either"} }
+				do $body
+			}
+		} finally { rm -f $kubeconfig }
+	}
+}
+
+# The bookkeeping that follows a prune of a release that is live and whose own record is written (record-release): the collector's
+# lock freed after a failed prune, the release's registry lease deleted, the prune's outcome recorded. It is never a failure of the
+# release: what could not be done is answered, as text for the MAINTENANCE FAILED status (empty when all was done), and the
+# outcome is recorded with it. Every step runs over an API that answers (`with-answering-api`).
+export def settle-maintenance [node: record, lease: string, holder: string, failure: any, pending: string]: nothing -> string {
+	let steps = {||
+		let lock = if $failure != null { try { registry lock-release $node.build $holder; null } catch {|e| $"the registry's collection lock ($holder) was not released: (error-text $e)" } } else { null }
+		let gone = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $"the registry lease ($lease) was not released: (error-text $e)" } } else { null }
+		let found = ([($failure | default "") ($lock | default "") ($gone | default "")] | where {|t| $t != "" })
+		let unrecorded = (try { if ($found | is-not-empty) { record-prune $node ($found | str join "; ") } else { record-prune $node null $pending }; null } catch {|e| $"the prune's outcome could not be recorded: ($e.msg)" })
+		($found | append $unrecorded | compact | where {|t| $t != "" })
+	}
+	let notes = (try { with-answering-api $node $steps } catch {|e| [$"the registry's bookkeeping was not done \(the collection lock, the release's lease, the prune's outcome\): ($e.msg)"] })
+	$notes | str join "; "
+}
+
 # A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
 # lease left behind blocks every other release's registry maintenance for an hour, so it is deleted over a tunnel of its own
 # (one login, as the release's). A failure for any other reason is `why`, as it was; answers null once the lease is gone.
@@ -1976,6 +2014,9 @@ def main [
 					# no other release collects the registry's garbage under its pushes (registry.nu).
 					let lease = if (not $check) or $build { registry lease-acquire $node.build $node.name $node.namespace } else { "" }
 					mut maintenance = ""
+					mut live = false
+					mut pruned: any = {failure: null, pending: ""}
+					let holder = (registry collector-name)
 					let body_failure = (try {
 						# 2. build, or placeholders for a check
 						renew-lease $node $lease --before-live
@@ -1990,31 +2031,35 @@ def main [
 						renew-lease $node $lease --before-live
 						release-app $app_info $node $meta $compose $facts $secrets $pushed --check=$check --adopt=$adopt --schema-from $schema_from
 						renew-lease $node $lease
-						# 16. prune: the release is live, so a failure here does not undo it; it is recorded beside the release
-						# (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed
+						# 16. prune: the release is live and its record written, so a failure here does not undo it: it is recorded beside
+						# the release (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed. The
+						# bookkeeping after it (the lock, the lease, the record of the outcome) is `settle-maintenance`, below.
 						if not $check {
+							$live = true
 							mut pending = ""
-							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease); null } catch {|e|
+							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease --holder $holder); null } catch {|e|
 								print -e $"node: (stamp) MAINTENANCE FAILED: the node's registry was not pruned, the release is live: ($e.msg)"
 								$e.msg
 							})
-							let unrecorded = (try { record-prune $node $failure $pending; null } catch {|e| $e.msg })
-							if $unrecorded != null { error make {msg: $"the release is live, but the prune's outcome could not be recorded: ($unrecorded)"} }
-							$maintenance = ($failure | default "")
+							$pruned = {failure: $failure, pending: $pending}
 						}
 						null
 					} catch {|e| (error-text $e) })
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
-					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
-					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
+					# hour) without turning a live release into a plain failure. A release that is live (`$live`, set after its own
+					# record was written in release-app) leaves the lock, the lease and the outcome to `settle-maintenance`: "released,
+					# maintenance failed" (status 3). A body that failed (nothing is live) says its lease too.
+					let lease_failure = if $lease != "" and not ($live and $body_failure == null) { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
 					if $lease_failure != null {
 						let why = $"the registry lease ($lease) was not released: ($lease_failure)"
-						$maintenance = (if ($maintenance | is-not-empty) { $"($maintenance); ($why)" } else { $why })
+						$maintenance = $why
 						try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" }
+					}
+					if $live and $body_failure == null {
+						$maintenance = (settle-maintenance $node $lease $holder $pruned.failure $pruned.pending)
 					}
 					if ($maintenance | is-empty) { null } else { $maintenance }
 				}

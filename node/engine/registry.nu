@@ -78,11 +78,12 @@ def --wrapped kubectl-out [...args: string]: nothing -> string {
 # deletes every untagged manifest and every blob none of the rest reference. `registry` is the
 # registry as this release reaches it (127.0.0.1:<fwd.registry>). Garbage collection deletes the blobs
 # of a push still in flight, so it is skipped while an upload is open: the next release collects.
-export def prune [registry: string, build: record, own: string = ""]: nothing -> string {
+# `holder` names the collector (default: a fresh name, `collector-name`): a caller that must free the lock after a failure knows it.
+export def prune [registry: string, build: record, own: string = "", --holder: string = ""]: nothing -> string {
 	# Everything below happens under the collector's lock, and with no other release in flight: the cluster is read after
 	# the lock is held, so the protection of a rollback image is computed from what the cluster names now, and a release
 	# that protects a newer digest cannot interleave with this one's deletion of keep tags.
-	with-lock $build {|holder|
+	with-lock $build --holder $holder {|holder|
 		let others = (leases $build | where {|l| $l.name != $own })
 		if ($others | is-not-empty) {
 			print $"node: (stamp) the node's registry has releases in flight \(($others | get name | str join ', ')\): its maintenance waits for the next release"
@@ -174,8 +175,8 @@ export def collect [build: record, own: string = ""]: nothing -> string {
 # looks for the lock, so one of them always sees the other. Answers the body's result, or "another release is collecting"
 # when the lock is held. A failure of the lock's release is never hidden: it joins the body's error, or, when the body
 # succeeded, fails the call saying the work was done.
-def with-lock [build: record, body: closure]: nothing -> string {
-	let holder = (lock-take $build)
+def with-lock [build: record, body: closure, --holder: string = ""]: nothing -> string {
+	let holder = (lock-take $build $holder)
 	if ($holder | is-empty) {
 		print $"node: (stamp) another release is collecting the node's registry: its maintenance waits for the next release"
 		return "another release is collecting"
@@ -248,14 +249,17 @@ export def kubectl-stdin [verb: string, object: record]: nothing -> record {
 
 # The collector's lock, as its holder's identity (a new one each call): "" when another's fresh one is held. A stale one is
 # replaced against the resourceVersion read, so a lock renewed or taken over in between wins and this call gets "".
-def lock-take [build: record]: nothing -> any {
+# A collector's name, the lock's `spec.holderIdentity`.
+export def collector-name []: nothing -> string { $"collector-(random chars --length 8 | str lowercase)" }
+
+def lock-take [build: record, named: string = ""]: nothing -> any {
 	let ns = $build.registry.namespace
-	let holder = $"collector-(random chars --length 8 | str lowercase)"
+	let holder = if ($named | is-empty) { collector-name } else { $named }
 	let made = (kubectl-stdin create (lease-object $lock_name $ns $holder false $lock_hold_seconds))
 	if $made.exit_code == 0 { return $holder }
 	if not ($made.stderr =~ "AlreadyExists") { error make {msg: $"taking the registry's collection lock failed: ($made.stderr | str trim)"} }
 	let held = (lease-get $ns $lock_name)
-	if $held == null { return (lock-take $build) }
+	if $held == null { return (lock-take $build $named) }
 	if (lease-age $held) < (lease-hold $held) { return "" }
 	let mine = (lease-object $lock_name $ns $holder false $lock_hold_seconds | upsert metadata.resourceVersion $held.metadata.resourceVersion)
 	let swapped = (kubectl-stdin replace $mine)
@@ -304,7 +308,8 @@ export def lock-renew [build: record, holder: string, --strict, --need: duration
 # The lock released, only when it is still this collector's, and deleted against the uid and resourceVersion just read: a
 # lock taken over between the read and the delete is another collector's now, and the delete is refused (409), not done.
 # A failed read, and any other failed delete, are errors: a lock left behind blocks the node's releases until its hold runs out.
-def lock-release [build: record, holder: string] {
+# Exported for a caller that frees the lock of a prune that failed: a lock that is gone or another's is left alone, so it is safe to ask twice.
+export def lock-release [build: record, holder: string] {
 	let ns = $build.registry.namespace
 	let held = (lease-get $ns $lock_name)
 	if $held == null or ($held | get -o spec.holderIdentity) != $holder { return }
