@@ -29,22 +29,32 @@ function tokensOf(id, model, u, base) {
   return { id, model: model ?? null, ...base, input: n(u.input_tokens), output: n(u.output_tokens), cacheRead: n(u.cache_read_input_tokens), cache5m: c5, cache1h: c1 };
 }
 
+const BILLED_ZERO_OUTPUT_REFUSALS = new Set(["bio", "frontier_llm", "reasoning_extraction"]);
+
 /** The rows one transcript record holds: none unless it is an assistant record with a message id and usage.
- * `usage.iterations` (checked on a Mac's transcripts): `message` and `fallback_message` iterations are already
- * covered by the top-level usage, so neither is added again. Other iteration types (e.g. `advisor_message` on
- * its own `it.model`, or `compaction` which inherits `m.model` when `it.model` is omitted) become their own
- * row, `<id>#<type><index>`, so they are neither counted twice nor missed. */
+ * `usage.iterations`:
+ *  - When no `fallback_message` ran, `message` iterations are already covered by top-level `usage` and are not added again.
+ *  - When a `fallback_message` ran, top-level `usage` covers only the serving fallback attempt (priced on `fallback_message.model ?? m.model`),
+ *    and each declined `message` attempt that produced output (or belongs to a billed zero-output refusal category) becomes its own row.
+ *  - Other iteration types (`advisor_message` on `it.model`, `compaction` inheriting `m.model` when `it.model` is omitted) become their own rows. */
 export function rowsOf(rec) {
   if (rec?.type !== "assistant") return [];
   const m = rec.message;
   const u = m?.usage;
   if (typeof m?.id !== "string" || !m.id || !u || typeof u !== "object") return [];
   const base = { session: rec.sessionId ?? null, ts: rec.timestamp ?? null, branch: rec.gitBranch ?? null, cwd: rec.cwd ?? null };
-  const rows = [tokensOf(m.id, m.model, u, base)];
-  (Array.isArray(u.iterations) ? u.iterations : []).forEach((it, i) => {
-    if (it && typeof it.type === "string" && it.type !== "message" && it.type !== "fallback_message") {
-      rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model ?? m.model, it, base));
+  const iters = Array.isArray(u.iterations) ? u.iterations : [];
+  const fallback = iters.find((it) => it && it.type === "fallback_message");
+  const rows = [tokensOf(m.id, fallback?.model ?? m.model, u, base)];
+  iters.forEach((it, i) => {
+    if (!it || typeof it.type !== "string" || it.type === "fallback_message") return;
+    if (it.type === "message") {
+      if (!fallback) return;
+      const billed = n(it.output_tokens) > 0 || BILLED_ZERO_OUTPUT_REFUSALS.has(it.refusal_category);
+      if (billed) rows.push(tokensOf(`${m.id}#declined${i}`, it.model ?? m.model, it, base));
+      return;
     }
+    rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model ?? m.model, it, base));
   });
   return rows;
 }
