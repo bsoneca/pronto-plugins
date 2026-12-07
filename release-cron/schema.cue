@@ -74,6 +74,7 @@ releaseCron: #Cron
 		rehearsalStopped: "the rehearsal was stopped"
 		previewFailed:    "the release preview failed"
 		previewStopped:   "the preview was stopped"
+		previewNotStarted: "the preview could not be started"
 		endedBeforeSlot:  "ended before its slot"
 		signal:           "stopped by a signal"
 		treeMoved:        "the run's tree moved"

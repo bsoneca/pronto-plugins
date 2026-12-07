@@ -1164,3 +1164,65 @@ export async function stackVerbJob() {
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// PRONTO-1076: a claim whose STACK_CANCEL_FILE exists gives up, exit 75 and a message naming the file: a queued one (budget 1, held by a job of its own) once the file exists and not before, one with room free
+// before its first try, and not with the variable unset (an existing file changes nothing); a command a claim admitted is never given the variable. The children are not CI jobs (GITHUB_ACTIONS empty: a job
+// there is admitted at once), their output goes nowhere (nothing reads it), and the holder is waited for in the pool.
+export async function queuedGivesUp() {
+  const tmp = await sh("mktemp -d");
+  const pool = `${tmp}/pool`;
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const run = (what, more, cancel, budget = "1", quiet = false) => new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", what, "--", ...more],
+    env: { STACK_POOL: pool, STACK_BUDGET: budget, GITHUB_ACTIONS: "", ...(cancel ? { STACK_CANCEL_FILE: cancel } : {}) }, stdout: quiet ? "null" : "piped", stderr: quiet ? "null" : "piped",
+  }).spawn();
+  const kids = [];
+  const text = (o) => ({ code: o.code, out: decode(o.stdout), err: decode(o.stderr) });
+  try {
+    // The holder's output goes nowhere (a pipe cancelled but still open would end it on its next write, and the claim behind it would be admitted).
+    const holder = run("holder", ["sleep", "40"], "", "1", true); kids.push(holder);
+    for (let i = 0; i < 300 && !await Deno.stat(`${pool}/job-${holder.pid}`).then(() => true, () => false); i++) await nap(100);
+    const queued = run("queued", ["echo", "ran"], `${tmp}/cancel`); kids.push(queued);
+    let ended = false; const done = queued.output().then((o) => { ended = true; return o; });
+    await nap(5000);
+    // Still waiting, and what it waits behind is alive.
+    const waitingBefore = !ended && await sh(`kill -0 ${holder.pid} 2>/dev/null && echo y`) === "y";
+    await Deno.writeTextFile(`${tmp}/cancel`, "");
+    const o = text(await done);
+    // Unset: the same queued claim keeps waiting although a file of that name exists.
+    const plain = run("plain", ["echo", "ran"], ""); kids.push(plain);
+    let plainEnded = false; plain.output().then(() => { plainEnded = true; });
+    await nap(5000);
+    const unsetWaits = !plainEnded;
+    try { plain.kill("SIGKILL"); } catch { /* gone */ }
+    try { holder.kill("SIGKILL"); } catch { /* gone */ }
+    await holder.status.catch(() => {});
+    // Room free (the holder is gone, the budget 3): the cancelled claim is not granted, whatever the room.
+    const roomy = text(await run("roomy", ["echo", "ran"], `${tmp}/cancel`, "3").output());
+    // The admitted command is not given the variable, whatever file it names.
+    const kept = text(await run("kept", ["sh", "-c", 'echo "cancel=${STACK_CANCEL_FILE-unset}"'], `${tmp}/never`, "3").output());
+    return {
+      waitingBefore, code: o.code, ran: o.out.includes("ran"), says: /gave up waiting for a slot: .*cancel \(STACK_CANCEL_FILE\) exists/.test(o.err), unsetWaits,
+      roomCode: roomy.code, roomRan: roomy.out.includes("ran"), roomSays: /gave up before its first try: .*cancel \(STACK_CANCEL_FILE\) exists/.test(roomy.err), keptCode: kept.code, keptSays: kept.out.trim(),
+    };
+  } finally {
+    for (const k of kids) { try { k.kill("SIGKILL"); } catch { /* gone */ } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+}
+// The slot granted to a claim that was cancelled meanwhile is given back, and the claim gives up; with no cancel the slot is kept.
+export async function grantedThenCancelled() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  let released = 0;
+  const granted = { n: 1, release: () => { released++; } };
+  let said = "";
+  try { slot.keptUnlessCancelled(granted, "gave up the slot it was granted: /x exists"); } catch (e) { said = e instanceof slot.ClaimCancelled ? e.message : `other: ${e}`; }
+  const afterCancel = released;
+  const kept = slot.keptUnlessCancelled(granted, "") === granted;
+  return { said, afterCancel, kept, releasedInAll: released };
+}
+// PRONTO-1076: a command run as a plain child (every claim on Linux, a nested one on macOS) is given exactly the environment it is passed: a STACK_CANCEL_FILE the process itself holds does not reach it.
+export async function plainKeepsNoCancel() {
+  const code = `import { runPlain } from "${slotUrl}"; Deno.env.set("STACK_CANCEL_FILE", "/held"); await runPlain(["sh", "-c", 'echo "cancel=\${STACK_CANCEL_FILE-unset} keep=\${KEEP-unset}"'], {}, { PATH: Deno.env.get("PATH") ?? "", KEEP: "yes" });`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped" }).output();
+  return { code: o.code, said: decode(o.stdout).trim() };
+}

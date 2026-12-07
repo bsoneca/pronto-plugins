@@ -25,7 +25,7 @@ import "list"
 }
 
 // The causes release-cron records for a run (release-cron/schema.cue causes); a run with none has "".
-_releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFailed", "previewStopped", "endedBeforeSlot", "signal", "treeMoved", "androidFailed", "preReleaseRefused", "hung"]
+_releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFailed", "previewStopped", "previewNotStarted", "endedBeforeSlot", "signal", "treeMoved", "androidFailed", "preReleaseRefused", "hung"]
 #ReleaseCause: or(_releaseCauses)
 
 // The flat facts the top state is decided on, derived from #ReleaseIn (flow.js releaseFactsOf derives the same, held by the cases).
@@ -304,8 +304,8 @@ workflow: release: {
 		noVerdictExits: [3, 124]
 		noVerdictFrom: 128
 		// The causes release-cron records for a run that says nothing of a commit (cron.js noVerdictRun): a rehearsal
-		// that gave no verdict, one stopped because the preview failed first, a signal, a tree that moved, a pre-release check that refused, a rehearsal ended past its ceiling (`hung`).
-		noVerdictCauses: ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung"]
+		// that gave no verdict, one stopped because the preview failed first, a signal, a tree that moved, a pre-release check that refused, a rehearsal ended past its ceiling (`hung`), a preview that could not be started (`previewNotStarted`: its cancel marker, the machine's).
+		noVerdictCauses: ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung", "previewNotStarted"]
 		noVerdict: #PRule & {
 			says:  "a rehearsal that gave no verdict (exit 3, 124 or 128 and above), or one ended past its ceiling as `hung`, ends the run as such and is never bisected"
 			short: "a rehearsal with no verdict (exit 3, 124 or 128 and above) ends the run as such and is never bisected"

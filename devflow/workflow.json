@@ -2713,7 +2713,8 @@
                 "signal",
                 "treeMoved",
                 "preReleaseRefused",
-                "hung"
+                "hung",
+                "previewNotStarted"
             ],
             "noVerdict": {
                 "says": "a rehearsal that gave no verdict (exit 3, 124 or 128 and above), or one ended past its ceiling as `hung`, ends the run as such and is never bisected",
