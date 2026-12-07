@@ -386,25 +386,26 @@ Deno.test({
     let proc: Deno.ChildProcess | undefined;
     let client: Deno.HttpClient | undefined;
     try {
-    const keysPort = serve(handler);
-    const crud = serve((req) => new Response(`crud ${req.method} ${new URL(req.url).pathname}`));
-    const auth = serve((req) => new Response(`auth ${new URL(req.url).pathname}`));
-    dir = await Deno.makeTempDir();
-    const socket = `${dir}/door.sock`;
-    // The small door above with doorguard's handle on the Dapr API of /crud, and a site block of this test's port.
-    const guarded = caddy.replace("  @daprapi path_regexp daprapi ^/crud\n", "  @daprapi path_regexp daprapi (?i)^/crud/v1\\.0(/|$)\n  handle @daprapi {\n    respond 404\n  }\n");
-    const sites = routed(guarded);
-    // The site block's address is only what Caddy tells blocks apart by: `bind unix/` gives the listener, and no port is bound.
-    const text = `{\n  admin off\n  auto_https off\n}\n(bounded-auth) {\n  transport http {\n    dial_timeout 2s\n  }\n}\n${sites}\n:80 {\n  bind unix/${socket}\n  import app\n}\n`;
-    await Deno.writeTextFile(`${dir}/Caddyfile`, text);
-    client = Deno.createHttpClient({ proxy: { transport: "unix", path: socket } });
-    const door = (path: string, init: RequestInit) => fetch(`http://localhost${path}`, { ...init, client });
-    proc = new Deno.Command(caddyBin!, {
-      args: ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
-      env: { PRONTO_UPSTREAM_KEYS: `127.0.0.1:${keysPort}`, PRONTO_UPSTREAM_CRUD: `127.0.0.1:${crud}`, PRONTO_UPSTREAM_AUTH: `127.0.0.1:${auth}` },
-      stdout: "null", stderr: "null",
-    }).spawn();
-    {
+      const keysPort = serve(handler);
+      const crud = serve((req) => new Response(`crud ${req.method} ${new URL(req.url).pathname}`));
+      const auth = serve((req) => new Response(`auth ${new URL(req.url).pathname}`));
+      dir = await Deno.makeTempDir();
+      const socket = `${dir}/door.sock`;
+      // The small door above with doorguard's handle on the Dapr API of /crud, and a site block on the unix socket.
+      const guarded = caddy.replace("  @daprapi path_regexp daprapi ^/crud\n", "  @daprapi path_regexp daprapi (?i)^/crud/v1\\.0(/|$)\n  handle @daprapi {\n    respond 404\n  }\n");
+      const sites = routed(guarded);
+      // The site block's address is only what Caddy tells blocks apart by: `bind unix/` gives the listener, and no port is bound.
+      const text = `{\n  admin off\n  auto_https off\n}\n(bounded-auth) {\n  transport http {\n    dial_timeout 2s\n  }\n}\n${sites}\n:80 {\n  bind unix/${socket}\n  import app\n}\n`;
+      await Deno.writeTextFile(`${dir}/Caddyfile`, text);
+      client = Deno.createHttpClient({ proxy: { transport: "unix", path: socket } });
+      const door = (path: string, init: RequestInit) => fetch(`http://localhost${path}`, { ...init, client });
+      proc = new Deno.Command(caddyBin!, {
+        args: ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
+        env: { PRONTO_UPSTREAM_KEYS: `127.0.0.1:${keysPort}`, PRONTO_UPSTREAM_CRUD: `127.0.0.1:${crud}`, PRONTO_UPSTREAM_AUTH: `127.0.0.1:${auth}` },
+        stdout: "null", stderr: "piped",
+      }).spawn();
+      // Caddy's stderr goes to a file in the folder, and is printed if the test fails.
+      proc.stderr.pipeTo((await Deno.open(`${dir}/caddy.log`, { write: true, create: true })).writable).catch(() => {});
       const exp = Math.floor(Date.now() / 1000) + 3600;
       const claims = { role: "app_user", iss: STACK_ISSUER, sub: "0a000000-0000-4000-8000-000000000001", exp };
       const key = (scp: string[]) => sign(secret, { ...claims, kid: crypto.randomUUID(), scp });
@@ -465,10 +466,14 @@ Deno.test({
       // The /auth/* guard of #526 is as it was: a key's token is refused there, and a session reaches the auth service.
       assertEquals((await ask("GET", "/auth/session", readOnly))[0], 403);
       assertEquals(await ask("GET", "/auth/session", session), [200, "auth /auth/session"]);
-    }
+    } catch (e) {
+      if (dir) console.error(`caddy stderr:\n${await Deno.readTextFile(`${dir}/caddy.log`).catch(() => "(none)")}`);
+      throw e;
     } finally {
       if (proc) {
-        proc.kill();
+        try {
+          proc.kill();
+        } catch { /* it has ended */ }
         await proc.status;
       }
       client?.close();
