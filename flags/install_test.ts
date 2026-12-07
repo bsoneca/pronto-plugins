@@ -32,3 +32,13 @@ Deno.test("an app whose program names no package is refused", async () => {
   eq(refused, true, "refused");
   await Deno.remove(app, { recursive: true });
 });
+
+Deno.test("an installed app gets the generate rule and the command for upstream's flags, which write nothing until it opts in", async () => {
+  const app = await Deno.makeTempDir();
+  await Deno.writeTextFile(`${app}/program.cue`, "package shop\n");
+  await install(app);
+  eq((await Deno.readTextFile(`${app}/pronto/flags.cue`)).includes('"flags-upstream": {"priority":4,"cmds":[{"do":"use ./flags/flags.nu; flags upstream"}]}'), true, "the rule");
+  eq((await Deno.readTextFile(`${app}/flags/flags.nu`)).includes("export def upstream []"), true, "the command");
+  eq((await Deno.readTextFile(`${app}/flags_spec.cue`)).includes("// flagsUpstream: true"), true, "the opt-in, commented, in the spec");
+  await Deno.remove(app, { recursive: true });
+});

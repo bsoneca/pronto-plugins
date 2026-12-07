@@ -22,9 +22,10 @@ pronto: {
 	}
 	// The flags' SQL after the writers of what the program embeds (priority -1) and before pronto's writer (1),
 	// which copies it into the app's raw migrations; the route after
-	// it, which rewrites the door's Caddyfile.
+	// it, which rewrites the door's Caddyfile; flags.flagd.json of an app that opted in to upstream's flags (flagsUpstream).
 	say: say: generate: rulemap: {
 		"flags-sql": {"priority":0,"cmds":[{"do":"use ./flags/flags.nu; use ./pronto/exports.nu; exports of flagsql | flags sql"}]}
 		flags: {"priority":4,"cmds":[{"do":"use ./flags/flags.nu; flags route; use ./pronto/exports.nu; exports of flagd | flags write"}]}
+		"flags-upstream": {"priority":4,"cmds":[{"do":"use ./flags/flags.nu; flags upstream"}]}
 	}
 }

@@ -86,6 +86,71 @@ flagd: document: {
 	}
 }
 
+// Opting in to upstream pronto's built-in flags (flagsUpstream: true, written in flags_spec.cue) adds three
+// things and changes nothing else: flags.flagd.json beside program.cue, in the form upstream's `validate`
+// takes (flagd.upstream.document); the dev tier's defaults (`meta: tiers: dev: flags`), from `local`, since
+// upstream evaluates for no host; and the shim in flags.sql (below), which reads the store pronto_flags.use_store()
+// names, `live` until it is changed. The variants are on and off for a boolean flag, default and local
+// otherwise. An override changes only a flag's default variant, so a rule never ends in a literal one: a flag
+// with `accounts` and a `local` value gets a rule with no else, which reads null (the default variant) for anyone
+// else. A client flag with `accounts` is refused (flagd.upstream.refused, which flags.nu stops on): upstream would
+// send those ids to every page.
+flagsUpstream?: true
+
+_flagsUpstream: {
+	for k, f in flags {
+		"\(k)": {
+			_bool: (f.default & bool) != _|_
+			// The variant a value is named by.
+			if _bool {
+				variants:       {on: true, off: false}
+				defaultVariant: [if f.default {"on"}, "off"][0]
+				_local: *"off" | string
+				if f.local != _|_ {
+					if f.local {_local: "on"}
+				}
+			}
+			if !_bool {
+				variants: {
+					default: f.default
+					if f.local != _|_ {local: f.local}
+				}
+				defaultVariant: "default"
+				_local:         "local"
+			}
+		}
+	}
+}
+
+if flagsUpstream != _|_ {
+	flagd: upstream: {
+		document: {
+			"$schema": "https://flagd.dev/schema/v0/flags.json"
+			"flags": {
+				for k, f in flags {
+					"\(k)": {
+						state:          "ENABLED"
+						variants:       _flagsUpstream[k].variants
+						defaultVariant: _flagsUpstream[k].defaultVariant
+						if f.client {metadata: flagSetId: _flagsClientSet}
+						if f.local != _|_ && f.accounts != _|_ && !f.client {
+							targeting: {"if": [{"in": [{"var": "targetingKey"}, f.accounts]}, _flagsUpstream[k]._local]}
+						}
+					}
+				}
+			}
+		}
+		// What the dev tier reads as each flag's default: its local value, where it differs from the default.
+		tier: {
+			for k, f in flags if f.local != _|_ && _flagsUpstream[k]._local != _flagsUpstream[k].defaultVariant {
+				"\(k)": _flagsUpstream[k]._local
+			}
+		}
+		refused: [for k, f in flags if f.client && f.accounts != _|_ {k}]
+	}
+	meta: tiers: dev: flags: flagd.upstream.tier
+}
+
 // The flags in the app's database too, for what the database decides by them (a feature's writes
 // refused while its flag is off): generate writes this to flags/flags.sql, which an app with a database
 // lists among its raw migrations, so every release replays it. It adds only. pronto_flags.flag_on(flag,
@@ -249,7 +314,7 @@ flagd: sql: """
 	-- the default variant, as flagd documents. A targeting the evaluator cannot evaluate (an operator it lacks,
 	-- a malformed rule, a database error) raises: it is never answered with the default.
 	DROP FUNCTION IF EXISTS pronto_flags.flag_read(text, uuid, boolean);
-	CREATE OR REPLACE FUNCTION pronto_flags.flag_read(flag text, player uuid) RETURNS jsonb
+	CREATE OR REPLACE FUNCTION pronto_flags.\(_flagsReadName)(flag text, player uuid) RETURNS jsonb
 	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
 	DECLARE d jsonb; h text; f jsonb; v jsonb;
 	BEGIN
@@ -264,7 +329,7 @@ flagd: sql: """
 	  IF v IS NULL OR v = 'null'::jsonb OR NOT (f -> 'variants') ? (v #>> '{}') THEN v := f -> 'defaultVariant'; END IF;
 	  RETURN f -> 'variants' -> (v #>> '{}');
 	END $f$;
-
+	\(_flagsShimRead)
 	CREATE OR REPLACE FUNCTION pronto_flags.flag_value(flag text, player uuid DEFAULT NULL) RETURNS jsonb
 	LANGUAGE sql STABLE AS $f$
 	  SELECT pronto_flags.flag_read(flag, player)
@@ -301,10 +366,128 @@ flagd: sql: """
 	END $f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.fill_local() FROM PUBLIC;
 	SELECT pronto_flags.fill_local();
-
+	\(_flagsShimTools)
 	"""
 // The document as an SQL string literal's body: its quotes doubled.
 _flagsDocQuoted: strings.Replace(json.Marshal(flagd.document), "'", "''", -1)
+
+// The shim (flagsUpstream), in flagd.sql: the readers keep their names, arguments and grants, and flag_read picks the store
+// the one row of pronto_flags_switch.chosen names. Upstream's objects (pronto_flags.definitions, .resolved) are made by the
+// release's migrate, after the raw migrations, so everything naming them is plpgsql, which creates without them. A replay
+// adds the row if it is missing and never changes it. A switch saying upstream, in a database without upstream's objects
+// (a restore, a rollback to a release before them), reads the live store, the one every release can read.
+_flagsReadName:  [if flagsUpstream != _|_ {"flag_read_live"}, "flag_read"][0]
+_flagsShimRead:  [if flagsUpstream != _|_ {_flagsShimReadSql}, ""][0]
+_flagsShimTools: [if flagsUpstream != _|_ {_flagsShimToolsSql}, ""][0]
+
+_flagsShimReadSql: """
+
+	-- Which store the readers read: one row, written by pronto_flags.use_store() or its owner alone. Nobody else sees the schema.
+	CREATE SCHEMA IF NOT EXISTS pronto_flags_switch;
+	REVOKE ALL ON SCHEMA pronto_flags_switch FROM PUBLIC;
+	CREATE TABLE IF NOT EXISTS pronto_flags_switch.chosen (
+	  one boolean PRIMARY KEY DEFAULT true CHECK (one),
+	  store text NOT NULL DEFAULT 'live' CHECK (store IN ('live', 'upstream')),
+	  at timestamptz NOT NULL DEFAULT now()
+	);
+	REVOKE ALL ON pronto_flags_switch.chosen FROM PUBLIC;
+	INSERT INTO pronto_flags_switch.chosen (one) VALUES (true) ON CONFLICT DO NOTHING;
+
+	-- A flag's value in upstream's store (pronto_flags.definitions), for a player: null where upstream has no such flag. With no
+	-- player, or no targeting, it is the effective default variant's value, read here without upstream's evaluator
+	-- (what that answers too); otherwise upstream's pronto_flags.resolved(), which the player's id is the subject of.
+	CREATE OR REPLACE FUNCTION pronto_flags.flag_read_upstream(flag text, player uuid) RETURNS jsonb
+	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	DECLARE r record;
+	BEGIN
+	  SELECT (u.definition -> 'variants' || u.value_overrides) -> coalesce(u.override_variant, u.deployment_default) AS v,
+	         coalesce(u.definition -> 'targeting', 'null'::jsonb) IN ('null'::jsonb, '{}'::jsonb) AS plain
+	    INTO r FROM pronto_flags.definitions u WHERE u.key = flag;
+	  IF NOT FOUND THEN RETURN NULL; END IF;
+	  IF player IS NULL OR r.plain THEN RETURN r.v; END IF;
+	  RETURN pronto_flags.resolved(flag, player::text) -> 'value';
+	END $f$;
+	-- The readers' one door: flag_value, flag_on and flag_on_strict read through it, as before.
+	CREATE OR REPLACE FUNCTION pronto_flags.flag_read(flag text, player uuid) RETURNS jsonb
+	LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $f$
+	BEGIN
+	  IF (SELECT s.store FROM pronto_flags_switch.chosen s) = 'upstream'
+	     AND to_regclass('pronto_flags.definitions') IS NOT NULL
+	     AND to_regprocedure('pronto_flags.resolved(text,text)') IS NOT NULL THEN
+	    RETURN pronto_flags.flag_read_upstream(flag, player);
+	  END IF;
+	  RETURN pronto_flags.flag_read_live(flag, player);
+	END $f$;
+	REVOKE EXECUTE ON FUNCTION pronto_flags.flag_read_live(text, uuid), pronto_flags.flag_read_upstream(text, uuid) FROM PUBLIC;
+	"""
+
+_flagsShimToolsSql: """
+
+	-- Every flag in both stores, with no subject and for each of the subjects given: the rows where they differ, flags only one
+	-- store has included. A store that raises is a difference too, its message the value. Only the owner calls it.
+	CREATE OR REPLACE FUNCTION pronto_flags.compare_stores(subjects uuid[] DEFAULT '{}')
+	RETURNS TABLE (flag text, subject uuid, live_value jsonb, upstream_value jsonb, difference text)
+	LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $f$
+	DECLARE keys_live text[]; keys_up text[] := '{}'; ready boolean; k text; s uuid; who uuid[] := ARRAY[NULL::uuid] || coalesce(subjects, '{}'::uuid[]);
+	        a jsonb; b jsonb; ea boolean; eb boolean;
+	BEGIN
+	  SELECT coalesce(array_agg(x), '{}') INTO keys_live FROM pronto_flags.live l,
+	    jsonb_object_keys(CASE WHEN jsonb_typeof(l.doc -> 'flags') = 'object' THEN l.doc -> 'flags' ELSE '{}'::jsonb END) x;
+	  ready := to_regclass('pronto_flags.definitions') IS NOT NULL AND to_regprocedure('pronto_flags.resolved(text,text)') IS NOT NULL;
+	  IF ready THEN SELECT coalesce(array_agg(u.key), '{}') INTO keys_up FROM pronto_flags.definitions u; END IF;
+	  FOR k IN SELECT DISTINCT x FROM unnest(keys_live || keys_up) x ORDER BY x LOOP
+	    FOREACH s IN ARRAY who LOOP
+	      a := NULL; b := NULL; ea := false; eb := false;
+	      IF k = ANY (keys_live) THEN
+	        BEGIN a := pronto_flags.flag_read_live(k, s); EXCEPTION WHEN OTHERS THEN a := to_jsonb(SQLERRM); ea := true; END;
+	      END IF;
+	      IF k = ANY (keys_up) THEN
+	        BEGIN b := pronto_flags.flag_read_upstream(k, s); EXCEPTION WHEN OTHERS THEN b := to_jsonb(SQLERRM); eb := true; END;
+	      END IF;
+	      flag := k; subject := s; live_value := a; upstream_value := b; difference := NULL;
+	      IF NOT ready THEN
+	        IF s IS NULL THEN difference := 'upstream store missing'; END IF;
+	      ELSIF NOT k = ANY (keys_up) THEN
+	        IF s IS NULL THEN difference := 'only in live'; END IF;
+	      ELSIF NOT k = ANY (keys_live) THEN
+	        IF s IS NULL THEN difference := 'only in upstream'; END IF;
+	      ELSIF ea OR eb THEN
+	        difference := CASE WHEN ea AND eb THEN 'both stores raise' WHEN ea THEN 'live raises' ELSE 'upstream raises' END;
+	      ELSIF a IS DISTINCT FROM b THEN
+	        difference := 'value differs';
+	      END IF;
+	      IF difference IS NOT NULL THEN RETURN NEXT; END IF;
+	    END LOOP;
+	  END LOOP;
+	END $f$;
+	REVOKE EXECUTE ON FUNCTION pronto_flags.compare_stores(uuid[]) FROM PUBLIC;
+
+	-- Chooses the store the readers read. `live` always works; `upstream` is refused while the stores differ for no subject and for
+	-- the subjects given (compare_stores), or while upstream's objects are missing. Only the owner calls it.
+	CREATE OR REPLACE FUNCTION pronto_flags.use_store(to_store text, subjects uuid[] DEFAULT '{}') RETURNS text
+	LANGUAGE plpgsql SET search_path = pg_catalog AS $f$
+	DECLARE n bigint; sample text;
+	BEGIN
+	  IF to_store IS NULL OR to_store NOT IN ('live', 'upstream') THEN
+	    RAISE EXCEPTION 'pronto_flags: a store is live or upstream, not %', to_store;
+	  END IF;
+	  IF to_store = 'upstream' THEN
+	    IF to_regclass('pronto_flags.definitions') IS NULL OR to_regprocedure('pronto_flags.resolved(text,text)') IS NULL THEN
+	      RAISE EXCEPTION 'pronto_flags: upstream''s flags (pronto_flags.definitions, pronto_flags.resolved) are not in this database';
+	    END IF;
+	    SELECT count(*) INTO n FROM pronto_flags.compare_stores(subjects);
+	    IF n > 0 THEN
+	      SELECT string_agg(format('%s%s: %s', c.flag, coalesce(' for ' || c.subject, ''), c.difference), '; ') INTO sample
+	        FROM (SELECT * FROM pronto_flags.compare_stores(subjects) LIMIT 5) c;
+	      RAISE EXCEPTION 'pronto_flags: % differences between the stores, the switch stays: %', n, sample;
+	    END IF;
+	  END IF;
+	  INSERT INTO pronto_flags_switch.chosen (one, store, at) VALUES (true, to_store, now())
+	  ON CONFLICT (one) DO UPDATE SET store = excluded.store, at = excluded.at;
+	  RETURN to_store;
+	END $f$;
+	REVOKE EXECUTE ON FUNCTION pronto_flags.use_store(text, uuid[]) FROM PUBLIC;
+	"""
 
 // flagd's ports, clear of pronto-perf's 8687, pronto-billing's 8688 and the
 // 8689 an app may hold for a service of its own: OFREP, the one the door proxies to, then
@@ -348,6 +531,7 @@ flagsLive?: {
 	if dir != _|_ {
 		sources: "[{\"uri\":\"\(dir)/flags.json\",\"provider\":\"file\"}]"
 	}
+
 	// Production's address, where a flip's live cases run (`flagsCases.live`) once `push` has
 	// written the flags for everyone and OFREP answers their new value.
 	url?: =~"^https://[a-z0-9][a-z0-9.-]*[a-z0-9](:[0-9]+)?$"
@@ -411,6 +595,7 @@ flagsLive?: {
 		if ssh != _|_ {
 			kubectl: *"sudo k3s kubectl" | string
 		}
+
 		// The binary that holds the credential is the operator's (PRONTO_FLAGS_KUBECTL), never the app's.
 		if kubeconfig != _|_ {
 			kubectl: "kubectl"
