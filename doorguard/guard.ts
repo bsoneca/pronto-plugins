@@ -89,19 +89,20 @@ export function hasBind(caddyfile: string): boolean {
 
 /**
  * Replaces a file's text in one rename: a reader (a gate beside a stack's generate) never sees it half-written, and a write
- * that fails leaves the old file whole. The new text goes to a file of the same folder that starts as a copy of the old one
- * (so it keeps its mode), then takes its place. A link is followed as a write through it would: the file it names is replaced.
+ * that fails leaves the old file whole. The new text goes to a file in a new private folder beside the old one (a name nobody
+ * can have planted a link at) that starts as a copy of the old file (so it keeps its mode), then takes its place; the folder is
+ * removed on every path. A link to a file is followed as a write through it would: the file it names is replaced.
  */
 async function replace(path: string, text: string) {
   const to = await Deno.realPath(path);
-  const tmp = `${to}.${Deno.pid}.tmp`;
+  const dir = await Deno.makeTempDir({ dir: to.slice(0, to.lastIndexOf("/")), prefix: ".door." });
   try {
+    const tmp = `${dir}/new`;
     await Deno.copyFile(to, tmp);
     await Deno.writeTextFile(tmp, text);
     await Deno.rename(tmp, to);
-  } catch (e) {
-    await Deno.remove(tmp).catch(() => {});
-    throw e;
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
   }
 }
 

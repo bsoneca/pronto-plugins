@@ -237,10 +237,31 @@ Deno.test("route leaves the old Caddyfile whole when the new one cannot be writt
   try {
     await Deno.mkdir(`${dir}/docker`);
     await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy);
-    // The temporary file's name is taken by a folder, so the write cannot start.
-    await Deno.mkdir(`${await Deno.realPath(`${dir}/docker`)}/Caddyfile.${Deno.pid}.tmp`);
-    await assertRejects(() => route(dir));
-    assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), caddy);
+    // The folder takes no new file, so the write cannot start (a write in place would have succeeded: the file itself is writable).
+    await Deno.chmod(`${dir}/docker`, 0o555);
+    try {
+      await assertRejects(() => route(dir));
+      assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), caddy);
+    } finally {
+      await Deno.chmod(`${dir}/docker`, 0o755);
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route follows no link planted at a guessable temporary name", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy);
+    await Deno.writeTextFile(`${dir}/victim`, "mine\n");
+    const real = await Deno.realPath(`${dir}/docker`);
+    for (const name of [`Caddyfile.${Deno.pid}.tmp`, `Caddyfile.tmp`, `.Caddyfile.tmp`]) await Deno.symlink(`${dir}/victim`, `${real}/${name}`);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/victim`), "mine\n", "a planted link's target is not written");
+    assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), guarded(caddy));
+    assertEquals([...Deno.readDirSync(`${dir}/docker`)].map((e) => e.name).filter((n) => n.startsWith(".door.")), [], "no private folder is left");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
@@ -254,7 +275,7 @@ Deno.test("route keeps the Caddyfile's mode and leaves no temporary file", async
     await Deno.chmod(`${dir}/docker/Caddyfile`, 0o640);
     await route(dir);
     assertEquals((await Deno.stat(`${dir}/docker/Caddyfile`)).mode! & 0o777, 0o640);
-    assertEquals([...Deno.readDirSync(`${dir}/docker`)].map((e) => e.name), ["Caddyfile"]);
+    assertEquals([...Deno.readDirSync(`${dir}/docker`)].map((e) => e.name), ["Caddyfile"], "no temporary file or folder is left");
   } finally {
     await Deno.remove(dir, { recursive: true });
   }
