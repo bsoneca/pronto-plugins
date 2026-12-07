@@ -8,6 +8,17 @@ def check [what: string, ok: bool] {
 	print $"ok  ($what)"
 }
 
+# The exit code of min-pronto.sh for an app whose cue.mod pins this pronto (null: names none).
+def pin-exit [min: string, pin: any] {
+	let app = mktemp --directory
+	mkdir ($app | path join cue.mod)
+	let deps = if $pin == null { "" } else { $"deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"($pin)\"\n\t}\n}\n" }
+	$"module: \"example.com/app@v0\"\n($deps)" | save ($app | path join cue.mod module.cue)
+	let r = ^sh $min $app | complete
+	rm --recursive $app
+	{code: $r.exit_code, err: $r.stderr}
+}
+
 def main [] {
 	let dir = mktemp --directory
 	cd $dir
@@ -68,4 +79,24 @@ def main [] {
 
 	cd -
 	rm --recursive $dir
+
+	# The installer's minimum pronto: 1.1.0 (only 0.14.0 was run to a failure).
+	let min = $env.FILE_PWD | path join min-pronto.sh
+	for old in ["v0.14.0" "v1.0.9"] {
+		let r = pin-exit $min $old
+		check $"an app on pronto ($old) is refused, naming it and the minimum" ($r.code == 2 and ($r.err | str contains ($old | str substring 1..)) and ($r.err | str contains "1.1.0 or later"))
+	}
+	for ok in ["v1.1.0" "v1.1.4-gcp.4" "v1.2.0" "v2.0.0"] {
+		check $"an app on pronto ($ok) passes" ((pin-exit $min $ok).code == 0)
+	}
+	check "an app whose cue.mod names no pronto passes" ((pin-exit $min null).code == 0)
+	# The installer runs it before anything else: an app on 0.14.0 stops there, with nothing written.
+	let app = mktemp --directory
+	mkdir ($app | path join cue.mod)
+	"package shop\n" | save ($app | path join program.cue)
+	"module: \"example.com/app@v0\"\ndeps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"v0.14.0\"\n\t}\n}\n" | save ($app | path join cue.mod module.cue)
+	let installed = ^sh ($env.FILE_PWD | path join .. bin pronto-journeys) $app | complete
+	check "the installer stops on an old pronto with the message and writes nothing" ($installed.exit_code == 2 and ($installed.stderr | str contains "update it to 1.1.0 or later") and ((ls $app | length) == 2))
+	rm --recursive $app
+	check "a pin it cannot read is refused" ((pin-exit $min "vweird").code == 2)
 }

@@ -8,6 +8,7 @@ app=$(cd "$1" && pwd)
 shift
 package=$(sed -n 's/^package[[:space:]]\{1,\}\([a-z][a-z0-9_]*\)[[:space:]]*$/\1/p' "$app/program.cue" | head -n 1)
 [ -n "$package" ] || { echo "pronto-journeys: $app/program.cue names no package" >&2; exit 2; }
+"$here/journeys/min-pronto.sh" "$app"
 tags=""
 for kv in "$@"; do
 	case "$kv" in

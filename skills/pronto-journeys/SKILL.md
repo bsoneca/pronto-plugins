@@ -26,7 +26,9 @@ its outcome from the screen's `data-state`.
 
 ## Adding it
 
-From a bootstrapped pronto app whose four verbs are green, with the plugin's
+From a bootstrapped pronto app on pronto 1.1.0 or later (the installer stops on an
+older one: the collector is the app's service peer in the `{peer, port}` form, which
+0.14.0 refuses, the only older one tried) whose four verbs are green, with the plugin's
 toolchain installed once (`./saytw --script tools.nu mise install` in
 `${CLAUDE_PLUGIN_ROOT}`):
 

@@ -134,12 +134,20 @@ check("an Instagram user agent is tagged instagram and the agent itself is not s
 let observerCallback;
 globalThis.MutationObserver = class { constructor(fn) { observerCallback = fn; } observe() {} disconnect() {} };
 const gestureEvents = async (steps, { hatch } = {}) => {
+	// With a "timeout" step the form's own 10 s wait is run by hand: the timers of that length are held until then.
+	const realSet = globalThis.setTimeout;
+	const realClear = globalThis.clearTimeout;
+	const held = new Map();
+	if (steps.includes("timeout")) {
+		globalThis.setTimeout = (fn, ms, ...rest) => (ms === 10000 ? (held.set(held.size + 1, fn), held.size) : realSet(fn, ms, ...rest));
+		globalThis.clearTimeout = (id) => (held.has(id) ? held.delete(id) : realClear(id));
+	}
 	delete globalThis.__prontoJourneys;
 	const mod = await import(`${file}?page=${pages++}`);
 	const attrs = { screen: "play", state: "idle" };
 	const screen = { dataset: attrs, contains: () => true, addEventListener: (type, fn) => { screen[type] = fn; } };
 	const forms = {};
-	const form = (id) => (forms[id] ??= { id, dataset: {}, checkValidity: () => id !== "invalid" });
+	const form = (id) => (forms[id] ??= { id, dataset: id === "nav" ? { action: "navigate" } : {}, checkValidity: () => id !== "invalid" });
 	let next = 0;
 	beacons.length = 0;
 	mod.default(screen, { signal: new AbortController().signal });
@@ -149,8 +157,11 @@ const gestureEvents = async (steps, { hatch } = {}) => {
 		if (step === "submit") { const f = form("move"); screen.submit({ type: "submit", target: { closest: () => f } }); }
 		else if (step.startsWith("submit:")) { const f = form(step.slice(7)); screen.submit({ type: "submit", target: { closest: () => f } }); }
 		else if (step.startsWith("click:")) { const el = { getAttribute: () => step.slice(6) }; screen.click({ type: "click", target: { closest: () => el } }); }
+		else if (step === "timeout") { for (const [id, fn] of [...held]) { held.delete(id); fn(); } }
 		else { attrs.state = step; observerCallback(); }
 	}
+	globalThis.setTimeout = realSet;
+	globalThis.clearTimeout = realClear;
 	if (hatch) screen["journeys:gesture"]({ detail: hatch });
 	documentListeners.visibilitychange();
 	return beacons.filter((b) => b.type === "gesture" || b.type === "refusal");
@@ -193,6 +204,14 @@ check("two writes in flight and two errors fail both", bothInFlight.filter((e) =
 // An invalid or navigating submit writes nothing, so it does not let a repeat of an old fault charge again.
 const invalidBetween = await gestureEvents(["submit", "success", "submit", "success", "network-error", "submit:invalid", "network-error"]);
 check("a submit that writes nothing does not re-arm the charge", invalidBetween.filter((e) => e.type === "refusal").length === 1);
+// ...nor does a navigating submit, which settles ok at once and writes nothing.
+const navigateBetween = await gestureEvents(["submit", "success", "submit", "success", "network-error", "submit:nav", "network-error"]);
+check("a navigating submit does not re-arm the charge", navigateBetween.filter((e) => e.type === "refusal").length === 1);
+// A submit that writes does: a form that settles by its own 10 s wait (no state said so), and then fails late, is charged.
+const writeResets = await gestureEvents(["submit", "success", "network-error", "submit", "timeout", "network-error"]);
+check("a writing submit re-arms the charge: a form that settled by the timeout and failed late is charged", writeResets.filter((e) => e.type === "refusal").length === 2);
+const noWriteNoReset = await gestureEvents(["submit", "success", "network-error", "submit:nav", "submit:invalid", "network-error"]);
+check("with no writing submit the same fault charges once", noWriteNoReset.filter((e) => e.type === "refusal").length === 1);
 // A click or another form beside a move does not take the move's charge (at most one gesture of each name).
 const byName = (events, gesture) => events.filter((e) => e.gesture === gesture);
 const clickThenMove = await gestureEvents(["click:lobby", "submit", "network-error"]);
