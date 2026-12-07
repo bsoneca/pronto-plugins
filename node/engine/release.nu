@@ -439,7 +439,7 @@ export def stamp-dapr-config [deployments: list, namespace: string]: nothing -> 
 	let named = {|d| $d | get -o spec.template.metadata.annotations | default {} | get -o "dapr.io/config" }
 	mut live: any = {}
 	for n in ($deployments | each {|d| do $named $d } | where {|n| $n != null } | uniq) {
-		let r = (^kubectl get configurations.dapr.io $n -n $namespace -o "jsonpath={.metadata.uid}/{.metadata.generation}" | complete)
+		let r = (read-dapr-config $n $namespace)
 		let at = ($r.stdout | str trim)
 		if $r.exit_code != 0 or $at in ["" "/"] { error make {msg: $"the Dapr Configuration ($n) that a Deployment names \(dapr.io/config) cannot be read in ($namespace): ($r.stderr | str trim)"} }
 		$live = ($live | upsert $n $at)
@@ -451,6 +451,18 @@ export def stamp-dapr-config [deployments: list, namespace: string]: nothing -> 
 			$d | upsert spec.template.metadata.annotations (($d | get -o spec.template.metadata.annotations | default {}) | upsert "pronto.dev/dapr-config" ($found | get $n))
 		}
 	}
+}
+
+# A Dapr Configuration's `uid/generation`, read with a 20 s request timeout and up to three attempts when the API fails for a reason that may
+# pass (a dropped connection, a timeout); a Configuration that is not there (NotFound) or a read that is refused (Forbidden) is answered at once.
+def read-dapr-config [name: string, namespace: string]: nothing -> record {
+	mut r: any = null
+	for i in 1..3 {
+		$r = (^kubectl get configurations.dapr.io $name -n $namespace --request-timeout=20s -o "jsonpath={.metadata.uid}/{.metadata.generation}" | complete)
+		if $r.exit_code == 0 or ($r.stderr =~ '(?i)notfound|not found|forbidden') or $i == 3 { break }
+		sleep 1sec
+	}
+	$r
 }
 
 def data-digest [o: record]: nothing -> string {
