@@ -7,6 +7,7 @@ package unit
 _stop: {us: -10_000_000, text: "SIGTERM received"}
 _err: {text: "stream closed error", severity: "ERROR"}
 _nerr: {text: "stream closed error", level: "error"}
+_unparseable: "unparseable timestamp"
 _incomplete: "lifecycle lookback incomplete: lines near the start may alert"
 
 cases: {
@@ -20,10 +21,9 @@ cases: {
 		]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [["stream closed error", 2, "new"], ["stream closed error", 1, "noise"]], advanced: true}],
 			why: "the instance's line 5 s after its marker is noise; another instance's, and its own 50 s after the marker, are bugs; the error before the range was counted by an earlier run"},
 	]}
-	"Container terminated on signal, an app's own marker and a JSON marker open a window; a marker no query can express widens the query": {suite: "noise", steps: [
+	"Container terminated on signal, an app's own marker and a JSON marker open a window": {suite: "noise", steps: [
 		{call: "driverruns.run", args: [{frac: 0, cloud: [{us: -10_000_000, text: "Container terminated on signal 15."}, _err & {us: 5_000_000}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [["stream closed error", 1, "noise"]], advanced: true}], why: "the default marker the hard-coded clause missed"},
 		{call: "driverruns.run", args: [{frac: 0, lifecycle: {start: {marker: "^Starting new instance", within: 60}, shutdown: {marker: "drain started|SIGTERM", within: 30}}, cloud: [{us: -10_000_000, json: {message: "drain started now"}}, _err & {us: 5_000_000}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [["stream closed error", 1, "noise"]], advanced: true}], why: "the app's own marker, said in a JSON payload"},
-		{call: "driverruns.run", args: [{frac: 0, lifecycle: {start: {marker: "^Starting new instance", within: 60}, shutdown: {marker: "(?<=pre-)drain", within: 30}}, cloud: [{us: -10_000_000, text: "pre-drain"}, _err & {us: 5_000_000}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [["stream closed error", 1, "noise"]], advanced: true}], why: "a lookbehind is no RE2: the query reads every entry, not none"},
 	]}
 	"a marker at the cursor to the microsecond, or one microsecond before it, is read": {suite: "noise", steps: [
 		{call: "driverruns.run", args: [{frac: 123456, cloud: [
@@ -67,5 +67,19 @@ cases: {
 			{code: 0, error: "", incomplete: false, note: "", report: [], advanced: true},
 			{code: 0, error: "", incomplete: false, note: "", report: [], advanced: true},
 		], why: "eight errors in four runs: a lookback that threw at its limit would have stopped the watcher at the second"},
+	]}
+	"a marker at ERROR before the cursor is context: it is no line of the report, on either source": {suite: "noise", steps: [
+		{call: "driverruns.run", args: [{frac: 0, cloud: [{us: -10_000_000, text: "worker failed on SIGTERM", severity: "ERROR"}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [], advanced: true}], why: "an earlier run counted it: counted again, it would be a bug of this one"},
+		{call: "driverruns.run", args: [{frac: 0, node: [{us: -9_000_000, text: "worker failed on SIGTERM", level: "error"}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [], advanced: true}]},
+	]}
+	"a cursor that is no time stops the run before any gcloud or ssh call": {suite: "noise", steps: [
+		{call: "driverruns.run", args: [{cursorAt: "2026-11-02T13:51:00Z; touch /tmp/x", calls: true, cloud: [_err & {us: 5_000_000}]}], expect: [{code: 1, error: _unparseable, calls: 0, incomplete: null, note: "", report: [], advanced: false}]},
+		{call: "driverruns.run", args: [{cursorAt: "2026-11-02T13:51:00Z [x]", calls: true, node: [_nerr & {us: 5_000_000}]}], expect: [{code: 1, error: _unparseable, calls: 0, incomplete: null, note: "", report: [], advanced: false}]},
+	]}
+	"a Cloud lookback that succeeds with no JSON is incomplete, as a failed one is, and the run goes on": {suite: "noise", steps: [
+		{call: "driverruns.run", args: [{frac: 0, badLookback: true, cloud: [_stop, _err & {us: 5_000_000}]}], expect: [{code: 0, error: "", incomplete: true, note: _incomplete, report: [["stream closed error", 1, "new"]], advanced: true}]},
+	]}
+	"an INFO entry that matches the marker clause only through a field messageOf does not read is not reported": {suite: "noise", steps: [
+		{call: "driverruns.run", args: [{frac: 0, cloud: [{us: 5_000_000, json: {message: "hello", error: "SIGTERM"}}]}], expect: [{code: 0, error: "", incomplete: false, note: "", report: [], advanced: true}], why: "the query returns it for jsonPayload.error; its message says nothing"},
 	]}
 }

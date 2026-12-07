@@ -206,31 +206,30 @@ export function logEntries(ndjson, { from = "", lifecycle = {}, starts = [] } = 
 export function logsQuery({ namespace, containers = [], deployments = [] }, lifecycle = {}) {
   const word = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
   for (const w of [namespace, ...containers, ...deployments]) if (!word.test(w)) throw new Error(`${JSON.stringify(w)}: not a plain name`);
-  const { res, widened } = markersOf(lifecycle);
-  const markers = res.map((r) => ` OR _msg:~${logsqlRe(r)}`).join("");
+  const markers = markersOf(lifecycle).map((r) => ` OR _msg:~${logsqlRe(r)}`).join("");
   const lines = `(level:~\`(?i)^(warn|warning|error|err|fatal|critical|crit|panic|alert|emerg|40|50|60)$\` OR json.record.error_severity:~\`^(WARNING|ERROR|FATAL|PANIC)$\` OR json.status:>=500 OR _msg:~\`(?i)(error|panic|exception|traceback|fatal|refused|failed|SIGTERM|Container terminated)\` OR _msg:~\`${CONTINUES.source}\`${markers})`;
   return [
     `{namespace="${namespace}"}`,
     ...(containers.length ? [`container:in(${containers.map((c) => `"${c}"`).join(",")})`] : []),
     ...(deployments.length ? [`pod:~\`^(${deployments.map((d) => d.replace(/\./g, "\\.")).join("|")})-[a-z0-9]+-[a-z0-9]+$\``] : []),
-    ...(widened ? [] : [lines]),
+    lines,
     FIELDS,
     "| sort by (_time)",
   ].join(" ");
 }
 const FIELDS = "| fields _time,_msg,pod,container,level,json.error,json.err,json.stack_trace,json.stack,json.msg,json.status,json.request.method,json.request.uri,json.record.error_severity,json.record.message";
-// The lookback's query: the same streams, only the lifecycle markers (every line when one cannot be expressed), the newest first, so a
+// The lookback's query: the same streams, only the lifecycle markers, the newest first, so a
 // read cut at its limit keeps the markers nearest the range.
 /** @param {{namespace: string, containers?: string[], deployments?: string[]}} node @param {Record<string, {marker: string}>} [lifecycle] */
 export function markersQuery({ namespace, containers = [], deployments = [] }, lifecycle = {}) {
   const word = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
   for (const w of [namespace, ...containers, ...deployments]) if (!word.test(w)) throw new Error(`${JSON.stringify(w)}: not a plain name`);
-  const { res, widened } = markersOf(lifecycle);
+  const res = markersOf(lifecycle);
   return [
     `{namespace="${namespace}"}`,
     ...(containers.length ? [`container:in(${containers.map((c) => `"${c}"`).join(",")})`] : []),
     ...(deployments.length ? [`pod:~\`^(${deployments.map((d) => d.replace(/\./g, "\\.")).join("|")})-[a-z0-9]+-[a-z0-9]+$\``] : []),
-    ...(widened || !res.length ? [] : [`(${res.map((r) => `_msg:~${logsqlRe(r)}`).join(" OR ")})`]),
+    ...(res.length ? [`(${res.map((r) => `_msg:~${logsqlRe(r)}`).join(" OR ")})`] : []),
     FIELDS,
     "| sort by (_time) desc",
   ].join(" ");
@@ -398,25 +397,42 @@ export function redact(text, max = 600) {
 // instance, each phase a list of times.
 export function windowsOf(entries, lifecycle) {
   const w = {};
+  const markers = Object.entries(lifecycle ?? {}).map(([phase, l]) => [phase, new RegExp(l.marker)]);
   for (const e of entries) {
     const id = e.labels?.instanceId;
     if (!id) continue;
     const text = clean(messageOf(e));
-    for (const [phase, l] of Object.entries(lifecycle ?? {})) {
-      if (new RegExp(l.marker).test(text)) ((w[id] ??= {})[phase] ??= []).push(e.timestamp);
+    for (const [phase, re] of markers) {
+      if (re.test(text)) ((w[id] ??= {})[phase] ??= []).push(e.timestamp);
     }
   }
   return w;
 }
+// An instance's marker times as milliseconds, sorted, once for a `windows` object (phasesOf asks for each entry of a run): 50,000
+// rows of one pod would otherwise parse every marker time again for each of them.
+const sortedTimes = new WeakMap();
+const timesOf = (windows) => {
+  let by = sortedTimes.get(windows);
+  if (!by) sortedTimes.set(windows, by = new Map());
+  return by;
+};
 // The phases an entry falls in, any of start and shutdown (from two seconds before its instance's marker to its
 // seconds after; the two can overlap when an instance is stopped as it starts), or none: a list.
 export function phasesOf(entry, windows, lifecycle) {
   const at = Date.parse(entry.timestamp);
-  const mine = windows?.[entry.labels?.instanceId] ?? {};
-  return Object.entries(mine).filter(([phase, times]) => {
+  const id = entry.labels?.instanceId;
+  const mine = windows?.[id] ?? {};
+  const cache = windows ? timesOf(windows) : new Map();
+  if (!cache.has(id)) cache.set(id, Object.fromEntries(Object.entries(mine).map(([phase, times]) => [phase, times.map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t)).sort((x, y) => x - y)])));
+  const sorted = cache.get(id);
+  return Object.keys(mine).filter((phase) => {
     const within = (lifecycle?.[phase]?.within ?? 0) * 1000;
-    return times.some((t) => at >= Date.parse(t) - 2000 && at - Date.parse(t) <= within);
-  }).map(([phase]) => phase);
+    // A marker t explains it when at - within <= t <= at + 2000: the first t from at - within, if it is not past at + 2000.
+    const ts = sorted[phase];
+    let lo = 0, hi = ts.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (ts[mid] < at - within) lo = mid + 1; else hi = mid; }
+    return lo < ts.length && ts[lo] <= at + 2000;
+  });
 }
 // How far before a report's range a lifecycle marker can still explain an entry in it: the longest `within` of
 // prodWatch.lifecycle, in ms (a marker opens its window for that long). An app's own longer `within` widens it.
@@ -428,58 +444,43 @@ export const lookbackOf = (lifecycle) => Math.max(0, ...Object.values(lifecycle 
 // report's range, with its own limit, so it never uses that one up.
 /** @param {string} from @param {Record<string, {within: number}>} [lifecycle] */
 export function lookbackRange(from, lifecycle) {
-  const t = Date.parse(from);
-  if (Number.isNaN(t)) throw new Error(`lookback from an unparseable time ${JSON.stringify(from)}`);
-  return { since: new Date(t - lookbackOf(lifecycle)).toISOString(), until: from };
+  // The cursor's `at` is read as strictly as any time (RFC 3339 in UTC, Z): it reaches a gcloud filter and an ssh command, so a
+  // text that is not one fails the run here, before either.
+  instant(from);
+  return { since: new Date(Date.parse(from) - lookbackOf(lifecycle)).toISOString(), until: from };
 }
-// What a lookback read gives: the markers it read, and whether it is incomplete (cut at its `limit`, or failed: `failed`). It never
+// What a lookback read gives: the markers it did read (a failed read keeps what it had read before it failed), and whether it is
+// incomplete (cut at its `limit`, or failed: `failed`). It never
 // ends the run: a marker not read only leaves a line to alert as a bug, which an incomplete lookback says in the report
 // (LOOKBACK_NOTE). An error flood that cuts the range's read makes the next lookback cover the same rows: failing the run on it
 // would stop the watcher for good.
 /** @template T @param {T[]} entries @param {number} limit @param {boolean} [failed] @returns {{entries: T[], incomplete: boolean}} */
 export function lookbackRead(entries, limit, failed = false) {
-  return { entries: failed ? [] : entries, incomplete: failed || entries.length >= limit };
+  return { entries, incomplete: failed || entries.length >= limit };
 }
 export const LOOKBACK_NOTE = "lifecycle lookback incomplete: lines near the start may alert";
 
-// A lifecycle marker is a JavaScript regular expression; Cloud Logging's and LogsQL's `=~` take RE2's, which has no lookaround,
-// backreference, named group or \u escape. A marker that uses one cannot be put in a query: the query is widened instead (no
-// restriction by markers), never narrowed by dropping it. Null when it cannot be expressed, else the marker as it is.
-/** @param {string} marker */
-export function re2Of(marker) {
-  let inClass = false;
-  for (let i = 0; i < marker.length; i++) {
-    const c = marker[i];
-    if (c === "\\") {
-      if (/[1-9kuUcP]/.test(marker[i + 1] ?? "")) return null;
-      i++;
-    } else if (inClass) {
-      if (c === "]") inClass = false;
-    } else if (c === "[") inClass = true;
-    else if (c === "(" && marker[i + 1] === "?" && /[=!<]/.test(marker[i + 2] ?? "")) return null;
-  }
-  return marker;
-}
-// The markers of prodWatch.lifecycle as a query reads them: the expressible ones, and whether one was not (`widened`).
+// The markers of prodWatch.lifecycle, as a query reads them. A marker is a regular expression the watcher runs as JavaScript's and the
+// sources' `=~` run as RE2: the schema refuses any that is not valid RE2 (`regexp.Valid`), so each can be put in a query as it is.
 /** @param {Record<string, {marker: string}>} [lifecycle] */
-function markersOf(lifecycle) {
-  const res = [];
-  let widened = false;
-  for (const l of Object.values(lifecycle ?? {})) {
-    const r = re2Of(l.marker);
-    if (r === null) widened = true; else res.push(r);
-  }
-  return { res, widened };
-}
-// Cloud Logging's clause for the markers: each against the text of an entry and the messages of a JSON one (messageOf), the
-// regular expression in a double-quoted string with its backslash and quote escaped. `widened`: a marker could not be expressed, so no
-// clause holds and the query reads every entry of its range. Empty clause and not widened: no marker, nothing to read.
-/** @param {Record<string, {marker: string}>} [lifecycle] @returns {{clause: string, widened: boolean}} */
+const markersOf = (lifecycle) => Object.values(lifecycle ?? {}).map((l) => l.marker);
+// Cloud Logging's clause for the markers: each against the text of an entry and the messages of a JSON one, the regular expression in a
+// double-quoted string with its backslash and quote escaped. It may match a field messageOf does not read (a JSON entry's `error`
+// beside its `message`): the driver keeps only what mayBeBug says. Empty: no marker, nothing to read.
+/** @param {Record<string, {marker: string}>} [lifecycle] @returns {{clause: string}} */
 export function cloudMarkers(lifecycle) {
-  const { res, widened } = markersOf(lifecycle);
   const q = (r) => `"${r.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   const fields = ["textPayload", "jsonPayload.message", "jsonPayload.msg", "jsonPayload.error", "jsonPayload.err"];
-  return { clause: widened ? "" : res.flatMap((r) => fields.map((f) => `${f}=~${q(r)}`)).join(" OR "), widened };
+  return { clause: markersOf(lifecycle).flatMap((r) => fields.map((f) => `${f}=~${q(r)}`)).join(" OR ") };
+}
+// Whether a Cloud Logging entry its query returned may be a bug, as the node's lines are kept (logEntries): a warning or worse, a 5xx,
+// a text that says it failed, a Nushell error line, or a lifecycle marker, each read from messageOf. The query's marker clause
+// matches fields messageOf does not read, and the entries it returns for that alone are no bug.
+/** @param {any} entry @param {Record<string, {marker: string}>} [lifecycle] */
+export function mayBeBug(entry, lifecycle) {
+  if (entry.httpRequest || (RANK[entry.severity ?? "DEFAULT"] ?? 0) >= RANK.WARNING) return true;
+  const t = clean(messageOf(entry));
+  return ERRORISH.test(t) || /^ *[x×] /.test(typeof entry.textPayload === "string" ? entry.textPayload : "") || markersOf(lifecycle).some((m) => new RegExp(m).test(t));
 }
 // LogsQL's `_msg:~` on a marker: in backticks (raw), or, when it holds one, in double quotes with its backslash and quote escaped.
 const logsqlRe = (r) => (r.includes("`") ? `"${r.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `\`${r}\``);

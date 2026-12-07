@@ -23,6 +23,7 @@ if (who === "gcloud") {
   const back = args.includes("--order=desc");
   log("GCLOUD " + (back ? "lookback" : "range") + " limit=" + limit);
   if (back && cfg.failLookback) { console.error("UNAVAILABLE"); Deno.exit(1); }
+  if (back && cfg.badLookback) { console.log("not json ["); Deno.exit(0); }
   const lo = ns(/timestamp>"([^"]+)"/.exec(f)[1]), hi = ns(/timestamp<="([^"]+)"/.exec(f)[1]);
   const clauses = [...f.matchAll(/(textPayload|jsonPayload\\.\\w+)=~"((?:[^"\\\\]|\\\\.)*)"/g)].map((m) => [m[1], re(unq(m[2]))]);
   const sev = f.includes("severity>=WARNING");
@@ -83,7 +84,7 @@ export function run(sc) {
       labels: { container_name: 'c', instanceId: e.id ?? 'i1' },
     });
     const row = (e) => ({ _time: sec(t0, e.us), _msg: e.text, pod: e.pod ?? 'app-web-abcdef12-abcde', container: 'web', level: e.level ?? 'info' });
-    Deno.writeTextFileSync(`${data}/scenario.json`, JSON.stringify({ failLookback: !!sc.failLookback, cloud: (sc.cloud ?? []).map(entry), node: (sc.node ?? []).map(row) }));
+    Deno.writeTextFileSync(`${data}/scenario.json`, JSON.stringify({ failLookback: !!sc.failLookback, badLookback: !!sc.badLookback, cloud: (sc.cloud ?? []).map(entry), node: (sc.node ?? []).map(row) }));
     Deno.writeTextFileSync(`${data}/calls.log`, '');
     const sh = (name, body) => { Deno.writeTextFileSync(`${bin}/${name}`, `#!/bin/sh\n${body}\n`); Deno.chmodSync(`${bin}/${name}`, 0o755); };
     Deno.writeTextFileSync(`${tmp}/fake.ts`, FAKE);
@@ -97,12 +98,13 @@ export function run(sc) {
     Deno.writeTextFileSync(`${tmp}/runner.ts`, `import { main } from "./app/prod-watch/prod-watch.ts";\nawait main(Deno.args, { limit: ${Number(sc.limit ?? 50000)} });\n`);
     const denoDir = JSON.parse(decode(new Deno.Command(deno, { args: ['info', '--json'], stdout: 'piped' }).outputSync().stdout)).denoDir;
     const state = `${tmp}/.omc/prod-watch/app`;
-    if (sc.frac !== undefined) {
+    if (sc.frac !== undefined || sc.cursorAt !== undefined) {
       Deno.mkdirSync(state, { recursive: true });
-      Deno.writeTextFileSync(`${state}/cursor.json`, JSON.stringify({ at: sec(t0, sc.frac), seen: [] }));
+      Deno.writeTextFileSync(`${state}/cursor.json`, JSON.stringify({ at: sc.cursorAt ?? sec(t0, sc.frac), seen: [] }));
     }
     const runs = [];
     let before = sc.frac === undefined ? -Infinity : Date.parse(sec(t0, sc.frac));
+    const calls = () => Deno.readTextFileSync(`${data}/calls.log`).split('\n').filter(Boolean).length;
     for (let i = 0; i < (sc.runs ?? 1); i++) {
       const o = new Deno.Command(deno, {
         args: ['run', '-A', '--no-config', `${tmp}/runner.ts`, 'app', ...(sc.text ? [] : ['--json']), ...(sc.since ? ['--since', sc.since] : [])],
@@ -117,7 +119,8 @@ export function run(sc) {
       const after = cursor === null ? -Infinity : Date.parse(cursor);
       runs.push({
         code: o.code,
-        error: out || sc.text ? '' : decode(o.stderr).trim().split('\n').at(-1) ?? '',
+        error: out || sc.text ? '' : /unparseable timestamp/.test(decode(o.stderr)) ? 'unparseable timestamp' : decode(o.stderr).trim().split('\n').at(-1) ?? '',
+        ...(sc.calls ? { calls: calls() } : {}),
         incomplete: out?.lookback?.incomplete ?? null,
         note: out?.lookback?.note ?? '',
         report: (out?.report ?? []).map((g) => [g.title, g.count, g.verdict]),

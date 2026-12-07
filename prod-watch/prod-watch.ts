@@ -9,7 +9,7 @@
 //   deno run -A prod-watch/prod-watch.ts <app> mark <fp> open|watching|noise|fixed [--reason why] [--pr N]
 // `cue` from PATH or $CUE. The state (cursor.json, ledger.json) is <the repository's root>/.omc/prod-watch/<app>/,
 // runtime state no commit carries.
-import { LOOKBACK_NOTE, brt, cloudMarkers, countedOf, cursorOf, group, hashInput, logEntries, logsQuery, lookbackRange, lookbackRead, markersQuery, mark, podsOf, releasedOf, render, settleRun, timeAfter, triage } from "./watch.js";
+import { LOOKBACK_NOTE, brt, cloudMarkers, countedOf, cursorOf, group, hashInput, logEntries, logsQuery, lookbackRange, lookbackRead, markersQuery, mayBeBug, mark, podsOf, releasedOf, render, settleRun, timeAfter, triage } from "./watch.js";
 
 // `limit` is how many entries a read takes of each source at most (a parameter so a test can cut a read short without a flood).
 export async function main(argv: string[], { limit = 50000 }: { limit?: number } = {}) {
@@ -98,14 +98,13 @@ export async function main(argv: string[], { limit = 50000 }: { limit?: number }
   // What may be a bug: a warning or worse, a 5xx, or a line written to stderr unlabelled that says it
   // failed; never a request answered below 500. And Cloud Run's start and shutdown lines, which open
   // an instance's windows (prodWatch.lifecycle).
-  // The markers are the lifecycle's own (cloudMarkers: any marker, in text and JSON payloads); one that Cloud Logging's RE2 cannot
-  // express widens the query to every entry instead of being left out.
+  // The markers are the lifecycle's own (cloudMarkers: any marker, in text and JSON payloads), which the schema holds to valid RE2.
   const cloud = cloudMarkers(lifecycle);
   const filter = [
     `resource.type="cloud_run_revision"`,
     `resource.labels.service_name=(${services.map((s) => JSON.stringify(s)).join(" OR ")})`,
     `timestamp>"${from}"`, `timestamp<="${to}"`,
-    ...(cloud.widened ? [] : [`(severity>=WARNING OR httpRequest.status>=500 OR textPayload=~"(?i)(error|panic|exception|traceback|fatal|refused|failed)"${cloud.clause ? ` OR ${cloud.clause}` : ""} OR (textPayload=~"^ *[x×] " AND logName:"run.googleapis.com%2Fstderr"))`]),
+    `(severity>=WARNING OR httpRequest.status>=500 OR textPayload=~"(?i)(error|panic|exception|traceback|fatal|refused|failed)"${cloud.clause ? ` OR ${cloud.clause}` : ""} OR (textPayload=~"^ *[x×] " AND logName:"run.googleapis.com%2Fstderr"))`,
     `(NOT httpRequest:* OR httpRequest.status>=500)`,
   ].join(" AND ");
   // The lifecycle lookback: markers up to the longest window before `from`, read apart (own limit) and kept for the windows alone.
@@ -125,19 +124,22 @@ export async function main(argv: string[], { limit = 50000 }: { limit?: number }
     }).outputSync();
     if (!o.success) throw new Error(`gcloud logging read:\n${decode(o.stderr)}`);
     entries = JSON.parse(decode(o.stdout) || "[]");
-    if (cloud.clause || cloud.widened) {
+    if (cloud.clause) {
       const lf = [
         `resource.type="cloud_run_revision"`,
         `resource.labels.service_name=(${services.map((s) => JSON.stringify(s)).join(" OR ")})`,
-        `timestamp>"${look.since}"`, `timestamp<="${look.until}"`, ...(cloud.widened ? [] : [`(${cloud.clause})`]),
+        `timestamp>"${look.since}"`, `timestamp<="${look.until}"`, `(${cloud.clause})`,
       ].join(" AND ");
       // Newest first: a read cut at its limit keeps the markers nearest the range.
       const lo = new Deno.Command("gcloud", {
         args: ["logging", "read", lf, `--project=${project}`, "--order=desc", `--limit=${limit}`, "--format=json"],
         stdout: "piped", stderr: "piped",
       }).outputSync();
-      const got: typeof lookback = lo.success ? JSON.parse(decode(lo.stdout) || "[]") : [];
-      const r = lookbackRead(got, limit, !lo.success);
+      // A read that succeeds but gives no JSON is as incomplete as one that failed.
+      let got: typeof lookback = [];
+      let bad = !lo.success;
+      if (lo.success) { try { got = JSON.parse(decode(lo.stdout) || "[]"); } catch { bad = true; } }
+      const r = lookbackRead(got, limit, bad);
       lookbackIncomplete ||= r.incomplete;
       lookback.push(...r.entries.reverse());
     }
@@ -149,6 +151,8 @@ export async function main(argv: string[], { limit = 50000 }: { limit?: number }
       if (!entries.length) throw new Error(`${limit} entries share the timestamp ${last}: narrow the window (--since) to read them`);
       reached = entries[entries.length - 1].timestamp;
     }
+    // Only what may be a bug as messageOf reads it: the query's marker clause also matches fields messageOf does not.
+    entries = entries.filter((e) => mayBeBug(e, lifecycle));
   }
 
   // The node's pods (prodWatch.node): their lines in VictoriaLogs, which the node's Vector fills and

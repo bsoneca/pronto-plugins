@@ -6,6 +6,8 @@
 // app's prod_watch.cue gives prodWatch its values.
 package prodwatch
 
+import "regexp"
+
 // An app opts in with `prodWatch: {...}` in its own package (prod_watch.cue): the release's
 // service and its apart sidecars are watched with no more said.
 prodWatch: #Watch
@@ -24,7 +26,9 @@ prodWatch: #Watch
 	// The lines that open an instance's windows: an entry of that instance from two seconds before one
 	// (its containers hear SIGTERM at once and write in any order) to the seconds after is in the
 	// window. A marker below a warning is read for this and reported never.
-	lifecycle: [_]: {marker: string & !="", within: int & >0}
+	// A marker is a regular expression the watcher runs as JavaScript's and as RE2 (Cloud Logging's and LogsQL's `=~`, which read it to
+	// find the lines): one that is not valid RE2 (a lookaround, a backreference, a repeat over 1000, `[^]`, `[\b]`, `\m`) is refused.
+	lifecycle: [_]: {marker: string & !="", _valid: true & regexp.Valid(marker), within: int & >0}
 	lifecycle: {
 		// "Starting new instance. Reason: ..." (AUTOSCALING, DEPLOYMENT_ROLLOUT, ...): a container may
 		// call its neighbour before that one listens; a minute covers Electric's own start.
