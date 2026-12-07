@@ -58,7 +58,7 @@ const home = Deno.env.get("HOME")!;
 const state = `${home}/.cache/pronto/release-cron/${app}`;
 // The release checkout (and the bisect's) is outside ~/.cache and ~/.local, and its path sorts after the CUE module cache's (~/Library/Caches/cue on a Mac, ~/.cache/cue elsewhere):
 // cue orders the declarations of a package by the files' absolute paths, so a checkout whose path sorts before the module cache's byte-wise (where bayt's package lives:
-// "." before "L") flips the order of compose.<target>.yaml's `secrets:`, and the generate dirtied the tree (2026-11-30 22:24 and 00:17 BRT). A name that starts with a lowercase letter sorts after both.
+// "." before "L") flips the order of compose.<target>.yaml's `secrets:`, and the generate dirtied the tree. A name that starts with a lowercase letter sorts after both.
 // `oldWts` are where the run's checkout used to be (retired by retireWorktree on the first run). The rest of the state stays in `state`.
 const share = `${home}/pronto-release-cron/${app}`;
 const wt = `${share}/wt`;
@@ -726,7 +726,7 @@ function config(dir: string) {
   const registry = Deno.readTextFileSync(`${appDir}/.mise.toml`).match(/^CUE_REGISTRY\s*=\s*['"]([^'"]+)['"]/m)?.[1];
   // The app's own cue, run through mise there: pronto's runtime puts its memory-budget wrapper first
   // (`mise which cue` names it), and the wrapper finds the real cue on the PATH mise gives it; called by
-  // its path from a run's own PATH, it finds none (2026-11-05, pronto gcp.98). Its memory claim is the
+  // its path from a run's own PATH, it finds none (seen with an older pronto runtime). Its memory claim is the
   // run's own (STACK_PRIORITY=release), ahead of the pull requests' evaluations in the budget's line.
   const cue = (args: string[]) => must(mise, ["exec", "--", "cue", ...args], appDir, { STACK_PRIORITY: "release", ...(registry ? { CUE_REGISTRY: registry } : {}) }, 900);
   // An app with no GCP in its release.cue, or no release.cue (a releaseCron.target of kind command, as Bonk Chess on its
@@ -863,7 +863,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // release-active.
   const bisects = outcome === outcomes.failed && !!run.commit && !Deno.env.get("RELEASE_CRON_NO_BISECT");
   // Never in the cd job's foreground, which held pronto-release, and with it every release, for the
-  // bisect's hours (a bisect once held it for three): its own process in its own session, run from the run's
+  // bisect's hours (a bisect once held it for hours): its own process in its own session, run from the run's
   // worktree (the job's checkout is the next job's), `gh` with the owner's login, not the job's token,
   // and out of the runner's reach (an empty RUNNER_TRACKING_ID: the runner ends a job's leftovers by it).
   const bisectEnv = () => {
@@ -1351,7 +1351,7 @@ try {
   run.gap = cron.gap;
   // What production serves: the commit the target's serving command prints, else Cloud Run's traffic.
   const target = cron.target.kind === "command" ? cron.target : undefined;
-  // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758, 07:05 BRT) is tried twice more, 20 s apart, before
+  // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758) is tried twice more, 20 s apart, before
   // it fails the run; any other failure fails it at once, with its exit status and stderr (servingRetryable).
   const servingNow = () => {
     for (let i = 1; ; i++) {

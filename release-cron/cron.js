@@ -11,7 +11,7 @@ import { causes, outcomes } from "./causes.js"; // releaseCron.causes and .outco
 export const due = (now, last, gap) => last === null || now >= last + gap * 60_000;
 
 // A time a person reads (the run's log line, its log's name, the pause file), in the operator's
-// zone with its offset, to the second: 2026-11-03T17:28:12-03:00. `ms` is since the epoch. What the
+// zone with its offset, to the second: 2026-01-02T03:04:05-03:00. `ms` is since the epoch. What the
 // code compares with other tools' records (detail's `since`) stays in UTC.
 export const zone = "America/Sao_Paulo";
 export const local = (ms, tz = zone) => {
@@ -27,7 +27,7 @@ export const activeLine = (app, pid, started, phase) => JSON.stringify({ app, pi
 
 // ssh exits 255 for its own failure (a dropped connection, a connect that timed out), or when the remote command exits
 // 255; either way, what the node serves decides (landed)
-// (PRONTO-758: two such drops on 2026-11-18, 07:05 and 11:34 BRT, the path to the node losing packets for minutes).
+// (PRONTO-758: a path to the node that loses packets for minutes drops it).
 export const sshDropped = (code) => code === 255;
 // A release whose ssh dropped has landed when the node serves the commit it was releasing (`serving`, read after the
 // drop): the release ran to its end on the node, its update-ref too, and only the session died. That holds only when
@@ -125,9 +125,9 @@ export const failedRehearsal = (text) =>
   [...new Set([...(text ?? "").matchAll(/^ {2}✗ ([^:\n(]+?)\s*(?::.*)?$/gm)].map((m) => m[1].trim()))];
 
 // Whether a change since a failed run concerns what its failed checks read, so the next run retries
-// without the gap: the first file that does, with why, or null, and the run waits the gap (2026-11-07:
-// 17:56 failed integrate@local's visual lint; main moved by tools/metrics and .github alone, and 18:16
-// ran the same rehearsal to the same failure 8 minutes later, most of the machine for both). `files`:
+// without the gap: the first file that does, with why, or null, and the run waits the gap (a run
+// that failed integrate@local's visual lint, with main moved by tools/metrics and .github alone, once ran the same rehearsal
+// to the same failure minutes later, most of the machine for both). `files`:
 // what the change touched, from the repository's top; `app`: the app's folder there; `sig`: the failure
 // (signature); `checks`: failedRehearsal's; `sqlHot(file)`: whether a SQL file matters to the failed
 // scenarios by what their last green runs touched (tests/scenarios/select.ts's touched and hotSql), null
@@ -230,8 +230,8 @@ export const previewProbes = (probes) => Object.entries(probes).filter(([, p]) =
 
 // The preview is asked only through its own forward: before `reach` starts, the origin's port must answer nothing.
 // `localhost` is 127.0.0.1 and ::1, and ssh -L binds whichever is free (ExitOnForwardFailure exits only when neither
-// is), so a listener on either would answer the probes in the preview's place: Bonk Chess's 14:22 BRT run of
-// 2026-11-23 got 405 on every probe from such a listener, its first answer milliseconds after the forward was spawned.
+// is), so a listener on either would answer the probes in the preview's place: a run once
+// got 405 on every probe from such a listener, its first answer milliseconds after the forward was spawned.
 // The addresses to ask, each without a path.
 export const previewPortAddresses = (origin) => {
   const u = new URL(origin);
@@ -643,23 +643,23 @@ export const next = (commits, known) => {
 // Whether a bisect may name a commit, from the failing commit's own check: "bad" reproduced the run's
 // failure, and the search goes on; anything else did not, and the why says so. A release failure the
 // check passes showed only in the cloud (the rc preview). A rehearsal failure the check passes came
-// from the run's conditions, not its tree: on 2026-11-06 every flagd on the machine was killed from
+// from the run's conditions, not its tree: once every flagd on the machine was killed from
 // outside mid-rehearsal, and the bisect, assuming the failing commit bad, blamed the last PR merged.
 export const unreproduced = (kind, v) => v === "bad" ? null :
   `the check ${v === "good" ? "passes" : "did not finish"} here on the failing commit: ${kind === "release" ? "a failure only the cloud shows" : "a failure of the run's conditions (a service stopped from outside, the machine), not of a commit"}, not bisected`;
 
 // Whether a failed run's failure is one a bisect cannot decide, whatever it names: a failure that
 // depends on a flag (the scenario's `flags`), on time (a scenario marked `slow`, the menu budget) or on
-// the machine's load says nothing about the commit it ran on. On 2026-11-06 the bisect blamed #773 for
-// #771's flag-off menu path, and a check run while the machine sat at load 185 fails by itself.
+// the machine's load says nothing about the commit it ran on. A bisect once blamed the last PR merged for
+// an earlier PR's flag-off menu path, and a check run while the machine sits at a very high load fails by itself.
 // `specs` is [{id, flags, slow}] of the scenarios; `load` the 1-minute load average and `cores` the machine's.
 export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
   if (sig.kind === "android") return "the android step runs on an emulator, which the bisect's check (integrate@local) does not: not bisected";
   // A release's failure is the cloud's (its rc preview), so the machine's load now says nothing of it;
-  // one whose only failed checks are the menu budget's timing is not the commit's either (2026-11-07
-  // 10:11 BRT: "menu time 9327 ms > 6000 ms" on the rc, and its bisect ran a whole local check to say so).
+  // one whose only failed checks are the menu budget's timing is not the commit's either (a menu time over
+  // its budget on the rc once made a bisect run a whole local check to say so).
   // Nor is one with nothing a local check can run: no scenario named and no failed check read, or only
-  // scenarios the run itself saw flake (they passed on a retry). Of 15 bisects to 2026-11-07, 7 ended "a
+  // scenarios the run itself saw flake (they passed on a retry). Many bisects ended "a
   // failure only the cloud shows" after a whole local check on the failing commit; this decides it before.
   if (sig.kind === "release") {
     const checks = failedChecks(text);
@@ -697,8 +697,8 @@ export const failedChecks = (text) => {
 // it yields to a release-cron run that holds the run's lock (`holder`, alive; not the run that started
 // it, `starter`, which lets the lock go as it ends), and it is moot once a run after the failed one
 // released (`releasedAfter`) or a commit on main after the failed one is green for this failure in the
-// records (`fixedBy`, its sha). On 2026-11-07 a bisect of the 11:29 BRT failure held the release runner,
-// waiting 11th in line for its check, until it was stopped at 15:12: no release ran from 14:12.
+// records (`fixedBy`, its sha). A bisect once held the release runner, waiting far down the
+// line for its check, for hours: no release ran meanwhile.
 export const stopsBisect = (holder, starter, alive, releasedAfter, fixedBy) =>
   holder > 0 && alive && holder !== starter ? `a release-cron run (${holder}) is going: the bisect yields to it, its verdicts kept`
   : releasedAfter ? `a run since released ${releasedAfter.slice(0, 8)}: nothing to bisect`
@@ -719,7 +719,7 @@ export const bisectLine = (b) =>
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 
 // The scenarios a release's output line names: `released on stable features; new-feature scenarios
-// failed: a, b (absent from <commit8>, live release)`, or the same rule's older line (gcp.85-87)
+// failed: a, b (absent from <commit8>, live release)`, or the same rule's older line
 // `new-feature scenarios failed, released anyway: a, b (absent from ...)`; none for any other text.
 export const newFeatureNames = (text) => {
   const m = (text ?? "").match(/(?:released on stable features; new-feature scenarios failed|new-feature scenarios failed, released anyway): (.+?)(?: \(absent from|$)/m);
@@ -795,8 +795,7 @@ export const channels = (notify, platform) =>
   : ["log"];
 
 // The hook reads the repository's devflow.cue with `cue` (pronto-plugins' devflow/spec.ts: $CUE, else PATH's),
-// and launchd's PATH has no mise, so every run's board step failed "Failed to spawn 'cue'" (PRONTO-77,
-// 2026-11-08 21:18 BRT). It is handed mise's newest cue, as .github/workflows/plane.yml hands its own; a CUE
+// and launchd's PATH has no mise, so every run's board step failed "Failed to spawn 'cue'" (PRONTO-77). It is handed mise's newest cue, as .github/workflows/plane.yml hands its own; a CUE
 // already set is kept, and with no cue installed the environment is unchanged.
 export const boardEnv = (env, home, cues) => {
   if (env.CUE) return env;
