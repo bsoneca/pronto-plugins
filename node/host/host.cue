@@ -5,12 +5,14 @@
 
 package host
 
-_dockerGC: _ @embed(file="docker-gc.sh", type=text)
-_daprHeal: _ @embed(file="dapr-heal.sh", type=text)
-_diskWatch: _ @embed(file="disk-watch.sh", type=text)
-_hostNu:   _ @embed(file="host.nu", type=text)
-_kubelet:  _ @embed(file="kubelet.nu", type=text)
-_schema:   _ @embed(file="schema/host.cue", type=text)
+_dockerGC:   _ @embed(file="docker-gc.sh", type=text)
+_daprHeal:   _ @embed(file="dapr-heal.sh", type=text)
+_diskWatch:  _ @embed(file="disk-watch.sh", type=text)
+_hostNu:     _ @embed(file="host.nu", type=text)
+_kubelet:    _ @embed(file="kubelet.nu", type=text)
+_registries: _ @embed(file="registries.nu", type=text)
+_k3sApply:   _ @embed(file="k3s-apply.nu", type=text)
+_schema:     _ @embed(file="schema/host.cue", type=text)
 
 // The files, from the root of the directory they are written into.
 #Files: {
@@ -19,6 +21,8 @@ _schema:   _ @embed(file="schema/host.cue", type=text)
 	"node-host/disk-watch.sh":   _diskWatch
 	"node-host/host.nu":         _hostNu
 	"node-host/kubelet.nu":      _kubelet
+	"node-host/registries.nu":   _registries
+	"node-host/k3s-apply.nu":    _k3sApply
 	"node-host/schema/host.cue": _schema
 }
 
