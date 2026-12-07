@@ -69,20 +69,25 @@ import (
 	// (JourneyArrivedNoRun). Without it the journey has no traffic alert at all:
 	// runs alone cannot tell few readers sent here from readers who cannot start.
 	// Arrivals are app-wide, so name them on the one journey that stands for the
-	// app's traffic, not on every journey (one ticket for one fact). A browser-reported counter is blind
-	// in an outage (its pages report nothing): uptime, the synthetic runs and
-	// the burns are what cover that. Both rules read it with `increase()`, which
+	// app's traffic, not on every journey (one ticket for one fact). A metric name
+	// with optional matchers, nothing else (no range, no arithmetic): add a matcher
+	// (`perf_loads_total{app="bonk-chess"}`) when several apps share a metrics scope,
+	// or one app's arrivals are summed with another's and a drop can hide. A
+	// browser-reported counter is blind in an outage (its pages report nothing):
+	// uptime, the synthetic runs and the burns are what cover that. The three
+	// arrivals alerts read it with `increase()`, which
 	// misses a load that arrives after a gap: the series reappears with its running
 	// value and has no earlier sample in the window, so the load reads 0. Over
 	// 4-7 Dec the per-series count was 316 loads against 308 by `increase()`
 	// (about 3%), all of the difference in quiet hours (a load at 21:40 on 6 Dec
-	// and one at 00:48 on 7 Dec read 0). So both rules read arrivals low in a quiet
+	// and one at 00:48 on 7 Dec read 0). So they read arrivals low in a quiet
 	// hour: JourneyArrivedNoRun may stay silent on a few real arrivals (its floor is
-	// read low, 30), JourneyDropWithArrivals may read arrivals as fallen. The
+	// read low, 30), JourneyDropWithArrivals may read arrivals as fallen, and a
+	// day's sum is a few loads short. The
 	// backtests behind their limits use the policy's own expression, the
 	// counter's `sum(increase(...[window]))` read through the Prometheus API, not
 	// the per-series count.
-	arrivals: *"" | string
+	arrivals: *"" | =~_journeysArrivals
 	// The fewest the burn alerts' long window must hold of what their ratio
 	// reads — good and bad runs, or timed moments — before they judge it: below
 	// it one failed or slow run is the whole ratio (Bonk Chess's
@@ -146,9 +151,14 @@ _journeysDrop: {
 	// JourneyTrafficDrop, the ticket: the last `daily.window` of arrivals against the
 	// least of the same window `weeks` ago, under `daily.ratio` of it, once that least
 	// held `daily.floor` arrivals. A whole day holds the same hours on both sides, so
-	// a night cannot open or close it. It reads arrivals, not runs: the same 24 h
-	// test on runs opened 5 times in 14 days at any floor from 0 to 300, because a
-	// day's runs are a few heavy players (daily runs swing from 242 to 1,268):
+	// a night cannot open or close it. A lasting drop closes it after about a week:
+	// the low days become the one-week baseline (the 77 arrivals of the 24 h to
+	// 6 Dec 16:00 are the baseline on 13 Dec, under the floor), so a ticket open for
+	// a week has done its job. It reads arrivals, not runs: the same 24 h test on
+	// runs opened 5 times in the 14 days to 7 Dec at every floor from 0 to 300
+	// (the 1 Dec opening moves to 13:00 once the floor passes its 172 baseline), because
+	// a day's runs are a few heavy players (daily runs swing from 242 to 1,268). At
+	// floor 100, which gives the same rows up to 172:
 	//   opens (BRT)   open for  runs now / baseline (24 h)
 	//   1 Dec 10:00   14 h      69 / 172
 	//   2 Dec 17:00   3 h       287 / 604
@@ -167,6 +177,9 @@ _journeysDrop: {
 	// within 2 to 5 minutes.
 	arrived: {window: "12h", floor: 30, hold: "2h"}
 }
+
+// What `arrivals` may be: a metric name with optional matchers, no range and no arithmetic.
+_journeysArrivals: "^[a-zA-Z_:][a-zA-Z0-9_:]*(\\{[^{}\\[\\]]*\\})?$"
 
 // How often Cloud Monitoring evaluates a PromQL alerting policy, by how far
 // back its query looks (`hours`): up to 25 h every 30 s (60 s kept here), up to
@@ -356,21 +369,23 @@ _journeysHours: {
 			expr:     "(sum(increase(journey_runs_total{journey=\"\(n)\"}[\(j.quiet)])) or vector(0)) == 0"
 			summary:  "\(n) has reported no run for \(j.quiet): its SLO is measuring nothing"
 		}],
-		// A partial drop in traffic burns no budget: a page that never loads
-		// reports nothing (2026-11-24, half of Bonk Chess's requests hung for
-		// 26 minutes), and NoData waits out `quiet`. So the journey's arrivals over
-		// the last `_journeysDrop.daily.window` are held against the least of the
-		// same window 1 and 2 weeks ago, and falling below `ratio` of it is a ticket,
+		// A slow loss of readers burns no budget and moves no run ratio: NoData waits
+		// out `quiet`. So the journey's arrivals over the last
+		// `_journeysDrop.daily.window` are held against the least of the same window
+		// 1 and 2 weeks ago, and falling below `ratio` of it is a ticket,
 		// once that least held `floor` arrivals and every one of the weeks has data
 		// (each is tagged `week` so `or` keeps all; a week with no series is no week
 		// of zero, and one with a week missing is not judged at all). A ticket,
 		// because arrivals alone say few readers are sent here, not that anything
 		// broke: the pages are JourneyDropWithArrivals and JourneyArrivedNoRun. A
 		// whole day compares the same hours on both sides, so the night neither
-		// opens it nor closes it (the 3 h run count with a floor closed an incident
-		// on 2026-12-06 22:42 while no run had come back, PRONTO-3213). A journey
-		// with no `arrivals` has no traffic ticket: runs alone are too bursty to hold
-		// to a day (see `_journeysDrop`).
+		// opens it nor closes it (the 3 h run count with a floor opened an incident on
+		// 2026-12-06 at 22:42 BRT and closed it at 00:42 on the 7th while no run had
+		// come back, PRONTO-3213). A lasting drop closes it after about a week: the low
+		// days become the baseline. Short or partial load failures (a page that
+		// hangs for 26 minutes) cannot halve a day's sum: the uptime checks and the
+		// synthetic runs are what catch them. A journey with no `arrivals` has no
+		// traffic ticket: runs alone are too bursty to hold to a day (see `_journeysDrop`).
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.daily.window
 			let a = j.arrivals
@@ -386,14 +401,14 @@ _journeysHours: {
 			severity: "ticket"
 			for:      "2m"
 			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(_journeysDrop.daily.floor) and \(have)"
-			summary:  "\(n): arrivals in the last \(w) are under \(strconv.FormatFloat(_journeysDrop.daily.ratio*100, 103, -1, 64))% of the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: fewer readers are being sent here"
+			summary:  "\(n): arrivals in the last \(w) are under \(strconv.FormatFloat(_journeysDrop.daily.ratio*100, 103, -1, 64))% of the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: fewer arrivals reported: check the ads, then the page and the perf collector"
 		}],
-		// Runs fell while readers kept arriving: the page. The runs half is the
-		// ticket's, held to `dropFloor` (a baseline under it is a quiet spell),
+		// Runs fell while readers kept arriving: the page. The runs half is held to
+		// `dropFloor` (a baseline under it is a quiet spell),
 		// and arrivals held is the same window's arrivals at least `held.ratio`
 		// of the least of the same window `weeks` ago, which held `held.floor`
-		// and has every week's data. The ad campaigns paused on 4 Dec 18:00 and
-		// the arrivals fell with the runs: no page.
+		// and has every week's data. After the 4 Dec 18:00 pause it paged once, at
+		// 21:00 (arrivals held); the 6 Dec drops had arrivals fall with the runs: no page.
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.window
 			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"

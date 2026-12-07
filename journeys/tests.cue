@@ -62,11 +62,18 @@ trafficDropTickets: _ticketAlert & {severity: "ticket", owner: "growth", for: "2
 trafficDropExpr: _ticketAlert.expr & "(sum(increase(perf_loads_total[24h])) or vector(0)) < 0.5 * min(\(_arrDay)) and min(\(_arrDay)) >= 100 and count(\(_arrDay)) == 2"
 noArrivalsNoTicket: len([for a in _j.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
 noArrivalsNoTicketEvenQuiet: len([for a in _never.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
+// `arrivals` is a metric name with optional matchers, nothing else: a range or arithmetic would
+// export PromQL that fails only in Cloud Monitoring.
+_arrivalsOk: [for a in ["perf_loads_total", "perf_loads_total{app=\"bonk-chess\"}", "journey:loads"] if a =~ _journeysArrivals {a}]
+arrivalsAccepted: len(_arrivalsOk) & 3
+_arrivalsRefused: [for a in ["perf_loads_total[5m]", "a + b", "sum(perf_loads_total)", "perf_loads_total{app=\"x\"}[1h]", ""] if a =~ _journeysArrivals {a}]
+arrivalsRefused: len(_arrivalsRefused) & 0
 // Cloud Monitoring takes it as a ticket policy that looks back 360 h: evaluated every hour.
 trafficDropPolicy: [for p in _ticket.alertPolicies if p.name == "shop-first-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
-// Each limit has a case just inside it (fires), one at it (does not: the comparison is
-// strict) and the same case with the limit loosened one step (fires), so a case that
-// stops pinning its limit fails. The limits are the rule's own (`_journeysDrop`).
+// Each limit has a case on each side of it and the same case with the limit loosened one
+// step, so a case that stops pinning its limit fails. A ratio is strict (the case at it does
+// not fire), a floor is `>=` (the case at it fires, the one under it does not). The limits
+// are the rule's own (`_journeysDrop`).
 _daily: [string]: {today: number, weeks: [number, ...number], ratio: *_journeysDrop.daily.ratio | number, floor: *_journeysDrop.daily.floor | number, out: today < ratio*list.Min(weeks) && list.Min(weeks) >= floor}
 // 6 Dec 16:00 BRT, the one opening in the data (Bonk Chess, arrivals in 24 h, the policy's own
 // `increase()` expression): 77 against 163 and 309, under half of the least (81.5). The ads
@@ -89,7 +96,7 @@ _daily: ratioAt: {today: 50, weeks: [100, 300]}
 ratioAt: _daily.ratioAt.out & false
 _daily: ratioLoosened: {today: 50, weeks: [100, 300], ratio: 0.51}
 ratioLoosened: _daily.ratioLoosened.out & true
-// The floor (100): a baseline of 100 is judged, 99 is a quiet spell; 99 with the floor at 50 is judged.
+// The floor (100, `>=`): a baseline of 100 is judged and fires, 99 is a quiet spell; 99 with the floor at 50 is judged.
 _daily: floorAt: {today: 0, weeks: [100, 300]}
 floorAt: _daily.floorAt.out & true
 _daily: floorUnder: {today: 0, weeks: [99, 300]}
@@ -103,20 +110,6 @@ inflatedWeekQuiet: _daily.inflatedWeekQuiet.out & false
 // The night of 6-7 Dec cannot close it: at 00:00 on 7 Dec, 54 against 233 and 368, still open.
 _daily: dec7_00: {today: 54, weeks: [233, 368]}
 dec7_00: _daily.dec7_00.out & true
-// Why the same 24 h test on RUNS was dropped: it opened 5 times in the 14 days to 7 Dec at any
-// floor from 0 to 300 (runs in 24 h now against the least of the weeks; open for 14, 3, 6, 21
-// and 10 hours). A day's runs are a few heavy players, so the count swings with whoever
-// played. Each of the five would open it:
-_daily: playsDec1: {today: 69, weeks: [172], floor: 100}
-playsDec1: _daily.playsDec1.out & true
-_daily: playsDec2: {today: 287, weeks: [604], floor: 100}
-playsDec2: _daily.playsDec2.out & true
-_daily: playsDec3a: {today: 212, weeks: [467], floor: 100}
-playsDec3a: _daily.playsDec3a.out & true
-_daily: playsDec3b: {today: 284, weeks: [730], floor: 100}
-playsDec3b: _daily.playsDec3b.out & true
-_daily: playsDec6: {today: 591, weeks: [1242], floor: 100}
-playsDec6: _daily.playsDec6.out & true
 // A policy's evaluation interval follows its look-back (Cloud Monitoring's tiers):
 // the traffic ticket's 360 h every hour, the slow burn's 72 h every 5 minutes, the fast burn's 1 h every minute.
 slowPolicyFiveMinutes: _policy["shop-checkout-availabilityburnslow"].interval & "300s"
