@@ -242,6 +242,8 @@ async function shimDb(flavor: { real: boolean } | null, sql: string, seeded = tr
   await pg.exec(sql);
   await put(pg, await cued(SPEC, "flagd.document"), "bonk.example");
   if (flavor) await upstreamSeed(pg, flavor, seeded);
+  // A database as a push has left it: seed only seeds, so the flags the live document names are pinned here, as a push pins them.
+  if (flavor && seeded) await pin(pg);
   return pg;
 }
 async function upstreamSeed(pg: PGlite, flavor: { real: boolean }, seeded = true) {
@@ -250,7 +252,6 @@ async function upstreamSeed(pg: PGlite, flavor: { real: boolean }, seeded = true
   const doc = await cued(OPTED, "flagd.upstream.document");
   const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
   await pg.query("SELECT pronto_flags.seed('r1', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
-  await pin(pg);
 }
 // As a push leaves it: every flag the live document names pinned (the switch refuses an unpinned one). Where ours is there.
 const pin = (pg: PGlite) => pg.exec(`DO $x$ BEGIN
@@ -321,6 +322,7 @@ for (const flavor of FLAVORS) {
     eq(await readings(old), AS_READ, "the readers as an app without the shim has them");
     await old.close();
     await upstreamSeed(live, flavor);
+    await pin(live);
     eq(await diffs(live, [ME, OTHER, TESTER]), [], "no differences for these subjects");
     eq((await use(live, "upstream", [ME, OTHER, TESTER])).rows[0].v, "upstream", "switched");
     eq(await readings(live), AS_READ, "switch on upstream");

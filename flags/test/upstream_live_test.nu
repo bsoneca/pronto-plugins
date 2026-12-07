@@ -40,11 +40,12 @@ def check [ok: bool, what: string] { if not $ok { error make {msg: $"failed: ($w
 def flat []: string -> string { $in | str replace -a -r '\s*\n\s*\|?\s*' " " }
 
 # The app's spec: up_a (the flag the cases flip), up_b (accounts), and up_c where a release adds it.
-def uspec [a: bool, c: any = null, retired: bool = false] {
+def uspec [a: bool, c: any = null, retired: bool = false, accts: bool = true] {
+	let who = if $accts { $"[\"($acct)\"]" } else { "[]" }
 	let extra = (if $c == null { "" } else { $"flags: up_c: {default: ($c), local: false}\n" }) + (if $retired { "flags: up_r: {default: false, local: false}\n" } else { "" })
 	$"package up
 flags: up_a: {default: ($a), local: true}
-flags: up_b: {default: false, local: false, accounts: [\"($acct)\"]}
+flags: up_b: {default: false, local: false, accounts: ($who)}
 ($extra)flagsLive: {dir: \"flagstore\", url: \"https://up.example\", database: \"($pgcmd)\", mirrors: [{ssh: \"ops@node.example\", namespace: \"up\", configMap: \"up-flags\"}]}
 " | save -f $"($up)/flags_spec.cue"
 }
@@ -162,7 +163,7 @@ let nv = (versions)
 let z = (ulive [push $up --untested "x" --sync up_a] {FAKE_PG_FAIL_CHECK: "1", FAKE_PG_EXIT_ZERO: "1"})
 check ($z.exit_code != 0 and (err $z | str contains "would refuse") and (versions) == $nv and (bucket-default up_a) == false) "a preflight that fails with exit 0 is still a refusal, nothing written"
 let z2 = (ulive [push $up --untested "x" --sync up_a] {FAKE_PG_FAIL_WRITE: "1", FAKE_PG_EXIT_ZERO: "1"})
-check ($z2.exit_code != 0 and (err $z2 | str contains "did not say it committed") and (both up_a) == "live false, upstream false" and (bucket-default up_a) == false) "a write that fails with exit 0 is taken as failed, and a flip is put back"
+check ($z2.exit_code != 0 and (err $z2 | str contains "did not confirm it") and (both up_a) == "live false, upstream false" and (bucket-default up_a) == false) "a write that fails with exit 0 is taken as failed, and a flip is put back"
 
 # ---- A restore the database refuses: an error naming the flag still changed there, never "rolled back" ----
 uspec true
@@ -183,6 +184,29 @@ check ($stale.exit_code == 0 and (both up_a) == "live true, upstream true") "a c
 "package up\nflagsUpstream: true\n" | save -f $"($up)/upstream.cue"
 uspec false
 ulive [push $up --untested "x" --sync up_a] | ignore
+
+# ---- An off-only push is never stopped by the database: a failed preflight is a warning, and the write follows ----
+uspec true
+ulive [push $up --untested "x" --sync up_a] | ignore
+uspec false
+let warn_off = (ulive [push $up --untested "x" --sync up_a] {FAKE_PG_FAIL_CHECK: "1"})
+check ($warn_off.exit_code == 0 and (err $warn_off | str contains "the push only turns flags off, so it goes on") and (both up_a) == "live false, upstream false" and (bucket-default up_a) == false) "an off whose database check fails goes on, with a warning, and reaches the bucket and both stores"
+uspec true
+let on_check = (ulive [push $up --untested "x" --sync up_a] {FAKE_PG_FAIL_CHECK: "1"})
+check ($on_check.exit_code != 0 and (err $on_check | str contains "would refuse") and (bucket-default up_a) == false) "while an on with a failed check is still refused"
+
+# ---- A fully-off entry that removes a flag's accounts is an off: kept in the bucket when the database fails ----
+uspec false null false true
+ulive [push $up --untested "x" --sync up_b] | ignore
+check ((q $"SELECT doc::text LIKE '%($acct)%' FROM pronto_flags.live" | first) == "true") "up_b names an account in both the bucket and the database"
+uspec false null false false
+let strip = (ulive [push $up --untested "x" --sync up_b] {FAKE_PG_FAIL_WRITE: "1"})
+check ($strip.exit_code != 0 and (err $strip | str contains "only turns flags off") and not ((open --raw $"($ustore)/flags.json") | str contains $acct) and not ((open --raw $sent) | str contains $acct)) "removing a flag's accounts, fully off, is kept in the bucket and the mirror when the database fails"
+check ((q $"SELECT doc::text LIKE '%($acct)%' FROM pronto_flags.live" | first) == "true") "and the database still holds the accounts, as the error says"
+let strip2 = (ulive [push $up --untested "x" --sync up_b])
+check ($strip2.exit_code == 0 and (q $"SELECT doc::text LIKE '%($acct)%' FROM pronto_flags.live" | first) == "false") "the same push again writes the database"
+uspec false null false true
+ulive [push $up --untested "x" --sync up_b] | ignore
 
 # ---- An off of a flag only live has, which is on, with the switch at upstream: preflighted alone, so it goes through ----
 uspec true

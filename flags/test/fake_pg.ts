@@ -3,7 +3,7 @@
 // upstream's store (UPSTREAM_STORE_SQL, else the stand-in test/standin.ts) rather than a log of the SQL sent.
 //   fake_pg.ts <dir> init <file.sql>...   a fresh database: the roles, each file in order (flagd.sql, then upstream's store)
 //   fake_pg.ts <dir> exec <file.sql>...   a release's replay of the migration over the database
-//   fake_pg.ts <dir> seed <doc.json>      what a release's seed() leaves: upstream's definitions of the document, then every flag pinned
+//   fake_pg.ts <dir> seed <doc.json>      what a release's seed() leaves: upstream's definitions of the document, nothing pinned (a push pins)
 //   fake_pg.ts <dir> query <sql>          one statement, its rows printed as psql -At prints them
 //   fake_pg.ts <dir>                      the psql stand-in: SQL on stdin, one statement a line (as live.nu sends it)
 // The psql stand-in prints a SELECT's rows to stdout, a WARNING or ERROR to stderr as psql does, and stops at the first error with
@@ -35,9 +35,6 @@ if (action === "init") {
   const doc = JSON.parse(await Deno.readTextFile(rest[0]));
   const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
   await pg.query("SELECT pronto_flags.seed('r1', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
-  await pg.exec(`DO $x$ BEGIN
-    PERFORM pronto_flags.sync_upstream(l.doc, l.host, false, false, '{}'::jsonb) FROM pronto_flags.live l;
-  END $x$`);
 } else if (action === "query") {
   show((await pg.query<Record<string, unknown>>(rest[0])).rows);
 } else {

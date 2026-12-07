@@ -314,6 +314,8 @@ def db-host [at: record]: nothing -> string {
 # document is escaped (\u0024), so no flag value can close the dollar quote.
 def put-call [at: record, text: string]: nothing -> string {
 	let host = (db-host $at)
+	# The host sits in the same dollar quote as the document: one with a `$` is refused, as no host has one.
+	if ($host | str contains '$') { error make {msg: $"flags: flagsLive.url's host \(($host)\) holds a dollar sign: refused; nothing was written"} }
 	let doc = (sq ($text | from json | to json -r) | str replace -a '$' '\u0024')
 	$"DO $pf$ DECLARE d jsonb := '($doc)'::jsonb; BEGIN IF to_regprocedure\('pronto_flags.put_both\(jsonb,text\)'\) IS NOT NULL THEN PERFORM pronto_flags.put_both\(d, '(sq $host)'\); ELSE PERFORM pronto_flags.put\(d, '(sq $host)'\); END IF; END $pf$;"
 }
@@ -323,9 +325,21 @@ def database-says [r: record] {
 	for l in ($r.stderr | lines | where {|l| $l | str contains "pronto_flags:" }) { print -e $"flags: WARNING: the database: ($l | str trim)" }
 }
 
-# The command's exit code is not enough (psql run without ON_ERROR_STOP exits 0 on a SQL error, and a wrapper may swallow one):
-# an opted-in app's transaction ends with a SELECT of a token no other statement prints, and the push needs it on stdout.
-def sentinel []: nothing -> string { $"pf-ok-(random uuid)" }
+# The command's exit code is not enough (psql run without ON_ERROR_STOP exits 0 on a SQL error, and a wrapper may swallow one),
+# nor an echo of what was sent: every write ends with a SELECT of the md5 of a token no other statement prints, and the push needs
+# the digest, which only the database computes, on stdout. (The apps' flagsLive.database commands are psql -q -At through ssh and
+# kubectl exec: stdout reaches us.) `confirm` is the statement to send and `digest` what must come back.
+def sentinel []: nothing -> record {
+	let token = $"pf-ok-(random uuid)"
+	{sql: $"SELECT md5\('($token)'\);", digest: ($token | hash md5)}
+}
+
+# A kubeconfig mirror's credential beside flagsLive.database: refused before any write, whichever command asks.
+def database-guard [at: record] {
+	if (has-kubeconfig $at) and not ($at.database? | default "" | is-empty) {
+		error make {msg: "flags: flagsLive.database runs the app's command beside a kubeconfig mirror's credential, unjailed: refused; nothing was written"}
+	}
+}
 
 def database [at: record, app: path, text: string] {
 	let cmd = ($at.database? | default "")
@@ -333,33 +347,43 @@ def database [at: record, app: path, text: string] {
 		if ($at.upstream? | default false) { print -e "flags: WARNING: flagsUpstream is set but flagsLive.database is not, so no database holds these flags: the stores a switch to upstream would read are not written by this push" } else { print "flags: no flagsLive.database, so no database holds these flags" }
 		return
 	}
-	if (has-kubeconfig $at) { error make {msg: "flags: flagsLive.database runs the app's command beside a kubeconfig mirror's credential, unjailed: refused; nothing was written"} }
+	database-guard $at
 	refuse-write $"the database through ($cmd)"
 	let opted = ($at.upstream? | default false)
-	let token = (sentinel)
-	let sql = if $opted { $"BEGIN;\n(put-call $at $text)\nSELECT '($token)';\nCOMMIT;\n" } else { $"(put-call $at $text)\n" }
+	let t = (sentinel)
+	let sql = if $opted { $"BEGIN;\n(put-call $at $text)\n($t.sql)\nCOMMIT;\n" } else { $"(put-call $at $text)\n($t.sql)\n" }
 	let r = (do { cd $app; $sql | ^sh -c $cmd } | complete)
 	if $r.exit_code != 0 { error make {msg: $"flags: the database write through ($cmd) failed: ($r.stderr | str trim)"} }
-	if $opted and not ($r.stdout | str contains $token) { error make {msg: $"flags: the database write through ($cmd) exited 0 but did not say it committed \(no confirmation in its output\), so it is taken as failed: ($r.stderr | str trim)"} }
+	if not ($r.stdout | str contains $t.digest) { error make {msg: $"flags: the database write through ($cmd) exited 0 but did not confirm it \(no confirmation in its output\), so it is taken as failed: ($r.stderr | str trim)"} }
 	database-says $r
 	print $"flags: written to the database through ($cmd), host (db-host $at)"
 }
 
 # Before anything is written anywhere (the bucket is written before the database): the write and its restore, put_both of the new
-# text then, for a push that turns something on, put_both of the version it replaces, in one transaction that is rolled back, so a push the database would refuse
-# (what upstream cannot say while the app runs, a difference between the stores where the switch says upstream), or one whose
-# restore it would refuse, is refused here with nothing written. `before` is the generation the push replaces ("" or "0": none).
+# text then, for a push that turns something on, put_both of the version it replaces, in one transaction that is rolled back, so a
+# push the database would refuse (what upstream cannot say while the app runs, a difference between the stores where the switch
+# says upstream), or one whose restore it would refuse, is refused here with nothing written. `before` is the generation the push
+# replaces ("" or "0": none). --no-restore: no automatic restore follows (a rollback), so none is asked. A push that only turns
+# flags off is never stopped by the database: a failed preflight (a refusal, the database down, a lock timeout) is a warning and the
+# push goes on, the bucket and mirrors take the off and the database write follows (commit says loudly if that fails too).
 # Only for an app that opted in; a dry run asks nothing of the database.
-def database-check [at: record, app: path, text: string, before: string = ""] {
+def database-check [at: record, app: path, text: string, before: string = "", --no-restore] {
+	database-guard $at
 	let cmd = ($at.database? | default "")
-	if not ($at.upstream? | default false) or ($cmd | is-empty) or (dry) or (has-kubeconfig $at) { return }
+	if not ($at.upstream? | default false) or ($cmd | is-empty) or (dry) { return }
 	let prev = if $before in ["", "0"] { "" } else { try { store-version $at $before } catch { "" } }
-	let token = (sentinel)
-	# The restore is asked only of a push that turns something on: an off that only turns flags off is asked alone, and a restore
-	# the database would refuse later leaves the off where it landed (the loud "not rolled back" path).
-	let restore = if $prev == "" or not (turns-on ($prev | from json) ($text | from json)) { "" } else { $"(put-call $at $prev)\n" }
-	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\n($restore)SELECT '($token)';\nROLLBACK;\n" | ^sh -c $cmd } | complete)
-	if $r.exit_code != 0 or not ($r.stdout | str contains $token) { error make {msg: $"flags: the database would refuse this write or its restore \(pronto_flags.put_both, rolled back\) through ($cmd): ($r.stderr | str trim); nothing was written"} }
+	let off_only = ($prev != "" and not (turns-on ($prev | from json) ($text | from json)))
+	let t = (sentinel)
+	let restore = if $prev == "" or $off_only or $no_restore { "" } else { $"(put-call $at $prev)\n" }
+	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\n($restore)($t.sql)\nROLLBACK;\n" | ^sh -c $cmd } | complete)
+	if $r.exit_code != 0 or not ($r.stdout | str contains $t.digest) {
+		let why = ($r.stderr | str trim)
+		if $off_only {
+			print -e $"flags: WARNING: the database check of this write failed through ($cmd): ($why); the push only turns flags off, so it goes on: the bucket and the mirrors take it, then the database write is tried"
+			return
+		}
+		error make {msg: $"flags: the database would refuse this write or its restore \(pronto_flags.put_both, rolled back\) through ($cmd): ($why); nothing was written"}
+	}
 	database-says $r
 }
 
@@ -532,9 +556,10 @@ export def journal-file [app: path]: nothing -> string {
 }
 
 # Whether a write turns anything on: a default that moved to something other than off, or a reach that changed otherwise.
+# A flag whose new entry is fully off (no one, accounts removed included) is an off, whatever its reach was.
 def turns-on [old: record, new: record]: nothing -> bool {
-	let reached = (defs-between $old $new | where {|f| (reach ($old.flags | get $f)) != (reach ($new.flags | get $f)) })
-	($reached | is-not-empty) or (changes-between $old $new | any {|c| $c.to != false and $c.to != null })
+	let reached = (defs-between $old $new | where {|f| not (fully-off ($new.flags | get $f)) and (reach ($old.flags | get $f)) != (reach ($new.flags | get $f)) })
+	($reached | is-not-empty) or (changes-between $old $new | any {|c| $c.to != false and $c.to != null and not (fully-off ($new.flags | get -o $c.flag)) })
 }
 
 # Every write of the live flags goes through here: it reads the version it replaces, writes the new text over
@@ -560,7 +585,7 @@ def commit [at: record, app: path, text: string, meta: record, from: string, --d
 	# sends the database write again.
 	try { database $at $app $text } catch {|e|
 		if not ($at.upstream? | default false) or not ($e.msg | str starts-with "flags: the database") { error make {msg: $e.msg} }
-		let off_only = ($old != null and ($reached | is-empty) and ($changes | all {|c| $c.to == false or $c.to == null }))
+		let off_only = ($old != null and $from != "0" and not (turns-on $old ($text | from json)))
 		if $off_only {
 			error make {msg: $"flags: the database write failed after the bucket and the mirrors took version ($gen), which only turns flags off \(($names)\): they keep it, the database still holds the flags as before: ($e.msg); push again to write the database"}
 		}
@@ -1497,7 +1522,7 @@ export def rollback [app: path, version?: string, --expect: string] {
 	let before = if $live == "" { {flags: {}} } else { store-version $at $live | from json }
 	let target = (store-version $at $to | from json)
 	let text = (current-metadata-text (store-version $at $to) $app)
-	database-check $at $app $text $live
+	database-check $at $app $text $live --no-restore
 	let again = (commit $at $app $text {stage: rollback, note: $"rolled back from ($live) to ($to)"} $live --derive-flag)
 	print $"flags: ($at.url) is ($to)'s flags again, as version ($again)"
 	# The flags a rollback turned off are rolled back for the board: their Done issues are Live again.
