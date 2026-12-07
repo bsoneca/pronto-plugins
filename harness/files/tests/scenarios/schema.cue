@@ -368,8 +368,8 @@ _repeat: {repeat: #Action, until: #Expect, max: int & >0}
 // The app's own step kinds, each a field: its name the kind, its value the step's whole shape (Bonk
 // Chess's `play: {play: string, refused?: true}`, a move). tests/scenarios/app.ts says what each does.
 // A gesture may narrow a field every step takes (`by: "a" | "b"`): `_checked` holds the step's own to it, but only a
-// narrowed field written required (`by: ...`, never `by?: ...`, which a comprehension skips) is held, and a step
-// that omits a required one is refused as `missing`. A default (`by: *"a" | "b"`) is not supported: the kind's field
+// narrowed field written as a regular field (`by: ...`, never `by?: ...` or `by!: ...`, which a comprehension skips: the
+// step's value is then held to nothing, and a step that omits it passes) is held, and a step that omits one is refused as `missing`. A default (`by: *"a" | "b"`) is not supported: the kind's field
 // is read as required, so a step that omits it is reported missing, not given the default.
 #Gestures: [string]~(Kind,_): {(Kind): _}
 #Gesture: _gesture

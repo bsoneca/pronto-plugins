@@ -193,6 +193,22 @@ cases: "a gesture that narrows a common field holds a step's own value to it": {
 		{call: "harness.stepRefused", args: [{together: [{tap: "x", by: "c"}]}], matches: "_checked\\.1\\.common\\.by", why: "a step inside `together` is held to it too"},
 		{call: "harness.stepRefused", args: [{note: "n", why: "y"}], expect: null, why: "the limit the comment states: a narrowed field written optional is not held"},
 		{call: "harness.stepRefused", args: [{note: "n", why: "x"}], expect: null},
+		{call: "harness.stepRefused", args: [{must: "n", by: "c"}], expect: null, why: "the limit the comment states: a narrowed field written `by!:` is not held either"},
+		{call: "harness.stepRefused", args: [{must: "n"}], expect: null},
+	]
+}
+cases: "a narrowed common field other than by is held too": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{wait: "x", timeout: 3}], matches: "_checked\\.0\\.common\\.timeout", why: "a value outside the gesture's set for `timeout`"},
+		{call: "harness.stepRefused", args: [{wait: "x", timeout: 5}], expect: null},
+	]
+}
+cases: "a narrowed common field is held three levels down in together and any": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{together: [{any: [{together: [{tap: "x", by: "c"}]}]}]}], matches: "_checked\\.3\\.common\\.by", why: "the deepest level the schema holds"},
+		{call: "harness.stepRefused", args: [{together: [{any: [{together: [{tap: "x", by: "b"}]}]}]}], expect: null},
 	]
 }
 cases: "steps inside together and any are held to their kind at their depth": {
@@ -215,6 +231,7 @@ cases: "an http step keeps its poll, a repeat is refused one, and a step of comm
 cases: "a step the schema refuses is said as one line that names the step": {
 	suite: "harness"
 	steps: [
+		{call: "harness.stepRefused", args: [{tap: "x", by: "c"}], matches: "^scenarios\\.t\\._checked[^\\n]*$", why: "a value outside a narrowed set, said as one line"},
 		{call: "harness.stepRefused", args: [{tap: "x"}], matches: "^scenarios\\.t\\._checked[^\\n]*$", why: "the line that names the `_checked` path, with none of cue's following lines"},
 		{call: "harness.stepRefused", args: [{play: "e2e4", bogus: 1}], matches: "^scenarios\\.t\\._checked[^\\n]*$"},
 	]
