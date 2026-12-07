@@ -926,6 +926,13 @@ cases: "the cue memory budget defaults to half the machine's memory, and to one 
 		{get: "reserveFallback", expect: 52},
 	]
 }
+cases: "install --cue-mem-gb rejects invalid values without overwriting, and watchdog handles fractional CUE_VM_RESERVE_GB": {
+	suite: "machine"
+	steps: [
+		{call: "machine.cueMemGuards"},
+		{expect: {badCodes: [2, 2, 2, 2, 2, 2], kept: "52", watchdogCode: 0, wouldKill: false}},
+	]
+}
 cases: "the pool's lock a minute old is reclaimed only once its owner is gone": {
 	suite: "machine"
 	steps: [

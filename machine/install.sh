@@ -30,11 +30,17 @@ fi
 # reads the lowered budget (e.g. 52 GB when a 12 GiB factory VM is enabled on a 128 GiB Mac).
 cue_mem_file="${PRONTO_CUE_MEM_FILE:-$HOME/.config/pronto/cue-mem-gb}"
 if [ "${1:-}" = --cue-mem-gb ]; then
-  [ -n "${2:-}" ] || { echo "cue-budget: --cue-mem-gb needs a positive number" >&2; exit 2; }
+  val="${2:-}"
+  if ! awk -v v="$val" 'BEGIN { exit !(v ~ /^[0-9]+(\.[0-9]+)?$/ && (v + 0) > 0) }'; then
+    echo "cue-budget: --cue-mem-gb needs a positive number (got '${val}')" >&2
+    exit 2
+  fi
   mkdir -p -m 700 "$(dirname "$cue_mem_file")"
-  printf '%s\n' "$2" > "$cue_mem_file"
-  chmod 600 "$cue_mem_file"
-  echo "cue-budget: wrote $cue_mem_file=$2"
+  tmp_mem="${cue_mem_file}.tmp.$$"
+  printf '%s\n' "$val" > "$tmp_mem"
+  chmod 600 "$tmp_mem"
+  mv "$tmp_mem" "$cue_mem_file"
+  echo "cue-budget: wrote $cue_mem_file=$val"
 fi
 
 # One pool for the machine (PRONTO-774): a shell startup file that exports STACK_POOL or STACK_BUDGET makes
