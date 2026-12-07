@@ -30,11 +30,10 @@ function tokensOf(id, model, u, base) {
 }
 
 /** The rows one transcript record holds: none unless it is an assistant record with a message id and usage.
- * `usage.iterations` (checked on a Mac's transcripts, over a million of them): every iteration there is of
- * type "message" and equals the top-level usage, which is the sum of the request's own iterations, so it is
- * never added to it. An iteration of another type (an advisor call, `advisor_message`, which the API bills
- * to the advisor's model and does not put in the top-level usage) is its own row, `<id>#<type><index>`, on
- * its model, so it is neither counted twice nor missed; none exists in the transcripts yet. */
+ * `usage.iterations` (checked on a Mac's transcripts): `message` and `fallback_message` iterations are already
+ * covered by the top-level usage, so neither is added again. Other iteration types (e.g. `advisor_message` on
+ * its own `it.model`, or `compaction` which inherits `m.model` when `it.model` is omitted) become their own
+ * row, `<id>#<type><index>`, so they are neither counted twice nor missed. */
 export function rowsOf(rec) {
   if (rec?.type !== "assistant") return [];
   const m = rec.message;
@@ -43,7 +42,9 @@ export function rowsOf(rec) {
   const base = { session: rec.sessionId ?? null, ts: rec.timestamp ?? null, branch: rec.gitBranch ?? null, cwd: rec.cwd ?? null };
   const rows = [tokensOf(m.id, m.model, u, base)];
   (Array.isArray(u.iterations) ? u.iterations : []).forEach((it, i) => {
-    if (it && typeof it.type === "string" && it.type !== "message") rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model, it, base));
+    if (it && typeof it.type === "string" && it.type !== "message" && it.type !== "fallback_message") {
+      rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model ?? m.model, it, base));
+    }
   });
   return rows;
 }

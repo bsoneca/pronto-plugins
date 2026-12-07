@@ -182,22 +182,21 @@ cases: {
 		{call: "factoryrun.deduped", args: [[{type: "assistant", message: {id: "msg_u", model: "claude-opus-5-5", usage: {input_tokens: 1000000}}}]]},
 		{get: "0", holds: {day: null, listValue: 0, rule: "unpriced", issue: null}, why: "no day, no price in force: kept with its tokens, list value 0"},
 	]}
-	"factory ledger: an iteration of another type is its own row on its model; one of type message is not added again": {suite: "factory", steps: [
+	"factory ledger: an iteration of another type is its own row on its model; message and fallback_message are not added again": {suite: "factory", steps: [
 		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
 			{type: "message", input_tokens: 1000000, output_tokens: 0},
+			{type: "fallback_message", model: "claude-opus-4-8", input_tokens: 1000000, output_tokens: 0},
 			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
+			{type: "compaction", input_tokens: 1000000, output_tokens: 0},
 		]}}]]},
-		{get: "length", expect: 2},
-		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
-			{type: "message", input_tokens: 1000000, output_tokens: 0},
-			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
-		]}}]]},
+		{keep: "rows"},
+		{get: "length", expect: 3, why: "top-level + advisor_message + compaction; message and fallback_message are already covered by top-level"},
+		{use: "rows"},
 		{get: "0", holds: {id: "msg_a", model: "claude-opus-5-5", input: 1000000}},
-		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
-			{type: "message", input_tokens: 1000000, output_tokens: 0},
-			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
-		]}}]]},
-		{get: "1", holds: {id: "msg_a#advisor_message1", model: "claude-haiku-5-5", input: 1000000, listValue: 0.5, rule: "branch", issue: "PRONTO-123"}, why: "Haiku 5.5's $0.50 a million at over 100,000 prompt tokens; the row keeps the request's issue"},
+		{use: "rows"},
+		{get: "1", holds: {id: "msg_a#advisor_message2", model: "claude-haiku-5-5", input: 1000000, listValue: 0.5, rule: "branch", issue: "PRONTO-123"}, why: "Haiku 5.5's $0.50 a million at over 100,000 prompt tokens; the row keeps the request's issue"},
+		{use: "rows"},
+		{get: "2", holds: {id: "msg_a#compaction3", model: "claude-opus-5-5", input: 1000000, listValue: 4, rule: "branch", issue: "PRONTO-123"}, why: "compaction without its own model inherits the parent message's model"},
 	]}
 	"factory ledger: a line of a file longer than the cap is skipped and counted, the lines around it are read": {suite: "factory", steps: [
 		{call: "factoryrun.linesCapped", args: ["one\n" + "x"*50 + "\ntwo\n" + "y"*50, 10], holds: {lines: ["one", "two"], skipped: 2}, why: "a long line in the middle and a long last line without a newline"},
