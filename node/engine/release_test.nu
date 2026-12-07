@@ -12,7 +12,7 @@ use std/assert
 use tunnel.nu
 use scratch.nu
 use rollback.nu
-use release.nu [cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [stamp-dapr-config cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -268,6 +268,10 @@ def main [] {
 	test_generator_objects_are_created_once_and_never_applied
 	test_a_held_generator_object_is_in_no_apply_or_dry_run_and_its_drift_is_said
 	test_secret_hashes_roll_the_readers_of_a_changed_secret_alone
+	test_the_release_stamps_the_dapr_configuration_its_deployments_name
+	test_a_repaired_dapr_configuration_changes_the_template_and_an_unchanged_one_does_not
+	test_a_dapr_configuration_a_deployment_names_that_is_missing_fails_before_the_apply
+	test_a_dapr_configuration_read_is_tried_three_times_on_a_transient_failure_and_once_otherwise
 	test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready
 	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
@@ -4242,6 +4246,117 @@ def test_secret_hashes_roll_the_readers_of_a_changed_secret_alone [] {
 	# env, envFrom and volumes are all reads
 	let reads = (read-secrets {spec: {template: {spec: {containers: [{env: [{valueFrom: {secretKeyRef: {name: "e"}}}], envFrom: [{secretRef: {name: "f"}}]}], initContainers: [{envFrom: [{secretRef: {name: "i"}}]}], volumes: [{secret: {secretName: "v"}} {projected: {sources: [{secret: {name: "p"}}]}} {configMap: {name: "cm"}}]}}}})
 	assert equal $reads [e f i p v] "the Secrets a pod reads"
+}
+
+# The Deployments a release sent (the last of each: the server dry run asks them before they are stamped), with the Dapr Configuration each names and the stamp it carries.
+def dapr-stamps [w: record]: nothing -> list {
+	open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| each {|d| {name: $d.metadata.name, config: ($d | get -o spec.template.metadata.annotations."dapr.io/config"), stamp: ($d | get -o spec.template.metadata.annotations."pronto.dev/dapr-config")} }
+		| reverse | uniq-by name | reverse
+}
+
+def test_the_release_stamps_the_dapr_configuration_its_deployments_name [] {
+	print "test a Deployment that names a Dapr Configuration is applied with the Configuration's live uid and generation on its pod template, and one that names none is left alone..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let sent = (dapr-stamps $w)
+	let named = ($sent | where config != null)
+	assert ($named | is-not-empty) $"no Deployment names a Dapr Configuration: ($sent | to nuon)"
+	# the node's answer after step 6 applied the Configuration (its first apply moves the generation to 2): a read made before that applies would say 1
+	assert ($named | all {|d| $d.stamp == $"uid-($d.config)/2" }) $"the stamp is what the node answers once the Configuration is applied: ($named | to nuon)"
+	assert ($sent | where config == null | all {|d| $d.stamp == null }) "a Deployment that names no Configuration was stamped"
+	assert ((calls $w) | any {|c| $c =~ '^get configurations.dapr.io .* -n aprende .*--request-timeout=20s' }) "the Configuration was read live, with a request timeout"
+	# a Deployment that names none is returned as it is, with no read of the node
+	let bare = {kind: "Deployment", metadata: {name: "d"}, spec: {template: {metadata: {annotations: {keep: "me"}}, spec: {containers: [{name: "c"}]}}}}
+	assert equal (stamp-dapr-config [$bare] "ns") [$bare] "a Deployment that names no Configuration was changed"
+	# the read is after step 6's apply of the Configuration and before the Deployments' apply
+	let log = (calls $w | enumerate)
+	let read_at = ($log | where {|e| $e.item =~ '^get configurations.dapr.io' } | get index | first)
+	let applied_at = ($log | where {|e| $e.item =~ '^apply --server-side.* <- .*Deployment/' } | get index | last)
+	assert ($read_at < $applied_at) "the Configuration was read after the Deployments were applied"
+	rm -rf $w.dir
+}
+
+def test_a_repaired_dapr_configuration_changes_the_template_and_an_unchanged_one_does_not [] {
+	print "test a release that finds the Configuration at a higher generation (or a new uid) applies a different template, and the same answer the same one..."
+	let w = (sandbox)
+	let run = {|| in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let one = (do $run)
+	assert equal $one.exit_code 0 $"($one.stdout)\n($one.stderr)"
+	let first = (dapr-stamps $w | where config != null)
+	rm -f ($w.state | path join all_objects.jsonl)
+	let same = (do $run)
+	assert equal $same.exit_code 0 $"($same.stdout)\n($same.stderr)"
+	assert equal (dapr-stamps $w | where config != null) $first "an unchanged Configuration changed the template"
+	mkdir ($w.state | path join dapr_config)
+	for n in ($first | get config | uniq) { "uid-new/7" | save -f ($w.state | path join dapr_config $n) }
+	rm -f ($w.state | path join all_objects.jsonl)
+	let moved = (do $run)
+	assert equal $moved.exit_code 0 $"($moved.stdout)\n($moved.stderr)"
+	let after = (dapr-stamps $w | where config != null)
+	assert ($after | all {|d| $d.stamp == "uid-new/7" }) $"the new uid and generation: ($after | to nuon)"
+	assert (($after | get stamp) != ($first | get stamp)) "the template did not change"
+	rm -rf $w.dir
+}
+
+def test_a_dapr_configuration_a_deployment_names_that_is_missing_fails_before_the_apply [] {
+	print "test a Dapr Configuration a Deployment names that the node does not have fails the release before the Deployments are applied, naming it..."
+	let w = (sandbox)
+	let probe = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (dapr-stamps $w | where config != null | first | get config)
+	let w2 = (sandbox)
+	mkdir ($w2.state | path join dapr_config_missing)
+	"" | save -f ($w2.state | path join dapr_config_missing $name)
+	let r = (in-world $w2 -c (script $w2 $"(inputs $w2) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($r.exit_code != 0) "the release went through"
+	assert (($r.stderr + $r.stdout) | str contains $"the Dapr Configuration ($name) that a Deployment names") $"($r.stdout)\n($r.stderr)"
+	assert (not ((writes $w2) | any {|c| $c =~ '<- .*Deployment/' })) "a Deployment was applied"
+	rm -rf $w.dir $w2.dir
+}
+
+def dapr-reads [w: record, name: string]: nothing -> int {
+	calls $w | where {|c| $c =~ $"^get configurations.dapr.io ($name) " } | length
+}
+
+def test_a_dapr_configuration_read_is_tried_three_times_on_a_transient_failure_and_once_otherwise [] {
+	print "test the read of a Dapr Configuration is tried up to three times when the API fails as a dropped connection does, and once on NotFound or Forbidden..."
+	let run = {|w| in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let w = (sandbox)
+	let probe = (do $run $w)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (dapr-stamps $w | where config != null | first | get config)
+	assert equal (dapr-reads $w $name) 1 "one read when the API answers"
+	rm -rf $w.dir
+	# two dropped connections, then an answer: the release goes through on the third read
+	let flaky = (sandbox)
+	mkdir ($flaky.state | path join dapr_config_flaky)
+	"2" | save -f ($flaky.state | path join dapr_config_flaky $name)
+	let ok = (do $run $flaky)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	assert equal (dapr-reads $flaky $name) 3 "two failures and the third read answers"
+	rm -rf $flaky.dir
+	# a connection that never comes back: three reads, then the release fails saying what the API said, before any Deployment is applied
+	let down = (sandbox)
+	mkdir ($down.state | path join dapr_config_flaky)
+	"always" | save -f ($down.state | path join dapr_config_flaky $name)
+	let bad = (do $run $down)
+	assert ($bad.exit_code != 0) "the release went through"
+	assert equal (dapr-reads $down $name) 3 "three attempts, no more"
+	assert (($bad.stderr + $bad.stdout) | str contains "TLS handshake timeout") $"($bad.stdout)\n($bad.stderr)"
+	assert (not ((writes $down) | any {|c| $c =~ '<- .*Deployment/' })) "a Deployment was applied"
+	rm -rf $down.dir
+	# Forbidden and NotFound are answers, not hiccups: one read each
+	for kind in [dapr_config_forbidden dapr_config_missing] {
+		let w2 = (sandbox)
+		mkdir ($w2.state | path join $kind)
+		"" | save -f ($w2.state | path join $kind $name)
+		let r = (do $run $w2)
+		assert ($r.exit_code != 0) $"the release went through with ($kind)"
+		assert equal (dapr-reads $w2 $name) 1 $"($kind): one read, no retry"
+		rm -rf $w2.dir
+	}
 }
 
 def test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready [] {

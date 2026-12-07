@@ -1237,3 +1237,36 @@ cases: "a plain child gets exactly the environment it is passed: a STACK_CANCEL_
 		{get: "said", expect: "cancel=unset keep=yes", why: "ownRun takes the variable out of the environment it hands runPlain, and the parent's must not bring it back"},
 	]
 }
+cases: "a local gate's pass is stamped only for a tree whose slowed scenarios were slowed as the release slows them, every one ran, and it did not move (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stampChoice", args: [{}], expect: {stamp: true, said: ""}, why: "SLOW unset: the gate slows the races itself"},
+		{call: "machine.stampChoice", args: [{SLOW:"1"}], expect: {stamp: true, said: ""}, why: "the release's own slowing"},
+		{call: "machine.stampChoice", args: [{SLOW:"4,300"}], expect: {stamp: true, said: ""}, why: "a pair as hard as the release's"},
+		{call: "machine.stampChoice", args: [{SLOW:"6,500"}], expect: {stamp: true, said: ""}, why: "a harder pair"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",SCENARIOS_ALL:"1"}], expect: {stamp: true, said: ""}, why: "every scenario slowed, every one run"},
+		{call: "machine.stampChoice", args: [{SLOW:"0"}], expect: {stamp: false, said: "SLOW is 0, below the release's 4,300"}, why: "SLOW off"},
+		{call: "machine.stampChoice", args: [{SLOW:""}], expect: {stamp: false, said: "SLOW is empty, below the release's 4,300"}, why: "SLOW empty"},
+		{call: "machine.stampChoice", args: [{SLOW:"1,0"}], expect: {stamp: false, said: "SLOW is 1,0, below the release's 4,300"}, why: "a pair that slows nothing"},
+		{call: "machine.stampChoice", args: [{SLOW:"3,300"}], expect: {stamp: false, said: "SLOW is 3,300, below the release's 4,300"}, why: "a pair under the release's CPU"},
+		{call: "machine.stampChoice", args: [{SLOW:"4,299"}], expect: {stamp: false, said: "SLOW is 4,299, below the release's 4,300"}, why: "a pair under the release's latency"},
+		{call: "machine.stampChoice", args: [{SCENARIOS_ALL:"1"}], expect: {stamp: false, said: "SCENARIOS_ALL runs every scenario unslowed"}, why: "SCENARIOS_ALL with SLOW unset runs every scenario unslowed, by design: no pass of the slowed gate"},
+		{call: "machine.stampChoice", args: [{ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "one scenario is not a full pass"},
+		{call: "machine.stampChoice", args: [{ONLY:""}], expect: {stamp: false, said: "ONLY is set ()"}, why: "an empty ONLY is still set: with ONLY_ABSENT=pass it runs no scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",SCENARIOS_QUEUE:"/q"}], expect: {stamp: false, said: "SCENARIOS_QUEUE is set"}, why: "a shared queue: this run did not run every scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",FLAGS_TESTER:"t"}], expect: {stamp: false, said: "FLAGS_TESTER is set"}, why: "a flag's run"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "slowed, but narrowed"},
+		{call: "machine.stampChoice", args: [{}, "k1", "k2"], expect: {stamp: false, said: "the tree changed during the run"}, why: "a tree that moved is not stamped"},
+		{call: "machine.stampChoice", args: [{}, "", ""], expect: {stamp: false, said: "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}, why: "no key, no stamp"},
+	]
+}
+cases: "the release's local pre-gate runs the gate without the caller's SLOW (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.releaseGateEnv"},
+		{keep: "r"},
+		{get: "found", expect: true, why: "the gate's command is where the test looks for it"},
+		{use: "r"},
+		{get: "said", expect: ["slow=unset all=unset only=unset absent=unset queue=unset tester=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE or FLAGS_TESTER does not reach the gate"},
+	]
+}
