@@ -92,7 +92,7 @@ const unitSchema = new URL("../../harness/files/tests/unit/schema.cue", import.m
 export async function unitStepRefused(step) {
   const dir = await Deno.makeTempDir();
   try {
-    await Deno.copyFile(unitSchema, `${dir}/schema.cue`);
+    await Deno.writeTextFile(`${dir}/schema.cue`, await Deno.readTextFile(unitSchema)); // read, not copied: the runner's cache sees it as an input
     await Deno.writeTextFile(`${dir}/app.cue`, `package unit\ncases: t: {suite: "x", steps: [${JSON.stringify(step)}]}\n`);
     const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
     return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];

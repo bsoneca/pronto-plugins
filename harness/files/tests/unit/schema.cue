@@ -45,8 +45,9 @@ jobs: [#Suite]: int & >=1
 // step is refused. Each act is declared only where no earlier one is present, so a second is an
 // undeclared field: no disjunction may hold a step's payload, as cue evaluates the whole payload
 // against every arm (the nine-way one peaked at 11 GB). Two guards keep what it refused: `steps`
-// holds non-empty structs (else a scalar step passes), and a `map` is a non-empty struct (else
-// `map: "a"` passes).
+// holds non-empty structs, and a `map` is a non-empty struct. Their scalar half matters on cue 0.16
+// only (0.18 refuses `"a"` without them); the empty forms need them on both. cue 0.16.1 panics on a
+// `map` that is a disjunction with a failing arm, so it is written without one.
 #Act: _act
 _act: {
 	call?: string // ns.fn of the registry (tests/unit.ts), awaited; or throwing, its message matching
