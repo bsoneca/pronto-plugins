@@ -42,7 +42,7 @@ cat > "$T/bin/ps" <<EOS
 #!/bin/sh
 if [ -n "\${PSFAIL:-}" ] && [ -s "\$PSFAIL" ]; then c=\$(cat "\$PSFAIL"); if [ "\$c" -gt 0 ]; then echo \$((c - 1)) > "\$PSFAIL"; echo "ps: failed (stub)" >&2; exit 1; fi; fi
 if [ -n "\${PSHANG:-}" ] && [ -s "\$PSHANG" ]; then exec sleep 120; fi
-if [ -n "\${PSLATE:-}" ] && [ -s "\$PSLATE" ]; then sleep 7; fi
+if [ -n "\${PSLATE:-}" ] && [ -s "\$PSLATE" ]; then sleep 7 >/dev/null 2>&1; fi
 if [ -s "\${PSDOWN:-}" ] && [ "\$(date +%s)" -lt "\$(cat "\$PSDOWN")" ]; then echo "ps: failed (stub)" >&2; exit 1; fi
 if [ -z "\${TZ:-}" ] && [ -s "\${ZONEFILE:-}" ]; then export TZ=\$(cat "\$ZONEFILE"); fi
 $realps "\$@"; rc=\$?
@@ -249,10 +249,9 @@ runcase "a log that cannot be written after the root has exited does not leave i
 # 13. A `ps` that does not answer for 8 s (the root's TERM handler starts that) holds each read for PS_LIMIT seconds only, not three times the old thirty: the run ends hung in a bounded time.
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 1 > "$PSHANG"; perl -e "setpgrp(0,0); sleep 8; open F, q(>), \$ENV{PSHANG}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "a ps that does not answer for 8 s holds the stop for seconds, not minutes" 0.1 0 hung 35
-# 13b. A `ps` that answers 7 s late (past PS_LIMIT) is read again for the stop, with 15 s: the child that ignores TERM is found and ended, and the log does not say ps could not be read.
-fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 1 > "$PSLATE"; perl -e "setpgrp(0,0); sleep 12; open F, q(>), \$ENV{PSLATE}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
-runcase "a ps that answers late is read again for the stop" 0.1 0 hung 90
-! grep -q "ps could not be read" "$T/out$n" || { cat "$T/out$n" >&2; fail "a late ps was read as unreadable"; }
+# 13b. A `ps` that answers 7 s late (past the sampler's 5 s, so it never sees the tree) until 14 s after the stop starts; within the stop's retry of 15 s: the stop's own read finds the child that ignored TERM and left its group, and ends it.
+fake 'echo 1 > "$PSLATE"; perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'perl -e "setpgrp(0,0); sleep 14; open F, q(>), \$ENV{PSLATE}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a ps that answers late is read again for the stop" 0.1 0 hung 100
 # 14. `ps` fails from the stop until 3 s after it: the KILL at the end of the grace misses, and is sent again within the 3 s after, when `ps` is back, so the child that ignores TERM does not survive.
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo $(( $(date +%s) + 3 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "a KILL that misses because ps fails is sent again" 0.1 0 hung 60

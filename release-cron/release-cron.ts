@@ -876,14 +876,17 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   if (bisects && (keyless || badAs)) say("PRONTO_REHEARSE_AS is set: the bisect is not started (it would run old commits' code as the release account)");
   else if (bisects) {
     const argv = lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os);
-    // On Linux in a unit of its own, so the run's unit ending (KillMode=mixed) does not kill it; where systemd-run is absent or has no user manager to ask, or on a Mac, detached as before.
+    // On Linux in a unit of its own, so the run's unit ending (KillMode=mixed) does not kill it; where systemd-run is absent, has no user manager to ask or does not answer in 30 s, or on a Mac, detached as before.
+    // systemd-run gets the whole environment (clearEnv, the names it passes on are bisectUnit's), with the runtime directory it finds the user manager by.
     let unit = false;
     if (Deno.build.os === "linux") {
+      const env = bisectEnv();
+      env.XDG_RUNTIME_DIR ??= `/run/user/${uid}`;
       try {
-        const o = new Deno.Command("systemd-run", { args: bisectUnit(label, argv, bisectEnv(), home), stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
+        const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", "30", "systemd-run", ...bisectUnit(label, argv, env, home)], env, clearEnv: true, stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
         unit = o.success;
-        if (!unit) say(`bisect: systemd-run could not start its unit (${decode(o.stderr).trim().split("\n")[0] || `exit ${o.code}`}): started detached instead`);
-      } catch { /* no systemd-run */ }
+        if (!unit) say(`bisect: systemd-run could not start its unit (${o.code === SIGALRM_EXIT ? "no answer in 30 s" : decode(o.stderr).trim().split("\n")[0] || `exit ${o.code}`}): started detached instead`);
+      } catch (e) { say(`bisect: systemd-run could not be run (${(e as Error).message}): started detached instead`); }
     }
     if (!unit) try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...argv], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
   }
@@ -1056,10 +1059,15 @@ const psRows = (out: string): Proc[] | null => {
   const rows = out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
   return rows.some((r) => r.pid === Deno.pid) ? rows : null;
 };
+let psRetryOff = false;
 const procs = (tries = 3, limit = PS_LIMIT, retry = PS_RETRY): Proc[] | null => {
   for (let i = 0; i < tries; i++) {
     const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, limit);
-    if (o.code === SIGALRM_EXIT) return retry ? procs(1, retry, 0) : null;
+    if (o.code === SIGALRM_EXIT) {
+      if (retry && !psRetryOff) return procs(1, retry, 0);
+      if (!retry) psRetryOff = true; // the retry hung too: the rest of this stop reads once, at PS_LIMIT
+      return null;
+    }
     if (!o.ok) continue;
     const rows = psRows(o.out);
     if (rows) return rows;
@@ -1148,6 +1156,7 @@ const killAll = (pgid: number) => {
 };
 const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
+  psRetryOff = false;
   // A child that child() has finished with has nothing to stop, and its pid may be another process's. One whose root has ended but whose output is still waited for is still in `children`:
   // its stop is recorded, since that bounds the wait (settle, the pipes).
   if (!children.has(pgid)) return;

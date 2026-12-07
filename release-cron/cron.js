@@ -675,14 +675,14 @@ export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
   return null;
 };
 
+// A Linux bisect's own systemd user unit (`systemd-run --user`): the run's unit is KillMode=mixed and ends with its main process, which would SIGKILL a bisect left in the run's cgroup however it was
+// detached. The unit is named after the job's (`<label>-bisect`, --collect frees the name when it ends), runs from `cwd`, and its output goes nowhere, as the detached bisect's did. A unit starts with none
+// of the caller's environment: each name is given as `--setenv=NAME`, which takes its value from systemd-run's own environment (the caller starts it with `env`), so no value is in the process list.
+export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--collect", `--unit=${label}-bisect`, `--working-directory=${cwd}`, "--property=StandardOutput=null", "--property=StandardError=null",
+  ...Object.keys(env).map((k) => `--setenv=${k}`), "--", ...argv];
 // A bisect's check in the background: `nice -n 19`, under macOS's background QoS (`taskpolicy -b`: the
 // lowest CPU, disk and network priority) where there is one, so a gate or a release always outranks it.
 // Every process the check starts inherits both. `os` is Deno.build.os: Linux has no taskpolicy.
-// A Linux bisect's own systemd user unit (`systemd-run --user`): the run's unit is KillMode=mixed and ends with its main process, which would SIGKILL a bisect left in the run's cgroup however it was
-// detached. The unit is named after the job's (`<label>-bisect`, --collect frees the name when it ends), takes the environment as --setenv (a unit starts with none of its own), runs from `cwd`, and its
-// output goes nowhere, as the detached bisect's did.
-export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--collect", `--unit=${label}-bisect`, `--working-directory=${cwd}`, "--property=StandardOutput=null", "--property=StandardError=null",
-  ...Object.entries(env).map(([k, v]) => `--setenv=${k}=${v}`), "--", ...argv];
 export const lowPriority = (argv, os = "darwin") => [...(os === "darwin" ? ["taskpolicy", "-b"] : []), "nice", "-n", "19", ...argv];
 
 // The environment a scheduled run starts with, beside its PATH and HOME: gcloud's Python and config,
@@ -943,9 +943,6 @@ const lockRemoveStale = (io, path, look) => {
   } else { try { io.remove(gone); } catch { /* left for a person: it is no longer the lock */ } }
 };
 
-// Takes the lock at `path`: `{ got: true, stage }`, or `{ got: false, pid }` while another run holds it. A holder that cannot be told, a failed
-// write and more attempts than `tries` throw: a run that does not hold the lock must not go on, nor report itself as skipped for a holder
-// that does not exist.
 // The pid of the run that holds the lock and is alive, or 0 (no lock, or its holder gone): what `install` and `uninstall` refuse to cut short, since a stop of theirs gives a run only
 // ExitTimeOut seconds and a preview's `up` and `down` have no limit. The pid file is read through the lock (a link to its staging directory); only a missing one is no run, any other error throws.
 export const liveRun = (io, path) => {
@@ -955,6 +952,9 @@ export const liveRun = (io, path) => {
   const pid = holderPid(t) ? Number(t) : 0;
   return pid > 0 && io.alive(pid) ? pid : 0;
 };
+// Takes the lock at `path`: `{ got: true, stage }`, or `{ got: false, pid }` while another run holds it. A holder that cannot be told, a failed
+// write and more attempts than `tries` throw: a run that does not hold the lock must not go on, nor report itself as skipped for a holder
+// that does not exist.
 export const lockAcquire = (io, path, { tries = 5, graceMs = 10000, pollMs = 250 } = {}) => {
   const deadline = io.now() + graceMs + 30000;
   for (let n = 0; n < tries && io.now() < deadline;) {
