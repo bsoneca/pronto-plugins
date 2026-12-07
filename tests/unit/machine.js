@@ -1078,6 +1078,16 @@ export async function miseTrust() {
     // A foreign repository: someone else's clone with a config that must not run, run under the shared slot.ts, and under this worktree's own.
     await sh(`mkdir -p '${foreign}' && git -C '${foreign}' init -q && printf '[env]\nX = "{{ exec(command=\"touch PWNED\") }}"\n' > '${foreign}/.mise.toml'`);
     await git(foreign, "add", ".mise.toml");
+    // A foreign repository that holds a checkout of ours, run from its folder: inside its top, but not its worktree's own slot.ts.
+    const holder = `${tmp}/holder`;
+    await sh(`mkdir -p '${holder}' && git -C '${holder}' init -q && printf '[tools]\\n' > '${holder}/.mise.toml'`);
+    await git(holder, "add", ".mise.toml");
+    await sh(`mkdir -p '${holder}/vendor/ours' && git -C '${holder}/vendor/ours' init -q`);
+    const inHolder = await copy(`${holder}/vendor/ours`);
+    // A tracked config path replaced by a folder: the untracked config below it is not trusted.
+    await sh(`cd '${wt}' && mkdir -p asdir && printf '[tools]\\n' > asdir/.mise.toml`);
+    await git(wt, "add", "asdir/.mise.toml");
+    await sh(`cd '${wt}/asdir' && rm .mise.toml && mkdir -p .mise.toml/evil && printf '[tools]\\n' > .mise.toml/evil/.mise.toml`);
     // A worktree nested in this one, with a config of its own.
     await git(wt, "worktree", "add", "-q", `'${wt}/nested'`, "-b", "n");
     await sh(`printf '[tools]\n' > '${wt}/nested/mise.nested.toml'`);
@@ -1089,6 +1099,7 @@ export async function miseTrust() {
       foreign: await probe(shared, foreign),
       foreignUnderMine: await probe(mine, foreign),
       nested: await probe(mine, `${wt}/nested`),
+      outer: await probe(inHolder, holder),
       kept: await probe(mine, wt, { trusted: "/keep/one:/keep/two" }),
       twice: await probe(mine, wt, { trusted: files.join(":") }),
       outside: await probe(shared, `${tmp}/plain`),
@@ -1108,6 +1119,7 @@ export async function miseTrust() {
       foreignUnderMineNothing: got.foreignUnderMine,
       foreignRan: await Deno.stat(`${foreign}/PWNED`).then(() => true, () => false),
       nestedNothing: got.nested,
+      outerNothing: got.outer,
       kept: got.kept.startsWith("/keep/one:/keep/two:") && list(got.kept).slice(2).sort().join(":") === files.join(":"),
       twiceNotAgain: got.twice === files.join(":"),
       outside: got.outside, outsideKept: got.outsideKept,

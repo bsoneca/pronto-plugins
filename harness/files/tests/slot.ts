@@ -2569,6 +2569,9 @@ export function worktreeConfigs(cwd: string, self = real(decodeURIComponent(new 
   const h = home ? real(home) : undefined;
   if (h && (top === h || h.startsWith(top + "/"))) return [];
   if (!self.startsWith(top + "/")) return [];
+  // The worktree this slot.ts belongs to must be the one it runs in: a checkout of ours inside a foreign repository, run from that
+  // repository's folder, is inside its top but is not it.
+  if (real(git(self.slice(0, self.lastIndexOf("/")), "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "") !== top) return [];
   const listed = git(top, "ls-files", "-s", "-z", "--full-name", "--", ":/");
   if (!listed) return [];
   const files: string[] = [];
@@ -2576,8 +2579,8 @@ export function worktreeConfigs(cwd: string, self = real(decodeURIComponent(new 
     const m = /^(100644|100755) [0-9a-f]+ 0\t(.+)$/s.exec(e);
     if (!m || !MISE_CONFIG.test(m[2])) continue;
     const f = `${top}/${m[2]}`;
-    // A plain file reached through no link, whatever the index says of it now.
-    if (f.includes(":") || real(f) !== f) continue;
+    // A plain file reached through no link, whatever the index says of it now: a folder put in its place is no config.
+    if (f.includes(":") || real(f) !== f || !Deno.lstatSync(f).isFile) continue;
     files.push(f);
   }
   return files;

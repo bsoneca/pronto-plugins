@@ -1109,7 +1109,7 @@ cases: "a job's command is given the tracked mise config files of its own worktr
 	steps: [
 		{call: "machine.miseTrust"},
 		{keep: "r"},
-		{get: "ownIsTheTrackedFiles", expect: true, why: "run by its own worktree's slot.ts (its path holds a space), the command is given exactly the tracked mise config files: not the folder, not a tracked link to a file outside, not an ignored folder's config, not a config nobody git added, not a tracked file that is no config"},
+		{get: "ownIsTheTrackedFiles", expect: true, why: "run by its own worktree's slot.ts (its path holds a space), the command is given exactly the tracked mise config files: not the folder, not a tracked link to a file outside, not an ignored folder's config, not a config nobody git added, not a tracked file that is no config, not a tracked path replaced by a folder (the untracked config below it)"},
 		{use: "r"},
 		{get: "ownSubSame", expect: true, why: "the same from a folder of the worktree"},
 		{use: "r"},
@@ -1126,6 +1126,8 @@ cases: "a job's command is given the tracked mise config files of its own worktr
 		{get: "foreignRan", expect: false, why: "the other repository's config command did not run"},
 		{use: "r"},
 		{get: "nestedNothing", expect: "", why: "a worktree nested in the one the slot.ts is in is another worktree: nothing"},
+		{use: "r"},
+		{get: "outerNothing", expect: "", why: "our checkout inside a foreign repository, run from that repository's folder: nothing (the worktree slot.ts belongs to is not the one it runs in)"},
 		{use: "r"},
 		{get: "gitVarsSame", expect: true, why: "GIT_DIR and GIT_WORK_TREE set from outside do not move the top to a parent"},
 		{use: "r"},
