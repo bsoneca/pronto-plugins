@@ -71,7 +71,9 @@ import (
 	// Arrivals are app-wide, so name them on the one journey that stands for the
 	// app's traffic, not on every journey (one ticket for one fact). A metric name
 	// with optional matchers, nothing else (no range, no arithmetic): add a matcher
-	// (`perf_loads_total{app="bonk-chess"}`) when several apps share a metrics scope,
+	// (`perf_loads_total{namespace="<the app's>"}`: the counter has no `app` label, so
+	// check that the selector returns series, as a matcher on a label it lacks matches
+	// nothing and silences all three alerts) when several apps share a metrics scope,
 	// or one app's arrivals are summed with another's and a drop can hide. A
 	// browser-reported counter is blind in an outage (its pages report nothing):
 	// uptime, the synthetic runs and the burns are what cover that. The three
@@ -179,7 +181,8 @@ _journeysDrop: {
 }
 
 // What `arrivals` may be: a metric name with optional matchers, no range and no arithmetic.
-_journeysArrivals: "^[a-zA-Z_:][a-zA-Z0-9_:]*(\\{[^{}\\[\\]]*\\})?$"
+// The matchers are `label op "value"` pairs, each value quoted, so a brace or a bracket in a value is no escape.
+_journeysArrivals: "^[a-zA-Z_:][a-zA-Z0-9_:]*(\\{ *([a-zA-Z_][a-zA-Z0-9_]*(=~|!~|!=|=)\"([^\"\\\\]|\\\\.)*\" *(, *[a-zA-Z_][a-zA-Z0-9_]*(=~|!~|!=|=)\"([^\"\\\\]|\\\\.)*\" *)*,? *)?\\})?$"
 
 // How often Cloud Monitoring evaluates a PromQL alerting policy, by how far
 // back its query looks (`hours`): up to 25 h every 30 s (60 s kept here), up to
@@ -376,7 +379,7 @@ _journeysHours: {
 		// once that least held `floor` arrivals and every one of the weeks has data
 		// (each is tagged `week` so `or` keeps all; a week with no series is no week
 		// of zero, and one with a week missing is not judged at all). A ticket,
-		// because arrivals alone say few readers are sent here, not that anything
+		// because arrivals alone say fewer readers arrived, not that anything
 		// broke: the pages are JourneyDropWithArrivals and JourneyArrivedNoRun. A
 		// whole day compares the same hours on both sides, so the night neither
 		// opens it nor closes it (the 3 h run count with a floor opened an incident on
@@ -408,7 +411,9 @@ _journeysHours: {
 		// and arrivals held is the same window's arrivals at least `held.ratio`
 		// of the least of the same window `weeks` ago, which held `held.floor`
 		// and has every week's data. After the 4 Dec 18:00 pause it paged once, at
-		// 21:00 (arrivals held); the 6 Dec drops had arrivals fall with the runs: no page.
+		// 21:00 (arrivals held); the 6 Dec drops had arrivals fall with the runs: no page. It keeps the runs
+		// baseline and its floor of 200, so it can still close overnight the way the
+		// old runs alert did, when the baseline slides under the floor.
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.window
 			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
@@ -435,7 +440,9 @@ _journeysHours: {
 		// Readers arrived and nobody ran the journey: the page. `arrived.floor`
 		// arrivals and no run in `arrived.window`, held `arrived.hold`. No
 		// baseline, so nothing slides under a floor and closes it: it closes when
-		// a run comes. `increase()` reads a fraction on an idle counter (0.1), so
+		// a run comes, or when the 12 h of arrivals fall under the floor, even if play
+		// is still broken. It pages about 14 h after play breaks (12 h of arrivals to
+		// reach the floor of runs read as none, plus the 2 h hold). `increase()` reads a fraction on an idle counter (0.1), so
 		// "no run" is under half a run.
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.arrived.window
@@ -448,7 +455,7 @@ _journeysHours: {
 			severity: "page"
 			for:      _journeysDrop.arrived.hold
 			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(_journeysDrop.arrived.floor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
-			summary:  "\(n): \(_journeysDrop.arrived.floor) or more readers arrived in the last \(w) and nobody has run it: readers arrive and cannot play"
+			summary:  "\(n): \(_journeysDrop.arrived.floor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
 		}],
 	])
 

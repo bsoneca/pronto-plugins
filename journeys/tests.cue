@@ -62,11 +62,13 @@ trafficDropTickets: _ticketAlert & {severity: "ticket", owner: "growth", for: "2
 trafficDropExpr: _ticketAlert.expr & "(sum(increase(perf_loads_total[24h])) or vector(0)) < 0.5 * min(\(_arrDay)) and min(\(_arrDay)) >= 100 and count(\(_arrDay)) == 2"
 noArrivalsNoTicket: len([for a in _j.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
 noArrivalsNoTicketEvenQuiet: len([for a in _never.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
-// `arrivals` is a metric name with optional matchers, nothing else: a range or arithmetic would
-// export PromQL that fails only in Cloud Monitoring.
-_arrivalsOk: [for a in ["perf_loads_total", "perf_loads_total{app=\"bonk-chess\"}", "journey:loads"] if a =~ _journeysArrivals {a}]
-arrivalsAccepted: len(_arrivalsOk) & 3
-_arrivalsRefused: [for a in ["perf_loads_total[5m]", "a + b", "sum(perf_loads_total)", "perf_loads_total{app=\"x\"}[1h]", ""] if a =~ _journeysArrivals {a}]
+// `arrivals` is a metric name with optional `label op "value"` matchers, nothing else: a range or
+// arithmetic would export PromQL that fails only in Cloud Monitoring. Tested through the field, so
+// a case fails if it goes back to a plain string.
+_arrivalsSpec: {owner: "x", moments: ["a.b"], slo: availability: 99}
+_arrivalsOk: [for a in ["perf_loads_total", "perf_loads_total{namespace=\"bonk-chess\"}", "journey:loads", "x{path=~\"/[a-z]+\"}", "x{path=~\"a{2}\"}", "x{a=\"b\",c!=\"d\"}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
+arrivalsAccepted: len(_arrivalsOk) & 6
+_arrivalsRefused: [for a in ["perf_loads_total[5m]", "a + b", "sum(perf_loads_total)", "x{app=\"x\"}[1h]", "x{+}", "x{app=}", "x{app=bonk}", "x{a=\"b\") or vector(1)}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
 arrivalsRefused: len(_arrivalsRefused) & 0
 // Cloud Monitoring takes it as a ticket policy that looks back 360 h: evaluated every hour.
 trafficDropPolicy: [for p in _ticket.alertPolicies if p.name == "shop-first-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
@@ -152,7 +154,7 @@ dec6Noon: _held.dec6Noon.out & false
 // 6 Dec 18:00: 3 against 258, loads 6 against 62.
 _held: dec6Evening3: {runs: 3, runWeeks: [258, 347], loads: 6, loadWeeks: [62, 63]}
 dec6Evening3: _held.dec6Evening3.out & false
-// 6 Dec 21:00 (the incident that closed on the baseline): 16 against 201, loads 3 against 46.
+// 6 Dec 21:00 (the evening the incident opened, 22:42, and closed on the baseline at 00:42): 16 against 201, loads 3 against 46.
 _held: dec6Night: {runs: 16, runWeeks: [201, 296], loads: 3, loadWeeks: [50, 46]}
 dec6Night: _held.dec6Night.out & false
 // The runs ratio: 99 against half of 200 fires, 100 does not, 100 with the ratio at 0.51 does.
