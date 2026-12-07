@@ -99,6 +99,13 @@ only when the owner asks; a change there is a pull request.
   of its lane's queue (`pronto-devflow pull`). So the queue is stocked while the engineers work.
   An issue the owner files joins the Backlog and is refined in value order; the owner can say to take
   it now, and then it is refined and moved to Ready at once (a bug at P1 jumps the queue anyway).
+- **The lanes follow the weekly usage limit** (the owner, 2026-12-07). At each status check record
+  the usage (`pronto-devflow usage . --used <percent> --resets <time>`; `status` says when the
+  reading is old) and start nothing above the cap it prints: `pull` refuses past it, a P0 excepted,
+  and at a cap of 0 finish what runs, merge what is ready and keep production watch and releases
+  going. One issue, one agent: the next issue goes to a fresh agent with a short brief, and one
+  reviewer for each pull request. An agent past `usage.contextTokens` commits, writes a short
+  handoff and ends. Wait for a test or a check with one background command, never by polling.
 - **The loop never waits for the owner's next message** (the owner, 2026-11-11: "I don't need to
   ask for next turns"). A free slot is filled on the turn it frees, whoever began that turn: start
   the new session when the app allows it; when it refuses (a turn another session or a hook began)

@@ -657,7 +657,7 @@ cases: {
 	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
 	]}
-	"devflow workflow: workflowMd is under 1500 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
+	"devflow workflow: workflowMd is under 1650 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}
 	"devflow workflow: quotesOf collects the file quotes at any depth, never an owner's decision": {suite: "devflow", steps: [
@@ -829,7 +829,7 @@ cases: {
 	// #Next's `next` through the composition: the first of pullOrder that mayStart lets the lane start (flow.js nextReady).
 	for n, c in df.queueCases {
 		"devflow workflow: nextReady, \(n)": {suite: "devflow", steps: [
-			{call: "devflow.nextReady", args: [c.in.ready, c.in.lane, {order: c.in.order, jump: c.in.jump}], expect: c.want.next},
+			{call: "devflow.nextReady", args: [c.in.ready, c.in.lane, {order: c.in.order, jump: c.in.jump, name: c.in.name}], expect: c.want.next},
 		]}
 	}
 	for n, c in df.queueCases {
@@ -842,6 +842,7 @@ cases: {
 			filedAt:  q.filedAt
 			if q.umbrella != _|_ {umbrella: q.umbrella}
 		}]
+		let _cap = [if c.in.lane.cap == null {null}, {engineers: c.in.lane.cap, why: "capped"}][0]
 		"devflow workflow: queue, \(n)": {suite: "devflow", steps: [
 			if c.want.order != _|_ {
 				{call: "devflow.pullOrder", args: [pulls, c.in.order]}
@@ -853,7 +854,7 @@ cases: {
 				{call: "devflow.jumps", args: [_board[q.priority], q.bug, [for j in c.in.jump {_board[j]}]], expect: q.bug && list.Contains(c.in.jump, q.priority)}
 			},
 			for q in c.in.ready {
-				{call: "devflow.mayStart", args: [c.in.lane.busy, c.in.lane.slots, q.priority, "engineer", "P0", {reserved: c.in.lane.reserved, featureBusy: c.in.lane.featureBusy, feature: q.feature}], holds: {ok: (df.#Next & {in: c.in}).may[q.key]}}
+				{call: "devflow.mayStart", args: [c.in.lane.busy, c.in.lane.slots, q.priority, c.in.name, "P0", {reserved: c.in.lane.reserved, featureBusy: c.in.lane.featureBusy, feature: q.feature}, _cap], holds: {ok: (df.#Next & {in: c.in}).may[q.key]}}
 			},
 		]}
 	}

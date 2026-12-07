@@ -122,6 +122,63 @@ queueCases: {
 		]}
 		want: {order: ["ACME-5", "ACME-6"], next: "ACME-5"}
 	}
+	"a lane below the usage cap starts the head": {
+		in: {lane: {slots: 6, busy: 1, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: "ACME-3"}
+	}
+	"a lane at the usage cap starts nothing though its slots are free": {
+		in: {lane: {slots: 6, busy: 3, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: null}
+	}
+	"a lane already above the usage cap starts nothing, and what runs is never stopped": {
+		in: {lane: {slots: 6, busy: 4, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: true, priority: "P1", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: null}
+	}
+	"at a cap of 0 only a P0 starts, past the cap as past the slots": {
+		in: {lane: {slots: 6, busy: 0, cap: 0}, ready: [
+			{key: "ACME-2", sequence: 2, bug: true, priority: "P1", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+			{key: "ACME-3", sequence: 3, bug: true, priority: "P0", readyAt: "2026-11-16T10:00:00Z", filedAt: "2026-11-16T10:00:00Z"},
+		]}
+		want: {order: ["ACME-3", "ACME-2"], next: "ACME-3"}
+	}
+	"at a cap of 0 the SRE lane starts nothing either": {
+		in: {name: "SRE", lane: {slots: 1, busy: 0, cap: 0}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: null}
+	}
+	"at a cap of 0 the architect lane starts nothing either": {
+		in: {name: "architect", lane: {slots: 1, busy: 0, cap: 0}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: null}
+	}
+	"a cap above 0 leaves the SRE lane its slot": {
+		in: {name: "SRE", lane: {slots: 1, busy: 0, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+		]}
+		want: {next: "ACME-3"}
+	}
+	"the feature slots are within the cap, and one slot is always open to any issue": {
+		in: {lane: {slots: 6, busy: 0, reserved: 3, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+			{key: "ACME-4", sequence: 4, bug: false, feature: true, priority: "none", readyAt: "2026-11-11T10:00:00Z", filedAt: "2026-11-11T10:00:00Z"},
+		]}
+		want: {order: ["ACME-3", "ACME-4"], next: "ACME-3"}
+	}
+	"under a cap the free slots left are kept for features: the feature is next past an older issue that is none": {
+		in: {lane: {slots: 6, busy: 2, reserved: 3, cap: 3}, ready: [
+			{key: "ACME-3", sequence: 3, bug: false, priority: "none", readyAt: "2026-11-10T10:00:00Z", filedAt: "2026-11-10T10:00:00Z"},
+			{key: "ACME-4", sequence: 4, bug: false, feature: true, priority: "none", readyAt: "2026-11-11T10:00:00Z", filedAt: "2026-11-11T10:00:00Z"},
+		]}
+		want: {order: ["ACME-3", "ACME-4"], next: "ACME-4"}
+	}
 	"an empty queue has no next": {
 		in: {lane: _lane, ready: []}
 		want: {order: [], next: null}

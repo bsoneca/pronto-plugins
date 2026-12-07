@@ -60,7 +60,8 @@ export interface NowPr {
   head: string;
 }
 
-export interface NowIdle { session: string; key: string; next: string | null }
+/** `held`: the usage cap holds its lane, so nothing asks it to pull. */
+export interface NowIdle { session: string; key: string; next: string | null; held?: boolean }
 
 /** What `now` shows, as data. `unavailable` names each source that could not be read. */
 export interface NowData {
@@ -72,6 +73,8 @@ export interface NowData {
   prs: NowPr[];
   rows: NowPr[];
   unavailable: string[];
+  /** The weekly usage line (flow.js usageLine), null with no reading. */
+  usage?: string;
 }
 
 /** The open pull requests of `repos` (drafts included: a draft needs its agent), each read as `prstate` reads it. A repository
@@ -110,20 +113,20 @@ export async function nowPrs(repos: string[], flow: DevFlow, now: Date, gh: Gh =
 }
 
 /** The data of `now`: the pull requests, the verdict's counts, the idle sessions (null when the board could not be read). */
-export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], at: Date | string | number): NowData {
+export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], at: Date | string | number, usage: string | null = null): NowData {
   const now = new Date(at);
   const order = prMachine().states.map((s: { name: string }) => s.name);
   const open = prs.filter((p) => !["merged", "closed"].includes(p.state));
   const rows = open.filter((p) => !BY_THEMSELVES.includes(p.actor)).sort((a, b) =>
     order.indexOf(a.state) - order.indexOf(b.state) || (Date.parse(a.since ?? "") || now.getTime()) - (Date.parse(b.since ?? "") || now.getTime()) || a.repo.localeCompare(b.repo) || a.number - b.number
   );
-  return { asOf: now.toISOString(), merging: open.length - rows.length, need: rows.length, idle, prs: open, rows, unavailable };
+  return { asOf: now.toISOString(), merging: open.length - rows.length, need: rows.length, idle, prs: open, rows, unavailable, ...(usage ? { usage } : {}) };
 }
 
 /** The verdict line: `N merging by themselves, M need someone; idle: local_x → PRONTO-5, ... | none idle`. With a source missing it says
  * so, and the counts say what was read. */
 export function verdictLine(d: NowData): string {
-  const idle = d.idle === null ? "idle: unavailable (board)" : d.idle.length ? `idle: ${d.idle.map((s) => `${safe(s.session)} → ${s.next ? safe(s.next) : "nothing Ready"}`).join(", ")}` : "none idle";
+  const idle = d.idle === null ? "idle: unavailable (board)" : d.idle.length ? `idle: ${d.idle.map((s) => `${safe(s.session)} → ${s.held ? "held by the usage cap" : s.next ? safe(s.next) : "nothing Ready"}`).join(", ")}` : "none idle";
   const partial = d.unavailable.length ? " (partial: some sources unavailable)" : "";
   return `${d.merging} merging by themselves, ${d.need} need someone; ${idle}${partial}`;
 }
@@ -140,7 +143,7 @@ export function rowLine(p: NowPr, at: Date | string | number): string {
 export const exitCode = (d: NowData) => (d.unavailable.length ? 1 : 0);
 
 export function nowLines(d: NowData, now: Date | string | number): string[] {
-  return [verdictLine(d), ...d.rows.map((p) => rowLine(p, now))];
+  return [verdictLine(d), ...(d.usage ? [safe(d.usage)] : []), ...d.rows.map((p) => rowLine(p, now))];
 }
 
 // --- why ---

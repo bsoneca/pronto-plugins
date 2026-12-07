@@ -6,7 +6,8 @@
 // first of its own. There are no sprints. board.ts parses the
 // arguments, prints and exits; the rules are flow.js's.
 import { type Board, esc, type Issue, type State } from "./board/board.ts";
-import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, waitsRelease } from "./flow.js";
+import { doneAt, flagOf, flipOf, waitPlan, featureOf, laneSplit, heldOf, ageOf, bugPlace, claimOf, dayOf, claimText, claimWinner, flowLines, flowStats, measureOf, idleSessions, pairIdle, filedPlace, jumps, laneOf, mayStart, mergedByDay, nameOf, priorityOf, pullOrder, readySince, roleOf, staleOf, stuckLine, usageCap, usageLimit, usageLine, waitsRelease } from "./flow.js";
+import type { Reading } from "./usage.ts";
 import type { DevFlow, Role } from "./spec.ts";
 import type { IssueEvent } from "./events.ts";
 import { type prStateOf, safe, stuckCause } from "./now.ts";
@@ -47,6 +48,8 @@ export interface Ctx {
   reserved: number;
   /** The id of the label of a flip issue waiting for a release (flow.waitLabel), when the board has it. */
   waitLabel: string | null;
+  /** The weekly usage reading kept on this machine, null when there is none or it cannot be used (flow.js usageCap). */
+  reading: Reading | null;
   /** Whether the modules and labels were read (a lane and a bug label need them). */
   lanes: boolean;
   stateId(name: string): string;
@@ -58,7 +61,7 @@ export interface Ctx {
 }
 
 /** The context for a verb. `lanes: false` (file) skips the modules and the labels, the slowest reads (PRONTO-341). */
-export async function contextOf(board: Board, flow: DevFlow, project: string, lanes = true): Promise<Ctx> {
+export async function contextOf(board: Board, flow: DevFlow, project: string, lanes = true, reading: Reading | null = null): Promise<Ctx> {
   const [states, modulesOf, labels] = await Promise.all([
     board.states(project),
     lanes ? board.modulesByIssue(project) : Promise.resolve(new Map<string, string[]>()),
@@ -79,6 +82,7 @@ export async function contextOf(board: Board, flow: DevFlow, project: string, la
     reserved: featureLabel ? Math.max(0, Math.min(flow.team.featureEngineers, flow.team.engineers - 1)) : 0,
     waitLabel: labels.find((l) => l.name === flow.waitLabel)?.id ?? null,
     holdLabel: labels.find((l) => l.name === flow.holdLabel)?.id ?? null,
+    reading,
     lanes,
     stateId,
     roleId: (r) => stateId(nameOf(flow.roles, r)),
@@ -201,7 +205,7 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
   const busy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;
   const featureBusy = all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l && featureOf(i.labels, ctx.featureLabel)).length;
   const split = laneSplit(l, { reserved: ctx.reserved, featureBusy }, featureOf(issue.labels, ctx.featureLabel));
-  const may = mayStart(busy, ctx.slots[l], issue.priority, l, ctx.priorities.P0, split);
+  const may = mayStart(busy, ctx.slots[l], issue.priority, l, ctx.priorities.P0, split, usageCap(ctx.reading, ctx.flow.usage, opts.now()));
   if (!may.ok) return { outcome: "waits", message: `${k} waits: ${may.why}`, reserved: !!may.reserved };
   const from = ctx.stateName(issue.state);
   const implementing = nameOf(ctx.flow.roles, "implementing");
@@ -443,20 +447,28 @@ async function claimsOf(board: Board, ctx: Ctx, all: Issue[], now: Date, cache?:
   return read.filter((c) => c !== null);
 }
 
-/** The idle sessions, each with its lane's next Ready key (what status prints as `idle:` lines): the claims, the Ready queues and
+/** The idle sessions, each with its lane's next Ready key (what status prints as `idle:` lines; none, `held`, where the usage cap holds the lane): the claims, the Ready queues and
  * flow.js idleSessions and pairIdle over them. Throws when a board read fails, naming it: the caller says so, never "none idle". */
-export async function idleNow(board: Board, flow: DevFlow, project: string, now: Date, cache?: ReadCache) {
-  const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project)]);
+export async function idleNow(board: Board, flow: DevFlow, project: string, now: Date, cache?: ReadCache, reading: Reading | null = null) {
+  const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project, true, reading)]);
   const [claims, ready] = await Promise.all([claimsOf(board, ctx, all, now, cache), readyStatus(board, ctx, all, now, cache)]);
   cache?.save(new Set(all.map((i) => i.id)));
   const queues = Object.fromEntries(Object.entries(ready.queue).map(([l, q]) => [l, q.map((x) => x.key)]));
-  return pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[];
+  return heldByCap(ctx, all, pairIdle(idleSessions(claims, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now);
+}
+
+/** An idle session whose lane is at the usage cap (flow.js usageLimit) is not paired with a next key: it is `held`, and nothing asks to fill the slot. */
+export function heldByCap<T extends { lane: string; next: string | null }>(ctx: Ctx, all: Issue[], idle: T[], now: Date): (T & { held?: boolean })[] {
+  const cap = usageCap(ctx.reading, ctx.flow.usage, now);
+  if (!cap) return idle;
+  const busy = (l: string) => all.filter((i) => ctx.roleAt(i.state) === "implementing" && !waits(ctx, i) && ctx.laneOf(i) === l).length;
+  return idle.map((s) => (s.lane in ctx.slots && usageLimit(s.lane, ctx.slots[s.lane], cap) < ctx.slots[s.lane] && busy(s.lane) >= usageLimit(s.lane, ctx.slots[s.lane], cap) ? { ...s, next: null, held: true } : s));
 }
 
 /** `idle: local_x (PRONTO-n in Review) → next PRONTO-m` for each idle session, `→ nothing Ready` when its lane's queue has no
  * more and `→ queue unavailable` when the queue could not be read (`queueOk` false). */
-export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null }[], flow: DevFlow, queueOk = true) =>
-  idle.map((s) => `idle: ${s.session} (${s.key} in ${nameOf(flow.roles, s.role)}) → ${!queueOk ? "queue unavailable" : s.next ? `next ${s.next}` : "nothing Ready"}`);
+export const idleLines = (idle: { session: string; key: string; role: Role; next: string | null; held?: boolean }[], flow: DevFlow, queueOk = true) =>
+  idle.map((s) => `idle: ${s.session} (${s.key} in ${nameOf(flow.roles, s.role)}) → ${s.held ? "held by the usage cap" : !queueOk ? "queue unavailable" : s.next ? `next ${s.next}` : "nothing Ready"}`);
 
 /** The flip issues waiting for a release: `waiting for release: PRONTO-238 3d, PRONTO-228 3d`; none when none wait. */
 export const waitingLine = (s: OpenStatus) => (s.waiting.length ? [`waiting for release: ${s.waiting.map((w) => `${w.key} ${w.age}`).join(", ")}`] : []);
@@ -490,6 +502,8 @@ export interface StatusIO {
   now: () => Date;
   cache: ReadCache;
   inbox?: string;
+  /** The weekly usage reading kept on this machine, null when there is none or it cannot be used (usage.ts readUsage). */
+  usage?: Reading | null;
   /** The summary line `flow` wrote last and when (an ISO time), or null: status prints it and makes no board call for it. */
   flowLine?: () => { line: string; at: string } | null;
   pr: (url: string) => Promise<Awaited<ReturnType<typeof prStateOf>>>;
@@ -515,7 +529,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
     }
   };
   const bad = (r: { ok: false; error: string }) => ({ unavailable: r.error });
-  const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project)]);
+  const [all, ctx] = await Promise.all([board.issues(project, true), contextOf(board, flow, project, true, io.usage ?? null)]);
   const now = io.now();
   const live = new Set(all.map((i) => i.id));
   const open = openStatus(ctx, all, now);
@@ -531,12 +545,14 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
     for (const k of Object.values(open.slots).flatMap((v) => v.on)) holders[k] = byKey.get(k)?.session ?? null;
   }
   io.print(slotsLine(open, holders));
+  const usageSays = usageLine(ctx.reading, flow.usage, now);
+  if (usageSays) io.print(usageSays);
   if (!claims.ok) io.print(claims.error);
   for (const l of waitingLine(open)) io.print(l);
   for (const l of ready.ok ? readyLines(ready.value, flow) : [ready.error]) io.print(l);
   // A session whose last key is in review or done and that holds no key is idle: it is paired with the head of its lane's queue.
   const queues = Object.fromEntries(Object.entries(ready.ok ? ready.value.queue : {}).map(([l, q]) => [l, q.map((x) => x.key)]));
-  const idle = claims.ok ? pairIdle(idleSessions(claims.value, now), queues) : [];
+  const idle = claims.ok ? heldByCap(ctx, all, pairIdle(idleSessions(claims.value, now), queues) as { session: string; key: string; role: Role; lane: string; next: string | null }[], now) : [];
   for (const l of idleLines(idle, flow, ready.ok)) io.print(l);
   // Issues holding a slot (Implementing, or in Review) that no work is moving (now.ts stuckCause, the rule `why` says too). A
   // board that cannot list an issue's links fails the phase: it is not "no pull request". A pull request that cannot be read,
@@ -570,6 +586,7 @@ export async function status(board: Board, flow: DevFlow, project: string, io: S
     failures,
     json: {
       slots: open.slots,
+      usage: ctx.reading ? { reading: ctx.reading, cap: usageCap(ctx.reading, flow.usage, now), line: usageSays } : null,
       holders: claims.ok ? holders : bad(claims),
       idle: claims.ok ? idle : bad(claims),
       ...(flowRead ? { flow: flowRead } : {}),

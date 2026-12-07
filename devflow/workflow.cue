@@ -33,6 +33,7 @@ _owner: {
 	freshBranch: {owner: "2026-11-16", says: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."}
 	flagsFifo: {owner: "2026-11-15", says: "I want to keep a FIFO policy for flags: oldest first, one at a time."}
 	stages: {owner: "2026-12-04", says: "measure each stage; never idle engineers"}
+	usage: {owner: "2026-12-07", says: "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"}
 	onHold: {owner: "2026-12-04", says: "the queue skips an issue labelled on-hold; lifting the label returns it to its place"}
 }
 
@@ -173,6 +174,21 @@ workflow: {
 				src: {file: "devflow/flow.js", quote: "P0: starts past the slots"}
 			},
 			{
+				says:  "the lead records the weekly usage at each status check (usage <repo> --used <percent> --resets <time>) and starts nothing above the cap"
+				short: "the lead records the weekly usage at each status check and starts nothing above the cap"
+				src:   _owner.usage
+			},
+			{
+				says:  "from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap"
+				short: "at usage.stages' percent of the weekly limit, or ahead of the week's pace, at most that many engineers Implementing; at 0 no SRE or architect starts either; a P0 still starts; running work never stops"
+				src:   _owner.usage
+			},
+			{
+				says:  "at a cap of 0: finish what is running, merge what is ready, keep production watch and releases going"
+				short: "at a cap of 0: finish what runs, merge what is ready, keep production watch and releases going"
+				src:   _owner.usage
+			},
+			{
 				says:  "some engineer slots take only feature issues; the rest take any"
 				short: "some engineer slots take only feature issues, the rest any"
 				src: {file: "devflow/schema.cue", quote: "How many of the engineer slots take only feature issues"}
@@ -296,6 +312,21 @@ workflow: {
 				says: "a red check sends the session back to that pull request until it is green"
 				src:  _owner.freshBranch
 			},
+			{
+				says:  "one issue, one agent: the next issue goes to a fresh agent with a short brief, and so does the next pull request to a reviewer; the slot is filled by a fresh agent, not by the same session, and only within the usage cap (this narrows the fresh branch rule)"
+				short: "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap (narrows the fresh branch rule)"
+				src:   _owner.usage
+			},
+			{
+				says:  "an agent whose context passes usage.contextTokens commits, writes a short handoff and ends; a fresh one continues"
+				short: "past usage.contextTokens an agent commits, hands over and ends"
+				src:   _owner.usage
+			},
+			{
+				says:  "an agent waits for a test or a check with one background command that ends when it does, never by polling"
+				short: "wait for a check with one background command, never by polling"
+				src:   _owner.usage
+			},
 		]
 
 		forbid: [...#Rule] & [
@@ -337,11 +368,15 @@ workflow: {
 #NextIn: {
 	order: *"ready" | "filed"
 	jump: *["P0", "P1"] | [...("P0" | "P1" | "P2" | "P3")]
+	// The lane's name, for the usage cap: a cap limits the engineer lane to its engineers, and the others to none at 0.
+	name: *"engineer" | "SRE" | "architect"
 	lane: {
 		slots:       int & >=0
 		busy:        int & >=0
 		reserved:    *0 | (int & >=0)
 		featureBusy: *0 | (int & >=0)
+		// The usage cap's engineers (flow.js usageCap), none when there is no reading or no limit reached.
+		cap: *null | (int & >=0)
 	}
 	ready: [...#Queued]
 }
@@ -384,11 +419,24 @@ workflow: {
 	order: [for r in _sorted {r.q.key}]
 
 	// Whether the lane may start each issue (flow.js mayStart).
-	_open: in.lane.slots - list.Min([in.lane.reserved, in.lane.slots])
+	// A capped lane has `_limit` slots: an engineer's at most the cap's, the others' all but none at a cap of 0; the reserved
+	// slots are within them (at least one open), and a lane at its limit starts only a P0.
+	_limit: [
+		if in.lane.cap == null {in.lane.slots},
+		if in.name == "engineer" {list.Min([in.lane.slots, in.lane.cap])},
+		if in.lane.cap == 0 {0},
+		in.lane.slots,
+	][0]
+	_capped: _limit < in.lane.slots
+	_reserved: [
+		if _capped {list.Min([in.lane.reserved, list.Max([0, _limit-1])])},
+		in.lane.reserved,
+	][0]
+	_open: _limit - list.Min([_reserved, _limit])
 	may: {
 		for r in _sorted {
-			(r.q.key): r.q.priority == "P0" || (in.lane.slots > 0 && in.lane.busy < in.lane.slots &&
-				!(in.lane.reserved > 0 && !r.q.feature && in.lane.busy-in.lane.featureBusy >= _open))
+			(r.q.key): r.q.priority == "P0" || (in.lane.slots > 0 && in.lane.busy < _limit &&
+				!(_reserved > 0 && !r.q.feature && in.lane.busy-in.lane.featureBusy >= _open))
 		}
 	}
 	_startable: [for k in order if may[k] {k}]
