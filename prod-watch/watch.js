@@ -206,18 +206,33 @@ export function logEntries(ndjson, { from = "", lifecycle = {}, starts = [] } = 
 export function logsQuery({ namespace, containers = [], deployments = [] }, lifecycle = {}) {
   const word = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
   for (const w of [namespace, ...containers, ...deployments]) if (!word.test(w)) throw new Error(`${JSON.stringify(w)}: not a plain name`);
-  const markers = Object.values(lifecycle).map((l) => {
-    if (l.marker.includes("`")) throw new Error(`${l.marker}: a lifecycle marker with a backtick`);
-    return ` OR _msg:~\`${l.marker}\``;
-  }).join("");
+  const { res, widened } = markersOf(lifecycle);
+  const markers = res.map((r) => ` OR _msg:~${logsqlRe(r)}`).join("");
   const lines = `(level:~\`(?i)^(warn|warning|error|err|fatal|critical|crit|panic|alert|emerg|40|50|60)$\` OR json.record.error_severity:~\`^(WARNING|ERROR|FATAL|PANIC)$\` OR json.status:>=500 OR _msg:~\`(?i)(error|panic|exception|traceback|fatal|refused|failed|SIGTERM|Container terminated)\` OR _msg:~\`${CONTINUES.source}\`${markers})`;
   return [
     `{namespace="${namespace}"}`,
     ...(containers.length ? [`container:in(${containers.map((c) => `"${c}"`).join(",")})`] : []),
     ...(deployments.length ? [`pod:~\`^(${deployments.map((d) => d.replace(/\./g, "\\.")).join("|")})-[a-z0-9]+-[a-z0-9]+$\``] : []),
-    lines,
-    "| fields _time,_msg,pod,container,level,json.error,json.err,json.stack_trace,json.stack,json.msg,json.status,json.request.method,json.request.uri,json.record.error_severity,json.record.message",
+    ...(widened ? [] : [lines]),
+    FIELDS,
     "| sort by (_time)",
+  ].join(" ");
+}
+const FIELDS = "| fields _time,_msg,pod,container,level,json.error,json.err,json.stack_trace,json.stack,json.msg,json.status,json.request.method,json.request.uri,json.record.error_severity,json.record.message";
+// The lookback's query: the same streams, only the lifecycle markers (every line when one cannot be expressed), the newest first, so a
+// read cut at its limit keeps the markers nearest the range.
+/** @param {{namespace: string, containers?: string[], deployments?: string[]}} node @param {Record<string, {marker: string}>} [lifecycle] */
+export function markersQuery({ namespace, containers = [], deployments = [] }, lifecycle = {}) {
+  const word = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+  for (const w of [namespace, ...containers, ...deployments]) if (!word.test(w)) throw new Error(`${JSON.stringify(w)}: not a plain name`);
+  const { res, widened } = markersOf(lifecycle);
+  return [
+    `{namespace="${namespace}"}`,
+    ...(containers.length ? [`container:in(${containers.map((c) => `"${c}"`).join(",")})`] : []),
+    ...(deployments.length ? [`pod:~\`^(${deployments.map((d) => d.replace(/\./g, "\\.")).join("|")})-[a-z0-9]+-[a-z0-9]+$\``] : []),
+    ...(widened || !res.length ? [] : [`(${res.map((r) => `_msg:~${logsqlRe(r)}`).join(" OR ")})`]),
+    FIELDS,
+    "| sort by (_time) desc",
   ].join(" ");
 }
 
@@ -403,6 +418,72 @@ export function phasesOf(entry, windows, lifecycle) {
     return times.some((t) => at >= Date.parse(t) - 2000 && at - Date.parse(t) <= within);
   }).map(([phase]) => phase);
 }
+// How far before a report's range a lifecycle marker can still explain an entry in it: the longest `within` of
+// prodWatch.lifecycle, in ms (a marker opens its window for that long). An app's own longer `within` widens it.
+/** @param {Record<string, {within: number}>} [lifecycle] */
+export const lookbackOf = (lifecycle) => Math.max(0, ...Object.values(lifecycle ?? {}).map((l) => Number(l.within) || 0)) * 1000;
+// The range the lookback reads: [from - lookbackOf, from]. `until` is `from` as the cursor wrote it, microseconds and all: a cut
+// cursor keeps them, and a marker at or just before it must be read by this query or the range's, never by neither. Its entries feed
+// the windows only (`group`'s context): never counted, hashed, kept in `seen`, nor moving the cursor. It is read apart from the
+// report's range, with its own limit, so it never uses that one up.
+/** @param {string} from @param {Record<string, {within: number}>} [lifecycle] */
+export function lookbackRange(from, lifecycle) {
+  const t = Date.parse(from);
+  if (Number.isNaN(t)) throw new Error(`lookback from an unparseable time ${JSON.stringify(from)}`);
+  return { since: new Date(t - lookbackOf(lifecycle)).toISOString(), until: from };
+}
+// What a lookback read gives: the markers it read, and whether it is incomplete (cut at its `limit`, or failed: `failed`). It never
+// ends the run: a marker not read only leaves a line to alert as a bug, which an incomplete lookback says in the report
+// (LOOKBACK_NOTE). An error flood that cuts the range's read makes the next lookback cover the same rows: failing the run on it
+// would stop the watcher for good.
+/** @template T @param {T[]} entries @param {number} limit @param {boolean} [failed] @returns {{entries: T[], incomplete: boolean}} */
+export function lookbackRead(entries, limit, failed = false) {
+  return { entries: failed ? [] : entries, incomplete: failed || entries.length >= limit };
+}
+export const LOOKBACK_NOTE = "lifecycle lookback incomplete: lines near the start may alert";
+
+// A lifecycle marker is a JavaScript regular expression; Cloud Logging's and LogsQL's `=~` take RE2's, which has no lookaround,
+// backreference, named group or \u escape. A marker that uses one cannot be put in a query: the query is widened instead (no
+// restriction by markers), never narrowed by dropping it. Null when it cannot be expressed, else the marker as it is.
+/** @param {string} marker */
+export function re2Of(marker) {
+  let inClass = false;
+  for (let i = 0; i < marker.length; i++) {
+    const c = marker[i];
+    if (c === "\\") {
+      if (/[1-9kuUcP]/.test(marker[i + 1] ?? "")) return null;
+      i++;
+    } else if (inClass) {
+      if (c === "]") inClass = false;
+    } else if (c === "[") inClass = true;
+    else if (c === "(" && marker[i + 1] === "?" && /[=!<]/.test(marker[i + 2] ?? "")) return null;
+  }
+  return marker;
+}
+// The markers of prodWatch.lifecycle as a query reads them: the expressible ones, and whether one was not (`widened`).
+/** @param {Record<string, {marker: string}>} [lifecycle] */
+function markersOf(lifecycle) {
+  const res = [];
+  let widened = false;
+  for (const l of Object.values(lifecycle ?? {})) {
+    const r = re2Of(l.marker);
+    if (r === null) widened = true; else res.push(r);
+  }
+  return { res, widened };
+}
+// Cloud Logging's clause for the markers: each against the text of an entry and the messages of a JSON one (messageOf), the
+// regular expression in a double-quoted string with its backslash and quote escaped. `widened`: a marker could not be expressed, so no
+// clause holds and the query reads every entry of its range. Empty clause and not widened: no marker, nothing to read.
+/** @param {Record<string, {marker: string}>} [lifecycle] @returns {{clause: string, widened: boolean}} */
+export function cloudMarkers(lifecycle) {
+  const { res, widened } = markersOf(lifecycle);
+  const q = (r) => `"${r.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const fields = ["textPayload", "jsonPayload.message", "jsonPayload.msg", "jsonPayload.error", "jsonPayload.err"];
+  return { clause: widened ? "" : res.flatMap((r) => fields.map((f) => `${f}=~${q(r)}`)).join(" OR "), widened };
+}
+// LogsQL's `_msg:~` on a marker: in backticks (raw), or, when it holds one, in double quotes with its backslash and quote escaped.
+const logsqlRe = (r) => (r.includes("`") ? `"${r.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : `\`${r}\``);
+
 // A time, only as the sources write it (RFC 3339 in UTC, `Z`, any fraction), as whole seconds and its fraction padded to
 // nanoseconds, so sources of any precision compare exactly. Any other form (an offset, no zone, garbage) throws: comparing it
 // another way could order one instant two ways at the cursor.

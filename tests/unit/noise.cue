@@ -15,12 +15,13 @@ _at: {
 	container: string
 	second:    int
 	level:     *"DEFAULT" | string
+	instance:  *"i1" | string
 	out: {
 		textPayload: text
 		severity:    level
 		timestamp:   "2026-11-02T13:\(50+div(second, 60)):\([if mod(second, 60) < 10 {"0"}, ""][0])\(mod(second, 60)).000Z"
 		resource: labels: {service_name: "bonk-chess", revision_name: "bonk-chess-00060-c5h"}
-		labels: {container_name: container, instanceId: "i1"}
+		labels: {container_name: container, instanceId: instance}
 	}
 }
 _refused:  "analyst: GET /analysis?select=id: error sending request for url (http://127.0.0.1:3000/analysis): client error (Connect): tcp connect error: Connection refused (os error 111)"
@@ -148,5 +149,55 @@ cases: {
 		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: null}], why: "the marker was counted by run 1 and is not among run 2's entries: with no context the line is a bug"},
 		{call: "watch.group", args: [[(_at & {container: "analyst", second: 10, text: "scheduler disconnected: the stream was closed"}).out], _rules & {"scheduler-shutdown": {match: "scheduler disconnected", during: ["shutdown"], why: "a case's own rule: the scheduler drops the stream as the instance stops"}}, _lifecycle, "$read"]},
 		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: "scheduler-shutdown"}], why: "run 2 reads the marker again in the overlap: its window comes from every entry read, only the new line is counted"},
+	]}
+
+	// The lifecycle lookback (PRONTO-1012): markers up to the longest window before the range are read apart, for the windows alone.
+	"the lookback reaches back the longest window, and an app's longer within widens it": {suite: "noise", steps: [
+		{call: "watch.lookbackOf", args: [_lifecycle], expect: 60000, why: "the default start window, 60 s, is the longest"},
+		{call: "watch.lookbackOf", args: [{start: {marker: "x", within: 60}, shutdown: {marker: "y", within: 300}}], expect: 300000, why: "a longer within of the app's own widens it"},
+		{call: "watch.lookbackOf", args: [{}], expect: 0, why: "no window, nothing to look back for"},
+		{call: "watch.lookbackRange", args: ["2026-11-02T13:51:00.000Z", _lifecycle], expect: {since: "2026-11-02T13:50:00.000Z", until: "2026-11-02T13:51:00.000Z"}},
+		{call: "watch.lookbackRange", args: ["2026-11-02T13:51:00.000Z", {shutdown: {marker: "y", within: 300}}], expect: {since: "2026-11-02T13:46:00.000Z", until: "2026-11-02T13:51:00.000Z"}},
+		{call: "watch.lookbackRange", args: ["no time", _lifecycle], throws: "unparseable"},
+	]}
+	"a lookback read cut at its limit, or failed, is incomplete and keeps what it read; it never throws": {suite: "noise", steps: [
+		{call: "watch.lookbackRead", args: [[(_at & {container: "electric", second: 50, text: "SIGTERM received"}).out], 2], expect: {entries: [(_at & {container: "electric", second: 50, text: "SIGTERM received"}).out], incomplete: false}},
+		{call: "watch.lookbackRead", args: [[(_at & {container: "electric", second: 49, text: "SIGTERM received"}).out, (_at & {container: "electric", second: 50, text: "SIGTERM received"}).out], 2], expect: {entries: [(_at & {container: "electric", second: 49, text: "SIGTERM received"}).out, (_at & {container: "electric", second: 50, text: "SIGTERM received"}).out], incomplete: true}, why: "cut at its limit: the markers read are used, and it says it is incomplete: a flood that cut the range's read would otherwise stop every later run"},
+		{call: "watch.lookbackRead", args: [[(_at & {container: "electric", second: 50, text: "SIGTERM received"}).out], 2, true], expect: {entries: [], incomplete: true}, why: "a failed read is incomplete, never no markers"},
+	]}
+	"the lookback ends at the cursor as written, to the microsecond": {suite: "noise", steps: [
+		{call: "watch.lookbackRange", args: ["2026-11-02T13:51:00.123456Z", _lifecycle], expect: {since: "2026-11-02T13:50:00.123Z", until: "2026-11-02T13:51:00.123456Z"}, why: "cut to the millisecond, a marker in the last 456 us was read by neither the lookback nor the range"},
+	]}
+	"a marker goes into each source's query as that language writes it, and one it cannot express widens the query": {suite: "noise", steps: [
+		{call: "watch.cloudMarkers", args: [{shutdown: {marker: "^a\\.b\"c", within: 30}}]},
+		{get: "clause", matches: "^textPayload=~\"\\^a\\\\{2}\\.b\\\\\"c\" OR jsonPayload\\.message=~", why: "the backslash and the quote escaped for a filter's string"},
+		{call: "watch.cloudMarkers", args: [_lifecycle]},
+		{get: "clause", matches: "Container terminated on signal", why: "the lifecycle's own markers, not a fixed list"},
+		{call: "watch.cloudMarkers", args: [{a: {marker: "(?<=x)y", within: 30}, b: {marker: "z", within: 30}}], expect: {clause: "", widened: true}, why: "no RE2: no clause, every entry is read, and the marker that could be said is not what narrows it"},
+		{call: "watch.cloudMarkers", args: [{}], expect: {clause: "", widened: false}},
+		{call: "watch.markersQuery", args: [{namespace: "app"}, {a: {marker: "a`b", within: 30}}], matches: "\\(_msg:~\"a`b\"\\) \\| fields .* \\| sort by \\(_time\\) desc$", why: "a backtick takes double quotes; only markers, newest first"},
+		{call: "watch.markersQuery", args: [{namespace: "app"}, {a: {marker: "(?!x)y", within: 30}}], matches: "^\\{namespace=\"app\"\\} \\| fields", why: "no marker restriction when one cannot be said"},
+		{call: "watch.logsQuery", args: [{namespace: "app"}, {a: {marker: "a`b", within: 30}}], matches: "OR _msg:~\"a`b\"\\)", why: "the range's query says it too, where it used to throw"},
+		{call: "watch.logsQuery", args: [{namespace: "app"}, {a: {marker: "(?<=x)y", within: 30}}], matches: "^\\{namespace=\"app\"\\} \\| fields", why: "and widens it"},
+		{call: "watch.re2Of", args: ["^Starting new instance|SIGTERM|[^a]\\d+(x)"], expect: "^Starting new instance|SIGTERM|[^a]\\d+(x)"},
+		{call: "watch.re2Of", args: ["(a)\\1"], expect: null},
+		{call: "watch.re2Of", args: ["\\u0041"], expect: null},
+		{call: "watch.re2Of", args: ["(?<n>a)"], expect: null},
+	]}
+	"a marker before the range explains a line in it; the same line with no marker, another instance's marker, or past the window is a bug": {suite: "noise", steps: [
+		{call: "watch.group", args: [[(_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out], _rules & {"scheduler-shutdown": {match: "scheduler disconnected", during: ["shutdown"], why: "a case's own rule: the scheduler drops the stream as the instance stops"}}, _lifecycle, [(_at & {container: "electric", second: 50, text: "13:59:12.001 pid=<0.3051.0> [notice] SIGTERM received - shutting down"}).out, (_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: "scheduler-shutdown"}], why: "the marker is 10 s before the range's start (second 60) and 20 s before the line: inside the 30 s shutdown window"},
+		{call: "watch.group", args: [[(_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out], _rules & {"scheduler-shutdown": {match: "scheduler disconnected", during: ["shutdown"], why: "a case's own rule: the scheduler drops the stream as the instance stops"}}, _lifecycle, [(_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: null}], why: "no marker read: a bug"},
+		{call: "watch.group", args: [[(_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out], _rules & {"scheduler-shutdown": {match: "scheduler disconnected", during: ["shutdown"], why: "a case's own rule: the scheduler drops the stream as the instance stops"}}, _lifecycle, [(_at & {container: "electric", second: 50, instance: "i2", text: "SIGTERM received - shutting down"}).out, (_at & {container: "analyst", second: 70, text: "scheduler disconnected: the stream was closed"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: null}], why: "another instance's marker explains nothing here"},
+		{call: "watch.group", args: [[(_at & {container: "analyst", second: 85, text: "scheduler disconnected: the stream was closed"}).out], _rules & {"scheduler-shutdown": {match: "scheduler disconnected", during: ["shutdown"], why: "a case's own rule: the scheduler drops the stream as the instance stops"}}, _lifecycle, [(_at & {container: "electric", second: 50, text: "SIGTERM received - shutting down"}).out, (_at & {container: "analyst", second: 85, text: "scheduler disconnected: the stream was closed"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: null}], why: "35 s after the marker, past the 30 s window: a bug"},
+	]}
+	"an error in the lookback is context only: it makes no group, and an in-range one is counted once": {suite: "noise", steps: [
+		{call: "watch.group", args: [[], _rules, _lifecycle, [(_at & {container: "analyst", second: 55, level: "ERROR", text: "real failure: disk full"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [], why: "the entry before the range is read for its windows, never counted: a cursor run's lag already overlaps it and its run counted it"},
+		{call: "watch.group", args: [[(_at & {container: "analyst", second: 70, level: "ERROR", text: "real failure: disk full"}).out], _rules, _lifecycle, [(_at & {container: "analyst", second: 55, level: "ERROR", text: "real failure: disk full"}).out, (_at & {container: "analyst", second: 70, level: "ERROR", text: "real failure: disk full"}).out]]},
+		{call: "probe.verdicts", args: ["$"], expect: [{count: 1, noise: null}], why: "counted once: only the range's entry"},
 	]}
 }
