@@ -36,6 +36,11 @@ export { declaredKeys, siblingsMoved } from "../../harness/files/tests/scenarios
 // A scenario step's gate (harness/files/tests/scenarios/gate.ts) with a flagOn that records what it is asked and answers true.
 import { stepGate } from "../../harness/files/tests/scenarios/gate.ts";
 export { openHref } from "../../harness/files/tests/scenarios/gate.ts";
+// Where a run is, and whether a database step may run there (gate.ts: the one rule the runner's `on` and its database step both ask, PRONTO-987).
+import { databaseRefusal as refusal } from "../../harness/files/tests/scenarios/gate.ts";
+import { psqlEnv } from "../../harness/files/tests/scenarios/gate.ts";
+export { placeOf } from "../../harness/files/tests/scenarios/gate.ts";
+export const databaseRefusal = (url, onProduction) => refusal(url, onProduction) ?? null;
 export async function gate(st, here) {
   const asked = [];
   // `here.off` lists the flags the door answers off.
@@ -405,3 +410,16 @@ export const names = async () => {
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
 export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";
+
+// The database step's psql as scenarios.ts starts it (clearEnv, gate.ts's psqlEnv over the parent's environment), a stand-in psql printing its PG* variables.
+export async function psqlSeen() {
+  const dir = await Deno.makeTempDir();
+  try {
+    const psql = `${dir}/psql`;
+    await Deno.writeTextFile(psql, "#!/bin/sh\nenv | grep '^PG' | sort\n");
+    await Deno.chmod(psql, 0o755);
+    const parent = { PATH: "/usr/bin:/bin", PGHOST: "db.example.com", PGPORT: "5432", PGSERVICE: "svc", PGSERVICEFILE: `${dir}/service`, PGHOSTADDR: "203.0.113.9" };
+    const r = await new Deno.Command(psql, { clearEnv: true, env: psqlEnv(parent, "33005", "app", "pw"), stdout: "piped" }).output();
+    return new TextDecoder().decode(r.stdout).trim().split("\n");
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

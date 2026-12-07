@@ -10,6 +10,8 @@ use kubelet.nu [apply-kubelet apiserver-args kubelet-args kubelet-config want-co
 
 const here = path self | path dirname
 const live_path = "/etc/rancher/k3s/config.yaml.d/max-pods.yaml"
+# The one k3s lock every apply that restarts k3s takes (k3s-apply.nu).
+const lock_path = "/etc/rancher/k3s/pronto-host.lock"
 
 def main [] {
 	print "Running node kubelet tests...\n"
@@ -43,6 +45,7 @@ def main [] {
 	test_values_are_vetted_before_anything_runs
 	test_memory_already_under_the_eviction_margin_refuses
 	test_the_lock_is_touched_at_every_poll_and_restart
+	test_an_unfinished_registries_apply_refuses_and_the_older_lock_is_taken_too
 	test_nothing_in_the_scripts_runs_on_the_operators_machine
 	test_a_failed_sync_after_the_rename_keeps_the_marker_and_the_backup
 	test_a_failed_login_stops_the_polling_and_nothing_else_is_swallowed
@@ -126,7 +129,7 @@ def test_cue_refuses_a_map_missing_a_threshold_and_a_gc_that_does_not_come_first
 # text or null). `mode`: ok (the kubelet runs the live file after a restart), stuck (it keeps running the old file),
 # noapi (kubectl fails), empty (kubectl answers nothing, exit 0), fulldisk (tee fails halfway), stuckfail (stuck, and the second
 # k3s restart fails). Returns what the run did.
-def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = ""]: nothing -> record {
+def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: int = -2, --dfi: int = 10, --other: string = "", --dropin: string = "", --unit: string = "", --stale: string = "", --mem: int = 4096, --unreadable, --rmlock, --locked, --regpending, --oldlock, --k: record = {}, --was: record = {}, --k3s: string = "v1.30.4+k3s1", --annotation: string = ""]: nothing -> record {
 	let dir = (mktemp --directory --tmpdir node-kubelet-XXXXXX)
 	let root = ($dir | path join root)
 	let live = $root + $live_path
@@ -148,8 +151,10 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 	if $other != "" { $other | save --raw ($root | path join etc rancher k3s config.yaml) }
 	mkdir ($root | path join proc)
 	$"MemTotal: 8000000 kB\nMemAvailable: ($mem * 1024) kB\n" | save --raw ($root | path join proc meminfo)
-	if $locked { mkdir $"($live).lock" }
-	if $stale != "" { mkdir $"($live).lock"; $"($stale) 2026-01-01T00:00:00Z\n" | save --raw $"($live).lock/owner" }
+	if $locked { mkdir ($root + $lock_path) }
+	if $regpending { "had" | save --raw ($root | path join etc rancher k3s registries.yaml.pending) }
+	if $oldlock { mkdir ($root | path join etc rancher k3s config.yaml.d max-pods.yaml.lock) }
+	if $stale != "" { mkdir ($root + $lock_path); $"($stale) 2026-01-01T00:00:00Z\n" | save --raw ($root + $lock_path + "/owner") }
 	if $dropin != "" { $dropin | save --raw ($root | path join etc rancher k3s config.yaml.d 20-other.yaml) }
 	if $unreadable { "kubelet-arg:\n" | save --raw ($root | path join etc rancher k3s config.yaml.d 30-locked.yaml); chmod 000 ($root | path join etc rancher k3s config.yaml.d 30-locked.yaml) }
 	if $unit != "" { $unit | save --raw ($dir | path join unitcat) }
@@ -184,7 +189,8 @@ def scenario [mode: string, start: record, --check, --df: int = 40, --df-img: in
 		pending: (do $trim (do $read $"($live).pending"))
 		prev: (do $read $"($live).prev")
 		leftover: (($"($live).new" | path exists))
-		lock: ($"($live).lock" | path exists)
+		lock: (($root + $lock_path) | path exists)
+		oldlock: (($root | path join etc rancher k3s config.yaml.d max-pods.yaml.lock) | path exists)
 		restarts: (open --raw ($dir | path join systemctl.log) | lines | where {|l| $l starts-with "restart"} | length)
 		timeouts: (do $read ($dir | path join timeout.log) | default "")
 		scraps: (ls ($live | path dirname) | get name | where {|f| ($f | str ends-with ".tmp") or ($f | str ends-with ".new") } | length)
@@ -311,6 +317,21 @@ def test_a_flaky_first_read_is_retried_before_anything_is_restarted [] {
 	print "test a first configz read that fails is retried, and only the second read, which differs, restarts k3s..."
 	let r = (scenario flaky {live: (desired), running: "old: running\n"})
 	assert equal [$r.code $r.restarts] [0 1]
+}
+
+def test_an_unfinished_registries_apply_refuses_and_the_older_lock_is_taken_too [] {
+	print "test an unfinished registries apply (its marker) refuses this one, an older kubelet.nu's lock is held and released with the new one..."
+	let pend = (scenario ok {live: "old: file\n"} --regpending)
+	assert equal [$pend.code $pend.live $pend.restarts $pend.lock $pend.oldlock] [1 "old: file\n" 0 false false]
+	let old = (scenario ok {live: "old: file\n"} --oldlock)
+	assert equal [$old.code $old.live $old.restarts $old.lock $old.oldlock] [1 "old: file\n" 0 false true]
+	# Both markers exist: this script's own earlier file is finished (the other's marker alone refuses, above), not refused for good.
+	let both = (scenario ok {live: (desired), pending: "had", prev: "old: file\n"} --regpending)
+	assert equal [$both.code $both.pending $both.prev $both.restarts] [0 null null 1]
+	let done = (scenario ok {live: "old: file\n"})
+	assert equal [$done.code $done.lock $done.oldlock] [0 false false]
+	let failed = (scenario touchfail {live: "old: file\n"})
+	assert equal [$failed.lock $failed.oldlock] [false false]
 }
 
 def test_one_apply_at_a_time_and_no_second_kubelet_arg [] {

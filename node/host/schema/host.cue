@@ -3,7 +3,11 @@
 // Written byte for byte into a repository by `bin/pronto-node --host`; a node's file unifies #Host with its values.
 package schema
 
-import "list"
+import (
+	"list"
+	"strings"
+	"struct"
+)
 
 #Host: {
 	dockerGC: #DockerGC
@@ -14,6 +18,8 @@ import "list"
 	diskWatch?: #DiskWatch
 	// Opt-in: a host with no k3s names no workloads.
 	critical?: #Critical
+	// Opt-in: a node says the registries its k3s pulls from; one that does not keeps the file it has (registries.nu).
+	registries?: #Registries
 	// The alarm rings before the kubelet evicts: the kubelet evicts at (100 - evictionHard) percent used.
 	if kubelet != _|_ {
 		diskWatch?: thresholdPercent: <(100 - kubelet.evictionHard.nodefs) & <(100 - kubelet.evictionHard.imagefs)
@@ -150,3 +156,66 @@ import "list"
 	kind:       *"Deployment" | "StatefulSet" | "DaemonSet"
 	name!:      =~"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"
 }
+
+// The registries the node's k3s pulls images from (PRONTO-896, registries.nu): written to /etc/rancher/k3s/registries.yaml, the file
+// k3s reads once, at its start. `mirrors` name where a registry's images come from, `configs` how to sign in to or trust one.
+// There is no password field at all: `passwordFile` names a file on the node, mode 0600 and root's, whose one line is the password
+// (a service account's JSON key, for Artifact Registry), so no secret is in CUE, in a generated host.json or on the Mac;
+// registries.nu puts it in the live file on the node, and `extract` moves a key that is inline in the file into
+// its own. A registry is named as k3s reads it: a host, with its port when it has one, or a `*` wildcard.
+#Registries: {
+	mirrors?: #RegistryMirrors
+	configs?: #RegistryConfigs
+	// Nothing to write is not a file: a node that keeps its own says no registries.
+	struct.MinFields(1)
+
+	// An address that is plain http, signed in to, is sent the credentials in the clear: only a loopback one (the node's own
+	// registry) may be. k3s sends a config's credentials to the endpoints of the host the config is keyed by.
+	// k3s reads registry-1.docker.io as docker.io, so a plain-http endpoint named that way is docker.io's (and the alias is no config key).
+	_plain: [if mirrors != _|_ for _, m in mirrors for e in m.endpoint if strings.HasPrefix(e, "http://") {
+		let h = strings.Split(e, "/")[2]
+		if h == "registry-1.docker.io" {"docker.io"}
+		if h != "registry-1.docker.io" {h}
+	}]
+	_authed: [if configs != _|_ for h, c in configs if c.auth != _|_ {h}]
+	_cleartext: [for h in _plain if list.Contains(_authed, h) && !(h =~ "^(127\\.[0-9.]+|localhost)(:[0-9]+)?$") {h}]
+	_cleartext: list.MaxItems(0)
+}
+
+#RegistryMirrors: struct.MinFields(1) & {[#RegistryHost]: {
+	// Where this registry's images are looked up first, in order: plain http(s) addresses, no credentials in them.
+	endpoint!: [#RegistryEndpoint, ...#RegistryEndpoint]
+}}
+
+#RegistryConfigs: struct.MinFields(1) & {[#RegistryHost]: {
+	auth?: {
+		username!:     #RegistryUser
+		passwordFile!: #SecretFile
+	}
+	// Verification switched off is never beside credentials: they would go to whoever answers.
+	tls?: {
+		insecureSkipVerify!: bool
+		if auth != _|_ {insecureSkipVerify: false}
+	}
+	struct.MinFields(1)
+}}
+
+// A registry as k3s reads it: one `*` (the default for all), or a DNS name or IPv4 address with an optional port that exists (1 to 65535).
+// No `*.suffix` (k3s matches a wildcard as the whole name), no second colon, and not `registry-1.docker.io`: k3s reads it as docker.io, so a
+// rule on one name would not hold for the other.
+#RegistryHost: "*" | (=~"^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\(_port))?$" & !~"^registry-1\\.docker\\.io(:|$)")
+
+// 1 to 65535.
+_port: "([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])"
+
+// No userinfo, quote, space or backslash: it is written inside double quotes in a YAML flow list.
+#RegistryEndpoint: =~"^https?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:\(_port))?(/[A-Za-z0-9._/-]*)?$"
+
+// Written plain, as k3s reads it: `_svc_user`, `robot$ci` or `org+bot`. It starts with a
+// letter or `_`, holds no `@` (which the template's placeholders hold), quote, space or backslash, and is not a word YAML reads as
+// a boolean or null when written plain.
+#RegistryUser: =~"^[A-Za-z_][A-Za-z0-9_.$+-]*$" & !~"(?i)^(true|false|yes|no|on|off|null|y|n)$"
+
+// A file under /etc/pronto, read as root by the apply: no `..` or `//` (the folder it is in must also be root's and not writable by the group
+// or others: the apply checks that on the node, where the modes are).
+#SecretFile: =~"^/etc/pronto/[A-Za-z0-9._/-]+$" & !~"//" & !~"(^|/)\\.{1,2}(/|$)" & !~"/$"

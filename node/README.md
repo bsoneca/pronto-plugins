@@ -434,7 +434,7 @@ build reuses); one buildkitd per tenant would isolate it too, at a pod's cost pe
 What any pronto node's host needs, whatever it runs (`node/host/`): this node is a lab for hundreds of apps per VPS,
 so a bound every node needs is written here once, with defaults, and each repository keeps only its own values.
 
-- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule).
+- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical` and `registries`.
   A repository unifies `#Host` with its values; CUE refuses a cap at or under the cache, an age under one hour, a pattern with a quote.
 - `docker-gc.sh`: a static script. Each release@k8s bakes its images with the node's dockerd, tags them `localhost:<port>/...` and
   pushes them to the node's registry; nothing removed them until Docker held 200G and the node went down. The timer's job removes tags
@@ -503,8 +503,58 @@ so a bound every node needs is written here once, with defaults, and each reposi
   5. *Verify the plugin by hand:* `kubectl create --dry-run=server -f - <<'EOF'` with a Service whose `spec.externalIPs` is `["192.0.2.1"]` is refused ("externalIPs ... denied" / "DenyServiceExternalIPs"); the same Service without `externalIPs` is accepted.
   5b. *Verify `seccompDefault` by hand:* run a one-off pod that names no seccomp profile and read its process status: `kubectl run seccomp-check --image=busybox:1.36 --restart=Never --command -- sleep 60`, then `kubectl exec seccomp-check -- grep Seccomp: /proc/1/status` prints `Seccomp:	2` (filter mode; `0` means the pod runs unconfined and the kubelet did not take the flag), then `kubectl delete pod seccomp-check`. The apply's own check reads the `k3s.io/node-args` annotation, which says what k3s started the kubelet with, not what a pod gets.
   6. *Roll back:* set the values to `false` (or remove them) and apply again: the file loses its `kube-apiserver-arg` block and its `seccomp-default` arg, and k3s restarts once more. If the node does not come back, the previous file is the `.prev` beside it (`/etc/rancher/k3s/config.yaml.d/max-pods.yaml.prev`) while a `.pending` marker exists: `apply` finishes or undoes it.
+- `k3s-apply.nu` (PRONTO-896): what `kubelet.nu` and `registries.nu` share, once, because both write one file k3s reads only at its start
+  and must never leave the only node with a file its k3s did not take. **One lock for both** (`/etc/rancher/k3s/pronto-host.lock`, a
+  directory holding the node's boot id and touched at every poll and restart; taken over after a reboot or when untouched for twice the
+  longest gap, never under 10 minutes), so a kubelet apply and a registries apply never restart k3s over each other; the lock older copies of
+  `kubelet.nu` take (`config.yaml.d/max-pods.yaml.lock`) is taken first, with it, and both are released on every exit (it can go once no
+  older copy is in use); and **an apply refuses while the other script's `.pending` marker exists** (its file was installed and never checked,
+  and this restart would load it), naming the script to run first, unless this script's own marker exists too (each then finishes its own file); the install (the backup
+  `<file>.prev` (a plain `cp` under umask 077 when the file is private, so it is 0600 from its first byte) and the pending marker `<file>.pending`, each made through a temporary file, synced and renamed; the new file renamed over the
+  live one; a failed sync after the rename keeps both); the restart (under `timeout 180`); the settle (the marker goes first, then the backup);
+  and the rollback (the marker says `rollback-had` or `rollback-none` first, so a run stopped halfway finishes it). Every ssh has a connect
+  timeout and none is retried: ssh's own failure (255) stops the run and makes no further login.
+- `registries.nu` (PRONTO-896): `apply <host.json> [--check] [--node user@host]` writes k3s's `/etc/rancher/k3s/registries.yaml` from `#Host.registries`
+  (opt-in: a host that says none keeps the file it has): `mirrors` (a registry's `endpoint` list) and `configs` (`auth` with a `username` and
+  a `passwordFile`, `tls.insecureSkipVerify`), each registry named as k3s reads it (a host with its port, or the one `*`; `registry-1.docker.io` is refused, since k3s reads it as `docker.io`). k3s reads the file once,
+  at its start, so a change restarts it (its unit's `KillMode=process`: only k3s stops, containers stay), and only a change does. **No password is in
+  CUE, in the exported host.json or on the Mac**: `passwordFile` names a file on the node under `/etc/pronto`, mode 0600 and root's, in a folder that is
+  root's and that the group and others cannot write, one line (a GCP key is one line when compact, `jq -c`); `apply` sends a template with a
+  placeholder, and the node's own script reads the file and writes its content as a YAML single-quoted scalar (each quote doubled) beside the live
+  file. **The node compares the two files and says only "same" or "differs"**: no hash and no content leaves it, and a refusal names a path.
+  The write path compares the bytes with `cmp` (exit 2 or more is an error, never "same"); `--check` hashes both on the node and needs 64 characters
+  from each, and exits 1 on drift. The rules `#Registries` holds: something to write; no `*.suffix`, no second colon, a port from 1 to 65535; a username
+  that starts with a letter or `_` and holds only letters, digits and `_ . $ + -` (`robot$ci`, `org+bot`, not a word YAML reads as a boolean);
+  no `insecureSkipVerify: true` beside credentials; no `http://` endpoint, except to the node itself (127.x or localhost), for a host that has
+  credentials. `insecureSkipVerify: true` without credentials is allowed, and `apply` and `render` warn. It refuses, with nothing changed, a password
+  file that is missing, a link, not mode 0600 and root's, in an unsafe folder, empty, of more than one line or holding a control character, a k3s
+  that is not healthy (its unit active and `k3s crictl info` answering: it is never restarted into a file nobody has checked), and another apply
+  holding the lock. The file is written whole beside itself and renamed; the backup (`registries.yaml.prev`, 0600) and the marker (`.pending`: `had` or
+  `none`) are made before the rename and removed only once k3s is healthy, which is polled whatever the restart command returned (a slow start is
+  not a failed one). A restart command that failed (even `timeout 180` cutting it short) while k3s answers settles only if k3s is a new process
+  since the file was put in place (`systemctl show k3s -p InvocationID`, read before the restart and after it answers); otherwise the marker stays and
+  the next apply restarts again. If k3s does not answer the previous file is put back, k3s restarts and is checked again: **at most two restarts for
+  a change, and one more first when an earlier unchecked file had to be loaded**. A run that
+  finds the marker restarts k3s once to load the file it cannot know was loaded, and checks it. After a dropped ssh once the file may be installed (at the install itself, at the restart or the check, also while finishing an earlier marker or an
+  interrupted rollback) it says what was left and to run the same command again, and prints no command for the node: `registries.yaml.pending` holds `had` or `none` (the new file was installed and not checked) or `rollback-had` or `rollback-none` (a rollback began), and `registries.yaml.prev` is the old file, kept until k3s answers, so nothing is lost. The rerun reads the marker and finishes the apply or puts the old file back, once the locks have been untouched for 10 minutes; if the other script's marker exists too, it names that script to run first. A staged `registries.yaml.new` (it holds the key)
+  a drop leaves is named in the error and removed at the start of the next apply.
+  A registries file whose content is right and whose mode is wider than 0600 is set to 0600, with no restart, and says "nothing restarted".
+  `render <host.json>` prints the file with each password a placeholder, vetted first.
+  `extract --host <registry> --to <file> [--node user@host]` moves the password of an inline `configs` entry into a file of its own on the
+  node (under `/etc/pronto`, 0600; it never overwrites one, links a private temporary file to it, leaves an existing folder's mode alone and makes
+  a new folder 0700; it reads only the one-line single-quoted form `apply` writes), so the key goes from the file to its own without leaving the
+  node: the one-time step before the first `apply` of a node whose file holds it inline.
+  **Limits.** The check proves k3s started on the file, not that a credential is valid (a pull from each registry is not tried). `apply` does not
+  notice a file changed without a restart as not loaded: it compares files, not what k3s runs, so `--check` says "same" for a
+  change that k3s has not read yet; restart k3s (or run an apply that changes something) after changing the file. The password is also copied by k3s
+  into its generated containerd config (`config.toml` under `/var/lib/rancher/k3s/agent/etc/containerd/`), which is protected by the agent folder's
+  mode and which this module does not manage. Run it with no release running, as `kubelet.nu`. What k3s itself checks (read in its source): a registry
+  name is any string (`*` is the default; anything else is matched as the endpoint's host and port, so a `*.suffix` would never match), credentials
+  are those of the config keyed by the endpoint's host, never inherited from `*`, and nothing about a username is validated: the rules above are this
+  repository's, stricter than k3s's.
+  Cases: `tests/unit/registries.cue` (suite `registries`: the real script in nu on a fake ssh, sudo, systemctl and k3s).
 - `export/`: `cue export ./node/host/export -e files --out json`, what `bin/pronto-node --host <dir>` writes into `<dir>/node-host/`, byte for byte.
   A repository pins this repository's merge in a file of its own (`.github/node-host.pin`), apart from the engine's, so a host change
   does not regenerate every app's `node/`.
 
-Tests: `./saytw --script tools.nu cue vet -c ./node/host` and `./saytw --script tools.nu nu node/host/host_test.nu` (a fake docker and systemctl, a temp root).
+Tests: `./saytw --script tools.nu cue vet -c ./node/host` and `./saytw --script tools.nu nu node/host/host_test.nu` (a fake docker and systemctl, a temp root); `registries.nu`'s are cases, `deno test --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- registries`.

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Checks the rehearsal's ceiling (PRONTO-990): bash release-cron/hung_test.sh (deno, git; no network). An app may set `rehearsal.ceiling` (minutes of running time after the rehearsal holds its slot; none
+# unless set). Past it the driver ends the rehearsal's process tree and the run fails as `hung`: nothing released, never bisected, its last lines kept in runs.jsonl, and the run ends in time even when a
+# child ignores TERM and outlives its parent. A wait for the slot, a sleep and no ceiling are not hung. Run as an app's copy is, in a scratch repository, with a fresh mktemp HOME, STACK_POOL and
+# RELEASE_ACTIVE, stub rehearsals, a stub `mise` and RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
+# Each fake rehearsal outlasts its case (60 s or more) and a case that must end hung also checks its elapsed time, so a driver that never stops the rehearsal fails it.
+# The graces a stopped child gets before KILL (60 s, and 5 minutes for a rehearsal) are rewritten in the app's copy to 6 s and 2 s, as latchDir is (the signal's is the longer, so a driver that stops waiting for the children early shows).
+set -euo pipefail
+unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN
+here=$(cd "$(dirname "$0")" && pwd -P)
+T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
+cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
+cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
+sed -e "s|^const latchDir = \"/Library/pronto-cd/pause\";|const latchDir = \"$T/latch/pause\";|" -e 's|^const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;|const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;|' "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+grep -q '^const STOP_GRACE = 6_000, TEARDOWN_GRACE = 2_000;' apps/demo/release-cron/release-cron.ts || { echo "FAIL the graces are not rewritten: the constant moved" >&2; exit 1; }
+printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
+printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
+printf '[env]\nX = "1"\n' > apps/demo/.mise.toml; echo one > apps/demo/tracked.txt
+git add -A; git -c user.email=t@t -c user.name=t commit -qm x
+head=$(git rev-parse HEAD)
+git clone -q --bare . "$T/origin.git"; git remote add origin "$T/origin.git"
+mkdir -p "$T/bin" "$T/pool"
+cat > "$T/bin/release.sh" <<'EOS'
+#!/bin/sh
+echo release >> "$CALLS"; echo "$HEAD_SHA" > "$SERVED"; exit 0
+EOS
+cat > "$T/bin/serving.sh" <<'EOS'
+#!/bin/sh
+cat "$SERVED" 2>/dev/null || echo 0000000000000000000000000000000000000000
+EOS
+cat > "$T/bin/mise" <<'EOS'
+#!/bin/sh
+case "$*" in *"cue export"*) cat "$CONFIG" ;; *) exit 1 ;; esac
+EOS
+chmod +x "$T/bin/"*
+# The fake rehearsals take their slot as the driver reads it (a pool slot whose owner line names them and whose pid is their own), after HOLD_AFTER seconds, and leave every pid they start in $PIDFILE.
+slot='echo "$$" > "$PIDFILE"; sleep "${HOLD_AFTER:-0}"; mkdir -p "$STACK_POOL/slot-1"; echo "$$" > "$STACK_POOL/slot-1/pid"; echo "$$ 2026-12-01T00:00:00Z $(pwd -P) x (weight 10)" > "$STACK_POOL/slot-1/owner"'
+fake() { printf '#!/bin/sh\n%s\n%s\n' "$slot" "$1" > "$T/bin/rehearse.sh"; chmod +x "$T/bin/rehearse.sh"; }
+fail() { echo "FAIL $1" >&2; exit 1; }
+pass=0; n=0
+# case <name> <ceiling in minutes, or "" for none> <HOLD_AFTER> <hung|released|signal|failed> <the most seconds the run may take>; PV: a preview, JSON, for the cases that run one beside; SIGNAL_AFTER: seconds after which the driver is sent TERM
+runcase() {
+  n=$((n + 1)); local name=$1 ceiling=$2 hold=$3 want=$4 most=$5
+  export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head PIDFILE=$T/pids$n STACK_POOL=$T/pool$n HOLD_AFTER=$hold
+  export ESCAPED=$T/escaped$n CLEAN=$T/clean$n
+  mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
+  local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
+  local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
+  cat > "$CONFIG" <<EOJ
+{"cron": {"steps": {"prepare":"prepare","slot":"slot","rehearse":"rehearse","android":"android","preview":"preview","beside":"rehearse+preview","preRelease":"pre-release","release":"release","confirm":"confirm","error":"error"},
+ "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"$pv},
+ "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
+EOJ
+  [ -z "${SIGNAL_AFTER:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; sleep "$SIGNAL_AFTER"; kill -TERM "$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')" ) &
+  local out=$T/out$n code=0 s; s=$(date +%s)
+  (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
+  local took=$(( $(date +%s) - s )) last; last=$(grep '^{' "$state/runs.jsonl" | tail -1)
+  [ ! -e "$state/lock" ] || fail "$name: the run's lock is still held"
+  [ "$took" -le "$most" ] || { cat "$out" >&2; fail "$name: the run took $took s, over the $most s it may take"; }
+  if [ "$want" = hung ]; then
+    [ "$code" -eq 1 ] || { cat "$out" >&2; fail "$name: the run must exit 1, not $code"; }
+    echo "$last" | grep -q '"cause":"hung"' || { echo "$last" >&2; cat "$out" >&2; fail "$name: the run records the cause hung"; }
+    echo "$last" | grep -q '"outcome":"failed"' || fail "$name: the run failed"
+    echo "$last" | grep -q '"lastLines":\[' || fail "$name: the rehearsal's last lines are kept in the record"
+    [ ! -s "$CALLS" ] || fail "$name: nothing is released (the release stub ran)"
+    # the tree is gone: every pid the rehearsal left, a child that ignored TERM included
+    while read -r p; do kill -0 "$p" 2>/dev/null && fail "$name: process $p of the rehearsal's tree is still running"; done < "$PIDFILE" || true
+    awk '{print $3, $4}' "$state/last" | grep -q "$head $head" || fail "$name: last keeps the failed commit"
+    grep -q "past its ceiling" "$out" || fail "$name: the log says the ceiling ended it"
+  elif [ "$want" = signal ]; then
+    [ "$code" -eq 130 ] || { cat "$out" >&2; fail "$name: a run stopped by a signal exits 130, not $code"; }
+    while read -r p; do kill -0 "$p" 2>/dev/null && fail "$name: process $p of the rehearsal's tree is still running"; done < "$PIDFILE" || true
+    [ ! -s "$CALLS" ] || fail "$name: nothing is released"
+  elif [ "$want" = failed ]; then
+    [ "$code" -ne 0 ] || fail "$name: the run must not exit 0"
+    echo "$last" | grep -q '"outcome":"failed"' || { echo "$last" >&2; cat "$out" >&2; fail "$name: the run is recorded as failed"; }
+    ! grep -q "Unhandled\|unhandled" "$out" || { cat "$out" >&2; fail "$name: the driver crashed on an unhandled error"; }
+    while read -r p; do kill -0 "$p" 2>/dev/null && fail "$name: process $p of the rehearsal's tree is still running"; done < "$PIDFILE" || true
+    [ ! -s "$CALLS" ] || ! grep -q release "$CALLS" || fail "$name: nothing is released"
+  else
+    [ "$code" -eq 0 ] || { cat "$out" >&2; fail "$name: the run must exit 0, not $code"; }
+    echo "$last" | grep -q '"outcome":"released"' || { echo "$last" >&2; fail "$name: the run is released"; }
+    echo "$last" | grep -q '"cause":"hung"' && fail "$name: the rehearsal must not be ended"
+    [ -s "$CALLS" ] || fail "$name: the release ran"
+  fi
+  # a process the run could not reach is ended here, not left to the machine
+  if [ -s "$ESCAPED" ]; then while read -r p; do kill -KILL "$p" 2>/dev/null || true; done < "$ESCAPED"; fi
+  echo "ok $n $name ($took s)"
+  pass=$((pass + 1))
+}
+# 1. A wrapper that prints a heartbeat each second for a minute: output is no sign of progress, the ceiling (6 s) ends it.
+fake 'sleep 60 & w=$!; echo $w >> "$PIDFILE"; while kill -0 $w 2>/dev/null; do echo "... verify local still running"; sleep 1; done; exit 0'
+runcase "a heartbeat that keeps printing is ended at the ceiling" 0.1 0 hung 30
+# 2. A frozen driver: one line, then nothing, for a minute.
+fake 'echo "rehearse: waiting on the browser"; sleep 60 & echo $! >> "$PIDFILE"; wait; exit 0'
+runcase "a frozen driver is ended at the ceiling" 0.1 0 hung 30
+# 3. A child that ignores TERM and outlives its parent, holding the output open: the parent dies of TERM, the child only of KILL, and the run does not wait for it.
+fake 'echo start; /bin/sh -c '"'"'trap "" TERM; i=0; while [ $i -lt 100 ]; do sleep 1; i=$((i+1)); done'"'"' & echo $! >> "$PIDFILE"; wait'
+runcase "a child that ignores TERM and outlives its parent does not hold the run" 0.1 0 hung 40
+# 4. The root ignores TERM and starts a child in a session of its own while it is being stopped, after the tree was read: the KILL, while the root shows it, reaches the child.
+fake 'trap '"'"'perl -MPOSIX -e "POSIX::setsid(); exec q(sleep), q(100)" & echo $! >> "$PIDFILE"'"'"' TERM; echo start; while :; do sleep 1; done'
+runcase "a child started during the stop, out of the group, is killed" 0.1 0 hung 40
+# 5. The parent exits on TERM after starting such a child: nothing of this run can find it (out of the tree, out of the group), and the run still ends once the pipes' wait is over.
+fake 'trap '"'"'perl -MPOSIX -e "POSIX::setsid(); exec q(sleep), q(100)" & echo $! >> "$ESCAPED"; exit 0'"'"' TERM; echo start; while :; do sleep 1; done'
+runcase "a stray out of reach does not hold the run past the pipes' wait" 0.1 0 hung 45
+# 5b. Group kill: a child that ignores TERM was started before it (in the group), and the parent's TERM handler starts a second at once and exits. The second is in no reading
+# of the tree, so only the group's KILL reaches it, which the first one's survival licenses.
+fake 'sh -c '"'"'trap "" TERM; i=0; while [ $i -lt 100 ]; do sleep 1; i=$((i+1)); done'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'sh -c "trap \"\" TERM; i=0; while [ \$i -lt 100 ]; do sleep 1; i=\$((i+1)); done" >/dev/null 2>&1 & echo $! >> "$PIDFILE"; exit 0'"'"' TERM; echo start; while :; do sleep 1; done'
+runcase "a child started during the stop, in the group, is killed" 0.1 0 hung 40
+# 5c. A child in a group of its own before TERM, which ignores TERM, does not hold the output and outlives its parent: only the reading before TERM (pid and start time) reaches it,
+# and it is killed after the grace although nothing waits on its output.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; echo start; wait'
+runcase "a child of its own group that ignores TERM and holds no output is killed" 0.1 0 hung 40
+# 5d. The same child, the run stopped by a signal instead of the ceiling (no ceiling set): killed after the grace, before the run ends and its lock goes. A second child of its own
+# group tears down for 3 s on TERM, inside the grace, and must be let finish (it writes $CLEAN), not be killed with the first.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; perl -e '"'"'setpgrp(0,0); $SIG{TERM}=sub { sleep 3; open F, ">$ENV{CLEAN}"; close F; exit 0 }; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; echo start; wait'
+SIGNAL_AFTER=8 runcase "a signal ends a child that ignores TERM and holds no output, after the grace the others had" "" 0 signal 40
+[ -e "$CLEAN" ] || fail "a signal: the child that tears down on TERM was killed before it finished"
+# 6. No ceiling set: the rehearsal runs to its verdict, however long (here 14 s).
+fake 'echo one; sleep 14; echo two; exit 0'
+runcase "no ceiling: the rehearsal runs to its verdict" "" 0 released 60
+# 7. A wait for the slot is not running time: 10 s before the slot, 3 s after it, ceiling 6 s.
+fake 'echo one; sleep 3; exit 0'
+runcase "a wait for the slot is not running time" 0.1 10 released 60
+# 8. A machine asleep (here: the driver and the rehearsal stopped for 15 s) is not running time: 20 s of rehearsal and 15 of sleep against a ceiling of 24 s, which the sleep would pass if it counted.
+fake 'i=0; while [ $i -lt 20 ]; do echo "line $i"; sleep 1; i=$((i+1)); done; exit 0'
+( until [ -s "$T/pids11" ]; do sleep 0.2; done; sleep 6; r=$(head -1 "$T/pids11"); d=$(ps -o ppid= -p "$r" | tr -d ' '); kill -STOP "$r" "$d"; sleep 15; kill -CONT "$r" "$d" ) &
+runcase "a sleep is not running time" 0.4 0 released 80
+wait
+# 9. The run's log cannot be written (disk full) while a preview runs beside the rehearsal: child() throws at once, as it did before the pipes were waited for after the status; the
+# driver must not crash on an unhandled rejection, but record the run, give the lock back, run the preview's `down` and stop the rehearsal. The app's copy is made to fail on a line.
+printf '#!/bin/sh\necho up >> "$CALLS"; sleep 12; echo upend >> "$CALLS"\n' > "$T/bin/up.sh"; printf '#!/bin/sh\necho down >> "$CALLS"\n' > "$T/bin/down.sh"; chmod +x "$T/bin/up.sh" "$T/bin/down.sh"
+perl -0pi -e 's/      log\(chunk\);/      if (dec.decode(chunk).includes("DISKFULL")) throw new Error("No space left on device (os error 28)");\n      log(chunk);/' apps/demo/release-cron/release-cron.ts
+grep -q DISKFULL apps/demo/release-cron/release-cron.ts || { echo "FAIL the fault is not injected: the relay moved" >&2; exit 1; }
+git add -A; git -c user.email=t@t -c user.name=t commit -qm y; git push -q origin main; head=$(git rev-parse HEAD)
+fake 'sleep 7; echo DISKFULL; sleep 60 & echo $! >> "$PIDFILE"; wait'
+PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a log that cannot be written ends the run recorded, with the preview's down run" "" 0 failed 60
+grep -q '^down$' "$CALLS" || fail "the preview's down did not run after the log failed"
+echo "hung_test.sh: $pass passed"
