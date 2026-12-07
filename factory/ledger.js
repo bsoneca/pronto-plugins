@@ -31,13 +31,26 @@ function tokensOf(id, model, u, base) {
 
 const BILLED_ZERO_OUTPUT_REFUSALS = new Set(["bio", "frontier_llm", "reasoning_extraction"]);
 
+/** Extracts `{ model, category }` hops from `fallback` content blocks in an assistant record. */
+export function fallbackHopsOf(rec) {
+  if (rec?.type !== "assistant" || !Array.isArray(rec.message?.content)) return [];
+  const hops = [];
+  for (const b of rec.message.content) {
+    if (b?.type === "fallback") {
+      hops.push({ model: b.from?.model ?? null, category: b.trigger?.category ?? null });
+    }
+  }
+  return hops;
+}
+
 /** The rows one transcript record holds: none unless it is an assistant record with a message id and usage.
  * `usage.iterations`:
  *  - When no `fallback_message` ran, `message` iterations are already covered by top-level `usage` and are not added again.
  *  - When a `fallback_message` ran, top-level `usage` covers only the serving fallback attempt (priced on `fallback_message.model ?? m.model`),
- *    and each declined `message` attempt that produced output (or belongs to a billed zero-output refusal category) becomes its own row.
+ *    and each declined `message` attempt that produced output (or matches a `fallback` content block whose `trigger.category` is billed)
+ *    becomes its own row. `extraHops` carries `fallback` blocks seen in earlier streamed records of the same message id.
  *  - Other iteration types (`advisor_message` on `it.model`, `compaction` inheriting `m.model` when `it.model` is omitted) become their own rows. */
-export function rowsOf(rec) {
+export function rowsOf(rec, extraHops = []) {
   if (rec?.type !== "assistant") return [];
   const m = rec.message;
   const u = m?.usage;
@@ -46,12 +59,21 @@ export function rowsOf(rec) {
   const iters = Array.isArray(u.iterations) ? u.iterations : [];
   const fallback = iters.find((it) => it && it.type === "fallback_message");
   const rows = [tokensOf(m.id, fallback?.model ?? m.model, u, base)];
+  const ownHops = fallbackHopsOf(rec);
+  const remainingHops = [...(Array.isArray(extraHops) ? extraHops : []), ...ownHops];
   iters.forEach((it, i) => {
     if (!it || typeof it.type !== "string" || it.type === "fallback_message") return;
     if (it.type === "message") {
       if (!fallback) return;
-      const billed = n(it.output_tokens) > 0 || BILLED_ZERO_OUTPUT_REFUSALS.has(it.refusal_category);
-      if (billed) rows.push(tokensOf(`${m.id}#declined${i}`, it.model ?? m.model, it, base));
+      const itModel = it.model ?? m.model;
+      let category = null;
+      const hi = remainingHops.findIndex((h) => !h.model || h.model === itModel);
+      if (hi >= 0) {
+        category = remainingHops[hi].category;
+        remainingHops.splice(hi, 1);
+      }
+      const billed = n(it.output_tokens) > 0 || BILLED_ZERO_OUTPUT_REFUSALS.has(category);
+      if (billed) rows.push(tokensOf(`${m.id}#declined${i}`, itModel, it, base));
       return;
     }
     rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model ?? m.model, it, base));

@@ -207,6 +207,30 @@ cases: {
 		{get: "0", holds: {id: "msg_a", model: "claude-opus-4-8", listValue: 0.525}, why: "top-level priced on fallback serving model"},
 		{use: "fb"},
 		{get: "1", holds: {id: "msg_a#declined0", model: "claude-fable-5-2", listValue: 1}, why: "declined mid-output attempt is kept on its own model"},
+		// Zero-output refusal in billed category (bio) via fallback content block: 2 rows ($0.525 + $0.80 = $1.325).
+		{call: "factoryrun.deduped", args: [[_asst & {message: {model: "claude-fable-5-2", content: [{type: "fallback", from: {model: "claude-fable-5-2"}, trigger: {category: "bio"}}], usage: {input_tokens: 100000, output_tokens: 1000, iterations: [
+			{type: "message", model: "claude-fable-5-2", input_tokens: 100000, output_tokens: 0},
+			{type: "fallback_message", model: "claude-opus-4-8", input_tokens: 100000, output_tokens: 1000},
+		]}}}]]},
+		{keep: "bio"},
+		{get: "length", expect: 2},
+		{use: "bio"},
+		{get: "1", holds: {id: "msg_a#declined0", model: "claude-fable-5-2", listValue: 0.8}, why: "bio zero-output decline is billed"},
+		// Zero-output refusal in unbilled category (cyber): 1 row ($0.525).
+		{call: "factoryrun.deduped", args: [[_asst & {message: {model: "claude-fable-5-2", content: [{type: "fallback", from: {model: "claude-fable-5-2"}, trigger: {category: "cyber"}}], usage: {input_tokens: 100000, output_tokens: 1000, iterations: [
+			{type: "message", model: "claude-fable-5-2", input_tokens: 100000, output_tokens: 0},
+			{type: "fallback_message", model: "claude-opus-4-8", input_tokens: 100000, output_tokens: 1000},
+		]}}}]]},
+		{get: "length", expect: 1, why: "cyber zero-output decline is not billed"},
+		// Streamed: fallback block arrives in an earlier record than the final usage record of the same message id.
+		{call: "factoryrun.deduped", args: [[
+			_asst & {message: {model: "claude-fable-5-2", content: [{type: "fallback", from: {model: "claude-fable-5-2"}, trigger: {category: "reasoning_extraction"}}], usage: {input_tokens: 100000, output_tokens: 0}}},
+			_asst & {message: {model: "claude-fable-5-2", content: [{type: "text", text: "ok"}], usage: {input_tokens: 100000, output_tokens: 1000, iterations: [
+				{type: "message", model: "claude-fable-5-2", input_tokens: 100000, output_tokens: 0},
+				{type: "fallback_message", model: "claude-opus-4-8", input_tokens: 100000, output_tokens: 1000},
+			]}}},
+		]]},
+		{get: "length", expect: 2, why: "fallback trigger collected from earlier streamed record of same message id"},
 	]}
 	"factory ledger: a line of a file longer than the cap is skipped and counted, the lines around it are read": {suite: "factory", steps: [
 		{call: "factoryrun.linesCapped", args: ["one\n" + "x"*50 + "\ntwo\n" + "y"*50, 10], holds: {lines: ["one", "two"], skipped: 2}, why: "a long line in the middle and a long last line without a newline"},

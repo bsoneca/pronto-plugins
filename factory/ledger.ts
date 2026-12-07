@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { dayOf, ledgerRow, keysIn, perMergedPr, promptOf, rowsOf, summarise } from "./ledger.js";
+import { dayOf, fallbackHopsOf, keysIn, ledgerRow, perMergedPr, promptOf, rowsOf, summarise } from "./ledger.js";
 
 const HOME = Deno.env.get("HOME") ?? "";
 const DEFAULT_PROJECTS = join(HOME, ".claude", "projects");
@@ -76,10 +76,12 @@ export function agentOf(path: string): string {
 /** A transcript's ledger rows: one per message id (the last record of it), each with its price and issue or reason. Streams the file. */
 export async function scan(path: string, home: string, since: string | null = null, stats: { skipped: number } = { skipped: 0 }) {
   const found = new Map<string, ReturnType<typeof rowsOf>[number]>();
+  const hopsById = new Map<string, { model: string | null; category: string | null }[]>();
   let promptKeys: string[] | null = null;
   for await (const line of linesOf(path, () => stats.skipped++)) {
     const maybeUser = promptKeys === null && line.includes('"type":"user"');
-    if (!maybeUser && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
+    const maybeFallback = line.includes('"type":"assistant"') && line.includes('"fallback"');
+    if (!maybeUser && !maybeFallback && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
     let rec;
     try {
       rec = JSON.parse(line);
@@ -91,7 +93,13 @@ export async function scan(path: string, home: string, since: string | null = nu
       if (text !== null) promptKeys = keysIn(text);
       continue;
     }
-    for (const r of rowsOf(rec)) found.set(r.id, r);
+    const mid = typeof rec?.message?.id === "string" ? rec.message.id : null;
+    const extraHops = mid ? (hopsById.get(mid) ?? []) : [];
+    for (const r of rowsOf(rec, extraHops)) found.set(r.id, r);
+    if (mid && maybeFallback) {
+      const hops = fallbackHopsOf(rec);
+      if (hops.length) hopsById.set(mid, [...extraHops, ...hops]);
+    }
   }
   const ctx = { agent: agentOf(path), file: path, home, promptKeys: promptKeys ?? [] };
   const rows = [...found.values()].map((r) => ledgerRow(r, ctx));

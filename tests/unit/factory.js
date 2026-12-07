@@ -1,12 +1,23 @@
 // What the factory ledger's cases call beyond factory/ledger.js itself (tests/unit/factory_ledger.cue, namespace `factoryrun`): records to rows, the
 // committed prices against the CUE's, and factory/ledger.ts importing a folder of fixture transcripts into a temporary database.
-import { dedupe, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
+import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
 import { importAll, linesOf, open, rowsBetween, undated } from '../../factory/ledger.ts';
 import { summarise } from '../../factory/ledger.js';
 
-/** The rows of the records, one per message id (the last), as the ledger keeps them: priced, attributed. */
+/** The rows of the records, one per message id (the last), carrying fallback content-block hops across streamed records of the same id. */
 export function deduped(records, ctx = {}) {
-  return dedupe(records.flatMap((r) => rowsOf(r))).map((r) => ledgerRow(r, ctx));
+  const hopsById = new Map();
+  const all = [];
+  for (const r of records) {
+    const mid = typeof r?.message?.id === 'string' ? r.message.id : null;
+    const extra = mid ? (hopsById.get(mid) ?? []) : [];
+    all.push(...rowsOf(r, extra));
+    if (mid) {
+      const h = fallbackHopsOf(r);
+      if (h.length) hopsById.set(mid, [...extra, ...h]);
+    }
+  }
+  return dedupe(all).map((r) => ledgerRow(r, ctx));
 }
 
 /** The rule of each row of the records. */
