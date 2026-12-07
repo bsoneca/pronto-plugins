@@ -35,11 +35,15 @@ EOS
 # `ps` and `kill` as the driver sees them (a stub in front of the real ones, which they call): both do nothing unless a case asks. PSFAIL: a file whose number is how many more reads of `ps` fail
 # (nothing on stdout, exit 1). REUSE: a file with a pid: once no process has that pid, `ps` shows another process in its place (a pid taken again), and a signal to it is written to STALE,
 # whatever it is sent to, since it was never the run's. Every signal is also appended to KILLLOG. ZONEFILE: a file with a time zone: once it is not empty, a `ps` that was given no TZ prints its
-# start times in that zone (the machine's zone changed); one that was given TZ keeps it.
+# start times in that zone (the machine's zone changed); one that was given TZ keeps it. PSHANG: a file that is not empty: `ps` never answers (it sleeps). PSDOWN: a file with a time (epoch seconds):
+# until then `ps` fails. PSLATE: a file that is not empty: `ps` answers, but 7 s late (past the sampler's 5 s, within the stop's retry).
 realps=$(type -P ps); realkill=$(type -P kill || echo /bin/kill)
 cat > "$T/bin/ps" <<EOS
 #!/bin/sh
 if [ -n "\${PSFAIL:-}" ] && [ -s "\$PSFAIL" ]; then c=\$(cat "\$PSFAIL"); if [ "\$c" -gt 0 ]; then echo \$((c - 1)) > "\$PSFAIL"; echo "ps: failed (stub)" >&2; exit 1; fi; fi
+if [ -n "\${PSHANG:-}" ] && [ -s "\$PSHANG" ]; then exec sleep 120; fi
+if [ -n "\${PSLATE:-}" ] && [ -s "\$PSLATE" ]; then sleep 7 >/dev/null 2>&1; fi
+if [ -s "\${PSDOWN:-}" ] && [ "\$(date +%s)" -lt "\$(cat "\$PSDOWN")" ]; then echo "ps: failed (stub)" >&2; exit 1; fi
 if [ -z "\${TZ:-}" ] && [ -s "\${ZONEFILE:-}" ]; then export TZ=\$(cat "\$ZONEFILE"); fi
 $realps "\$@"; rc=\$?
 if [ -n "\${REUSE:-}" ] && [ -s "\$REUSE" ]; then p=\$(cat "\$REUSE"); kill -0 "\$p" 2>/dev/null || printf '%s     1 %s %s\n' "\$p" "\$p" "Mon Jan  1 00:00:01 2001"; fi
@@ -66,7 +70,7 @@ runcase() {
   n=$((n + 1)); local name=$1 ceiling=$2 hold=$3 want=$4 most=$5
   export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head PIDFILE=$T/pids$n STACK_POOL=$T/pool$n HOLD_AFTER=$hold
   export ESCAPED=$T/escaped$n CLEAN=$T/clean$n
-  export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n
+  export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n PSHANG=$T/pshang$n PSDOWN=$T/psdown$n PSLATE=$T/pslate$n
   mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
   local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
   local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
@@ -161,6 +165,9 @@ SIGNAL_ON="past its ceiling" runcase "a signal during the ceiling's stop replace
 # 5i. The root exits (0) before the ceiling and a child it left holds the output: the ceiling still ends the run, with the grace and the pipes' wait, not when the child ends by itself (80 s).
 fake 'sleep 80 & echo $! >> "$ESCAPED"; echo start; sleep 7; exit 0'
 runcase "a root that has exited and a child holding its output: the ceiling still ends the run" 0.1 0 hung 45
+# 5j. The root exits (0) at once and a child it left holds the output: the tree was read while the root ran, so a signal's stop ends the child too (it is in $PIDFILE: a pid left running fails the case).
+fake 'sleep 80 & echo $! >> "$PIDFILE"; echo start; sleep 2; exit 0'
+SIGNAL_AFTER=6 runcase "a child left by a root that has exited is ended by a signal's stop" "" 0 signal 45
 # 6. No ceiling set: the rehearsal runs to its verdict, however long (here 14 s).
 fake 'echo one; sleep 14; echo two; exit 0'
 runcase "no ceiling: the rehearsal runs to its verdict" "" 0 released 60
@@ -236,4 +243,38 @@ runcase "a change of time zone does not make the driver disown what it started" 
 printf '#!/bin/sh\necho up >> "$CALLS"; sleep 12; echo upend >> "$CALLS"\n' > "$T/bin/up.sh"
 fake 'echo "$$" > "$REUSE"; sleep 60 & echo $! >> "$PIDFILE"; echo start; wait'
 SIGNAL_AFTER=2 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a signal never goes to the pid of a child that has ended" "" 0 signal 60
+# 12. The log fails after the root has exited (the stray it left prints the faulting line, holding the output open): the child is stopped and settled all the same, and the run's lock is not given up with it running.
+fake '(sleep 8; echo DISKFULL; exec sleep 60 >/dev/null 2>&1) & echo $! >> "$PIDFILE"; echo start; sleep 2; exit 0'
+runcase "a log that cannot be written after the root has exited does not leave its child running" "" 0 failed 60
+# 13. A `ps` that does not answer for 8 s (the root's TERM handler starts that) holds each read for PS_LIMIT seconds only, not three times the old thirty: the run ends hung in a bounded time.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 1 > "$PSHANG"; perl -e "setpgrp(0,0); sleep 8; open F, q(>), \$ENV{PSHANG}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a ps that does not answer for 8 s holds the stop for seconds, not minutes" 0.1 0 hung 35
+# 13b. A `ps` that answers 7 s late (past the sampler's 5 s, so it never sees the tree) until 14 s after the stop starts; within the stop's retry of 15 s: the stop's own read finds the child that ignored TERM and left its group, and ends it.
+fake 'echo 1 > "$PSLATE"; perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'perl -e "setpgrp(0,0); sleep 14; open F, q(>), \$ENV{PSLATE}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a ps that answers late is read again for the stop" 0.1 0 hung 100
+# 14. `ps` fails from the stop until 3 s after it: the KILL at the end of the grace misses, and is sent again within the 3 s after, when `ps` is back, so the child that ignores TERM does not survive.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo $(( $(date +%s) + 3 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a KILL that misses because ps fails is sent again" 0.1 0 hung 60
+# 14b. `ps` stays down past the retries: what could not be ended is said (the stray is in $ESCAPED, ended by the case).
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$ESCAPED"; trap '"'"'echo $(( $(date +%s) + 60 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "what a KILL could not reach is said" 0.1 0 hung 60
+grep -q "still running after the kill" "$T/out$n" || fail "what is left after the retries is not said"
+# 15. `install` and `uninstall` refuse while a run holds the lock (a stop of theirs gives the run only ExitTimeOut seconds), and touch neither launchd nor the plist.
+cat > "$T/bin/launchctl" <<'EOS'
+#!/bin/sh
+echo "$*" >> "$LAUNCHLOG"
+EOS
+chmod +x "$T/bin/launchctl"
+export LAUNCHLOG=$T/launchlog; : > "$LAUNCHLOG"
+mkdir -p "$HOME/.cache/pronto/release-cron/demo/lock"; sleep 30 & busy=$!; echo "$busy" > "$HOME/.cache/pronto/release-cron/demo/lock/pid"
+for verb in install uninstall; do
+  rc=0; (cd apps/demo && env PATH="$T/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 60 deno run -A release-cron/release-cron.ts demo $verb > "$T/$verb.out" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "$verb: a run is under way and it was done"
+  grep -q "kill $busy" "$T/$verb.out" && grep -q " pause)" "$T/$verb.out" || { cat "$T/$verb.out" >&2; fail "$verb: the refusal does not say how to stop the run"; }
+  grep -q "a run is under way" "$T/$verb.out" || { cat "$T/$verb.out" >&2; fail "$verb: not refused for the run under way"; }
+done
+[ ! -s "$LAUNCHLOG" ] || fail "launchctl was called while a run was under way"
+[ -z "$(ls "$HOME/Library/LaunchAgents" 2>/dev/null)" ] || fail "a plist was written while a run was under way"
+kill "$busy" 2>/dev/null || true
+pass=$((pass + 1)); echo "ok 15 install and uninstall refuse while a run holds the lock"
 echo "hung_test.sh: $pass passed"
