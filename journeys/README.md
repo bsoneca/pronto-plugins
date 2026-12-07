@@ -7,8 +7,10 @@ Monitors a pronto app's critical user journeys against SLOs, from the terminal's
 A journey is an ordered list of the gestures a reader makes on the app's screens. From one spec the host derives:
 
 - the collector that assembles runs (Vector, as a `container` hatch);
-- vmalert rules that burn the error budget (multi-window burn rates, plus a no-data alert per journey; a journey that names its `arrivals` counter also gets a traffic-drop ticket (24 h of arrivals under half of the same day 1 and 2 weeks ago) and pages for runs that fell while readers kept arriving and for readers who arrived and nobody ran it);
+- vmalert rules that burn the error budget (multi-window burn rates, plus a no-data alert per journey; a journey that names its `arrivals` counter also gets a traffic-drop ticket (24 h of arrivals under half of the same day 1 and 2 weeks ago) and pages for runs that fell while readers kept arriving and for readers who arrived and no run finished);
 - a Grafana dashboard.
+
+How a run ends. A run is `good`, `bad` (a move failed, or was refused where `refusals` is `"fault"`, the default), `refused` (a refusal the player owns, `refusals: "player"`: outside the SLI, read by `JourneyRefused` and `JourneyRefusedDay`, which also read a move refused after its ok), `offline` (a move that failed with the browser offline: outside the SLI), `abandoned` or `unstarted`. A write the form reported after it said ok is a late failure. **For a journey with a single moment** it is counted against availability as `late_failed` (or `late_refused` where refusals are faults), on top of the run already counted good; **a late failure of the last moment of a journey with several moments stays uncounted** (a lobby, then a move, then a failure leaves the journey good). **`refusals` defaults to `"fault"`, so every single-moment journey's late failures and late refusals start to count against its availability when an app takes this change.** An availability burn needs a run in its denominator. `burnBad: 5` holds the availability burns until their long window holds five bad runs, `burnBad` not read by the latency burns. `burnHold: "3h"` (1h to 18h) keeps the Medium availability burn open for that long after its condition last held, so one intermittent fault is one alert instead of a string of them; the cost is that a fault that has ended pages up to that long longer, and a single true minute, which the 2 m retest would filter, now opens it. It does not wrap the latency burn, and its subquery is unconfirmed in Google's documentation, so the first apply checks it.
 
 A host-DOM hatch on every screen ([`telemetry.js`](telemetry.js)) reports each gesture and the outcome the screen's `data-state` shows. It works on the released terminal, which is not changed.
 
@@ -33,9 +35,13 @@ The host is [`host.cue`](host.cue), the schema [`schema.cue`](schema.cue), the g
 - [`tests.cue`](tests.cue): the exported files, checked with `cue vet`.
 - [`test.nu`](test.nu): the generate step against a fixture app.
 - [`reporter_test.nu`](reporter_test.nu) runs [`reporter_check.js`](reporter_check.js) (deno): the reporter loaded with a page's globals stubbed, errors thrown at it, and the beacon read back (name-only when off; messages, headers, queries, paths, tokens and the tag when on).
+- [`collector_test.nu`](collector_test.nu) runs the collector's cases (`collectorTests` in `schema.cue`, over the instances in `tests.cue`) with the pinned `vector test`; ci runs it.
+- [`promtool_test.nu`](promtool_test.nu) runs the cases in [`promtool_cases.cue`](promtool_cases.cue) through the pinned `promtool test rules` against the alerts as generated: `burnHold` on a made-up burst of intermittent failures, the refused alerts on late refusals, and the burns' run floor. ci runs it, with a pinned promtool.
 
 ```sh
 ./saytw --script tools.nu cue vet -c ./journeys
 ./saytw --script tools.nu cue vet -c -t package=check ./journeys/export
 ./saytw --script tools.nu nu journeys/test.nu
+./saytw --script tools.nu nu journeys/collector_test.nu   # needs vector
+./saytw --script tools.nu nu journeys/promtool_test.nu    # needs promtool
 ```

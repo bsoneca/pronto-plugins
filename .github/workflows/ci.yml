@@ -263,6 +263,35 @@ jobs:
         run: sayt --script tools.nu cue fmt --check ./infra ./examples/infra ./infra/export
       - name: Test journeys
         run: sayt --script tools.nu nu journeys/test.nu
+      # The collector's cases run with the Vector the journeys host pins (0.59.0), the release binary checked against its published digest and put on the PATH
+      # like caddy. CI fails, not skips, where it is missing.
+      - name: Test the journeys collector (vector test)
+        env:
+          VECTOR_VERSION: 0.59.0
+          VECTOR_SHA256: fb15878d1cd68445e0658792a8fa7ccf02ae8a353c6cc5d6fe867b171993e19f
+        run: |
+          dir="$RUNNER_TEMP/vector-path"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/vector.tar.gz" "https://github.com/vectordotdev/vector/releases/download/v$VECTOR_VERSION/vector-$VECTOR_VERSION-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$VECTOR_SHA256  $dir/vector.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/vector.tar.gz" -C "$dir" --strip-components=3 ./vector-x86_64-unknown-linux-gnu/bin/vector
+          rm "$dir/vector.tar.gz"
+          test -x "$dir/vector"
+          PATH="$dir:$PATH" sayt --script tools.nu nu journeys/collector_test.nu
+      # promtool, from the release the journeys host pins (v3.5.0): only its binary is kept, the tarball checked against its published digest. CI fails, not skips, where it is missing.
+      - name: Test the journeys alerts (promtool test rules)
+        env:
+          PROMETHEUS_VERSION: 3.5.0
+          PROMETHEUS_SHA256: e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a
+        run: |
+          dir="$RUNNER_TEMP/promtool-path"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$dir/prometheus.tar.gz" "https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION/prometheus-$PROMETHEUS_VERSION.linux-amd64.tar.gz"
+          echo "$PROMETHEUS_SHA256  $dir/prometheus.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/prometheus.tar.gz" -C "$dir" --strip-components=1 "prometheus-$PROMETHEUS_VERSION.linux-amd64/promtool"
+          rm "$dir/prometheus.tar.gz"
+          test -x "$dir/promtool"
+          PATH="$dir:$PATH" sayt --script tools.nu nu journeys/promtool_test.nu
       - name: Test perf
         run: sayt --script tools.nu nu perf/test.nu
       - name: Test analytics

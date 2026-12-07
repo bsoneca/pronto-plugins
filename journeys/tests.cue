@@ -22,9 +22,12 @@ _alert: {for n, rs in _rules for r in rs if r.alert != _|_ {"\(n)/\(r.alert)": r
 // over the same budget.
 // Each a plain ratio of the collector's series, no recording rule between:
 // Managed Service for Prometheus evaluates none.
-_bad: {w: string, out: "(sum(increase(journey_runs_total{journey=\"checkout\",outcome=\"bad\"}[\(w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[\(w)]))"}
-fastPages: _alert["journey-checkout/JourneyAvailabilityBurnFast"].expr & "(\((_bad & {w: "1h"}).out)) > 13.44 * 0.001 and (\((_bad & {w: "5m"}).out)) > 13.44 * 0.001"
-mediumPages: _alert["journey-checkout/JourneyAvailabilityBurnMedium"].expr & "(\((_bad & {w: "6h"}).out)) > 5.6 * 0.001 and (\((_bad & {w: "30m"}).out)) > 5.6 * 0.001"
+_bad: {w: string, out: "(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"bad|late_failed|late_refused\"}[\(w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[\(w)]))"}
+// An availability burn judges a ratio only over a run: bad over none is +Inf, which would fire.
+_runs1h: "sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[1h]))"
+_runs6h: "sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[6h]))"
+fastPages: _alert["journey-checkout/JourneyAvailabilityBurnFast"].expr & "(\((_bad & {w: "1h"}).out)) > 13.44 * 0.001 and (\((_bad & {w: "5m"}).out)) > 13.44 * 0.001 and \(_runs1h) > 0"
+mediumPages: _alert["journey-checkout/JourneyAvailabilityBurnMedium"].expr & "(\((_bad & {w: "6h"}).out)) > 5.6 * 0.001 and (\((_bad & {w: "30m"}).out)) > 5.6 * 0.001 and \(_runs6h) > 0"
 noRecords: [for _, rs in _rules for r in rs if r.record != _|_ {r}] & []
 slowTickets: _alert["journey-checkout/JourneyAvailabilityBurnSlow"] & {labels: {severity: "ticket", owner: "payments"}}
 // 30 days is the workbook's own 14.4×.
@@ -66,9 +69,9 @@ noArrivalsNoTicketEvenQuiet: len([for a in _never.alerts if a.alert == "JourneyT
 // arithmetic would export PromQL that fails only in Cloud Monitoring. Tested through the field, so
 // a case fails if it goes back to a plain string.
 _arrivalsSpec: {owner: "x", moments: ["a.b"], slo: availability: 99}
-_arrivalsOk: [for a in ["perf_loads_total", "perf_loads_total{namespace=\"bonk-chess\"}", "journey:loads", "x{path=~\"/[a-z]+\"}", "x{path=~\"a{2}\"}", "x{a=\"b\",c!=\"d\"}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
+_arrivalsOk: [for a in ["perf_loads_total", "perf_loads_total{namespace=\"shop\"}", "journey:loads", "x{path=~\"/[a-z]+\"}", "x{path=~\"a{2}\"}", "x{a=\"b\",c!=\"d\"}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
 arrivalsAccepted: len(_arrivalsOk) & 6
-_arrivalsRefused: [for a in ["perf_loads_total[5m]", "a + b", "sum(perf_loads_total)", "x{app=\"x\"}[1h]", "x{+}", "x{app=}", "x{app=bonk}", "x{a=\"b\") or vector(1)}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
+_arrivalsRefused: [for a in ["perf_loads_total[5m]", "a + b", "sum(perf_loads_total)", "x{app=\"x\"}[1h]", "x{+}", "x{app=}", "x{app=shop}", "x{a=\"b\") or vector(1)}"] if (#Journey & _arrivalsSpec & {arrivals: a}) != _|_ {a}]
 arrivalsRefused: len(_arrivalsRefused) & 0
 // Cloud Monitoring takes it as a ticket policy that looks back 360 h: evaluated every hour.
 trafficDropPolicy: [for p in _ticket.alertPolicies if p.name == "shop-first-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
@@ -77,20 +80,6 @@ trafficDropPolicy: [for p in _ticket.alertPolicies if p.name == "shop-first-traf
 // not fire), a floor is `>=` (the case at it fires, the one under it does not). The limits
 // are the rule's own (`_journeysDrop`).
 _daily: [string]: {today: number, weeks: [number, ...number], ratio: *_journeysDrop.daily.ratio | number, floor: *_journeysDrop.daily.floor | number, out: today < ratio*list.Min(weeks) && list.Min(weeks) >= floor}
-// 6 Dec 16:00 BRT, the one opening in the data (Bonk Chess, arrivals in 24 h, the policy's own
-// `increase()` expression): 77 against 163 and 309, under half of the least (81.5). The ads
-// were paused on 4 Dec at 18:00. It stayed open through 00:00 on 7 Dec, 9 hourly evaluations.
-_daily: dec6_16: {today: 77, weeks: [163, 309]}
-dec6_16: _daily.dec6_16.out & true
-// One hour before, 15:00: 82 against 138 and 303, over half of 138 (69): not open.
-_daily: dec6_15: {today: 82, weeks: [138, 303]}
-dec6_15: _daily.dec6_15.out & false
-// 4 Dec 18:00, the pause itself: 161 against 135 and 269: arrivals are not yet down.
-_daily: dec4_18: {today: 161, weeks: [135, 269]}
-dec4_18: _daily.dec4_18.out & false
-// 5 Dec 12:00: 132 against 219 and 367: a day after the pause, still over half.
-_daily: dec5_12: {today: 132, weeks: [219, 367]}
-dec5_12: _daily.dec5_12.out & false
 // The ratio: 49 against half of 100 (50) opens, 50 does not, 50 with the ratio at 0.51 does.
 _daily: ratioInside: {today: 49, weeks: [100, 300]}
 ratioInside: _daily.ratioInside.out & true
@@ -109,9 +98,6 @@ floorLoosened: _daily.floorLoosened.out & true
 // normal one (250) makes 200 no drop.
 _daily: inflatedWeekQuiet: {today: 200, weeks: [600, 250]}
 inflatedWeekQuiet: _daily.inflatedWeekQuiet.out & false
-// The night of 6-7 Dec cannot close it: at 00:00 on 7 Dec, 54 against 233 and 368, still open.
-_daily: dec7_00: {today: 54, weeks: [233, 368]}
-dec7_00: _daily.dec7_00.out & true
 // A policy's evaluation interval follows its look-back (Cloud Monitoring's tiers):
 // the traffic ticket's 360 h every hour, the slow burn's 72 h every 5 minutes, the fast burn's 1 h every minute.
 slowPolicyFiveMinutes: _policy["shop-checkout-availabilityburnslow"].interval & "300s"
@@ -122,7 +108,7 @@ dropFloorSpec: strings.Contains([for a in _floored.alerts if a.alert == "Journey
 
 // A journey that names its arrivals counter also pages on two things runs alone
 // cannot tell from few readers: runs fell while arrivals held, and readers arrived
-// and nobody ran it. One that names none has neither (`first` here).
+// and no run finished. One that names none has neither (`first` here).
 _withArrivals: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr}}
 _pages: {for a in _withArrivals.alerts {(a.alert): a}}
 noArrivalsNoPages: len([for a in _j.alerts if a.alert == "JourneyDropWithArrivals" || a.alert == "JourneyArrivedNoRun" {a}]) & 0
@@ -135,28 +121,18 @@ dropWithArrivalsExpr: _pages.JourneyDropWithArrivals.expr & "(sum(increase(\(_fi
 arrivedNoRunPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-arrivednorun"{p}][0] & {severity: "page", duration: "7200s", interval: "60s"}
 dropWithArrivalsPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-dropwitharrivals"{p}][0] & {severity: "page", duration: "0s", interval: "3600s"}
 
-// Runs fell while arrivals held. Counts in 3 h, 23 Nov to 7 Dec 2026 (Bonk Chess,
-// every hour, backtested in PRONTO-3213 with the policy's own `increase()` expression):
-// runs now and the two weeks before, arrivals now and the two weeks before. One page
-// in the fortnight. The limits are the rule's own, each a field a case can loosen.
+// Runs fell while arrivals held. Counts in 3 h: runs now and the two weeks before, arrivals now
+// and the two weeks before. The limits are the rule's own, each a field a case can loosen.
 _held: [string]: {
 	runs: number, runWeeks: [number, ...number], loads: number, loadWeeks: [number, ...number]
 	ratio: *_journeysDrop.ratio | number, floor: *200 | number, heldRatio: *_journeysDrop.held.ratio | number, heldFloor: *_journeysDrop.held.floor | number
 	out: runs < ratio*list.Min(runWeeks) && list.Min(runWeeks) >= floor && loads >= heldRatio*list.Min(loadWeeks) && list.Min(loadWeeks) >= heldFloor
 }
-// 4 Dec 21:00 BRT: 136 runs against 319, 18 loads against 29: after the 18:00 pause,
-// the ads still sent readers and they did not play. The page.
-_held: dec4Page: {runs: 136, runWeeks: [319, 621], loads: 18, loadWeeks: [29, 97]}
-dec4Page: _held.dec4Page.out & true
-// 6 Dec 13:00: 18 against 219, loads 4 against 16: the arrivals fell with the runs.
-_held: dec6Noon: {runs: 18, runWeeks: [219, 297], loads: 4, loadWeeks: [16, 71]}
-dec6Noon: _held.dec6Noon.out & false
-// 6 Dec 18:00: 3 against 258, loads 6 against 62.
-_held: dec6Evening3: {runs: 3, runWeeks: [258, 347], loads: 6, loadWeeks: [62, 63]}
-dec6Evening3: _held.dec6Evening3.out & false
-// 6 Dec 21:00 (the evening the incident opened, 22:42, and closed on the baseline at 00:42): 16 against 201, loads 3 against 46.
-_held: dec6Night: {runs: 16, runWeeks: [201, 296], loads: 3, loadWeeks: [50, 46]}
-dec6Night: _held.dec6Night.out & false
+// Runs fell to under half while the arrivals held: the page. Runs and arrivals that fell together are the app's traffic: no page.
+_held: runsFellArrivalsHeld: {runs: 100, runWeeks: [400, 600], loads: 40, loadWeeks: [40, 80]}
+runsFellArrivalsHeld: _held.runsFellArrivalsHeld.out & true
+_held: runsFellArrivalsFell: {runs: 100, runWeeks: [400, 600], loads: 10, loadWeeks: [40, 80]}
+runsFellArrivalsFell: _held.runsFellArrivalsFell.out & false
 // The runs ratio: 99 against half of 200 fires, 100 does not, 100 with the ratio at 0.51 does.
 _held: runsRatioInside: {runs: 99, runWeeks: [200, 300], loads: 20, loadWeeks: [20, 30]}
 runsRatioInside: _held.runsRatioInside.out & true
@@ -186,36 +162,13 @@ heldFloorUnder: _held.heldFloorUnder.out & false
 _held: heldFloorLoosened: {runs: 0, runWeeks: [300, 300], loads: 5, loadWeeks: [9, 12], heldFloor: 5}
 heldFloorLoosened: _held.heldFloorLoosened.out & true
 
-// Readers arrived and nobody ran it: 30 loads and under half a run in 12 h, held 2 h.
-// Counts at each hourly evaluation, 9 Nov to 7 Dec 2026 (loads in 12 h, runs in 12 h).
+// Readers arrived and no run finished: 30 loads and under half a run in 12 h, held 2 h.
 _none: [string]: {loads: number, runs: number, floor: *_journeysDrop.arrived.floor | number, runsUnder: *0.5 | number, out: loads >= floor && runs < runsUnder}
-// 4 Dec 08:00-11:00 BRT: 48, 52, 63 loads and 0, 0, 0.2 runs: held for 4 evaluations, so
-// the 2 h hold passes and the page opens at 10:00.
-_none: dec4_08: {loads: 48, runs: 0}
-dec4_08: _none.dec4_08.out & true
-_none: dec4_10: {loads: 52, runs: 0}
-dec4_10: _none.dec4_10.out & true
-_none: dec4_11: {loads: 63, runs: 0.2}
-dec4_11: _none.dec4_11.out & true
-// 4 Dec 12:00: 78 loads, 0.7 runs: a run came, it closes.
-_none: dec4_12: {loads: 78, runs: 0.7}
-dec4_12: _none.dec4_12.out & false
-// 14 Nov 13:00 (55 and 0, one evaluation, a release ran 12:26-12:56) and 16 Nov 11:00-12:00
-// (65 and 71 loads, none, two evaluations, a release ran 11:18-12:00) hold under the
-// 2 h: no page. The rule holds at each of them; the hold is what keeps a release quiet.
-_none: nov14: {loads: 55, runs: 0}
-nov14: _none.nov14.out & true
-_none: nov16: {loads: 71, runs: 0}
-nov16: _none.nov16.out & true
-// 27 Nov, the outage (01:19-10:52 BRT): 116 loads and 366 runs at 01:00, 26 and 54 at 10:00:
-// runs in the 12 h, so it does not hold. Uptime and the synthetic runs page it.
-_none: nov27_01: {loads: 116, runs: 366}
-nov27_01: _none.nov27_01.out & false
-_none: nov27_10: {loads: 26, runs: 54}
-nov27_10: _none.nov27_10.out & false
-// 6 Dec 21:00-22:00: 19 loads, 40 runs in 12 h: runs in the window, no page.
-_none: dec6Night: {loads: 19, runs: 40.3}
-dec6NightNoRun: _none.dec6Night.out & false
+// Plenty of loads and no run holds; the same loads with runs in the window do not hold.
+_none: noRunHolds: {loads: 60, runs: 0}
+noRunHolds: _none.noRunHolds.out & true
+_none: runsInWindow: {loads: 60, runs: 20}
+runsInWindow: _none.runsInWindow.out & false
 // The arrivals floor (30): 30 loads hold, 29 do not; 29 with the floor at 25 holds.
 _none: floorAt: {loads: 30, runs: 0}
 floorAt: _none.floorAt.out & true
@@ -393,7 +346,7 @@ finerBuckets: _j.collector.sinks.metrics.buckets[0:4] & [0.005, 0.01, 0.025, 0.0
 
 // A journey's burnFloor gates its burn alerts on the long window's count of what
 // each ratio reads (runs for availability, timed moments for latency): a
-// journey with 1-3 runs a day must not page on one slow or refused run
+// journey with a few runs a day must not page on one slow or refused run
 // (PRONTO-2961), and one with runs enough still pages. The default (1) leaves
 // every expression as it was (fastPages above holds it exactly).
 _floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {burnFloor: 20, slo: latency: {percent: 95, under: "5s"}}}
@@ -408,7 +361,7 @@ unflooredPlain: strings.Contains(_alert["journey-checkout/JourneyLatencyBurnFast
 // The gate's arithmetic as the operators read it: the ratio over its limit
 // pages only with the floor's runs in the window.
 _burn: [string]: {bad: number, runs: number, limit: number, floor: number, out: bad/runs > limit && runs >= floor}
-// One refused run of one (the 02:31Z / 11:01Z shape): over the limit, under the floor.
+// One refused run of one: over the limit, under the floor.
 _burn: oneRunQuiet: {bad: 1, runs: 1, limit: 0.0672, floor: 20}
 oneRunQuiet: _burn.oneRunQuiet.out & false
 // Three of three refused: still no page.
@@ -419,3 +372,71 @@ _burn: underLimitQuiet: {bad: 2, runs: 40, limit: 0.0672, floor: 20}
 underLimitQuiet: _burn.underLimitQuiet.out & false
 _burn: realBurnFires: {bad: 4, runs: 40, limit: 0.0672, floor: 20}
 realBurnFires: _burn.realBurnFires.out & true
+
+// The collector's own cases, on an app shaped like a game: play-a-game takes one move
+// (a form), online-match ends on that same move, `view` is a single moment whose refusals
+// stay faults (PRONTO-3231).
+_late: #Journeys & {
+	app:      "shop"
+	gestures: {cart: ["view"], todo: ["create-intent"]}
+	spec: {
+		"play-a-game": {owner: "growth", moments: ["todo.create-intent"], slo: availability: 99.5, refusals: "player", burnBad: 5}
+		"online-match": {owner: "growth", moments: ["cart.view", "todo.create-intent"], slo: availability: 99, unstarted: false, refusals: "player"}
+		browse: {owner: "growth", moments: ["cart.view"], slo: availability: 99}
+	}
+}
+
+// What counts against availability. A journey whose refusals are faults counts a bad run, a failure
+// the form reported after it said ok, and a late refusal; one whose refusals are the player's own
+// leaves the late refusal out. Neither adds to the denominator (those runs were counted good).
+_lateAlert: {for a in _late.alerts {"\(a.journey)/\(a.alert)": a}}
+_availNum: {w: string, m: string, j: string, out: "(sum(increase(journey_runs_total{journey=\"\(j)\",outcome=~\"\(m)\"}[\(w)])) or vector(0)) / sum(increase(journey_runs_total{journey=\"\(j)\",outcome=~\"good|bad\"}[\(w)]))"}
+lateFaultNumerator: strings.Contains(_lateAlert["browse/JourneyAvailabilityBurnFast"].expr, (_availNum & {w: "1h", m: "bad|late_failed|late_refused", j: "browse"}).out) & true
+latePlayerNumerator: strings.Contains(_lateAlert["play-a-game/JourneyAvailabilityBurnFast"].expr, (_availNum & {w: "1h", m: "bad|late_failed", j: "play-a-game"}).out) & true
+// burnBad 5 holds the availability burns' long window to five bad runs; the default holds none,
+// and the latency burns never read it.
+_badFloor: "sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"bad|late_failed\"}[1h])) >= 5"
+burnBadFast: strings.HasSuffix(_lateAlert["play-a-game/JourneyAvailabilityBurnFast"].expr, " and \(_badFloor)") & true
+burnBadMedium: strings.HasSuffix(_lateAlert["play-a-game/JourneyAvailabilityBurnMedium"].expr, " and \(strings.Replace(_badFloor, "[1h]", "[6h]", 1))") & true
+burnBadDefaultNone: len([for k, a in _lateAlert if strings.HasPrefix(k, "browse/") if strings.Contains(a.expr, "late_refused\"}[1h])) >= ") {a}]) & 0
+// The refused alerts are for refusals the player owns: play-a-game and online-match, not browse.
+refusedAlerts: [for k, a in _lateAlert if strings.HasPrefix(a.alert, "JourneyRefused") {k}] & ["play-a-game/JourneyRefused", "play-a-game/JourneyRefusedDay", "online-match/JourneyRefused", "online-match/JourneyRefusedDay"]
+refusedPage: _lateAlert["play-a-game/JourneyRefused"] & {severity: "page", for: "2m", hours: 1, expr: "(sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"refused|late_refused\"}[1h])) or vector(0)) / sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"good|bad|refused\"}[1h])) > 0.8 and sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"good|bad|refused\"}[1h])) >= 20"}
+refusedTicket: _lateAlert["play-a-game/JourneyRefusedDay"] & {severity: "ticket", hours: 24, expr: "(sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"refused|late_refused\"}[24h])) or vector(0)) / sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"good|bad|refused\"}[24h])) > 0.5 and sum(increase(journey_runs_total{journey=\"play-a-game\",outcome=~\"good|bad|refused\"}[24h])) >= 10"}
+
+// burnHold wraps the Medium burn alone, as a subquery of its own condition; no hold leaves every
+// expression as it was (`_late` has none). The burst it is for, the first opening and the close are in promtool_cases.cue.
+// A journey with a latency target (play-a-game here has one): burnBad and burnHold are for failures, not slowness.
+_lat: #Journeys & {app: "shop", gestures: _late.gestures, spec: {for n, j in _late.spec {(n): j}, "play-a-game": slo: latency: {percent: 95, under: "1s"}}}
+_hold: #Journeys & {app: "shop", gestures: _late.gestures, spec: {for n, j in _lat.spec {(n): j}, "play-a-game": burnHold: "3h"}}
+_latAlert: {for a in _lat.alerts {"\(a.journey)/\(a.alert)": a}}
+_holdAlert: {for a in _hold.alerts {"\(a.journey)/\(a.alert)": a}}
+holdMedium: _holdAlert["play-a-game/JourneyAvailabilityBurnMedium"].expr & "max_over_time((\(_latAlert["play-a-game/JourneyAvailabilityBurnMedium"].expr))[3h:1m])"
+holdFastSame: _holdAlert["play-a-game/JourneyAvailabilityBurnFast"].expr & _latAlert["play-a-game/JourneyAvailabilityBurnFast"].expr
+holdSlowSame: _holdAlert["play-a-game/JourneyAvailabilityBurnSlow"].expr & _latAlert["play-a-game/JourneyAvailabilityBurnSlow"].expr
+holdOtherJourneysSame: [for k, a in _holdAlert if !strings.HasPrefix(k, "play-a-game/") {a.expr}] & [for k, a in _latAlert if !strings.HasPrefix(k, "play-a-game/") {a.expr}]
+// Its look-back is the burn's 6 h plus the hold, evaluated every minute with the policy's 2 m duration.
+holdPolicy: [for p in _hold.alertPolicies if p.name == "shop-play-a-game-availabilityburnmedium" {p}][0] & {duration: "120s", interval: "60s"}
+holdHours: [for a in _hold.alerts if a.journey == "play-a-game" && a.alert == "JourneyAvailabilityBurnMedium" {a.hours}] & [9]
+noHoldHours: [for a in _late.alerts if a.journey == "play-a-game" && a.alert == "JourneyAvailabilityBurnMedium" {a.hours}] & [6]
+// A hold is whole hours.
+holdRefused: len([for h in ["3", "30m", "0h", "3h30m", "-1h"] if (#Journey & {owner: "x", moments: ["a.b"], slo: availability: 99, burnHold: h}) != _|_ {h}]) & 0
+// The hold wraps the availability Medium burn alone: the latency Medium burn of the same journey is as without it.
+holdLatencyMediumSame: _holdAlert["play-a-game/JourneyLatencyBurnMedium"].expr & _latAlert["play-a-game/JourneyLatencyBurnMedium"].expr
+holdLatencyMediumHours: _holdAlert["play-a-game/JourneyLatencyBurnMedium"].hours & 6
+// burnBad is for failures too: no latency burn reads it, nor the late failures.
+burnBadLatencyAlone: len([for k, a in _latAlert if strings.HasPrefix(k, "play-a-game/JourneyLatency") if strings.Contains(a.expr, "late_failed") || strings.Contains(a.expr, ">= 5") {k}]) & 0
+// A hold is at most 18 h: with the 6 h burn that is 24, under the 25 h of a 60 s evaluation with the retest.
+holdCapRefused: len([for h in ["19h", "20h", "24h"] if (#Journey & {owner: "x", moments: ["a.b"], slo: availability: 99, burnHold: h}) != _|_ {h}]) & 0
+holdCapAccepted: len([for h in ["1h", "18h"] if (#Journey & {owner: "x", moments: ["a.b"], slo: availability: 99, burnHold: h}) != _|_ {h}]) & 2
+
+// The same app where no single-moment journey shares online-match's last moment: a late failure of it with no run
+// open opens nothing (the collector's cases for it can then fail on any output; `_late` shares the moment with play-a-game).
+_lateMulti: #Journeys & {
+	app:      "shop"
+	gestures: {cart: ["view"], todo: ["create-intent"]}
+	spec: {
+		"online-match": {owner: "growth", moments: ["cart.view", "todo.create-intent"], slo: availability: 99, unstarted: false, refusals: "player"}
+		browse: {owner: "growth", moments: ["cart.view"], slo: availability: 99}
+	}
+}
