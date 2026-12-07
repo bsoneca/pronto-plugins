@@ -140,6 +140,16 @@ export def release-providers [dir: string]: nothing -> any {
 	$r.stdout | from json
 }
 
+# What compose gives the migrate service that its Job takes. An app that declares flags has the local stack's PRONTO_DEPLOYMENT "dev" in compose: the Job reads its flags' defaults
+# from the deployment it runs as, so as upstream's migrate-env does (given the released deployment's name) the released one stands in, only where the key is. Never "dev" left in.
+# No deployment to be determined (none named, several on k8s, a dev-tier one) is the error `deployment` gives.
+export def migrate-environment [dir: string, compose: record]: nothing -> record {
+	let menv = ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)
+	if "PRONTO_DEPLOYMENT" not-in $menv { return $menv }
+	if not (has-deployments) { error make {msg: "the compose project's migrate service names a PRONTO_DEPLOYMENT, and the runtime has no deployments to release as: pin pronto 1.28 or later"} }
+	$menv | upsert PRONTO_DEPLOYMENT (deployment $dir).name
+}
+
 # What upstream's main unifies into the release package, and what its render-manifests adds: the
 # roles and doors of .pronto/cluster.json, the runtime's services, the images pushed (`pushed`, by
 # service: {tag, digest}), the auth settings, and migrate's environment. A seed that restates
@@ -166,16 +176,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	# From 1.29 upstream's data names the deployment it released (`App.name`, the one `--name` told it): the engine's is the Node's.
 	let named = if (has-named-release) and ($name | is-not-empty) { {name: $name} } else { {} }
 	let migrate = if "migrate" in ($compose.services | columns) {
-		# An app that declares flags has the local stack's PRONTO_DEPLOYMENT "dev" in compose: the Job reads its flags' defaults from the deployment it runs as,
-		# so as upstream's migrate-env does (given the released deployment's name) the released one stands in, only where the key is. Never "dev" left in.
-		let menv = ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)
-		let menv = if "PRONTO_DEPLOYMENT" in $menv {
-			if not (has-deployments) { error make {msg: "the compose project's migrate service names a PRONTO_DEPLOYMENT, and the runtime has no deployments to release as: pin pronto 1.28 or later"} }
-			# no deployment to be determined (none named, several on k8s, a dev-tier one) is the error `deployment` gives
-			let released = (deployment $dir)
-			$menv | upsert PRONTO_DEPLOYMENT $released.name
-		} else { $menv }
-		{migrate: {env: $menv}}
+		{migrate: {env: (migrate-environment $dir $compose)}}
 	} else { {} }
 	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).

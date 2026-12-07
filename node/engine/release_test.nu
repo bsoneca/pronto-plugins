@@ -1802,11 +1802,18 @@ def runtime-dir-1-32 []: nothing -> string {
 	$d
 }
 
+# The 1.34 runtime and module (module v1.34.1 names the 1.34.0 tool; module v1.34.0 names 1.33.0, never pinned): PRONTO_RUNTIME_1_34 (ci installs it), else mise's.
+def runtime-dir-1-34 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_34? | is-not-empty) { $env.PRONTO_RUNTIME_1_34 } else { ^mise where "github:bonisoft3/pronto@1.34.0" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.34.0 at ($d): set PRONTO_RUNTIME_1_34 or install github:bonisoft3/pronto@1.34.0"
+	$d
+}
+
 # From 1.29 the release data names the deployment (`App.name`), the App's namespace is its name, and the engine releases a preview into `<app>-rc` by moving upstream's objects there,
 # every name kept (the rc's Secrets): a preview's objects are production's, in the other namespace. Runtimes before 1.29 send no name.
 def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
-	print "test on runtimes 1.31 and 1.32 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
-	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"}] {
+	print "test on runtimes 1.31, 1.32 and 1.34 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
+	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"}] {
 		let w = (sandbox-1-28)
 		# the sandbox is removed whether the checks pass or an assert fails
 		try { named-release-checks $w $shape.rt $shape.module } catch {|e| rm -rf $w.dir; error make {msg: $e.msg} }
@@ -1904,13 +1911,23 @@ def test_the_migrate_job_runs_as_the_released_deployment [] {
 	let without = (do $data $w {REQUIRED_TABLES: "a"})
 	assert equal $without.exit_code 0 $"($without.stdout)\n($without.stderr)"
 	assert equal ($without.stdout | from json | get App.migrate.env) {REQUIRED_TABLES: "a"} "no key, no change"
-	# where no deployment can be determined the release stops, and dev is never the answer
+	# where no deployment can be determined the substitution itself stops (the auth service's lookup would too, before it: so the helper is asked alone), and dev is never the answer
 	let two = (sandbox-1-28 --config {deployments: {a: {tier: "production", target: "k8s", identity: {providers: []}}, b: {tier: "production", target: "k8s", identity: {providers: []}}}})
-	let refused = (do $data $two {PRONTO_DEPLOYMENT: "dev"})
+	let alone = {|w: record, rt: string|
+		hide-env -i PRONTO_DEPLOYMENT
+		in-world $w --runtime $rt -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment {PRONTO_DEPLOYMENT: 'dev'}\); render migrate-environment $app_info.dir $compose | to json --raw")
+	}
+	let refused = (do $alone $two $rt)
 	assert ($refused.exit_code != 0)
 	assert (has $refused.stderr "config.json has 2 deployments on k8s: name one of a, b") $refused.stderr
-	assert (not ($refused.stdout | str contains "dev")) "dev reached the data"
-	rm -rf $w.dir $two.dir
+	assert (not ($refused.stdout | str contains "dev")) "dev reached the output"
+	# a runtime before 1.28 has no deployment to release as: a migrate service that names one is refused
+	let w21 = (sandbox)
+	let old = (do $alone $w21 (runtime-dir))
+	assert ($old.exit_code != 0)
+	assert (has $old.stderr "pin pronto 1.28 or later") $old.stderr
+	assert (not ($old.stdout | str contains "dev")) "dev reached the output"
+	rm -rf $w.dir $two.dir $w21.dir
 }
 
 def with-node [w: record, change: string, then: string]: nothing -> string {

@@ -186,8 +186,8 @@ def writes [w: record, logins: list<string> = [], own: list<string> = [], app: s
 		let a = $c.args
 		match ($a | first) {
 			"apply" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | each {|o| $"apply ($o.kind)/($o.name)" } })
-			# upstream's cleanup of an earlier airlock's upgrade Job: by name before 1.34, by label (`delete job -n <ns> -l ...`) from it
-			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") and "-l" not-in $a { [$"delete job/($a.2)"] } else { [] })
+			# upstream's cleanup of an earlier airlock's upgrade Job: by name before 1.34, by label (`delete job -n <ns> -l ...component=airlock-upgrade`) from it
+			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") and not ($a | any {|x| $x | str contains "app.kubernetes.io/component=airlock-upgrade" }) { [$"delete job/($a.2)"] } else { [] })
 			# a generator-backed ExternalSecret and its Password are created once (PRONTO-2624), where upstream applies them: the same line
 			"create" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | where {|o| $o.kind in [ExternalSecret Password] } | each {|o| $"apply ($o.kind)/($o.name)" } })
 			"annotate" => [$"annotate ($a.1)"]
