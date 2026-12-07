@@ -19,7 +19,7 @@ Every rule quotes its source: a file, or the owner's dated words.
 - `mcp-flow`: `now`, `why`, `stats` and `whatif` as a read-only MCP server.
 
 **What is not true yet:**
-- Nobody has it without a checkout of pronto-plugins. The plugin installed on the owner's Mac is 0.4.0, which has no `pronto-devflow`, and `mcp-flow` is in no repository's `.mcp.json`.
+- A session still has no answer without a checkout of pronto-plugins. Plugin 0.12.0 ships `pronto-devflow` (#817) and has been installed on the owner's Mac since 2026-12-06, but its `now` and `why` fail there: devflow pins deno 2.5.0, and the Mac's cue wrapper (slot.ts) starts its keeper with `deno eval -A`, which 2.5.0 refuses. `mcp-flow` is in no repository's `.mcp.json`.
 - A what-if's lead figures are not the snapshot's: the two count different issues (FLOW-14, the issue half; PRONTO-3133). Its pull request figure is the snapshot's.
 
 **Surface rule:** the terminal verb comes first, and the page and MCP reuse its data, so nothing is built twice. Every screen should open with a verdict (MCP's `why` and `whatif` do not yet), and times shown to people are in BRT.
@@ -30,7 +30,7 @@ Every rule quotes its source: a file, or the owner's dated words.
 
 The owner approved this order on 2026-12-06. One change is one pull request.
 
-1. **Ship it (PRONTO-3130).** The plugin's version is raised, and the sprint-plan skill starts from `now` and `why`. Done when a session in pronto gets both answers without a checkout of pronto-plugins. Updating the plugin on the owner's Mac is the owner's call.
+1. **Ship it (PRONTO-3130).** Shipped in plugin 0.12.0 and the owner's Mac is updated, but not done: `now` and `why` fail there until the cue wrapper's `deno eval -A` bug is fixed. Done when a session in pronto gets both answers without a checkout of pronto-plugins.
 2. **A cache that lasts (PRONTO-3131).** Pull request timelines are kept apart from the rules and replayed on each run. Done: a change of rules reads nothing again from GitHub.
 3. **The same pull requests everywhere (PRONTO-3132).** Done: the what-ifs and the snapshot count the pull requests finished in the window, an unread source is said to be unread, and a headline on partial data says so. Walked live on 2026-12-06 over 7 days: PR to merge was 60m over 260 pull requests in both (FLOW-14 for pull requests), and the headline said that 21 issues' pull requests were not read; in an earlier run GitHub answered 502 for pronto's list, and the headline, the page and the what-ifs said the pull requests were not read (FLOW-10). An unread board and unread releases rest on their unit cases. In the JSON and MCP the raw `lead` fields (`released`, `notReleased`, `unlinked` and the like) still hold zeros for an unread source: read them together with the absent machine, until PRONTO-3133.
 4. **One lead time (PRONTO-3133).** The snapshot, the bottlenecks and the what-ifs use one set of issues and one rule: an issue still waiting for a release counts at its wait so far. Done when FLOW-14 holds.
