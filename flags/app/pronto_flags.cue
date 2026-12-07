@@ -25,7 +25,7 @@ pronto: {
 	// it, which rewrites the door's Caddyfile. flags.flagd.json, of an app that opted in to upstream's flags (flagsUpstream), is
 	// written at priority 0 too, since upstream's writer (priority 1) reads it.
 	say: say: generate: rulemap: {
-		"flags-sql": {"priority":0,"cmds":[{"do":"use ./flags/flags.nu; use ./pronto/exports.nu; exports of flagsql | flags sql"}]}
+		"flags-sql": {"priority":0,"cmds":[{"do":"use ./flags/flags.nu; use ./pronto/exports.nu; let name = (exports of flagmigration | from json); exports of flagsql | flags sql $name"}]}
 		flags: {"priority":4,"cmds":[{"do":"use ./flags/flags.nu; flags route; use ./pronto/exports.nu; exports of flagd | flags write"}]}
 		"flags-upstream": {"priority":0,"cmds":[{"do":"use ./flags/flags.nu; use ./pronto/exports.nu; exports of flagupstream | flags upstream"}]}
 	}

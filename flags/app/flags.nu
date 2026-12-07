@@ -85,9 +85,12 @@ export def write [] {
 }
 
 # The flags in the app's database (the program's `flagd.sql`), into flags/flags.sql, which an app with a
-# database lists among its raw migrations.
-export def sql [] {
-	$in | from json | save-changed flags/flags.sql
+# database lists among its raw migrations, and into flags/<name> too where the app names one (flagsMigration:
+# upstream wants a raw migration's file named as the migration is).
+export def sql [name?: any] {
+	let text = ($in | from json)
+	$text | save-changed flags/flags.sql
+	if $name != null { $text | save-changed ("flags" | path join ($name | into string)) }
 }
 
 # The app's flags in the form upstream pronto's built-in flags validate (the program's `flagd.upstream`, which `exports of

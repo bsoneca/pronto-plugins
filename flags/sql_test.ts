@@ -340,7 +340,8 @@ Deno.test("the generated flags.flagd.json: variants, accounts as a rule with no 
   eq(up.document.flags.banner.variants, { default: "off", local: "on" }, "a string flag: default and local");
   eq(up.document.flags.premium.targeting, { if: [{ in: [{ var: "targetingKey" }, [ME]] }, "on"] }, "accounts: a rule that falls through to the default variant");
   eq(up.tier, { premium: "on", ads: "off", banner: "local" }, "local values are the dev tier's defaults, where they differ");
-  eq(await cued(OPTED, "code.meta.tiers.dev.flags"), up.tier, "and the dev layer sits in the app's code, where upstream's #App reads it");
+  eq(await cued(OPTED, "code.meta.tiers.dev.flags"), {}, "the dev layer sits in the app's code, where upstream's #App reads it, and names no flag upstream's list lacks");
+  eq(await cued(`${OPTED}code: flagDefinitions: flags: {premium: _, ads: _}\n`, "code.meta.tiers.dev.flags"), { premium: "on", ads: "off" }, "but those it holds");
   eq(up.refused, [], "nothing refused");
   const client = await cued(`${OPTED}flags: arena: {default: false, local: true, accounts: ["${ME}"], client: true}\n`, "flagd.upstream");
   eq(client.refused, ["arena"], "a client flag with accounts is refused");
@@ -487,6 +488,25 @@ for (const flavor of FLAVORS) {
     eq(err, "pronto_flags: the switch compares in a read committed transaction, not repeatable read", "a snapshot taken before the lock is refused");
     eq(await chosen(pg), "live", "nothing moved");
     await pg.close();
+  });
+
+  Deno.test(label("the switch refuses no subjects while either store has a fractional rule; its lock waits 5 s at most"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    const fractional = { state: "ENABLED", variants: { a: "a", b: "b" }, defaultVariant: "a", targeting: { fractional: [["a", 50], ["b", 50]] } };
+    const message = "pronto_flags: a store has a fractional rule, which buckets by subject: give sampled players in subjects";
+    const live = await shimDb(flavor, sql);
+    eq((await live.query<{ c: string[] }>("SELECT proconfig AS c FROM pg_proc WHERE proname = 'use_store'")).rows[0].c.includes("lock_timeout=5s"), true, "use_store waits 5 s for its lock");
+    await put(live, { flags: { ...(await cued(SPEC, "flagd.document")).flags, spread: fractional } }, "bonk.example");
+    eq(await refused(live, "SELECT pronto_flags.use_store('upstream')"), message, "a fractional rule in live, no subjects");
+    eq(await refused(live, "SELECT pronto_flags.use_store('upstream', '{}')"), message, "an empty list of subjects too");
+    eq((await refused(live, "SELECT pronto_flags.use_store('upstream', $1::uuid[])", [`{${ME}}`])).startsWith("pronto_flags: "), true, "with subjects it goes on to compare");
+    eq((await refused(live, "SELECT pronto_flags.use_store('upstream', $1::uuid[])", [`{${ME}}`])) !== message, true, "and is not the fractional refusal");
+    eq((await use(live, "live")).rows[0].v, "live", "live is never refused");
+    await live.close();
+    const up = await shimDb(flavor, sql);
+    await up.query("SELECT pronto_flags.seed('r2', (SELECT jsonb_build_object('flags', jsonb_object_agg(key, definition) || $1::jsonb) FROM pronto_flags.definitions), (SELECT jsonb_object_agg(key, deployment_default) || '{\"spread\":\"a\"}'::jsonb FROM pronto_flags.definitions))", [JSON.stringify({ spread: fractional })]);
+    eq(await refused(up, "SELECT pronto_flags.use_store('upstream')"), message, "a fractional rule in upstream's definitions, no subjects");
+    await up.close();
   });
 
   Deno.test(label("a rollback to the previous release's SQL and the shim again: the readers read live meanwhile, and the switch is kept"), async () => {

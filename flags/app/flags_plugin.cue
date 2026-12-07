@@ -164,9 +164,22 @@ _flagsUpstreamOut: {
 // The export the generate rule reads (exports of flagupstream): null where the app did not opt in.
 flagd: upstream: [if flagsUpstream != _|_ {_flagsUpstreamOut}, null][0]
 
+// Only the flags upstream's list (code.flagDefinitions, which its writer derives from flags.flagd.json) already holds: a dev default
+// for one it does not know yet is refused, which would make all of `code` invalid for any rule that reads it before upstream's
+// writer has made the list (a flag just added, the first opt-in). Upstream's writer derives the list before it exports, so
+// its own run, and config.json, carry every one.
 if flagsUpstream != _|_ {
-	code: meta: tiers: dev: flags: _flagsUpstreamOut.tier
+	code: meta: tiers: dev: flags: {for k, v in _flagsUpstreamOut.tier if code.flagDefinitions.flags[k] != _|_ {(k): v}}
 }
+
+// The name of the raw migration upstream wants the flags' SQL under (upstream refuses a migration whose file is not named as
+// the migration is: the app lists `{name: "680_flags.sql", src: "flags/680_flags.sql"}`). generate writes flags/flags.sql, as
+// ever, and flags/<flagsMigration> too, where the app names one: three digits below 800, an underscore, lower-case words.
+// A name of another form fails the export (an invalid value would read as absent in a test for it, so the form is
+// held where the name is used).
+flagsMigration?: string
+_flagsMigrationForm: =~"^[0-7][0-9]{2}_[a-z][a-z0-9_]*\\.sql$"
+flagd: migration: [if flagsMigration != _|_ {flagsMigration & _flagsMigrationForm}, null][0]
 
 // The flags in the app's database too, for what the database decides by them (a feature's writes
 // refused while its flag is off): generate writes this to flags/flags.sql, which an app with a database
@@ -492,11 +505,14 @@ _flagsShimToolsSql: """
 	REVOKE EXECUTE ON FUNCTION pronto_flags.compare_stores(uuid[]) FROM PUBLIC;
 
 	-- Chooses the store the readers read. `live` always works, and takes no lock. `upstream` is refused while upstream's objects are
-	-- missing, or while the comparison (compare_stores, for the subjects given and every account the rules name) has a difference;
+	-- missing, or while the comparison (compare_stores, for the subjects given and every account the rules name) has a difference,
+	-- or when no subjects are given and either store has a `fractional` rule (it buckets players, who must be sampled);
 	-- it locks both stores against writes first, so none lands between the comparison and the switch, and the comparison's
-	-- snapshot, taken by the statement after the lock, holds everything committed before the lock was granted. Only the owner calls it.
+	-- snapshot, taken by the statement after the lock, holds everything committed before the lock was granted. The lock waits
+	-- 5 s at most (lock_timeout, for this function alone), then the switch fails and nothing moved. A writer of both stores must
+	-- write live first, then definitions, the order locked here, or it can deadlock with the switch. Only the owner calls it.
 	CREATE OR REPLACE FUNCTION pronto_flags.use_store(to_store text, subjects uuid[] DEFAULT '{}') RETURNS text
-	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp SET lock_timeout = '5s' AS $f$
 	DECLARE n bigint; sample text;
 	BEGIN
 	  IF to_store IS NULL OR to_store NOT IN ('live', 'upstream') THEN
@@ -510,6 +526,11 @@ _flagsShimToolsSql: """
 	      RAISE EXCEPTION 'pronto_flags: the switch compares in a read committed transaction, not %', current_setting('transaction_isolation');
 	    END IF;
 	    LOCK TABLE pronto_flags.live, pronto_flags.definitions IN SHARE MODE;
+	    IF coalesce(cardinality(subjects), 0) = 0 AND (
+	      EXISTS (SELECT 1 FROM pronto_flags.live l WHERE jsonb_path_exists(l.doc, '$.**.fractional'))
+	      OR EXISTS (SELECT 1 FROM pronto_flags.definitions u WHERE jsonb_path_exists(jsonb_build_array(u.definition, u.evaluators), '$.**.fractional'))) THEN
+	      RAISE EXCEPTION 'pronto_flags: a store has a fractional rule, which buckets by subject: give sampled players in subjects';
+	    END IF;
 	    SELECT count(*), string_agg(format('%s%s: %s', c.flag, coalesce(' for ' || c.subject, ''), c.difference), '; ') FILTER (WHERE c.rn <= 5)
 	      INTO n, sample FROM (SELECT x.*, row_number() OVER () AS rn FROM pronto_flags.compare_stores(subjects) x) c;
 	    IF n > 0 THEN

@@ -57,10 +57,37 @@ def generate [app: string]: nothing -> record {
 	}
 }
 
-# What upstream's writer does with flags.flagd.json before it evaluates: the list the program's `code` carries.
+# The rule that writes flags.sql, as pronto/flags.cue says it.
+def generate-sql [app: string]: nothing -> record {
+	let do = (cd $app; ^cue export pronto/flags.cue -e 'pronto.say.say.generate.rulemap."flags-sql".cmds[0].do' --out json | from json)
+	cd $app
+	with-env {SAYT_MISE_BIN: ($app | path join mise.sh), SAYT_LOG_DIR: (mktemp --directory)} {
+		do { ^$nu.current-exe -c $do } | complete
+	}
+}
+
+def sql-files [app: string]: nothing -> list<string> {
+	ls ($app | path join flags) | get name | path basename | where {|n| $n | str ends-with ".sql" } | sort
+}
+
+# What upstream's writer does with flags.flagd.json: the list the program's `code` carries, derived before it evaluates, then
+# the dev tier's defaults it evaluates into config.json.
 def write-list [app: string] {
 	let doc = (open ($app | path join flags.flagd.json) | to json)
 	$"package shop\ncode: flagDefinitions: ($doc)\n" | save --force ($app | path join program_flags.cue)
+	cd $app
+	^cue export . -e code.meta.tiers.dev.flags --out json | save --force config.json
+}
+
+# What a rule that reads `code` before upstream's writer meets: all of it, evaluated.
+def reads-code [app: string]: nothing -> bool {
+	cd $app
+	(do { ^cue export . -e code --out json } | complete | get exit_code) == 0
+}
+
+def dev-flags [app: string]: nothing -> record {
+	cd $app
+	^cue export . -e code.meta.tiers.dev.flags --out json | from json
 }
 
 def refusals [app: string]: nothing -> list<string> {
@@ -85,11 +112,14 @@ def main [] {
 	check "a client flag is marked client, a server flag is not" (($doc.flags.ads.metadata.flagSetId == "client") and ("metadata" not-in ($doc.flags.quiet | columns)))
 	check "accounts become a rule with no else, which reads the default variant for anyone else" ($doc.flags.premium.targeting == {if: [{in: [{var: "targetingKey"}, ["u1"]]}, "on"]})
 	check "a flag with no accounts has no targeting, so an override is the whole story" (("targeting" not-in ($doc.flags.banner | columns)) and ("targeting" not-in ($doc.flags.ads | columns)))
-	check "the dev tier's defaults are in the app's code, the local values that differ" ((cd $app; ^cue export . -e code.meta.tiers.dev.flags --out json | from json) == {premium: "on", ads: "off", banner: "local"})
+	check "the dev tier's defaults are in the app's code, the local values that differ, for the flags upstream's list holds" ((dev-flags $app) == {})
 	check "nothing sits at the package's top level where upstream never reads it" ((cd $app; do { ^cue export . -e meta --out json } | complete | get exit_code) != 0)
-	check "until upstream's writer has made its list, the dev tier names flags it lacks" (($first.exit_code == 0) and ((refusals $app) | length) == 3)
+	check "a rule that reads `code` after the first opt-in, before upstream's list exists, evaluates it" (reads-code $app)
+	check "and nothing is refused" ((refusals $app) == [])
 	write-list $app
-	check "and after it, nothing is refused" ((refusals $app) == [])
+	check "after upstream's writer every dev default is in code" ((dev-flags $app) == {premium: "on", ads: "off", banner: "local"})
+	check "and in the config.json it derives in that run" ((open ($app | path join config.json)) == {premium: "on", ads: "off", banner: "local"})
+	check "and nothing is refused" ((refusals $app) == [])
 
 	# A flag added: upstream's list is old when the rule runs.
 	cd $app
@@ -97,9 +127,12 @@ def main [] {
 	let second = (generate $app)
 	check "a flag added: the rule still passes against an old list" ($second.exit_code == 0)
 	check "and writes the new flag" ("extra" in (open ($app | path join flags.flagd.json) | get flags | columns))
-	check "the old list refuses the new flag's dev default until upstream's writer runs" ((refusals $app) == ["tiers.dev: unknown flag extra"])
+	check "a rule that reads `code` after the flag is added, before upstream's writer, still evaluates it" (reads-code $app)
+	check "naming only the flags upstream's list holds" ((dev-flags $app) == {premium: "on", ads: "off", banner: "local"})
+	check "and nothing is refused" ((refusals $app) == [])
 	write-list $app
-	check "and then nothing is refused" ((refusals $app) == [])
+	check "after upstream's writer the new flag's dev default is in code and in config.json" (((dev-flags $app).extra == "on") and ((open ($app | path join config.json)).extra == "on"))
+	check "and nothing is refused" ((refusals $app) == [])
 
 	let stamp = (ls ($app | path join flags.flagd.json) | get 0.modified)
 	let again = (generate $app)
@@ -114,4 +147,20 @@ def main [] {
 	let same = (make-app ($spec | str replace "premium: {default: false, local: true, accounts: [\"u1\"]}" "premium: {default: false, local: false, accounts: [\"u1\"], client: true}") true)
 	let allowed = (generate $same)
 	check "accounts on a flag whose local value is its default say nothing, so they are not refused" (($allowed.exit_code == 0) and not ("targeting" in (open ($same | path join flags.flagd.json) | get flags.premium | columns)))
+
+	# The raw migration upstream wants the flags' SQL as: named by the app, file named as the migration is.
+	let named = (make-app $spec false)
+	"package shop\nflagsMigration: \"680_flags.sql\"\n" | save ($named | path join migration.cue)
+	let wrote = (generate-sql $named)
+	check "an app that names its flags migration gets flags/<name> as well as flags/flags.sql" (($wrote.exit_code == 0) and ((sql-files $named) == ["680_flags.sql" "flags.sql"]))
+	check "the same SQL" ((open --raw ($named | path join flags 680_flags.sql)) == (open --raw ($named | path join flags flags.sql)))
+	let unnamed = (make-app $spec false)
+	let plainsql = (generate-sql $unnamed)
+	check "an app that does not name one gets flags/flags.sql alone, as ever" (($plainsql.exit_code == 0) and ((sql-files $unnamed) == ["flags.sql"]))
+	for bad in ["flags.sql" "800_flags.sql" "80_flags.sql" "680_Flags.sql" "680_flags.txt" "../680_flags.sql" "680_flags/x.sql"] {
+		let app = (make-app $spec false)
+		$"package shop\nflagsMigration: \"($bad)\"\n" | save ($app | path join migration.cue)
+		let r = (cd $app; do { ^cue export . -e flagd.migration --out json } | complete)
+		check $"a flags migration named ($bad) is refused" ($r.exit_code != 0)
+	}
 }
