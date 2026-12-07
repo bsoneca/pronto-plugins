@@ -346,7 +346,7 @@ def database [at: record, app: path, text: string] {
 }
 
 # Before anything is written anywhere (the bucket is written before the database): the write and its restore, put_both of the new
-# text then put_both of the version it replaces, in one transaction that is rolled back, so a push the database would refuse
+# text then, for a push that turns something on, put_both of the version it replaces, in one transaction that is rolled back, so a push the database would refuse
 # (what upstream cannot say while the app runs, a difference between the stores where the switch says upstream), or one whose
 # restore it would refuse, is refused here with nothing written. `before` is the generation the push replaces ("" or "0": none).
 # Only for an app that opted in; a dry run asks nothing of the database.
@@ -355,7 +355,9 @@ def database-check [at: record, app: path, text: string, before: string = ""] {
 	if not ($at.upstream? | default false) or ($cmd | is-empty) or (dry) or (has-kubeconfig $at) { return }
 	let prev = if $before in ["", "0"] { "" } else { try { store-version $at $before } catch { "" } }
 	let token = (sentinel)
-	let restore = if $prev == "" { "" } else { $"(put-call $at $prev)\n" }
+	# The restore is asked only of a push that turns something on: an off that only turns flags off is asked alone, and a restore
+	# the database would refuse later leaves the off where it landed (the loud "not rolled back" path).
+	let restore = if $prev == "" or not (turns-on ($prev | from json) ($text | from json)) { "" } else { $"(put-call $at $prev)\n" }
 	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\n($restore)SELECT '($token)';\nROLLBACK;\n" | ^sh -c $cmd } | complete)
 	if $r.exit_code != 0 or not ($r.stdout | str contains $token) { error make {msg: $"flags: the database would refuse this write or its restore \(pronto_flags.put_both, rolled back\) through ($cmd): ($r.stderr | str trim); nothing was written"} }
 	database-says $r
@@ -527,6 +529,12 @@ export def journal-file [app: path]: nothing -> string {
 	let state = ($env.XDG_STATE_HOME? | default "")
 	let root = if $state == "" { $env.HOME? | default $nu.home-dir | path join .local state } else { $state }
 	$root | path join pronto-flags $"($app | path expand | path basename).jsonl"
+}
+
+# Whether a write turns anything on: a default that moved to something other than off, or a reach that changed otherwise.
+def turns-on [old: record, new: record]: nothing -> bool {
+	let reached = (defs-between $old $new | where {|f| (reach ($old.flags | get $f)) != (reach ($new.flags | get $f)) })
+	($reached | is-not-empty) or (changes-between $old $new | any {|c| $c.to != false and $c.to != null })
 }
 
 # Every write of the live flags goes through here: it reads the version it replaces, writes the new text over

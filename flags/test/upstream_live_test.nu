@@ -184,15 +184,19 @@ check ($stale.exit_code == 0 and (both up_a) == "live true, upstream true") "a c
 uspec false
 ulive [push $up --untested "x" --sync up_a] | ignore
 
-# ---- An emergency off the database cannot take: a flag only live, whose restore would turn it on, is refused whole ----
+# ---- An off of a flag only live has, which is on, with the switch at upstream: preflighted alone, so it goes through ----
 uspec true
 ulive [push $up --untested "x" --sync up_a] | ignore
 q "UPDATE pronto_flags_switch.chosen SET store = 'upstream'" | ignore
 q "DELETE FROM pronto_flags.definitions WHERE key = 'up_a'" | ignore
 uspec false
-let nv2 = (versions)
 let only = (ulive [push $up --untested "x" --sync up_a])
-check ($only.exit_code != 0 and (err $only | str contains "would refuse this write or its restore") and (versions) == $nv2) "an off whose restore the database refuses (a flag only live, on) writes nothing: reported as a case an emergency off is not taken"
+check ($only.exit_code == 0 and (live-default up_a) == "false" and (bucket-default up_a) == false and (mirror-default up_a) == false) "an off of a flag only live has, on, with the switch at upstream, goes through: the restore is not asked of an off"
+check ((q "SELECT pronto_flags.flag_on('up_a')" | first) == "false") "and what the database reads says it is off"
+uspec true
+let nv2 = (versions)
+let onrefused = (ulive [push $up --untested "x" --sync up_a])
+check ($onrefused.exit_code != 0 and (err $onrefused | str contains "cannot be pushed on") and (versions) == $nv2) "pushing the same flag on is still refused, nothing written"
 
 rm -rf $dir
 print "flags: upstream live commands pass"
