@@ -18,6 +18,13 @@ export def free-ports [count: int]: nothing -> list<int> {
 	^python3 -I -c 'import socket,sys;ss=[socket.socket() for _ in range(int(sys.argv[1]))];[s.bind(("127.0.0.1",0)) for s in ss];print(" ".join(str(s.getsockname()[1]) for s in ss))' ($count | into string) | str trim | split row " " | into int
 }
 
+# Where the release's scratch files go: the job runner's own folder when it has one (RUNNER_TEMP, which its cleanup reaps after a
+# SIGTERM), else the system's. A lease keeps its TTL as the reaper of what a killed release held; no trap.
+export def temp-dir []: nothing -> string {
+	let runner = ($env.RUNNER_TEMP? | default "")
+	if $runner == "" { $nu.temp-dir } else { $runner }
+}
+
 # Whether the ssh process of a tunnel lives.
 export def alive [pid: int]: nothing -> bool { (^kill -0 $pid | complete).exit_code == 0 }
 
@@ -25,7 +32,7 @@ export def alive [pid: int]: nothing -> bool { (^kill -0 $pid | complete).exit_c
 # each forward: {api, buildkit, registry}.
 def open-tunnel [api: record, build: record, ports: record]: nothing -> record {
 	if not ($api.ssh =~ '^[A-Za-z_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$') { error make {msg: $"api.ssh is ($api.ssh): it must be user@host"} }
-	let log = (mktemp -t node-tunnel.XXXXXX | str trim)
+	let log = (mktemp --tmpdir-path (temp-dir) node-tunnel.XXXXXX | str trim)
 	let forwards = [
 		$"($ports.api):127.0.0.1:($api.remotePort)"
 		$"($ports.buildkit):127.0.0.1:($build.buildkit.port)"
@@ -79,7 +86,7 @@ export def with-tunnel [api: record, build: record, body: closure]: nothing -> a
 export def kubeconfig [context: string, port: int]: nothing -> string {
 	let r = (^kubectl config view --minify --flatten --context $context | complete)
 	if $r.exit_code != 0 { error make {msg: $"kubectl config view --context ($context): ($r.stderr | str trim)"} }
-	let file = (mktemp -t kubeconfig.XXXXXX | str trim)
+	let file = (mktemp --tmpdir-path (temp-dir) kubeconfig.XXXXXX | str trim)
 	^chmod 600 $file
 	$r.stdout | from yaml | update clusters {|c| $c.clusters | each {|x| $x | upsert cluster.server $"https://127.0.0.1:($port)" } } | to yaml | save -f $file
 	$file

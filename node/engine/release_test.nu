@@ -286,6 +286,11 @@ def main [] {
 	test_a_tenant_may_not_ask_for_door_egress
 	test_a_release_patches_a_recreate_strategy_before_its_apply
 	test_a_failed_rollout_undoes_only_the_changed_deployments
+	test_a_rollback_to_a_revision_the_history_lacks_fails_with_that_message
+	test_the_database_put_back_is_waited_for_and_said
+	test_a_configmap_read_fails_on_its_own_switch
+	test_scratch_files_go_under_the_runners_temp_folder
+	test_no_scratch_file_is_made_outside_the_runners_temp_folder
 	test_a_new_deployment_has_nothing_to_undo
 	test_a_failed_job_stops_before_the_deployments
 	test_a_rejected_dry_run_writes_nothing_of_the_release
@@ -880,6 +885,25 @@ def test_a_failed_rollout_undoes_only_the_changed_deployments [] {
 	let undone = (calls $w | where {|c| $c | str starts-with "rollout undo" })
 	assert equal $undone ["rollout undo deployment/aprende-crud -n aprende --to-revision=3" "rollout undo deployment/aprende-electric -n aprende --to-revision=3" "rollout undo deployment/aprende-auth -n aprende --to-revision=3"]
 	assert (not ((calls $w) | any {|c| $c | str contains "ConfigMap/pronto-release" })) "a failed release records nothing"
+	rm -rf $w.dir
+}
+
+def test_a_rollback_to_a_revision_the_history_lacks_fails_with_that_message [] {
+	print "test rollout undo --to-revision N fails when N is not in the Deployment's history, and puts it back as a new revision when it is..."
+	let w = (sandbox)
+	"4" | save -f ($w.state | path join revision aprende-crud)
+	mkdir ($w.state | path join history)
+	"1 2 4" | save -f ($w.state | path join history aprende-crud)
+	let r = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 3}] aprende | to json --raw"))
+	assert equal $r.exit_code 0 $r.stderr
+	let out = ($r.stdout | lines | last | from json)
+	assert equal $out.undone []
+	assert (has ($out.failed | first | get why) "unable to find specified revision 3 in history") $r.stdout
+	"1 3 4" | save -f ($w.state | path join history aprende-crud)
+	let ok = (in-world $w -c (script $w $"use ($engine_dir | path join rollback.nu); rollback undo [{name: aprende-crud, revision: 3}] aprende | to json --raw"))
+	let good = ($ok.stdout | lines | last | from json)
+	assert equal [$good.undone $good.failed] [["aprende-crud"] []]
+	assert equal (open --raw ($w.state | path join revision aprende-crud)) "5" "a rollback is a new revision"
 	rm -rf $w.dir
 }
 
@@ -2190,6 +2214,24 @@ def test_a_failed_read_is_never_taken_for_absent [] {
 	rm -rf $w.dir
 }
 
+def test_the_database_put_back_is_waited_for_and_said [] {
+	print "test after the image is put back the release waits for the old image, and says whether the database came back on it..."
+	let old = "reg/aprende-database:17@sha256:old"
+	for case in [{stuck: true, says: $"the database is back on ($old)"} {stuck: false, says: $"it did not come back on ($old) either: cluster/aprende-db has no ready primary on ($old)"}] {
+		let w = (sandbox)
+		for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+		$old | save -f ($w.state | path join previous_image)
+		if $case.stuck { "reg/stuck" | save -f ($w.state | path join stuck_image) } else { "" | save -f ($w.state | path join noprimary) }
+		let body = (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)")
+		let r = (in-world $w -c (script $w $body))
+		assert ($r.exit_code != 0)
+		assert (has $r.stderr "has no ready primary on") $r.stderr
+		assert (has $r.stderr $"; ($case.says)") $r.stderr
+		assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 1
+		rm -rf $w.dir
+	}
+}
+
 def test_serving_prints_the_recorded_commit [] {
 	print "test --serving prints the recorded commit (empty when none), writes nothing, and a failed read fails..."
 	let w = (sandbox)
@@ -2203,10 +2245,44 @@ def test_serving_prints_the_recorded_commit [] {
 	assert equal (writes $w) []
 	let both = (in-world $w $release_nu --app $w.app --serving --check)
 	assert ($both.exit_code != 0) "--serving goes with no other flag"
-	"" | save -f ($w.state | path join read_fail_cluster)
+	"" | save -f ($w.state | path join read_fail_configmap)
 	let bad = (in-world $w $release_nu --app $w.app --serving)
 	assert ($bad.exit_code != 0) "a failed read fails"
 	rm -rf $w.dir
+}
+
+def test_a_configmap_read_fails_on_its_own_switch [] {
+	print "test read_fail_cluster fails the database's read and not the pronto-release record's, read_fail_configmap the record's..."
+	let w = (sandbox)
+	"abc123def" | save -f ($w.state | path join serving_sha)
+	"" | save -f ($w.state | path join read_fail_cluster)
+	let r = (in-world $w $release_nu --app $w.app --serving)
+	assert equal $r.exit_code 0 $r.stderr
+	assert (has $r.stdout "serving abc123def") $r.stdout
+	rm -f ($w.state | path join read_fail_cluster)
+	"" | save -f ($w.state | path join read_fail_configmap)
+	let bad = (in-world $w $release_nu --app $w.app --serving)
+	assert ($bad.exit_code != 0) "a failed read of the record fails --serving"
+	rm -rf $w.dir
+}
+
+def test_scratch_files_go_under_the_runners_temp_folder [] {
+	print "test the release's scratch files go under RUNNER_TEMP when the runner has one, else the system's temp folder..."
+	let d = (mktemp -d -t runner-temp.XXXXXX | str trim)
+	assert equal (with-env {RUNNER_TEMP: $d} { tunnel temp-dir }) $d
+	let f = (with-env {RUNNER_TEMP: $d} { mktemp --tmpdir-path (tunnel temp-dir) node-tunnel.XXXXXX | str trim })
+	assert ($f | str starts-with $d) $f
+	assert equal (with-env {RUNNER_TEMP: null} { tunnel temp-dir }) $nu.temp-dir
+	assert equal (with-env {RUNNER_TEMP: ""} { tunnel temp-dir }) $nu.temp-dir
+	rm -rf $d
+}
+
+def test_no_scratch_file_is_made_outside_the_runners_temp_folder [] {
+	print "test every mktemp of the release and its tunnel (but the dump command, which runs on the node) names the runner's temp folder, so its cleanup reaps what a killed release left..."
+	for f in [release.nu tunnel.nu] {
+		let bad = (open --raw ($engine_dir | path join $f) | lines | where {|l| ($l =~ 'mktemp') and not ($l | str trim | str starts-with '#') and not ($l =~ 'tmpdir-path \(') and not ($l | str starts-with 'export const db_dump_client') })
+		assert equal $bad [] $"($f) makes a scratch file in the system's temp folder"
+	}
 }
 
 def test_a_failed_deployment_read_is_neither_unchanged_nor_changed [] {

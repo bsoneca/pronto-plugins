@@ -22,6 +22,7 @@ def main [] {
 	test_retiring_what_holds_state_is_refused
 	test_ssh_must_be_user_at_host
 	test_a_preview_cannot_take_the_production_host
+	test_a_preview_is_never_named_for_a_tag_production_pushes
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
@@ -324,6 +325,16 @@ def test_a_preview_cannot_take_the_production_host [] {
 	}
 	let ok = (cue-in export ./node/engine/tests/refused -e previewOwnHost --out json)
 	assert equal $ok.exit_code 0 $ok.stderr
+}
+
+def test_a_preview_is_never_named_for_a_tag_production_pushes [] {
+	print "test a preview named release, check, prod or live is refused (release and check are production's image tags), and a host must be lowercase RFC 1123 with a dot..."
+	for e in [previewRelease previewCheck previewProd previewLive] {
+		assert (refused $e | str contains "preview") $e
+	}
+	for e in [hostUppercase hostTrailingDot hostNoDot hostUnderscore productionUppercase] {
+		assert (refused $e | str contains "hosts.") $e
+	}
 }
 
 def test_a_service_is_only_what_it_says [] {

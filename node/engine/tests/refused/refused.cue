@@ -66,6 +66,19 @@ previewProduction:       schema.#Release & _base & {preview: "production"}
 previewOnProductionHost: schema.#Release & _base & {preview: "rc", hosts: rc: "app.example.com"}
 previewOwnHost:          schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com"}
 
+// A preview is never named for a tag production's release pushes (`release`, and `check` for --check --build), nor for what reads as production.
+previewRelease: schema.#Release & _base & {preview: "release"}
+previewCheck:   schema.#Release & _base & {preview: "check"}
+previewProd:    schema.#Release & _base & {preview: "prod"}
+previewLive:    schema.#Release & _base & {preview: "live"}
+
+// A public host is lowercase RFC 1123 with at least one dot, production's too.
+hostUppercase:       schema.#Release & _base & {preview: "rc", hosts: rc: "Bonk.Example"}
+hostTrailingDot:     schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com."}
+hostNoDot:           schema.#Release & _base & {preview: "rc", hosts: rc: "rc"}
+hostUnderscore:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc_1.app.example.com"}
+productionUppercase: schema.#Release & _base & {hosts: production: "App.example.com"}
+
 // A service is only what #Service says: no field it does not know, no reserved variable, no seed out of the app.
 serviceUnknownField:    schema.#Release & _base & {services: billing: {port: 8688, privileged: true}}
 serviceScratchClimbs:   schema.#Release & _base & {services: billing: {port: 8688, scratch: "/a/../b": "1Gi"}}

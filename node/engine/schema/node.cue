@@ -875,6 +875,9 @@ import (
 	interval:        =~"^[0-9]+s$" | *"30s"
 }
 
+// A public host as DNS and a certificate take it: lowercase RFC 1123 labels, at least two (a bare name routes nowhere), no trailing dot.
+#PublicHost: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$"
+
 // #Release is an app on the node.
 #Release: {
 	// The app's name: its compose project's, and the release's own Kubernetes names.
@@ -882,7 +885,8 @@ import (
 	// A pull request's or the rc's own copy of the app, in a namespace of its own beside the
 	// release's (`--preview=rc`, the engine passes `-t preview=<name>`).
 	// Never `production`, nor `metal` (it would name production's SOPS file), and its host (below) never production's: a preview must not take the live host.
-	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production" & !="metal")
+	// Nor `release` or `check`: they are the image tags production's release and `--check --build` push, so a preview of either name would overwrite production's tag. Nor `prod` or `live`, which read as production's.
+	preview: *"" | (=~"^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" & !="production" & !="metal" & !="release" & !="check" & !="prod" & !="live")
 	// The kubectl context of the node, and how its API is reached: an ssh tunnel from the
 	// Mac, a free local port of the release's own to the node's 127.0.0.1:<remotePort>.
 	context: string & !=""
@@ -916,8 +920,8 @@ import (
 	// Public hosts: production's, and each preview's that has one. A preview without one is served
 	// at <namespace>.<domainSuffix>, which nothing routes to.
 	hosts: {
-		production: string & !=""
-		[string]:   string
+		production: #PublicHost
+		[string]:   #PublicHost
 	}
 	// A preview named like a host of `hosts` that is production's own is refused (the conflict is the error).
 	_previewHostIsNotProduction: true & [if preview != "" if hosts[preview] != _|_ {hosts[preview] != hosts.production}, true][0]

@@ -24,6 +24,8 @@ export def revisions [names: list<string>, namespace: string]: nothing -> table<
 	$names | each {|n| {name: $n} | merge (state $n $namespace) }
 }
 
+# A scale-only change moves a Deployment's generation, so it counts as changed here, and `rollout undo --to-revision` on its current
+# revision is a no-op that exits 0: the result is a harmless extra line, so nothing separates the two.
 # The Deployments the release changed since `before`, and existed before (a new one has none to go back to): its revision
 # moved, or its generation did (a template accepted whose rollout the controller has not begun):
 # {changed: [{name, revision}], failed: [{name, why}]}, a Deployment whose state cannot be read being a failure, not
