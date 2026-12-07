@@ -1,0 +1,285 @@
+// Pure decision logic for `pronto-factory run` and `pronto-factory fix` (no I/O):
+// budget caps, admission checks, memory-pressure eviction, Claude JSON parsing,
+// publish refusals (.github/, secrets, duplicate PRs), attempt limits, security review triggers,
+// Opus review verdict parsing, transcript path validation, and 5% ledger cost agreement.
+// Tested as CUE cases in tests/unit/factory_run.cue.
+
+/** Effective budget cap for this attempt: min(attempt, issue - issueSpent, week - weekSpent[, overrideCap]), never below 0. */
+export function effectiveCap(caps, issueSpent, weekSpent, overrideCap = null) {
+  const remIssue = Math.max(0, caps.issue - Math.max(0, issueSpent));
+  const remWeek = Math.max(0, caps.week - Math.max(0, weekSpent));
+  const parts = [
+    { name: "attempt cap", value: Math.max(0, caps.attempt) },
+    { name: "issue cap", value: remIssue },
+    { name: "week cap", value: remWeek },
+  ];
+  if (overrideCap !== null && overrideCap !== undefined) {
+    parts.push({ name: "cli cap", value: Math.max(0, overrideCap) });
+  }
+  let best = parts[0];
+  for (const p of parts.slice(1)) {
+    if (p.value < best.value) best = p;
+  }
+  const cap = Math.round(best.value * 1e6) / 1e6;
+  if (cap <= 0) {
+    return { cap: 0, allowed: false, limiting: best.name, reason: `${best.name} exhausted` };
+  }
+  return { cap, allowed: true, limiting: best.name, reason: null };
+}
+
+/** Admission gate before starting a job (step 1 of `pronto-factory run`). */
+export function checkAdmission(state, admitCfg) {
+  const reasons = [];
+  if (!state.configExists) {
+    reasons.push("missing ~/.config/pronto/factory.cue (public placeholders never run a job)");
+  }
+  if (!(state.cap > 0)) {
+    reasons.push(state.capReason ?? "budget cap exhausted");
+  }
+  if (state.releaseHeld) {
+    reasons.push("a release holds or waits for the machine");
+  }
+  if (Array.isArray(state.foreignVms) && state.foreignVms.length > 0) {
+    reasons.push(`foreign Colima VM running: ${state.foreignVms.join(", ")}`);
+  }
+  if (state.freeMemFrac === null || state.freeMemFrac === undefined || !Number.isFinite(state.freeMemFrac)) {
+    reasons.push("could not read host free memory");
+  } else if (state.freeMemFrac < admitCfg.freeMemMin) {
+    reasons.push(`free memory ${(state.freeMemFrac * 100).toFixed(1)}% below ${(admitCfg.freeMemMin * 100).toFixed(0)}%`);
+  }
+  if (state.swapGB === null || state.swapGB === undefined || !Number.isFinite(state.swapGB)) {
+    reasons.push("could not read host swap usage");
+  } else if (state.swapGB > admitCfg.swapMaxGB) {
+    reasons.push(`swap ${state.swapGB.toFixed(2)} GB above ${admitCfg.swapMaxGB} GB`);
+  }
+  return { admitted: reasons.length === 0, reasons };
+}
+
+/** Checks whether the trailing uninterrupted window of memory/swap pressure meets `evictCfg.forSeconds`.
+ * `samples`: array of `{ atMs, freeMemFrac, swapGB }`, oldest first. */
+export function shouldEvict(samples, evictCfg) {
+  if (!Array.isArray(samples) || samples.length === 0) {
+    return { evict: false, pressureSeconds: 0, reason: null };
+  }
+  const under = (s) =>
+    (Number.isFinite(s.freeMemFrac) && s.freeMemFrac < evictCfg.freeMemBelow) ||
+    (Number.isFinite(s.swapGB) && s.swapGB > evictCfg.swapAboveGB);
+  const last = samples[samples.length - 1];
+  if (!under(last)) return { evict: false, pressureSeconds: 0, reason: null };
+  let start = last;
+  for (let i = samples.length - 2; i >= 0; i--) {
+    if (!under(samples[i])) break;
+    start = samples[i];
+  }
+  const pressureSeconds = Math.max(0, (last.atMs - start.atMs) / 1000);
+  if (pressureSeconds >= evictCfg.forSeconds) {
+    const why = Number.isFinite(last.freeMemFrac) && last.freeMemFrac < evictCfg.freeMemBelow
+      ? `free memory ${(last.freeMemFrac * 100).toFixed(1)}% below ${(evictCfg.freeMemBelow * 100).toFixed(0)}% for ${Math.round(pressureSeconds)}s`
+      : `swap ${last.swapGB.toFixed(2)} GB above ${evictCfg.swapAboveGB} GB for ${Math.round(pressureSeconds)}s`;
+    return { evict: true, pressureSeconds, reason: why };
+  }
+  return { evict: false, pressureSeconds, reason: null };
+}
+
+/** Parses `claude -p --output-format json` stdout into a structured outcome and factory exit code:
+ *   0 = success, 5 = budget cap reached, 6 = Claude error. */
+export function parseClaudeResult(stdoutText, processExit = 0) {
+  const raw = String(stdoutText ?? "").trim();
+  let data = null;
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      const lines = raw.split(/\r?\n/).reverse();
+      for (const l of lines) {
+        try {
+          const obj = JSON.parse(l.trim());
+          if (obj && typeof obj === "object") {
+            data = obj;
+            break;
+          }
+        } catch { /* keep scanning */ }
+      }
+    }
+  }
+  if (!data || typeof data !== "object") {
+    return {
+      exit: processExit === 0 ? 6 : 6,
+      reason: "unparseable claude json output",
+      costUsd: null,
+      session: null,
+      subtype: null,
+      text: "",
+    };
+  }
+  const costUsd = typeof data.total_cost_usd === "number" && Number.isFinite(data.total_cost_usd) ? data.total_cost_usd : null;
+  const session = typeof data.session_id === "string" && data.session_id ? data.session_id : null;
+  const subtype = typeof data.subtype === "string" ? data.subtype : null;
+  const text = typeof data.result === "string" ? data.result : "";
+  const isError = Boolean(data.is_error);
+  if (subtype && /budget/i.test(subtype)) {
+    return { exit: 5, reason: subtype, costUsd, session, subtype, text };
+  }
+  if (isError || processExit !== 0) {
+    return { exit: 6, reason: subtype ?? `claude exited ${processExit}`, costUsd, session, subtype, text };
+  }
+  return { exit: 0, reason: null, costUsd, session, subtype, text };
+}
+
+/** Publish gate (step 5): refuses any change under `.github/`, any scanner config/ignore file (`.gitleaksignore`, `.gitleaks.toml`),
+ * any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch. */
+export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr = null }) {
+  const files = changedFiles.map((f) => String(f).replace(/^\.\/+/, ""));
+  if (files.length === 0) {
+    return { ok: false, action: "refuse", reason: "no changed files to publish" };
+  }
+  const ghFiles = files.filter((f) => f === ".github" || f.startsWith(".github/") || f.includes("/.github/"));
+  if (ghFiles.length > 0) {
+    return { ok: false, action: "refuse", reason: `refused .github/ change: ${ghFiles.join(", ")}` };
+  }
+  const scanFiles = files.filter((f) => /(?:^|\/)\.gitleaks(?:ignore|\.toml)$/i.test(f));
+  if (scanFiles.length > 0) {
+    return { ok: false, action: "refuse", reason: `refused secret-scanner config change: ${scanFiles.join(", ")}` };
+  }
+  if (Number(secretFindings) > 0) {
+    return { ok: false, action: "refuse", reason: `secret scan found ${secretFindings} finding(s)` };
+  }
+  return {
+    ok: true,
+    action: existingPr ? "update" : "create",
+    existingPr: existingPr ?? null,
+    reason: null,
+  };
+}
+
+/** Enforces at most 3 implement and 3 fix attempts per issue. */
+export function checkAttemptLimit(attempts, kind, jobCfg = { maxImplementAttempts: 3, maxFixAttempts: 3 }) {
+  if (kind !== "implement" && kind !== "fix") {
+    throw new Error(`unknown attempt kind: ${kind}`);
+  }
+  const limit = kind === "implement" ? jobCfg.maxImplementAttempts : jobCfg.maxFixAttempts;
+  const count = (attempts ?? []).filter((a) => a.kind === kind).length;
+  return {
+    allowed: count < limit,
+    count,
+    limit,
+    nextN: count + 1,
+    reason: count < limit ? null : `${kind} attempt limit reached (${count}/${limit})`,
+  };
+}
+
+const SENSITIVE_PATH_RE = /(?:^|\/)(?:auth|oauth|login|signin|sign-in|session|cookie|jwt|passkey|rbac|acl|policy|perm|identity|secrets?|sops|billing|stripe|payments?|money|security|gateway|sandbox|crypto|tokens?|keys?|users?|privacy|pii)(?:\/|\.|$|-|_)|(?:^|\/)factory\/run\.(?:[jt]s)$/i;
+
+/** Whether a PR diff touches auth, secrets, money, runner token handling, or user data and therefore requires the Opus security review pass. */
+export function needsSecurityReview(changedFiles = []) {
+  return changedFiles.some((f) => SENSITIVE_PATH_RE.test(String(f)));
+}
+
+/** Splits NUL-delimited output of `git diff --no-renames -z --name-only` into raw unquoted paths. */
+export function parseNulPaths(nulText) {
+  return String(nulText ?? "").split("\0").filter((p) => p.length > 0);
+}
+
+/** Checks whether any holder or queue ticket record from `machine/slot.ts` indicates a live release hold (`prio=release` with positive weight). */
+export function hasReleaseHold(records = []) {
+  for (const raw of records) {
+    const line = String(raw ?? "").trim();
+    if (!line || !/\bprio=release\b/.test(line)) continue;
+    const cols = line.split(/\s+/);
+    // Holder pid file: "<pid> <weight> ... prio=release", queue ticket: "<weight> ... prio=release"
+    const w0 = Number(cols[0]);
+    const w1 = Number(cols[1]);
+    if ((Number.isFinite(w0) && w0 > 0 && cols.length >= 2) || (Number.isFinite(w1) && w1 > 0)) {
+      // For holder files (`pid weight ...`), cols[1] must be > 0; for tickets (`weight ...`), cols[0] > 0.
+      const isTicket = /^\d+(?:\.\d+)?\s+(?:nested=|mem=|prio=)/.test(line);
+      if (isTicket ? w0 > 0 : w1 > 0) return true;
+    }
+  }
+  return false;
+}
+
+/** Strips HTML comments iteratively and escapes any remaining comment delimiters so nested comments can never forge an `opus-review` marker. */
+export function sanitizeReviewBody(text) {
+  let cur = String(text ?? "");
+  for (;;) {
+    const next = cur.replace(/<!--[\s\S]*?-->/g, "");
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;").trim();
+}
+
+/** Parses an Opus review response requiring an exact `VERDICT: PASS` or `VERDICT: FAIL` as the last non-empty line,
+ * and produces the exact marker on PASS. Refuses to emit a marker if a security review was required and did not pass. */
+export function parseReviewVerdict(text, headSha, { securityRequired = false, securityPassed = false } = {}) {
+  const lines = String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const last = lines.length ? lines[lines.length - 1] : "";
+  const m = /^VERDICT:\s*(PASS|FAIL)$/.exec(last);
+  const verdict = m ? m[1] : "FAIL";
+  const shaOk = typeof headSha === "string" && /^[0-9a-f]{40}$/i.test(headSha);
+  if (verdict !== "PASS") {
+    return { passed: false, marker: null, reason: "code review did not pass" };
+  }
+  if (!shaOk) {
+    return { passed: false, marker: null, reason: "invalid 40-char head SHA" };
+  }
+  if (securityRequired && !securityPassed) {
+    return { passed: false, marker: null, reason: "security review required and did not pass" };
+  }
+  const secVal = securityRequired ? "pass" : "n/a";
+  return {
+    passed: true,
+    marker: `<!-- opus-review: ${headSha.toLowerCase()} code=pass security=${secVal} -->`,
+    reason: null,
+  };
+}
+
+/** Validates a transcript file copied out of an untrusted job container (step 7):
+ * only regular `*.jsonl` files under `projects/`, never symlinks, path traversals, or other files. */
+export function validateTranscriptEntry(relPath, { isFile = false, isSymlink = false } = {}) {
+  const p = String(relPath ?? "");
+  if (!isFile || isSymlink) return { ok: false, reason: "not a regular file" };
+  if (!p || p.startsWith("/") || p.includes("\\") || p.split("/").includes("..")) {
+    return { ok: false, reason: "unsafe relative path" };
+  }
+  if (!p.endsWith(".jsonl")) return { ok: false, reason: "not a .jsonl file" };
+  return { ok: true, reason: null };
+}
+
+/** Builds a clean git branch name `<key>/<slug>` from an issue key and title. */
+export function branchName(key, title = "work") {
+  const k = String(key ?? "").trim().toLowerCase();
+  if (!/^[a-z]+-\d+$/.test(k)) throw new Error(`invalid issue key: ${key}`);
+  const slug = String(title ?? "work")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "work";
+  return `${k}/${slug}`;
+}
+
+/** Builds the implementation brief handed to `claude -p` inside the job container. */
+export function buildBrief(issue, rulesText = "") {
+  const lines = [
+    `Implement ${issue.key}: ${issue.title}`,
+    "",
+    issue.description ? `Description:\n${issue.description}` : "",
+    issue.acceptance ? `Acceptance:\n${issue.acceptance}` : "",
+    rulesText ? `Repository rules:\n${rulesText}` : "",
+    "Commit your changes on the current branch before finishing. Never touch .github/ files or commit secrets.",
+  ].filter(Boolean);
+  return lines.join("\n\n");
+}
+
+/** Checks whether Claude's reported `total_cost_usd` and the ledger's transcript sum agree within `tolerance` (default 5%). */
+export function costAgreement(claudeCostUsd, ledgerCostUsd, tolerance = 0.05) {
+  const a = Number(claudeCostUsd);
+  const b = Number(ledgerCostUsd);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a < 0 || b < 0) {
+    return { within: false, diffRatio: null };
+  }
+  const denom = Math.max(a, b);
+  if (denom === 0) return { within: true, diffRatio: 0 };
+  const diffRatio = Math.abs(a - b) / denom;
+  return { within: diffRatio <= tolerance, diffRatio };
+}

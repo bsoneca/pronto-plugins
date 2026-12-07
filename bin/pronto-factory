@@ -4,6 +4,8 @@
 #   bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]...]
 #   bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]
 #   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
+#   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
+#   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
@@ -26,8 +28,15 @@ case "$cmd" in
     fi
     exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory spike" -- deno run --no-config --allow-read --allow-write="$cache,$HOME/.colima,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=colima,docker,git,sysctl factory/spike/spike.ts "$@"
     ;;
+  run|fix)
+    if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
+      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=cue,colima,sysctl factory/run.ts "$@"
+    fi
+    key="${2:-job}"
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory $cmd $key" -- deno run --no-config -A factory/run.ts "$@"
+    ;;
   *)
-    echo "usage: pronto-factory ledger|vm|spike ..." >&2
+    echo "usage: pronto-factory ledger|vm|spike|run|fix ..." >&2
     exit 2
     ;;
 esac

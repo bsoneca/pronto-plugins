@@ -1,8 +1,7 @@
-// What the factory ledger's cases call beyond factory/ledger.js itself (tests/unit/factory_ledger.cue, namespace `factoryrun`): records to rows, the
-// committed prices against the CUE's, and factory/ledger.ts importing a folder of fixture transcripts into a temporary database.
-import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
-import { importAll, linesOf, open, rowsBetween, undated } from '../../factory/ledger.ts';
-import { summarise } from '../../factory/ledger.js';
+// What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
+// records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
+import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
+import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
 
@@ -84,7 +83,6 @@ export async function importRuns(files, change) {
     const out = [];
     for (const step of [null, null, change]) {
       if (step) {
-        // a rewritten file differs in size, so it is read again
         write(step);
         await new Promise((r) => setTimeout(r, 5));
       }
@@ -135,6 +133,30 @@ export async function importSeq(steps) {
       out.push({ read: read.read, unchanged: read.unchanged, failed: read.failed, requests: s.total.requests + dateless, undated: dateless, issues });
     }
     return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Records attempts and transcript rows in a temporary SQLite ledger, then returns attemptsSummary and spendForCaps. */
+export async function attemptsRoundTrip(files, attempts, key, from, to) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attempts-' });
+  const dbPath = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  try {
+    for (const f of files ?? []) {
+      const p = `${projects}/${f.path}`;
+      Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+      Deno.writeTextFileSync(p, jsonl(f.records));
+    }
+    await importAll(projects, dbPath, null);
+    const db = open(dbPath);
+    for (const a of attempts ?? []) recordAttempt(db, a);
+    const forKey = attemptsForKey(db, key);
+    const summary = attemptsSummary(db, from, to);
+    const caps = spendForCaps(db, key, from, to);
+    db.close();
+    return { count: forKey.length, summary, caps };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
