@@ -546,12 +546,20 @@ jobs:
       # The keys routes are adapted by the same Caddy ($CADDY): a test that finds none is ignored.
       - name: Test the keys service (PGlite)
         run: deno lint --no-config --ignore=identity/keys/vendor identity/keys && deno test --no-config --allow-net --allow-read --allow-write --allow-env --allow-run identity/keys
+      # The shim's tests run on upstream's own flags/store.sql (pronto 1.34.0's, the one 1.34.1 carries), over stubs of mecha's.
       - name: Test the flags installer
-        run: deno lint --no-config flags && deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.34.0
+          PRONTO_FLAGS_RUNTIME=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.34.0 | tail -n 1)
+          test -f "$PRONTO_FLAGS_RUNTIME/flags/store.sql"
+          export UPSTREAM_STORE_SQL="$PRONTO_FLAGS_RUNTIME/flags/store.sql"
+          deno lint --no-config flags && deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags
       - name: Test the flags live commands
         run: sayt --script tools.nu nu flags/test/live_test.nu
       - name: Test the flags route with the keys plugin installed
         run: sayt --script tools.nu nu flags/test/route_test.nu
+      - name: Test the flags for upstream's store
+        run: sayt --script tools.nu nu flags/test/upstream_test.nu
       - name: Test the armies kind of the push
         run: sayt --script tools.nu nu flags/test/armies_test.nu
       - name: The identity broker on a metal cluster

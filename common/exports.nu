@@ -17,6 +17,8 @@ const exports = [
 	{name: "perf", expr: "perf.out", rule: "perf"}
 	{name: "flagd", expr: "flagd.document", rule: "flags"}
 	{name: "flagsql", expr: "flagd.sql", rule: "flags"}
+	{name: "flagupstream", expr: "[if flagd.upstream != _|_ {flagd.upstream}, null][0]", rule: "flags"}
+	{name: "flagmigration", expr: "[if flagd.migration != _|_ {flagd.migration}, null][0]", rule: "flags"}
 	{name: "adsense", expr: "adsense", rule: "ads"}
 	{name: "umami", expr: "analytics.umami", rule: "analytics"}
 	{name: "errors", expr: "errors", rule: "errors"}

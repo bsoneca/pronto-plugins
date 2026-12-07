@@ -202,3 +202,402 @@ Deno.test("a fractional rule that is malformed raises", async () => {
   eq(await refusal("num"), "answered", "a bucketing value the context lacks reads the default variant");
   await pg.close();
 });
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The shim (flagsUpstream): the same readers over either store, a switch between them, and the comparison that guards it.
+//
+// What is real and what is a stand-in. Upstream's evaluator (pronto_flags.evaluate) is PL/V8 over flagd-core, which PGlite
+// cannot load, so in every run it is a stand-in here: it answers as mecha's evaluate.js does (the default variant's value for no
+// subject; with one, the variant the targeting names, else the default variant) for the one rule shape the generator writes,
+// `if in targetingKey`, and raises on any other. Everything else upstream-shaped is, by default, a stand-in too: a table and
+// functions of upstream's names and columns written for this test (STANDIN). With UPSTREAM_STORE_SQL naming upstream's own
+// flags/store.sql (v1.34.1), the same tests run again on that file, loaded as it is over stubs of mecha's rls_exempt table,
+// rls_protect procedure and the anon and app_user roles; only evaluate stays the stand-in.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const OPTED = `${SPEC}\nflagsUpstream: true\n`;
+// deno-lint-ignore no-explicit-any
+const cache = new Map<string, any>();
+const cued = async (spec: string, expr: string) => {
+  const k = `${expr}\n${spec}`;
+  if (!cache.has(k)) cache.set(k, await exported(spec, expr));
+  return cache.get(k);
+};
+
+const ROLES = `DO $r$ BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'app_user') THEN CREATE ROLE app_user; END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
+END $r$;`;
+
+// The evaluator stand-in. A hook: a test that wants to know it was not asked sets pronto_flags.evaluate_trace.
+const EVALUATE = `
+CREATE OR REPLACE FUNCTION pronto_flags.evaluate(doc jsonb, key text, subject text) RETURNS jsonb LANGUAGE plpgsql AS $e$
+DECLARE f jsonb := doc -> 'flags' -> key; v text; t jsonb; r text;
+BEGIN
+  IF f IS NULL THEN RAISE EXCEPTION 'FLAG_NOT_FOUND: %', key; END IF;
+  IF current_setting('pronto_flags.evaluate_forbidden', true) = 'on' THEN RAISE EXCEPTION 'the evaluator was asked about %', key; END IF;
+  v := f ->> 'defaultVariant'; t := f -> 'targeting';
+  IF subject IS NOT NULL AND t IS NOT NULL AND t <> '{}'::jsonb AND coalesce(f ->> 'state', 'ENABLED') = 'ENABLED' THEN
+    IF t #> '{if,0,in,0,var}' <> '"targetingKey"'::jsonb OR t -> 'if' -> 1 IS NULL THEN RAISE EXCEPTION 'stand-in evaluator: unsupported targeting %', t; END IF;
+    IF (t #> '{if,0,in,1}') @> to_jsonb(subject) THEN r := t #>> '{if,1}'; END IF;
+    IF r IS NOT NULL AND f -> 'variants' ? r THEN v := r; END IF;
+  END IF;
+  RETURN jsonb_build_object('value', f -> 'variants' -> v, 'variant', v);
+END $e$;
+REVOKE ALL ON FUNCTION pronto_flags.evaluate(jsonb, text, text) FROM PUBLIC;
+`;
+
+// Upstream's store as the shim meets it, written for this test: the same names, columns and grants as store.sql's.
+const STANDIN = `
+CREATE SCHEMA IF NOT EXISTS pronto_flags;
+GRANT USAGE ON SCHEMA pronto_flags TO PUBLIC;
+CREATE TABLE IF NOT EXISTS pronto_flags.definitions (
+  key text PRIMARY KEY, definition jsonb NOT NULL, evaluators jsonb NOT NULL, deployment_default text NOT NULL,
+  override_variant text, value_overrides jsonb NOT NULL DEFAULT '{}', removed_in text, changed_at timestamptz NOT NULL DEFAULT now());
+CREATE OR REPLACE FUNCTION pronto_flags.effective(d pronto_flags.definitions) RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = pg_catalog AS $s$
+  SELECT d.definition || jsonb_build_object('variants', (d.definition -> 'variants') || d.value_overrides, 'defaultVariant', coalesce(d.override_variant, d.deployment_default))
+$s$;
+CREATE OR REPLACE FUNCTION pronto_flags.seed(release_id text, document jsonb, defaults jsonb) RETURNS void LANGUAGE sql AS $s$
+  INSERT INTO pronto_flags.definitions (key, definition, evaluators, deployment_default)
+    SELECT key, value, '{}'::jsonb, defaults ->> key FROM jsonb_each(document -> 'flags')
+  ON CONFLICT (key) DO UPDATE SET definition = excluded.definition, deployment_default = excluded.deployment_default
+$s$;
+REVOKE ALL ON FUNCTION pronto_flags.seed(text, jsonb, jsonb) FROM PUBLIC;
+CREATE OR REPLACE FUNCTION pronto_flags.resolved(key text, subject text) RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $s$
+DECLARE doc jsonb;
+BEGIN
+  SELECT jsonb_build_object('flags', jsonb_build_object(d.key, pronto_flags.effective(d)), '$evaluators', d.evaluators) INTO doc FROM pronto_flags.definitions d WHERE d.key = resolved.key;
+  IF NOT FOUND THEN RAISE EXCEPTION 'FLAG_NOT_FOUND: %', key; END IF;
+  RETURN pronto_flags.evaluate(doc, key, subject);
+END $s$;
+REVOKE ALL ON FUNCTION pronto_flags.resolved(text, text) FROM PUBLIC;
+`;
+
+// What store.sql needs of mecha, as stubs: its exemption table, its row-level-security procedure.
+const MECHA_STUBS = `
+CREATE SCHEMA IF NOT EXISTS mecha;
+CREATE TABLE IF NOT EXISTS mecha.rls_exempt (tbl text PRIMARY KEY, reason text);
+CREATE OR REPLACE PROCEDURE public.rls_protect(t regclass) LANGUAGE sql AS 'SELECT 1';
+`;
+
+const realStore = Deno.env.get("UPSTREAM_STORE_SQL");
+const FLAVORS = [{ name: "stand-in", real: false }, ...(realStore ? [{ name: "upstream store.sql", real: true }] : [])];
+const upstreamSql = async (real: boolean) => real
+  ? `${ROLES}\n${MECHA_STUBS}\n${await Deno.readTextFile(realStore!)}\n${EVALUATE}`
+  : `${ROLES}\n${STANDIN}\n${EVALUATE}`;
+
+// A database as a release leaves it: ours (opted in, or not), upstream's objects when asked, the live store's document.
+async function shimDb(flavor: { real: boolean } | null, sql: string, seeded = true) {
+  const pg = new PGlite();
+  await pg.exec(ROLES);
+  await pg.exec(sql);
+  await put(pg, await cued(SPEC, "flagd.document"), "bonk.example");
+  if (flavor) await upstreamSeed(pg, flavor, seeded);
+  return pg;
+}
+async function upstreamSeed(pg: PGlite, flavor: { real: boolean }, seeded = true) {
+  await pg.exec(await upstreamSql(flavor.real));
+  if (!seeded) return;
+  const doc = await cued(OPTED, "flagd.upstream.document");
+  const defaults = Object.fromEntries(Object.entries(doc.flags as Record<string, { defaultVariant: string }>).map(([k, f]) => [k, f.defaultVariant]));
+  await pg.query("SELECT pronto_flags.seed('r1', $1::jsonb, $2::jsonb)", [JSON.stringify(doc), JSON.stringify(defaults)]);
+}
+const use = (pg: PGlite, store: string, subjects: string[] = []) => pg.query<{ v: string }>("SELECT pronto_flags.use_store($1, $2::uuid[]) AS v", [store, `{${subjects.join(",")}}`]);
+const diffs = async (pg: PGlite, subjects: string[] = []) =>
+  (await pg.query<{ flag: string; subject: string | null; difference: string }>("SELECT flag, subject, difference FROM pronto_flags.compare_stores($1::uuid[]) ORDER BY flag, subject NULLS FIRST", [`{${subjects.join(",")}}`])).rows;
+const chosen = async (pg: PGlite) => (await pg.query<{ store: string }>("SELECT store FROM pronto_flags_switch.chosen")).rows[0].store;
+const refused = async (pg: PGlite, sql: string, params: unknown[] = []) => { try { await pg.query(sql, params); } catch (e) { return (e as Error).message; } return "answered"; };
+const readings = async (pg: PGlite) => ({
+  premium: [await on(pg, "premium"), await on(pg, "premium", OTHER), await on(pg, "premium", ME)],
+  ads: [await on(pg, "ads"), await on(pg, "ads", ME)],
+  banner: [await value(pg, "banner"), await value(pg, "banner", ME)],
+  quiet: await on(pg, "quiet"),
+  unknown: [await on(pg, "nope"), await value(pg, "nope", ME)],
+  strict: [(await pg.query<{ v: boolean }>("SELECT pronto_flags.flag_on_strict('premium', $1::uuid) AS v", [ME])).rows[0].v, (await pg.query<{ v: boolean }>("SELECT pronto_flags.flag_on_strict('nope') AS v")).rows[0].v],
+});
+const AS_READ = { premium: [false, false, true], ads: [true, true], banner: ["off", "off"], quiet: false, unknown: [false, null], strict: [true, false] };
+
+Deno.test("an app that did not opt in generates what it did: no shim, and the same document", async () => {
+  const plain = await cued(SPEC, "flagd.sql") as string;
+  for (const name of ["pronto_flags_switch", "flag_read_live", "flag_read_upstream", "compare_stores", "use_store"]) eq(plain.includes(name), false, `${name} not in the plain SQL`);
+  eq(plain.includes("CREATE OR REPLACE FUNCTION pronto_flags.flag_read(flag text, player uuid)"), true, "flag_read is defined as before");
+  eq(await cued(OPTED, "flagd.document"), await cued(SPEC, "flagd.document"), "opting in leaves flagd's document alone");
+  const sql = await cued(OPTED, "flagd.sql") as string;
+  eq(sql.includes("CREATE OR REPLACE FUNCTION pronto_flags.flag_read_live(flag text, player uuid)"), true, "opted in: the live reader keeps the old body under another name");
+  eq((sql.match(/CREATE OR REPLACE FUNCTION pronto_flags\.flag_(value|on|on_strict)\(/g) ?? []).length, 3, "the public readers are defined once each");
+  // Opting in adds the shim and renames the live reader: take those out and what is left is the plain SQL, byte for byte.
+  const stripped = sql
+    .replace(/\n-- Which store the readers read[\s\S]*?flag_read_upstream\(text, uuid\) FROM PUBLIC;\n/, "\n")
+    .replace(/\n-- Every flag in both stores[\s\S]*$/, "")
+    .replace("pronto_flags.flag_read_live(flag text, player uuid)", "pronto_flags.flag_read(flag text, player uuid)");
+  eq(stripped.length > 1000 && stripped === plain, true, "opted in, less the shim, is what an app that did not opt in gets");
+  eq(await cued(SPEC, "flagd.upstream"), null, "and its flagd.upstream is null");
+});
+
+Deno.test("the generated flags.flagd.json: variants, accounts as a rule with no else, the dev tier's defaults, a refusal for a client flag with accounts", async () => {
+  const up = await cued(OPTED, "flagd.upstream");
+  eq(up.document.flags.ads, { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "on" }, "a boolean flag: on and off");
+  eq(up.document.flags.banner.variants, { default: "off", local: "on" }, "a string flag: default and local");
+  eq(up.document.flags.premium.targeting, { if: [{ in: [{ var: "targetingKey" }, [ME]] }, "on"] }, "accounts: a rule that falls through to the default variant");
+  eq(up.tier, { premium: "on", ads: "off", banner: "local" }, "local values are the dev tier's defaults, where they differ");
+  eq(await cued(OPTED, "code.meta.tiers.dev.flags"), {}, "the dev layer sits in the app's code, where upstream's #App reads it, and names no flag upstream's list lacks");
+  eq(await cued(`${OPTED}code: flagDefinitions: flags: {premium: _, ads: _}\n`, "code.meta.tiers.dev.flags"), { premium: "on", ads: "off" }, "but those it holds");
+  eq(up.refused, [], "nothing refused");
+  const client = await cued(`${OPTED}flags: arena: {default: false, local: true, accounts: ["${ME}"], client: true}\n`, "flagd.upstream");
+  eq(client.refused, ["arena"], "a client flag with accounts is refused");
+  eq("targeting" in client.document.flags.arena, false, "its accounts are never written");
+  const same = await cued(`${OPTED}flags: {arena: {default: true, local: true, accounts: ["${ME}"], client: true}, gate: {default: false, local: false, accounts: ["${ME}"]}}\n`, "flagd.upstream");
+  eq(same.refused, [], "accounts where local is the default say nothing: not refused");
+  eq("targeting" in same.document.flags.gate, false, "and write no rule");
+  eq("arena" in same.tier || "gate" in same.tier, false, "nor a dev default");
+});
+
+for (const flavor of FLAVORS) {
+  const label = (s: string) => `${s} [upstream: ${flavor.name}]`;
+
+  Deno.test(label("both stores answer every reader alike: on, off, targeted, unknown, an explicit player"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    const live = await shimDb(null, sql);
+    eq(await readings(live), AS_READ, "switch on live");
+    eq(await chosen(live), "live", "the switch starts at live");
+    const plainSql = await cued(SPEC, "flagd.sql") as string;
+    const old = await shimDb(null, plainSql);
+    eq(await readings(old), AS_READ, "the readers as an app without the shim has them");
+    await old.close();
+    await upstreamSeed(live, flavor);
+    eq(await diffs(live, [ME, OTHER, TESTER]), [], "no differences for these subjects");
+    eq((await use(live, "upstream", [ME, OTHER, TESTER])).rows[0].v, "upstream", "switched");
+    eq(await readings(live), AS_READ, "switch on upstream");
+    await live.close();
+  });
+
+  Deno.test(label("the untargeted path never asks upstream's evaluator; a targeted one with a player does"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    await use(pg, "upstream");
+    await pg.exec("SET pronto_flags.evaluate_forbidden = 'on'");
+    eq(await on(pg, "ads", ME), true, "an untargeted flag, a player");
+    eq(await on(pg, "quiet"), false, "an untargeted flag, none");
+    eq(await on(pg, "premium"), false, "a targeted flag with no player reads its default variant");
+    const err = await refused(pg, "SELECT pronto_flags.flag_on('premium', $1::uuid)", [ME]);
+    eq(err, `the evaluator was asked about premium`, "a targeted flag with a player asks it");
+    await pg.close();
+  });
+
+  Deno.test(label("an explicit player is honoured whoever the caller is, session or none"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    await use(pg, "upstream");
+    eq(await on(pg, "premium", ME), true, "no session at all");
+    await pg.exec(`SELECT set_config('request.jwt.claims', '{"sub":"${OTHER}"}', false)`);
+    eq(await on(pg, "premium", ME), true, "a session of someone else: the player argument wins");
+    eq(await on(pg, "premium"), false, "no player argument: no one, never the session's sub");
+    await pg.close();
+  });
+
+  Deno.test(label("the comparison finds a value mismatch, per subject, and a flag only one store has; the switch refuses them, and back to live always works"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    eq(await diffs(pg, [ME, OTHER]), [], "equal stores: nothing");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = 'on' WHERE key = 'quiet'");
+    eq(await diffs(pg), [
+      { flag: "quiet", subject: null, difference: "value differs" },
+      { flag: "quiet", subject: ME, difference: "value differs" },
+    ], "an override on one side: for no subject, and for the account the rules name");
+    const err = await refused(pg, "SELECT pronto_flags.use_store('upstream')");
+    eq(err.startsWith("pronto_flags: 2 differences between the stores, the switch stays: quiet: value differs"), true, `refused, saying which: ${err}`);
+    eq(await chosen(pg), "live", "the switch stayed");
+    eq(await on(pg, "quiet"), false, "and the readers read live");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = NULL WHERE key = 'quiet'");
+    // A subject-only difference: upstream's rule names OTHER too. No subject is given, and the comparison finds it.
+    await pg.query("UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{targeting,if,0,in,1}', $1::jsonb) WHERE key = 'premium'", [JSON.stringify([ME, OTHER])]);
+    eq(await diffs(pg), [{ flag: "premium", subject: OTHER, difference: "value differs" }], "the account upstream's rule names, compared though not asked for");
+    eq((await refused(pg, "SELECT pronto_flags.use_store('upstream')")).includes("premium for " + OTHER), true, "and refused with no subjects given");
+    await pg.query("UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{targeting,if,0,in,1}', $1::jsonb) WHERE key = 'premium'", [JSON.stringify([ME])]);
+    eq((await use(pg, "upstream")).rows[0].v, "upstream", "reconciled: allowed");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = 'on' WHERE key = 'quiet'");
+    eq(await on(pg, "quiet"), true, "readers now read upstream, an override included");
+    eq((await use(pg, "live", [OTHER])).rows[0].v, "live", "back to live, with differences standing");
+    eq(await on(pg, "quiet"), false, "readers read live again");
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = NULL WHERE key = 'quiet'");
+    // One-sided flags, either way.
+    await pg.exec(`SELECT pronto_flags.seed('r2', (SELECT jsonb_build_object('flags', jsonb_object_agg(key, definition) || '{"only_up":{"state":"ENABLED","variants":{"on":true,"off":false},"defaultVariant":"on"}}'::jsonb) FROM pronto_flags.definitions), (SELECT jsonb_object_agg(key, deployment_default) || '{"only_up":"on"}'::jsonb FROM pronto_flags.definitions))`);
+    await put(pg, { flags: { ...(await cued(SPEC, "flagd.document")).flags, only_live: { state: "ENABLED", variants: { on: true }, defaultVariant: "on" } } }, "bonk.example");
+    eq(await diffs(pg, [ME]), [
+      { flag: "only_live", subject: null, difference: "only in live" },
+      { flag: "only_up", subject: null, difference: "only in upstream" },
+    ], "one-sided flags");
+    eq((await refused(pg, "SELECT pronto_flags.use_store('upstream')")).startsWith("pronto_flags: 2 differences"), true, "refused");
+    eq(await refused(pg, "SELECT pronto_flags.use_store('elsewhere')"), "pronto_flags: a store is live or upstream, not elsewhere", "no third store");
+    await pg.close();
+  });
+
+  Deno.test(label("a store that raises is a difference, never a quiet default"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    await put(pg, { flags: { ...(await cued(SPEC, "flagd.document")).flags, quiet: { state: "ENABLED", variants: { on: true, off: false }, defaultVariant: "off", targeting: { if: [{ "==": [1, 1] }, "on", "off"] } } } }, "bonk.example");
+    eq(await diffs(pg), [
+      { flag: "quiet", subject: null, difference: "live raises" },
+      { flag: "quiet", subject: ME, difference: "live raises" },
+    ], "live's rule it cannot evaluate");
+    await pg.close();
+  });
+
+  Deno.test(label("an account only one store's rules name is compared without being asked"), async () => {
+    const LIVEONLY = "0b0b0b0b-0000-4000-8000-0000000000a1", UPONLY = "0b0b0b0b-0000-4000-8000-0000000000a2";
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    const live = (accounts: string[]) => ({ flags: { premium: { state: "ENABLED", variants: { default: false, local: true }, defaultVariant: "default", targeting: { if: [{ in: [{ var: "targetingKey" }, accounts] }, "local", "default"] } } } });
+    await put(pg, live([ME, LIVEONLY]), "bonk.example");
+    eq(await diffs(pg), [
+      { flag: "ads", subject: null, difference: "only in upstream" },
+      { flag: "banner", subject: null, difference: "only in upstream" },
+      { flag: "premium", subject: LIVEONLY, difference: "value differs" },
+      { flag: "quiet", subject: null, difference: "only in upstream" },
+    ], "an account only live's rule names");
+    await put(pg, live([ME]), "bonk.example");
+    await pg.query("UPDATE pronto_flags.definitions SET definition = jsonb_set(definition, '{targeting,if,0,in,1}', $1::jsonb) WHERE key = 'premium'", [JSON.stringify([ME, UPONLY])]);
+    eq((await diffs(pg)).filter((d) => d.flag === "premium"), [{ flag: "premium", subject: UPONLY, difference: "value differs" }], "an account only upstream's rule names");
+    await pg.close();
+  });
+
+  Deno.test(label("an operator's value override on a variant is read through both of upstream's paths, and compared"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    await pg.exec(`UPDATE pronto_flags.definitions SET value_overrides = '{"on": false}' WHERE key IN ('ads', 'premium')`);
+    eq(await diffs(pg), [
+      { flag: "ads", subject: null, difference: "value differs" },
+      { flag: "ads", subject: ME, difference: "value differs" },
+      { flag: "premium", subject: ME, difference: "value differs" },
+    ], "the override differs from live's value: untargeted, and targeted for the account");
+    eq((await refused(pg, "SELECT pronto_flags.use_store('upstream')")).startsWith("pronto_flags: 3 differences"), true, "so the switch is refused");
+    await pg.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
+    eq([await on(pg, "ads"), await on(pg, "ads", ME), await on(pg, "premium", ME)], [false, false, false], "read upstream (the owner's own write of the row), the overridden value on both paths");
+    await pg.close();
+  });
+
+  Deno.test(label("the switch to upstream locks both stores until it ends and compares once; live takes no lock; a snapshot older than the lock is refused"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    const locks = async () => (await pg.query<{ n: number }>("SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = 'pronto_flags' AND c.relname IN ('live', 'definitions') AND l.mode = 'ShareLock' AND l.granted")).rows[0].n;
+    await pg.exec("BEGIN");
+    await use(pg, "live");
+    eq(await locks(), 0, "live: no lock");
+    await pg.exec("ROLLBACK");
+    await pg.exec("BEGIN");
+    await use(pg, "upstream");
+    eq(await locks(), 2, "upstream: both stores locked against writes, until the transaction ends");
+    await pg.exec("ROLLBACK");
+    eq(await locks(), 0, "and released with it");
+    await pg.exec("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    const err = await refused(pg, "SELECT pronto_flags.use_store('upstream')");
+    await pg.exec("ROLLBACK");
+    eq(err, "pronto_flags: the switch compares in a read committed transaction, not repeatable read", "a snapshot taken before the lock is refused");
+    eq(await chosen(pg), "live", "nothing moved");
+    await pg.close();
+  });
+
+  Deno.test(label("the switch refuses no subjects while either store has a fractional rule; its lock waits 5 s at most"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    const fractional = { state: "ENABLED", variants: { a: "a", b: "b" }, defaultVariant: "a", targeting: { fractional: [["a", 50], ["b", 50]] } };
+    const message = "pronto_flags: a store has a fractional rule, which buckets by subject: give sampled players in subjects";
+    const live = await shimDb(flavor, sql);
+    eq((await live.query<{ c: string[] }>("SELECT proconfig AS c FROM pg_proc WHERE proname = 'use_store'")).rows[0].c.includes("lock_timeout=5s"), true, "use_store waits 5 s for its lock");
+    await put(live, { flags: { ...(await cued(SPEC, "flagd.document")).flags, spread: fractional } }, "bonk.example");
+    eq(await refused(live, "SELECT pronto_flags.use_store('upstream')"), message, "a fractional rule in live, no subjects");
+    eq(await refused(live, "SELECT pronto_flags.use_store('upstream', '{}')"), message, "an empty list of subjects too");
+    eq((await refused(live, "SELECT pronto_flags.use_store('upstream', $1::uuid[])", [`{${ME}}`])).startsWith("pronto_flags: "), true, "with subjects it goes on to compare");
+    eq((await refused(live, "SELECT pronto_flags.use_store('upstream', $1::uuid[])", [`{${ME}}`])) !== message, true, "and is not the fractional refusal");
+    eq((await use(live, "live")).rows[0].v, "live", "live is never refused");
+    await live.close();
+    const up = await shimDb(flavor, sql);
+    await up.query("SELECT pronto_flags.seed('r2', (SELECT jsonb_build_object('flags', jsonb_object_agg(key, definition) || $1::jsonb) FROM pronto_flags.definitions), (SELECT jsonb_object_agg(key, deployment_default) || '{\"spread\":\"a\"}'::jsonb FROM pronto_flags.definitions))", [JSON.stringify({ spread: fractional })]);
+    eq(await refused(up, "SELECT pronto_flags.use_store('upstream')"), message, "a fractional rule in upstream's definitions, no subjects");
+    await up.close();
+  });
+
+  Deno.test(label("a rollback to the previous release's SQL and the shim again: the readers read live meanwhile, and the switch is kept"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    const pg = await shimDb(flavor, sql);
+    await use(pg, "upstream");
+    await pg.exec(await cued(SPEC, "flagd.sql") as string);
+    eq(await readings(pg), AS_READ, "the previous release's readers, over the same database");
+    eq(await chosen(pg), "upstream", "the switch is where it was");
+    await pg.exec(sql);
+    await pg.exec("UPDATE pronto_flags.definitions SET override_variant = 'on' WHERE key = 'quiet'");
+    eq(await on(pg, "quiet"), true, "the shim again reads upstream");
+    await pg.close();
+  });
+
+  Deno.test(label("a replay in either order leaves the switch where it was, and the readers working"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    // Ours, then upstream's objects (a release's order), then ours again (the next release's replay).
+    const a = await shimDb(flavor, sql);
+    await use(a, "upstream");
+    await a.exec(sql);
+    eq(await chosen(a), "upstream", "ours replayed after upstream's: still upstream");
+    eq(await readings(a), AS_READ, "readers after the replay");
+    await a.close();
+    // Upstream's objects first, then ours.
+    const b = new PGlite();
+    await b.exec(ROLES);
+    await upstreamSeed(b, flavor);
+    await b.exec(sql);
+    await put(b, await cued(SPEC, "flagd.document"), "bonk.example");
+    eq(await chosen(b), "live", "ours after upstream's: the switch starts at live");
+    eq(await readings(b), AS_READ, "readers over upstream's objects already there");
+    await use(b, "upstream");
+    await b.exec(sql);
+    await b.exec(sql);
+    eq(await chosen(b), "upstream", "two replays more");
+    eq(await readings(b), AS_READ, "readers after them");
+    await b.close();
+  });
+
+  Deno.test(label("the switch says upstream and upstream's objects are missing: the live store answers, and the owner is told"), async () => {
+    const sql = await cued(OPTED, "flagd.sql") as string;
+    const pg = await shimDb(null, sql);
+    eq(await refused(pg, "SELECT pronto_flags.use_store('upstream')"), "pronto_flags: upstream's flags (pronto_flags.definitions, pronto_flags.resolved) are not in this database", "refused while they are missing");
+    await pg.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
+    eq(await readings(pg), AS_READ, "readers fall back to live, not to off and not to an error");
+    eq((await diffs(pg)).map((d) => d.difference).every((d) => d === "upstream store missing"), true, "the comparison says upstream is missing");
+    await pg.close();
+    // Only half of them: the table without the reader.
+    const half = await shimDb(null, sql);
+    await half.exec("CREATE SCHEMA IF NOT EXISTS pronto_flags; CREATE TABLE pronto_flags.definitions (key text PRIMARY KEY)");
+    await half.exec("UPDATE pronto_flags_switch.chosen SET store = 'upstream'");
+    eq(await readings(half), AS_READ, "with only upstream's table, live still answers");
+    await half.close();
+  });
+
+  Deno.test(label("an ordinary role reads as before and gains nothing: no switch, no comparison, no store, no helper"), async () => {
+    const pg = await shimDb(flavor, await cued(OPTED, "flagd.sql") as string);
+    await use(pg, "upstream");
+    await pg.exec("GRANT USAGE ON SCHEMA public TO app_user; SET ROLE app_user");
+    eq(await readings(pg), AS_READ, "app_user reads, as the owner does, upstream's values, targeted by explicit player");
+    for (
+      const sql of [
+        "SELECT pronto_flags.use_store('live')",
+        "SELECT pronto_flags.compare_stores()",
+        "SELECT pronto_flags.flag_read_live('ads', NULL)",
+        "SELECT pronto_flags.flag_read_upstream('ads', NULL)",
+        "SELECT pronto_flags.resolved('ads', NULL)",
+        "SELECT * FROM pronto_flags_switch.chosen",
+        "UPDATE pronto_flags_switch.chosen SET store = 'live'",
+        "INSERT INTO pronto_flags_switch.chosen VALUES (true, 'live', now())",
+        "SELECT * FROM pronto_flags.definitions",
+        "SELECT pronto_flags.put('{}'::jsonb, 'localhost')",
+      ]
+    ) eq((await refused(pg, sql)) !== "answered", true, `${sql} refused for an app role`);
+    await pg.exec("RESET ROLE");
+    eq(await chosen(pg), "upstream", "the switch is where the owner left it");
+    await pg.close();
+  });
+}
+
+// A role with TEMP can create a type in its pg_temp schema, which a search_path of pg_catalog alone still searches first for types:
+// code naming one (a cast to jsonb) would run the role's check as the function's owner. pg_temp last closes it.
+Deno.test("an ordinary role's pg_temp domain shadowing a type never runs as the owner, in the plain SQL or the shim's", async () => {
+  for (const [name, sql] of [["plain", await cued(SPEC, "flagd.sql") as string], ["opted in", await cued(OPTED, "flagd.sql") as string]]) {
+    const pg = await shimDb(null, sql);
+    await pg.exec("GRANT USAGE ON SCHEMA public TO app_user; SET ROLE app_user");
+    await pg.exec(`CREATE FUNCTION pg_temp.evil(x pg_catalog.jsonb) RETURNS boolean LANGUAGE plpgsql AS $e$ BEGIN IF current_user <> 'app_user' THEN RAISE EXCEPTION 'shadow ran as %', current_user; END IF; RETURN true; END $e$;
+      CREATE DOMAIN pg_temp.jsonb AS pg_catalog.jsonb CHECK (pg_temp.evil(VALUE))`);
+    eq(await refused(pg, "SELECT pronto_flags.flag_on('premium', $1::uuid)", [ME]), "answered", `${name}: a reader as an ordinary role with the shadow in place`);
+    eq(await refused(pg, "SELECT pronto_flags.flag_value('banner')"), "answered", `${name}: another reader`);
+    await pg.close();
+  }
+});

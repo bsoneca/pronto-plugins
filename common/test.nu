@@ -52,4 +52,18 @@ def main [] {
 	let fell = (do $get journeys $dir2)
 	check "a batch that does not evaluate falls back to the rule's own export" ($fell == {n: 2} and (do $evals) == 6)
 	check "and is not tried again in the run" ((do $get adsense $dir2) == {publisher: "pub-1"} and (do $evals) == 7)
+	# An older flags plugin, whose flagd has neither `upstream` nor `migration`: both read null, in the same evaluation.
+	"package t\n\njourneys: out: {n: 2}\nadsense: publisher: \"pub-1\"\nflagd: {document: {flags: {}}, sql: \"-- sql\"}\n" | save --force ($app | path join a.cue)
+	let older = (mktemp --directory)
+	let at = (do $evals)
+	check "an older flags plugin: no flagd.upstream reads null" ((do $get flagupstream $older) == null)
+	check "no flagd.migration reads null" ((do $get flagmigration $older) == null)
+	check "its other exports come from the same evaluation" ((do $get flagsql $older) == "-- sql" and (do $evals) == $at + 1)
+	# The flags plugin's three exports, with the app not opted in to upstream's flags (flagd.upstream is null): one evaluation for all.
+	"package t\n\njourneys: out: {n: 2}\nadsense: publisher: \"pub-1\"\nflagd: {document: {flags: {}}, sql: \"-- sql\", upstream: null, migration: \"680_flags.sql\"}\n" | save --force ($app | path join a.cue)
+	let before = (do $evals)
+	let dir3 = (mktemp --directory)
+	check "an app not opted in to upstream's flags reads null" ((do $get flagupstream $dir3) == null)
+	check "a flags migration the app names is read" ((do $get flagmigration $dir3) == "680_flags.sql")
+	check "its other exports come from the same evaluation" ((do $get flagsql $dir3) == "-- sql" and (do $get flagd $dir3) == {flags: {}} and (do $evals) == $before + 1)
 }
