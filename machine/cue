@@ -48,6 +48,18 @@
 # of the took column). The dashboard reads it (tools/machine). Best effort: it never changes an exit code or what is printed.
 
 self=$(cd "$(dirname "$0")" && pwd)
+# Machine-wide CUE_MEM_GB file (~/.config/pronto/cue-mem-gb, e.g. lowered 64 -> 52 for the factory VM):
+# read when CUE_MEM_GB is not set in the caller's environment so launchd jobs, shells and runners share one value.
+if [ -z "${CUE_MEM_GB:-}" ]; then
+  _cue_mem_file="${PRONTO_CUE_MEM_FILE:-$HOME/.config/pronto/cue-mem-gb}"
+  if [ -r "$_cue_mem_file" ]; then
+    _cue_mem_val=$(tr -d ' \t\r\n' < "$_cue_mem_file" 2>/dev/null || true)
+    case "$_cue_mem_val" in
+      ''|*[!0-9.]*) ;;
+      *) export CUE_MEM_GB="$_cue_mem_val" ;;
+    esac
+  fi
+fi
 # The real cue: the first on the PATH that is no budget wrapper (this one, a runtime's, a machine's:
 # two that skipped only themselves would exec each other for ever) and no mise shim (which runs
 # mise, which puts a wrapper first again); found once, and handed down.

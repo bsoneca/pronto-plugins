@@ -41,9 +41,9 @@
 #   CUE_WATCHDOG_NAME          executable name to match instead of `cue`
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-# The ceiling is the memory budget itself (RAM but 32 GB, as tests/slot.ts's STACK_MEM_RESERVE): a
+# The ceiling is the memory budget itself (RAM minus STACK_MEM_RESERVE and any CUE_VM_RESERVE_GB): a
 # cue the budget admits alone may grow to it; one past it cannot be evaluated on this machine.
-max_gb=${CUE_WATCHDOG_MAX_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 - ${STACK_MEM_RESERVE:-32} ))}
+max_gb=${CUE_WATCHDOG_MAX_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 - ${STACK_MEM_RESERVE:-32} - ${CUE_VM_RESERVE_GB:-0} ))}
 min_free=${CUE_WATCHDOG_MIN_FREE_PCT:-10}
 max_swap=${CUE_WATCHDOG_MAX_SWAP_GB:-8}
 log=${CUE_WATCHDOG_LOG:-$HOME/Library/Logs/pronto/cue-watchdog.log}

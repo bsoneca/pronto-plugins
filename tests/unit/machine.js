@@ -749,11 +749,23 @@ export async function cueReserved() {
     nestedAdmitted: slot.memAdmits(0, slot.cueReserves(inLine, older, true, false).reduce((n, o) => n + o.mem, 0), 40, 64),
   };
 }
-// The default cue memory budget: half the physical memory in GB, or one evaluation at a time where it cannot be read.
+// The default cue memory budget: half the physical memory in GB (minus optional VM reserve), or one evaluation at a time where it cannot be read.
 export async function cueMemDefaults() {
-  const { cueMemDefault } = await import("../../harness/files/tests/slot.ts");
+  const { cueMemBudget, cueMemDefault } = await import("../../harness/files/tests/slot.ts");
   const GiB = 2 ** 30;
-  return { g128: cueMemDefault(128 * GiB), g36: cueMemDefault(36 * GiB), g8: cueMemDefault(8 * GiB), unknown: cueMemDefault(undefined), zero: cueMemDefault(0), nan: cueMemDefault(NaN) };
+  return {
+    g128: cueMemDefault(128 * GiB),
+    g128vm12: cueMemDefault(128 * GiB, 12),
+    g128vm24: cueMemDefault(128 * GiB, 24),
+    g36: cueMemDefault(36 * GiB),
+    g8: cueMemDefault(8 * GiB),
+    unknown: cueMemDefault(undefined),
+    zero: cueMemDefault(0),
+    nan: cueMemDefault(NaN),
+    envWins: cueMemBudget("40", "52", 128 * GiB, 12),
+    fileWins: cueMemBudget(undefined, "52", 128 * GiB, 0),
+    reserveFallback: cueMemBudget(undefined, undefined, 128 * GiB, 12),
+  };
 }
 // One pool for the machine (PRONTO-774): the warning for a STACK_POOL that is not the default, and the install's refusal of a shell file that sets one.
 export async function onePool() {

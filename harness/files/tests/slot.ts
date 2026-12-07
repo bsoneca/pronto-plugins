@@ -220,12 +220,26 @@ const asked = Number(Deno.env.get("STACK_SLOT") ?? "0");
 // The cue memory budget (GB) and cores (PRONTO-870): what the evaluations claimed through --mem and --cores-claim may add up to.
 // A value that is not a finite number above 0 is the default.
 const positive = (v: string | undefined, def: number) => { const n = v === undefined || v.trim() === "" ? NaN : Number(v); return Number.isFinite(n) && n > 0 ? n : def; };
-// The default cue memory budget is half the machine's physical memory (GB; CUE_MEM_GB overrides it). Where the memory cannot be read it is one
-// evaluation at a time (a budget no claim but the oldest fits in): never a number written for another machine.
-export const cueMemDefault = (totalBytes: number | undefined): number =>
-  totalBytes !== undefined && Number.isFinite(totalBytes) && totalBytes > 0 ? Math.max(0.1, Math.floor((totalBytes / 2 ** 30 / 2) * 10) / 10) : 0.001;
+// The default cue memory budget is half the machine's physical memory minus any VM memory reservation (GB; CUE_MEM_GB
+// and ~/.config/pronto/cue-mem-gb override it). Where the memory cannot be read it is one evaluation at a time
+// (a budget no claim but the oldest fits in): never a number written for another machine.
+export const cueMemDefault = (totalBytes: number | undefined, vmReserveGb = 0): number => {
+  if (totalBytes === undefined || !Number.isFinite(totalBytes) || totalBytes <= 0) return 0.001;
+  const reserve = Number.isFinite(vmReserveGb) && vmReserveGb > 0 ? vmReserveGb : 0;
+  return Math.max(0.1, Math.floor(((totalBytes / 2 ** 30 / 2) - reserve) * 10) / 10);
+};
+/** Resolves the effective cue memory budget: explicit CUE_MEM_GB env > machine config file (~/.config/pronto/cue-mem-gb) > cueMemDefault. */
+export const cueMemBudget = (envVal: string | undefined, fileVal: string | undefined, totalBytes: number | undefined, vmReserveGb = 0): number =>
+  positive(envVal, positive(fileVal, cueMemDefault(totalBytes, vmReserveGb)));
+const readCueMemFile = (): string | undefined => {
+  const home = Deno.env.get("HOME");
+  const file = Deno.env.get("PRONTO_CUE_MEM_FILE") ?? (home ? `${home}/.config/pronto/cue-mem-gb` : undefined);
+  if (!file) return undefined;
+  try { return Deno.readTextFileSync(file).trim(); } catch { return undefined; }
+};
 const physicalMemory = (): number | undefined => { try { return Deno.systemMemoryInfo().total; } catch { return undefined; } };
-const cueMem = positive(Deno.env.get("CUE_MEM_GB"), cueMemDefault(physicalMemory()));
+const vmReserveGb = positive(Deno.env.get("CUE_VM_RESERVE_GB"), 0);
+const cueMem = cueMemBudget(Deno.env.get("CUE_MEM_GB"), readCueMemFile(), physicalMemory(), vmReserveGb);
 // The machine's one-minute load, as release-cron reads it. A failed read throws with its cause: a claim a release holds
 // keeps moving its deadline, so a read that failed every poll would hold it through the whole release (PRONTO-1020).
 export function load1(read: () => number[] = () => Deno.loadavg()): number {
