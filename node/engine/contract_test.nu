@@ -19,7 +19,7 @@ use std/assert
 use runtime.nu [validated_pins]
 
 # The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
-# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb), each with its own PRONTO_RUNTIME.
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb; module v1.34.1 on runtime 1.34.0: the same release that replaces the migrate service's PRONTO_DEPLOYMENT, held by the flagged fixture), each with its own PRONTO_RUNTIME.
 def pronto-pin []: nothing -> string {
 	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
 	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
@@ -30,6 +30,12 @@ def pronto-pin []: nothing -> string {
 def has-deployments []: nothing -> bool {
 	let v = (pronto-pin | split row "." | each { into int })
 	($v.0 * 1000 + $v.1) >= 1028
+}
+
+# Whether the pin's release replaces the migrate service's PRONTO_DEPLOYMENT with the deployment it runs as (1.34 on: `migrate-env`'s second argument; the flagged fixture holds it).
+def has-migrate-deployment []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1034
 }
 
 # Whether the pin has upstream's named release (1.29 on): its release is told the deployment's name (`--name`), the data carries `App.name`, and `App.namespace` is always the name.
@@ -53,9 +59,14 @@ def runtime-dir []: nothing -> string {
 # The fixture apps: what an app of each shape builds and runs. Studio's has the render service, flagd and the builder
 # (a jailed pod with a Google identity, its own egress and a workspace).
 def fixture-apps []: nothing -> list<record> {
+	(fixtures-all) | where {|fx| not ($fx.flags? | default false) or (has-migrate-deployment) }
+}
+
+def fixtures-all []: nothing -> list<record> {
 	[
 		{name: "aprende", services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "brawl-chess", package: "brawlchess", tuned: {scaled: true, plane: true, clocks: [ticker], logins: [analytics_reader], parameters: [max_connections], resources: [electric caddy crud], env: {electric: [CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME]}, replicas: [crud auth caddy render], own: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter], images: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter rclone-s3 imgproxy], secrets: [notify-vapid-private-key]}, services: [database crud electric caddy auth migrate render], build: [database crud electric auth caddy migrate render]}
+		{name: "flagged", flags: true, services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "studio", tuned: {backed: true, logins: [], parameters: [], resources: [electric], replicas: [], own: [flagd builder], images: [flagd builder], secrets: [studio-play studio-auth-secrets studio-llm-chatgpt studio-backup-s3]}, services: [database crud electric caddy auth migrate render flagd builder], build: [database crud electric auth caddy migrate render]}
 	]
 }
@@ -91,7 +102,8 @@ def sandbox [fx: record, --deployment: string = ""]: nothing -> record {
 	({services: ($services | each {|s| [$s (match $s {
 		# 1.28's generate gives auth the deployment's configuration, never the providers
 		"auth" => {environment: (if (has-deployments) { {PRONTO_CONFIG: "{\"deployments\":{}}"} } else { {OIDC_PROVIDERS: "google"} })}
-		"migrate" => {environment: {DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b"}}
+		# an app that declares flags has compose's dev deployment on migrate (mecha's cluster.cue), which the release replaces with the one it runs as
+		"migrate" => {environment: ({DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b"} | if ($fx.flags? | default false) { insert PRONTO_DEPLOYMENT "dev" } else { $in })}
 		"ticker" => {environment: {SERVICE_JWT: "x", TICK: "1"}}
 		_ => {}
 	})] } | into record)} | to json | save -f ($d | path join compose.json))
@@ -174,7 +186,8 @@ def writes [w: record, logins: list<string> = [], own: list<string> = [], app: s
 		let a = $c.args
 		match ($a | first) {
 			"apply" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | each {|o| $"apply ($o.kind)/($o.name)" } })
-			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") { [$"delete job/($a.2)"] } else { [] })
+			# upstream's cleanup of an earlier airlock's upgrade Job: by name before 1.34, by label (`delete job -n <ns> -l ...`) from it
+			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") and "-l" not-in $a { [$"delete job/($a.2)"] } else { [] })
 			# a generator-backed ExternalSecret and its Password are created once (PRONTO-2624), where upstream applies them: the same line
 			"create" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | where {|o| $o.kind in [ExternalSecret Password] } | each {|o| $"apply ($o.kind)/($o.name)" } })
 			"annotate" => [$"annotate ($a.1)"]
@@ -485,6 +498,12 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 		assert equal $upstream_data.App.auth.deployment.name "gcp"
 		assert equal $mine.App.auth.deployment.name "k8s"
 		$upstream_data | update App.auth.deployment.name "k8s"
+	} else { $upstream_data }
+	# 1.34 on, an app that declares flags has compose's dev deployment on migrate, which each release replaces with the one it runs as: upstream's gke gcp's, the engine k8s's
+	let upstream_data = if ($fx.flags? | default false) {
+		assert equal $upstream_data.App.migrate.env.PRONTO_DEPLOYMENT "gcp"
+		assert equal $mine.App.migrate.env.PRONTO_DEPLOYMENT "k8s"
+		$upstream_data | update App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 	} else { $upstream_data }
 	assert equal ($mine | canon | to json) ($upstream_data | canon | to json) (differences $mine $upstream_data)
 	# 3. order, but for the engine's own Namespace and record
