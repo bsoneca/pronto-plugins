@@ -1138,3 +1138,37 @@ cases: "a job's command is given the tracked mise config files of its own worktr
 		{get: "homeNothing", expect: "", why: "a worktree that is $HOME is never trusted"},
 	]
 }
+cases: "a --weight job refuses a stack verb of saytw started with no slot, before it claims anything (PRONTO-3245)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stackVerbJob"},
+		{keep: "r"},
+		{get: "integrateCode", expect: 2, why: "integrate@local under --weight, no STACK_SLOT: exit 2"},
+		{use: "r"},
+		{get: "integrateRan", expect: false, why: "the command never ran"},
+		{use: "r"},
+		{get: "integrateSaid", expect: true, why: "the refusal points to deno run -A tests/slot.ts ./saytw integrate@host"},
+		{use: "r"},
+		{get: "launchCode", expect: 2, why: "launch is a stack verb too"},
+		{use: "r"},
+		{get: "hostCode", expect: 2, why: "any host: integrate@gcp too"},
+		{use: "r"},
+		{get: "nestedNotRefused", expect: true, why: "a nested claim (STACK_SLOT set) is not refused"},
+		{use: "r"},
+		{get: "timedCode", expect: 2, why: "`timeout 60 saytw integrate@local` is looked through"},
+		{use: "r"},
+		{get: "envCode", expect: 2, why: "`env -i A=b saytw launch@local` is looked through"},
+		{use: "r"},
+		{get: "hyphenCode", expect: 2, why: "a host with a hyphen is a host"},
+		{use: "r"},
+		{get: "envSlotNotRefused", expect: true, why: "`env STACK_SLOT=3` names a slot, so it is a nested claim"},
+		{use: "r"},
+		{get: "verifyCode", expect: 0, why: "verify@local takes its own slot: it runs"},
+		{use: "r"},
+		{get: "verifyRan", expect: true},
+		{use: "r"},
+		{get: "testCode", expect: 0, why: "saytw test starts no stack: it runs"},
+		{use: "r"},
+		{get: "testRan", expect: true},
+	]
+}

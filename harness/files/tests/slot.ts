@@ -595,6 +595,28 @@ export const holder = async (name: string) => {
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
 // (tests/rehearse.ts), a scenarios pass's or Premium's.
 export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
+// PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb started
+// under it (integrate, launch: any host) would run its stack with no slot, on the checkout's own ports, beside the claim that was
+// meant to bound it. Refused before the claim, unless the job already runs under a slot (STACK_SLOT: a nested claim). verify@local
+// takes its own slot and `saytw test` starts no stack: both stay allowed. `timeout ...` and `env ...` before saytw are looked through.
+// This is a guard against mistakes, not a boundary: `sh -c '...'` or a wrapper script runs a stack verb past it.
+export const stackVerbRefusal = (cmd: string[], env: Record<string, string | undefined>): string | undefined => {
+  let i = 0, slotted = !!env.STACK_SLOT;
+  for (;;) {
+    const exe = (cmd[i] ?? "").split("/").pop();
+    if (exe === "timeout") {
+      i++;
+      while ((cmd[i] ?? "").startsWith("-")) i += ["-s", "-k", "--signal", "--kill-after"].includes(cmd[i]) ? 2 : 1;
+      i++;
+    } else if (exe === "env") {
+      i++;
+      while (cmd[i] !== undefined && (cmd[i].startsWith("-") || /^\w+=/.test(cmd[i]))) { if (/^STACK_SLOT=./.test(cmd[i])) slotted = true; i++; }
+    } else break;
+  }
+  return /(^|\/)saytw$/.test(cmd[i] ?? "") && /^(integrate|launch)(@[\w-]+)?$/.test(cmd[i + 1] ?? "") && !slotted
+    ? `slot: --weight runs ${cmd[i]} ${cmd[i + 1]} with no stack slot: run it under a slot, deno run -A tests/slot.ts ${cmd[i]} ${cmd[i + 1]}`
+    : undefined;
+};
 // What a command run under slot.ts weighs when STACK_WEIGHT names none: a launch, a stack, or, for an
 // integrate@local whose pages will run throttled, the stack and those pages (weights.pass). It mirrors
 // tests/slow.ts: SLOW named (not 0 or empty) throttles every scenario's pages, weights.pass; SLOW unset
@@ -2938,6 +2960,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     console.error('usage: deno run -A tests/slot.ts --weight <n> [--mem <GB>] [--cores-claim <n>] [--wait-out <file>] [--mem-learn <file>] --what "<label>" -- <command...>');
     Deno.exit(2);
   }
+  const refused = stackVerbRefusal(cmd, Deno.env.toObject());
+  if (refused) { console.error(refused); Deno.exit(2); }
   const what = opts.includes("--what") ? opt("--what") : defaultWhat(cmd);
   // Before the command runs (waiting in the line) a signal only gives the claim back; once it runs, its owner (ownRun) ends it.
   let slot: Slot | undefined, owned = false;

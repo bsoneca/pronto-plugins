@@ -1117,3 +1117,30 @@ export async function miseTrust() {
     };
   } finally { await sh(`git -C '${tmp}/main' worktree prune; rm -rf '${tmp}'`); }
 }
+
+// PRONTO-3245: a --weight job refuses a stack verb (integrate, launch) of saytw started with no slot: exit 2, before the claim, the
+// command never run. A nested claim (STACK_SLOT set), verify@local and `saytw test` run.
+export async function stackVerbJob() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/bin' && printf '#!/bin/sh\\necho ran\\n' > '${tmp}/bin/saytw' && chmod +x '${tmp}/bin/saytw'`);
+    const base = Deno.env.toObject();
+    delete base.STACK_SLOT;
+    const run = async (verb, more = {}, before = []) => {
+      const o = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "stack verb probe", "--", ...before, `${tmp}/bin/saytw`, verb],
+        clearEnv: true, env: { ...base, STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, ...more }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(120_000),
+      }).output();
+      return { code: o.code, ran: decode(o.stdout).includes("ran"), err: decode(o.stderr) };
+    };
+    const [integrate, launch, host, verify, test, nested] = [await run("integrate@local"), await run("launch@local"), await run("integrate@gcp"), await run("verify@local"), await run("test"), await run("integrate@local", { STACK_SLOT: "3" })];
+    const [timed, envd, hyphen, envSlot] = [await run("integrate@local", {}, ["timeout", "60"]), await run("launch@local", {}, ["env", "-i", "A=b"]), await run("integrate@gcp-eu"), await run("integrate@local", {}, ["env", "STACK_SLOT=3"])];
+    return {
+      integrateCode: integrate.code, integrateRan: integrate.ran, integrateSaid: /no stack slot/.test(integrate.err) && /tests\/slot\.ts .*saytw integrate@local/.test(integrate.err),
+      launchCode: launch.code, hostCode: host.code,
+      verifyCode: verify.code, verifyRan: verify.ran, testCode: test.code, testRan: test.ran,
+      nestedNotRefused: !/no stack slot/.test(nested.err),
+      timedCode: timed.code, envCode: envd.code, hyphenCode: hyphen.code, envSlotNotRefused: !/no stack slot/.test(envSlot.err),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
