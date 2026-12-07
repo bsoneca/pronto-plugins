@@ -179,7 +179,7 @@ besideStep: _defaults.steps.beside & "rehearse+preview"
 noRenamedStep: [if (#Cron & {watch: ["x"], probes: {}, steps: beside: "both"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 
 // The phrases a run's `why` carries are written once, here, and never change under an app: runs.jsonl and its readers carry them.
-causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed", preReleaseRefused: "the pre-release check refused", hung: "the rehearsal outran its ceiling"}
+causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", previewNotStarted: "the preview could not be started", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed", preReleaseRefused: "the pre-release check refused", hung: "the rehearsal outran its ceiling"}
 // The rehearsal's ceiling is optional (unset: none) and is 10 minutes at the least.
 noCeiling: (#Cron & {watch: ["x"], probes: {}}).rehearsal.ceiling == _|_
 ceilingTen: (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 10}).rehearsal.ceiling & 10

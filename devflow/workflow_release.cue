@@ -25,7 +25,7 @@ import "list"
 }
 
 // The causes release-cron records for a run (release-cron/schema.cue causes); a run with none has "".
-_releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFailed", "previewStopped", "endedBeforeSlot", "signal", "treeMoved", "androidFailed", "preReleaseRefused", "hung"]
+_releaseCauses: ["noVerdict", "rehearsalFailed", "rehearsalStopped", "previewFailed", "previewStopped", "previewNotStarted", "endedBeforeSlot", "signal", "treeMoved", "androidFailed", "preReleaseRefused", "hung"]
 #ReleaseCause: or(_releaseCauses)
 
 // The flat facts the top state is decided on, derived from #ReleaseIn (flow.js releaseFactsOf derives the same, held by the cases).

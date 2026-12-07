@@ -1187,7 +1187,7 @@ cases: "a --weight job refuses a stack verb of saytw started with no slot, befor
 		{get: "testRan", expect: true},
 	]
 }
-cases: "a queued claim gives up, exit 75, once the file STACK_CANCEL_FILE names exists; not before it, and not with the variable unset": {
+cases: "a claim gives up, exit 75, once the file STACK_CANCEL_FILE names exists: queued, or with room free before its first try; not before it, not with the variable unset; the command it admits never gets the variable": {
 	suite: "machine"
 	steps: [
 		{call: "machine.queuedGivesUp"},
@@ -1201,5 +1201,29 @@ cases: "a queued claim gives up, exit 75, once the file STACK_CANCEL_FILE names 
 		{get: "says", expect: true, why: "the message names the file and the variable"},
 		{use: "r"},
 		{get: "unsetWaits", expect: true, why: "with the variable unset an existing file changes nothing"},
+		{use: "r"},
+		{get: "roomCode", expect: 75, why: "room free and the file there: the claim is not granted (a failing rehearsal cancels and frees its slot together)"},
+		{use: "r"},
+		{get: "roomRan", expect: false},
+		{use: "r"},
+		{get: "roomSays", expect: true},
+		{use: "r"},
+		{get: "keptCode", expect: 0},
+		{use: "r"},
+		{get: "keptSays", expect: "cancel=unset", why: "the command a claim admitted is not given STACK_CANCEL_FILE"},
+	]
+}
+cases: "a slot granted to a claim that was cancelled meanwhile is given back, and a kept one is kept": {
+	suite: "machine"
+	steps: [
+		{call: "machine.grantedThenCancelled"},
+		{keep: "r"},
+		{get: "said", expect: "gave up the slot it was granted: /x exists"},
+		{use: "r"},
+		{get: "afterCancel", expect: 1, why: "the slot was released before the claim gave up"},
+		{use: "r"},
+		{get: "kept", expect: true},
+		{use: "r"},
+		{get: "releasedInAll", expect: 1, why: "a claim with no cancel keeps its slot"},
 	]
 }

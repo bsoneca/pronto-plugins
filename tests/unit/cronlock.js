@@ -8,7 +8,7 @@
 // text: the lock renamed away turns out to hold that pid, as when another run replaced it). The result is the outcome, or the thrown message, the
 // lock's pid file (read through a link) and kind as they end, `linkedWhole` (every symlink onto the lock pointed at a directory already holding a
 // pid) and `madeLockDir` (the lock itself was ever made empty, with mkdir).
-import { previewMarkerReset, previewMarkerWrite, lockAcquire, lockRelease, aliveFromKill, previewRecordStop, previewRecorded, previewRecord, previewRun, previewProbes, previewAnswerWait } from '../../release-cron/cron.js';
+import { previewMarkersGone, previewMarkerReset, previewMarkerWrite, lockAcquire, lockRelease, aliveFromKill, previewRecordStop, previewRecorded, previewRecord, previewRun, previewProbes, previewAnswerWait } from '../../release-cron/cron.js';
 
 const err = (code, msg) => Object.assign(new Error(`${code}: ${msg}`), { code });
 const dirOf = (p) => p.slice(0, p.lastIndexOf('/'));
@@ -180,3 +180,6 @@ export function markerWrite(c = {}) {
   const second = previewMarkerWrite(io, '/state/preview.cancel.1', 'cancelled', told);
   return { first, second, wrote: wrote.length, said: said.length, line: said[0]?.includes('could not be written') ?? false };
 }
+
+// PRONTO-1076: the markers of runs that are gone, by name (`alive`: the pids that answer).
+export const markersGone = (names, alive) => previewMarkersGone(names, (pid) => alive.includes(pid));

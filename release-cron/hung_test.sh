@@ -190,15 +190,19 @@ fake 'echo start; sleep 20'
 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a log that cannot be written leaves the preview's up to finish" "" 0 failed 60
 grep -q '^upend$' "$CALLS" || fail "the log failed on the preview's up: it was stopped before its end"
 grep -q '^down$' "$CALLS" || fail "the preview's down did not run after the log failed on its up"
-# 9d. The preview's `up` sees the run's cancel marker (PRONTO-1076): the rehearsal fails first, which cancels the preview; `up` (standing for the kill rehearsal at its end) finds the marker its environment names twice
-# (RELEASE_CRON_PREVIEW_CANCEL for a command that looks, STACK_CANCEL_FILE for a queued slot claim of its own that gives up), exits 75 as such a claim does, and that is no new failure of the preview. `down` is
-# told no marker, and the run sets no slot wait of its own (STACK_WAIT_MINUTES is the run's environment's: 33 here).
-export STACK_WAIT_MINUTES=33
-printf '#!/bin/sh\necho "wait $STACK_WAIT_MINUTES" >> "$CALLS"; sleep 6; if [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ] && [ "$STACK_CANCEL_FILE" = "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; exit 75; else echo "marker no" >> "$CALLS"; fi\n' > "$T/bin/up.sh"
+# 9d. The preview's `up` sees the run's cancel marker (PRONTO-1076): the rehearsal fails first, which cancels the preview; `up` (standing for the app's, whose one command that may be cancelled sets
+# STACK_CANCEL_FILE from RELEASE_CRON_PREVIEW_CANCEL, and exits 75 as a slot claim that gave up does) finds the marker its environment names, and that is no new failure of the preview. The driver sets no
+# STACK_CANCEL_FILE and passes none the run inherited (/elsewhere here), `down` is told no marker, and the run sets no slot wait of its own (STACK_WAIT_MINUTES is the run's environment's: 33 here).
+# The marker is gone once the run has ended, and the marker a dead run left (pid 999999) before it starts.
+export STACK_WAIT_MINUTES=33 STACK_CANCEL_FILE=/elsewhere
+mkdir -p "$T/home$((n + 1))/.cache/pronto/release-cron/demo"; : > "$T/home$((n + 1))/.cache/pronto/release-cron/demo/preview.cancel.999999"
+printf '#!/bin/sh\necho "wait $STACK_WAIT_MINUTES" >> "$CALLS"; echo "up cancel=${STACK_CANCEL_FILE:-none}" >> "$CALLS"; sleep 6; if [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; exit 75; else echo "marker no" >> "$CALLS"; fi\n' > "$T/bin/up.sh"
 printf '#!/bin/sh\necho "down cancel=${STACK_CANCEL_FILE:-none} marker=${RELEASE_CRON_PREVIEW_CANCEL:-none}" >> "$CALLS"; echo down >> "$CALLS"\n' > "$T/bin/down.sh"
 fake 'echo start; sleep 2; exit 1'
 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a cancelled preview's up finds the cancel marker" "" 0 failed 60
-grep -q '^marker yes$' "$CALLS" || fail "the cancelled preview's up did not find the cancel marker (RELEASE_CRON_PREVIEW_CANCEL and STACK_CANCEL_FILE)"
+grep -q '^marker yes$' "$CALLS" || fail "the cancelled preview's up did not find the cancel marker (RELEASE_CRON_PREVIEW_CANCEL)"
+grep -q '^up cancel=none$' "$CALLS" || fail "the preview's up was given a STACK_CANCEL_FILE (the driver's, or the one the run inherited)"
+[ -z "$(ls "$HOME/.cache/pronto/release-cron/demo" | grep '^preview.cancel')" ] || fail "a cancel marker is left after the run (the run's own, or a dead run's)"
 grep -q '^wait 33$' "$CALLS" || fail "the run changed the preview's slot wait"
 grep -q '^down cancel=none marker=none$' "$CALLS" || fail "the preview's down was told a cancel marker"
 grep -q 'gave up its queued slot claim' "$T/out$n" || fail "an up that gave up for the cancel is not said so"
@@ -209,7 +213,7 @@ fake 'echo start; sleep 20'
 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a preview nothing cancelled has no cancel marker" "" 0 failed 60
 grep -q '^marker no$' "$CALLS" || fail "a preview nothing cancelled finds a cancel marker"
 grep -q 'failed (exit 75)' "$T/out$n" || fail "an exit 75 of an up nothing cancelled is not a failure"
-unset STACK_WAIT_MINUTES
+unset STACK_WAIT_MINUTES STACK_CANCEL_FILE
 # 9f. A signal ends the preview as a cancel does: `up` finds the marker.
 printf '#!/bin/sh\nsleep 6; if [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; else echo "marker no" >> "$CALLS"; fi\n' > "$T/bin/up.sh"
 fake 'sleep 60 & echo $! >> "$PIDFILE"; echo start; wait'

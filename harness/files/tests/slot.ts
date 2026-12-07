@@ -144,8 +144,10 @@
 //   place in the line, and gives back no slot when it is not admitted then. The wait has no
 //   wall-clock limit but progress: a claim fails after STACK_WAIT_MINUTES (else 120) in which no
 //   ticket ahead of it left and no weight held dropped.
-//   STACK_CANCEL_FILE=<path> (unset: off): a claim that is still queued gives up, in the same poll that would wait, once that file exists: `slot: gave up waiting for a slot: <path> ...` and exit 75
-//   (PRONTO-1076: release-cron names its cancel marker for a preview's `up`, so a cancelled run does not hold its lock while a command of `up` queues).
+//   STACK_CANCEL_FILE=<path> (unset: off): a claim gives up once that file exists, exit 75 and `slot: gave up ...: <path> (STACK_CANCEL_FILE) exists ...`: asked before its first try, at every poll while it
+//   queues, and once more when it was admitted (the slot it was granted is given back). The command a claim admits is not given the variable, so a claim it makes itself never sees it.
+//   (PRONTO-1076: release-cron names its cancel marker to a preview's `up` in RELEASE_CRON_PREVIEW_CANCEL; the app's command that may be cancelled sets STACK_CANCEL_FILE from it, so a cancelled run does not
+//   hold its lock while that command queues, nor start what it was queued for.)
 //
 //   deno run -A tests/slot.ts <command...>   the command on a slot, in the slot's copy, with
 //                                            APP_URL, ORIGIN and every port variable set
@@ -1341,10 +1343,16 @@ export const ancestry = async (pid: number, strict = false) => {
 export const claimEnv = (weight: number): Record<string, string> => weight > 0 ? { STACK_CLAIM_WEIGHT: String(weight) } : {};
 export const nestedUnder = (holders: number[], above: number[]) => holders.find((h) => heldByAncestor(h, above)) ?? 0;
 
-// A queued claim whose STACK_CANCEL_FILE exists gives up (PRONTO-1076): the run that asked for it was cancelled, and what it would start is not wanted. Checked in the wait loop, once a poll
-// (no timer of its own); a claim that is admitted at once never looks. Unset (the default): no claim ever gives up for this. The command's exit is 75 (CANCELLED_EXIT), apart from a timeout's 1.
+// A claim whose STACK_CANCEL_FILE exists gives up (PRONTO-1076): the run that asked for it was cancelled, and what it would start is not wanted. Checked before the first try and at every poll of the wait
+// loop (no timer of its own), and once more when the claim is admitted, whose slot is then given back: a failing rehearsal cancels and frees its slot together, so a claim with room free is the common case.
+// Unset (the default): no claim ever gives up for this. The command's exit is 75 (CANCELLED_EXIT), apart from a timeout's 1.
 export const CANCELLED_EXIT = 75;
 export class ClaimCancelled extends Error {}
+// The slot a claim was granted, given back when the cancel came after the grant (`gone`: the message, "" when none came).
+export const keptUnlessCancelled = <S extends { release: () => void }>(granted: S, gone: string): S => {
+  if (gone) { granted.release(); throw new ClaimCancelled(gone); }
+  return granted;
+};
 // The claim of a command, given up cleanly: the message on stderr and CANCELLED_EXIT, the ticket already gone (claim's own finally).
 const orGiveUp = async <T>(f: () => Promise<T>): Promise<T> => {
   try { return await f(); } catch (e) { if (e instanceof ClaimCancelled) { console.error(`slot: ${e.message}`); Deno.exit(CANCELLED_EXIT); } throw e; }
@@ -1410,14 +1418,21 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
   if (line !== "none") await put(`${queue}/${mine}`, ticketText({ weight, nested, mem: line === "cue" ? mem : undefined, cores: line === "cue" ? cores : undefined, release, marked: true, what }));
   const minutes = Number(Deno.env.get("STACK_WAIT_MINUTES") ?? 120);
   const cancelFile = Deno.env.get("STACK_CANCEL_FILE") ?? "";
+  const cancelled = (when: string) => cancelFile ? Deno.stat(cancelFile).then(() => `gave up ${when}: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled`, () => "") : Promise.resolve("");
+  const grant = async (granted: Slot): Promise<Slot> => keptUnlessCancelled(granted, await cancelled("the slot it was granted"));
   let end = Date.now() + minutes * 60_000, fewest = Infinity, fewestCores = Infinity, lightest = Infinity, leanest = Infinity;
   const warned = new Set<string>();
   // What dead postgres left, freed once a claim: the stack this claim starts may need a segment.
   await reclaimSegments();
   await reapRuns();
   await reapDeadClaims();
+  let tried = false;
   try {
   for (;;) {
+    // Before every try, the first included: a cancelled run's claim is not even tried (a try with room free would be granted).
+    const early = await cancelled(tried ? "waiting for a slot" : "before its first try");
+    if (early) throw new ClaimCancelled(early);
+    tried = true;
     // A poll that admits nothing for a reason that moves no progress counter (all at Infinity: nothing "dropped").
     const waiting = (why: string): { why: string; ahead: number; coresAhead: number; used: number; memHeld: number; held: boolean } =>
       ({ why, ahead: Infinity, coresAhead: Infinity, used: Infinity, memHeld: Infinity, held: false });
@@ -1633,7 +1648,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           releaseBrowsers(pid);
         };
         // What it claimed, for the runner its command starts (PRONTO-3015); a nested claim weighs none and leaves its holder's.
-        return { n, dir, door, env: claimEnv(weight), release, queued, admitted: Date.now(), free: 0 };
+        return await grant({ n, dir, door, env: claimEnv(weight), release, queued, admitted: Date.now(), free: 0 });
       }
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
@@ -1653,7 +1668,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);
       };
-      return { n, dir: copy, door, env, release, queued, admitted: Date.now(), free };
+      return await grant({ n, dir: copy, door, env, release, queued, admitted: Date.now(), free });
     }
     if (!wait) { say(`not taken: ${got.why}`); return undefined; }
     // Said again when the reason changes.
@@ -1667,7 +1682,6 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
     fewest = Math.min(fewest, got.ahead);
     fewestCores = Math.min(fewestCores, got.coresAhead);
     lightest = Math.min(lightest, got.used);
-    if (cancelFile && await Deno.stat(cancelFile).then(() => true, () => false)) throw new ClaimCancelled(`gave up waiting for a slot: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled: ${got.why}`);
     if (Date.now() > end) throw new Error(`no slot, and the line did not move for ${minutes} minutes: ${got.why}`);
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -2680,6 +2694,8 @@ async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string
 export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResult> {
   const what = opts.what ?? defaultWhat(cmd);
   const env = withTrust({ ...Deno.env.toObject(), ...opts.env }, opts.cwd ?? Deno.cwd());
+  // The command a claim admitted is never given STACK_CANCEL_FILE (PRONTO-1076): it names the marker of the one claim that may be cancelled, not of what that command starts.
+  delete env.STACK_CANCEL_FILE;
   // Off on Linux until it has been run there: the ci of PR 381 broke the cue wrapper's end-to-end cases on it (stdout lost, nested
   // wrappers looping), which could not be reproduced on a Mac. The command runs as a plain child, as it did before the owner.
   // The leak PRONTO-684 is about is macOS's.

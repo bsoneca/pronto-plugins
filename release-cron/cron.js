@@ -415,7 +415,7 @@ export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.
 // Whether a run says its rehearsal gave no verdict, or was stopped because the preview failed first (preview `when: "beside"`):
 // the bisect skips it, as it does a run a signal stopped. A record with a `cause` is read by that key; an older one by its `why`.
 export const noVerdictRun = (why, cause) =>
-  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
+  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung", "previewNotStarted"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
@@ -431,6 +431,8 @@ export const failureOf = (kind, a) => {
   if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease") return { why: `${causes.preReleaseRefused} (exit ${a.code}): nothing released`, cause: "preReleaseRefused" };
+  // The cancel marker could not be made ready (`why`): the machine's fault, the preview never started, so no verdict of the tree.
+  if (kind === "previewNotStarted") return { why: `${causes.previewNotStarted}: ${a.why}: nothing released`, cause: "previewNotStarted" };
   if (kind === "previewFailed") return { why: `${causes.previewFailed}: ${a.bad.join("; ")}${a.stopped ? `; ${causes.rehearsalStopped}` : ""}: nothing released`, cause: a.stopped ? "rehearsalStopped" : "previewFailed" };
   // The tree the run checked out moved while the rehearsal and the preview ran (`from`, `to`): an infrastructure failure, no verdict of the tree.
   if (kind === "treeMoved") return { why: `${causes.treeMoved} from ${a.from} to ${a.to} while the rehearsal and the preview ran: nothing released`, cause: "treeMoved" };
@@ -1025,13 +1027,16 @@ export const previewRecorded = async (io, path, text, body) => {
   return out;
 };
 
-// The environment the preview's commands run in (PRONTO-1076): the release lane for any slot they claim. `up`'s (`forUp`) also names the cancel marker, twice: STACK_CANCEL_FILE, with which a slot claim of its own
-// that is still queued gives up when the file appears (harness tests/slot.ts, exit `slotGaveUp`), and RELEASE_CRON_PREVIEW_CANCEL, for a command of `up` that checks it itself. `down` gets neither: it
-// is never cancelled. The slot wait (STACK_WAIT_MINUTES) is the run's own environment's, never set here, and what the run's environment holds for these names never decides them.
+// The environment the preview's commands run in (PRONTO-1076): the release lane for any slot they claim. `up`'s (`forUp`) also names the cancel marker in RELEASE_CRON_PREVIEW_CANCEL, and only there: it is
+// the app's `up` that sets STACK_CANCEL_FILE (harness tests/slot.ts: a claim of the one command that may be cancelled gives up when the file appears, exit `slotGaveUp`), so that no claim a command
+// starts in its turn, halfway through a deploy, can. `down` gets no marker: it is never cancelled. The driver sets no STACK_CANCEL_FILE and passes none it inherited. The slot wait (STACK_WAIT_MINUTES)
+// is the run's own environment's, never set here, and what the run's environment holds for these names never decides them.
 export const previewEnv = (inherited, marker, forUp) => {
   const { STACK_CANCEL_FILE: _a, RELEASE_CRON_PREVIEW_CANCEL: _b, ...rest } = inherited;
-  return { ...rest, STACK_PRIORITY: "release", ...(forUp ? { STACK_CANCEL_FILE: marker, RELEASE_CRON_PREVIEW_CANCEL: marker } : {}) };
+  return { ...rest, STACK_PRIORITY: "release", ...(forUp ? { RELEASE_CRON_PREVIEW_CANCEL: marker } : {}) };
 };
+// The cancel markers (`preview.cancel.<pid>`, one per run) among the names in the state folder whose run is gone (`alive(pid)`): left by a run that was killed, and removed by the next.
+export const previewMarkersGone = (names, alive) => names.filter((n) => /^preview\.cancel\.[0-9]+$/.test(n) && !alive(Number(n.split(".")[2])));
 // The exit of a command whose queued slot claim gave up because its cancel marker appeared (tests/slot.ts CANCELLED_EXIT).
 export const slotGaveUp = 75;
 // The cancel marker made ready before `up`: a leftover is removed. Only "not found" is nothing to say: any other error (a folder where the file should be, no right to remove it) returns the reason, and the

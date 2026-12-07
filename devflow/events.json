@@ -164,6 +164,7 @@
             "rehearsalStopped",
             "previewFailed",
             "previewStopped",
+            "previewNotStarted",
             "endedBeforeSlot",
             "signal",
             "treeMoved",
