@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerParse, ledgerAppend, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerParse, ledgerAppend, jsonlParse, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -200,7 +200,24 @@ if (verb === "status") {
   console.log(sh("tail", ["-n", "12", `${state}/release-cron.log`]).out);
   Deno.exit(0);
 }
-const jsonl = (f: string) => { try { return Deno.readTextFileSync(f).split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+// A JSON-lines file as its records (cron.js jsonlParse): no file is no records. A line that cannot be read is said once per process (not once per read),
+// skipped, and never read as a record. A file that cannot be read at all is no records and said so, unless `strict`, which throws for the caller to stop on.
+const damagedSaid = new Set<string>();
+const jsonl = (f: string, shape = "object", strict = false) => {
+  let text = "";
+  try { text = Deno.readTextFileSync(f); } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return [];
+    if (strict) throw e;
+    console.log(`release-cron: WARNING ${f} could not be read (${e}): treated as having no records`);
+    return [];
+  }
+  const r = jsonlParse(text, shape);
+  for (const d of r.damaged) {
+    const k = `${f}:${d.line}:${d.text}`;
+    if (!damagedSaid.has(k)) { damagedSaid.add(k); console.log(`release-cron: WARNING ${f}:${d.line} is not a record (${d.why}): ${d.text}\nrelease-cron: that line is skipped and decides nothing; the ${r.records.length} readable records are kept. Remove or repair it.`); }
+  }
+  return r.records;
+};
 // The lock: a directory (made or not, atomically) holding the run's pid, taken by a run. A lock whose holder is gone is
 // taken over; one whose holder lives is busy: launchd never overlaps its own job, and this keeps a run started by hand from overlapping it.
 const lockPath = `${state}/lock`;
@@ -251,7 +268,7 @@ const takeLock = (): { got: true } | { got: false; pid: number } => {
 };
 // Gives the lock back (cron.js lockRelease): a lock this run holds and cannot remove throws.
 const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
-if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`))); Deno.exit(0); }
+if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`, "runs"))); Deno.exit(0); }
 if (verb === "uninstall") {
   // Whichever scheduler installed it: its files say.
   if (exists(`${units}.timer`)) {
@@ -319,8 +336,8 @@ if (verb === "bisect") {
   const bwt = `${share}/bisect-wt`;
   Deno.mkdirSync(dir, { recursive: true });
   const say = (s: string) => console.log(`bisect: ${s}`);
-  const runs = jsonl(`${state}/runs.jsonl`);
-  const bisects = jsonl(`${dir}/bisects.jsonl`);
+  const runs = jsonl(`${state}/runs.jsonl`, "runs");
+  const bisects = jsonl(`${dir}/bisects.jsonl`, "bisects");
   // The oldest failed run since the last release not yet bisected: each failed run of a streak is
   // bisected in its turn, on the verdicts the ones before it settled, so a culprit the next run fails on too shows twice.
   const since = runs.slice(runs.findLastIndex((r) => r.outcome === outcomes.released) + 1);
@@ -405,7 +422,7 @@ if (verb === "bisect") {
     const unknown = (what: string): never => {
       const why = `${what}: which failures a flag decides is unknown, the bisect stops, no commit named`;
       say(why);
-      Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why }) + "\n", { append: true });
+      ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why });
       unlock(); Deno.exit(0);
     };
     if (!exists(`${bwt}/.git`)) must("git", ["--git-dir", repo, "worktree", "add", "-f", "-q", "--detach", bwt, failed.commit]);
@@ -428,14 +445,14 @@ if (verb === "bisect") {
   const never = undecidable(sig, text, specs, Deno.loadavg()[0], navigator.hardwareConcurrency, (failed.flaked as string[] | undefined) ?? []);
   if (never) {
     say(never);
-    if (!dry) Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why: never }) + "\n", { append: true });
+    if (!dry) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran: 0, fromRecords: 0, why: never });
     unlock(); Deno.exit(0);
   }
   settle();
   // Before each check: yield to a run, or stop when a later run released or main went green for it.
   const halt = () => {
     const h = runHolder();
-    const after = jsonl(`${state}/runs.jsonl`).slice(at + 1).find((r) => r.outcome === outcomes.released && r.commit);
+    const after = jsonl(`${state}/runs.jsonl`, "runs").slice(at + 1).find((r) => r.outcome === outcomes.released && r.commit);
     fetchOrigin(repo, runRef(app).args, 120);
     const since = (sh("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H", `${failed.commit}..${mainRefOf(app)}`], undefined, {}, 60).out ?? "").split("\n").filter(Boolean).reverse();
     return stopsBisect(h, starter, h > 0 && sh("kill", ["-0", String(h)]).ok, after?.commit ?? null, fixedBy(since, sig, evidence()));
@@ -443,7 +460,7 @@ if (verb === "bisect") {
   // A yield is not recorded: the next bisect takes the same failed run up, on the verdicts kept.
   const stop = (why: string, record: "yes" | "no" = "yes") => {
     say(why);
-    if (record !== "no" && !/yields/.test(why)) Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify({ of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why }) + "\n", { append: true });
+    if (record !== "no" && !/yields/.test(why)) ledgerAppend(`${dir}/bisects.jsonl`, { of: failed.started, kind: sig.kind, names: sig.names, green: green.commit, failing: failed.commit, ran, fromRecords: 0, why });
     unlock(); Deno.exit(0);
   };
   const fromRecords = list.filter((c) => known[c.sha] !== "unknown").length;
@@ -541,10 +558,10 @@ if (verb === "bisect") {
     // A check that ended without judging the commit (killed, no verdict, an unreadable one) leaves the run open for the next
     // bisect, twice; the third such check records the bisect as stopped, so one stuck run never holds back the later ones.
     const inconclusive = (why: string): never => {
-      Deno.writeTextFileSync(`${dir}/inconclusive.jsonl`, JSON.stringify({ of: failed.started, commit: sha, why, at: new Date().toISOString() }) + "\n", { append: true });
-      // Read strictly: a ledger that cannot be read stops the bisect, recorded, rather than counting as no attempts.
+      ledgerAppend(`${dir}/inconclusive.jsonl`, { of: failed.started, commit: sha, why, at: new Date().toISOString() });
+      // A line that cannot be read is skipped and said; a file that cannot be read at all stops the bisect, recorded, rather than counting as no attempts.
       let tries: { of?: string }[];
-      try { tries = Deno.readTextFileSync(`${dir}/inconclusive.jsonl`).split("\n").filter(Boolean).map((l) => JSON.parse(l)); }
+      try { tries = jsonl(`${dir}/inconclusive.jsonl`, "inconclusive", true); }
       catch (e) { return stop(`${why}; ${dir}/inconclusive.jsonl could not be read (${e}): the bisect stops, no commit named`) as never; }
       if (tries.filter((r) => r.of === failed.started).length >= 3) return stop(`${why}: the third inconclusive check of run ${failed.started}, the bisect stops, no commit named`) as never;
       say(`${why}: the bisect stops unrecorded, to be run again`); unlock(); Deno.exit(1);
@@ -634,9 +651,9 @@ if (verb === "bisect") {
     const msg = `release-cron (${app}) failed ${failed.started} on ${failed.commit.slice(0, 8)} (${sig.kind}${sig.names.length ? `: ${sig.names.join(", ")}` : ""}). Bisecting main since the last release ${green.commit.slice(0, 8)} names ${(result.culprit as string).slice(0, 8)}, PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} ${info.title}. ${ran} checks run, ${fromRecords} commits settled by records. Bisect only reports; nothing is reverted. Log: ${state}/runs/${failed.started}.log`;
     result.notified = tellPr(slug, notify, result.pr as number, info, msg, `release-cron-bisect-${failed.started.replace(/[^0-9A-Za-z-]/g, "")}.md`, `PR #${result.pr}${result.branch ? ` (${result.branch})` : ""} broke release-cron ${app}`);
   }
-  Deno.writeTextFileSync(`${dir}/bisects.jsonl`, JSON.stringify(result) + "\n", { append: true });
+  ledgerAppend(`${dir}/bisects.jsonl`, result);
   // In runs.jsonl beside the runs, for `report`; its own outcome, which no rule of the schedule reads.
-  Deno.writeTextFileSync(`${state}/runs.jsonl`, JSON.stringify({ app, started: local(Date.now()), steps: {}, outcome: outcomes.bisect, commit: failed.commit, detail: { bisect: result } }) + "\n", { append: true });
+  ledgerAppend(`${state}/runs.jsonl`, { app, started: local(Date.now()), steps: {}, outcome: outcomes.bisect, commit: failed.commit, detail: { bisect: result } });
   say(bisectLine(result as Parameters<typeof bisectLine>[0]));
   unlock();
   Deno.exit(0);
@@ -790,11 +807,11 @@ const tellFlaked = () => {
     const ledger = `${state}/flaked.jsonl`;
     const merged = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", "-200", head]).split("\n"));
     const touched = Object.fromEntries(flaked.map((name) => [name, Object.fromEntries(merged.map((m: { sha: string }) => [m.sha, sh("git", ["--git-dir", repo, "diff", "--name-only", `${m.sha}^1`, m.sha, "--", `${appRel}/tests/scenarios/${name}.cue`]).out !== ""]))]));
-    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger))) {
+    for (const f of flakeNotices(flaked, merged, touched, jsonl(ledger, "flaked"))) {
       const info = prInfo(slug, f.pr);
       const msg = `release-cron (${app}): the scenario ${f.scenario} (added or last changed by PR #${f.pr}${f.branch ? `, ${f.branch}` : ""}) flaked, and passed only on its one rerun. Fix it at its cause: the rerun is never a fix. Log: ${state}/runs/${started}.log`;
       const told = tellPr(slug, cron.notify, f.pr, info, msg, `release-cron-flaked-${f.scenario.replace(/[^0-9A-Za-z-]/g, "")}.md`, `scenario ${f.scenario} (PR #${f.pr}) flaked in release-cron ${app}`);
-      if (told.includes("comment")) Deno.writeTextFileSync(ledger, JSON.stringify({ ...f, told, at: local(Date.now()) }) + "\n", { append: true });
+      if (told.includes("comment")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
     }
   } catch (e) { say(`flaked scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
 };
@@ -814,7 +831,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   }
   const l = line(run);
   Deno.writeTextFileSync(`${state}/release-cron.log`, l + "\n", { append: true });
-  Deno.writeTextFileSync(`${state}/runs.jsonl`, JSON.stringify(run) + "\n", { append: true });
+  ledgerAppend(`${state}/runs.jsonl`, run);
   // `last`: the end, the gap, the commit it failed on or "-" (retry, cron.js) and the commit it tried (behind, cron.js).
   if (spaced(outcome)) Deno.writeTextFileSync(`${state}/last`, `${Date.now()} ${(run.gap as number | undefined) ?? 60} ${lastFields(outcome, run.commit as string | undefined).join(" ")}`);
   say(l);
@@ -916,7 +933,7 @@ function judged(failed: string, head: string): string | null {
     if (!fetched.ok) throw gitFailed("git fetch", fetched);
     const diff = sh("git", ["diff", "--name-only", "-z", "--no-renames", failed, head], gitHere(), {}, 60);
     if (!diff.ok) throw gitFailed("git diff", diff);
-    const run = jsonl(`${state}/runs.jsonl`).reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
+    const run = jsonl(`${state}/runs.jsonl`, "runs").reverse().find((r) => r.outcome === outcomes.failed && r.commit === failed);
     const text = (() => { try { return run ? Deno.readTextFileSync(`${state}/runs/${run.started}.log`) : ""; } catch { return ""; } })();
     const sig = signature(run?.why, text, run?.cause as string | undefined), flaked = flakedNames(text);
     const names = sig.names.filter((n) => !flaked.includes(n));
@@ -1105,7 +1122,7 @@ try {
   // Never backwards: a ref older than the commit the last run tried (CD's newest finished ci can be
   // one, when newer runs were cancelled) would meet again what main has since fixed. Not a spaced run.
   // A `last` from before this field names it only for a failed run: runs.jsonl has the other.
-  const tried = lastTried ?? jsonl(`${state}/runs.jsonl`).filter((x) => spaced(x.outcome)).at(-1)?.commit;
+  const tried = lastTried ?? jsonl(`${state}/runs.jsonl`, "runs").filter((x) => spaced(x.outcome)).at(-1)?.commit;
   if (tried && behind(sh("git", ["merge-base", "--is-ancestor", head, tried], wt).ok, head, tried)) end(outcomes.skipped, `${head.slice(0, 8)} is behind ${tried.slice(0, 8)}, which the last run tried`);
   // launchd runs the worktree's script, loaded before the worktree moved to main: when main changed
   // it, this run hands over to main's, which takes the lock and goes on, so a merged fix applies to
@@ -1132,7 +1149,7 @@ try {
     }
   };
   before = target ? servingNow() : whole(JSON.parse(gcloud(["run", "services", "describe", gcp!.service])).status?.traffic);
-  const live = target ? (sh("git", ["cat-file", "-e", `${before}^{commit}`], wt).ok ? before : undefined) : base(jsonl(`${state}/runs.jsonl`), before);
+  const live = target ? (sh("git", ["cat-file", "-e", `${before}^{commit}`], wt).ok ? before : undefined) : base(jsonl(`${state}/runs.jsonl`, "runs"), before);
   step(cron.steps.prepare);
   if (live === head) {
     if (mutates(dry)) run.flagsReleased = await flagsReleased(`${wt}/${appRel}`, true) ?? undefined;
@@ -1382,7 +1399,7 @@ try {
     try {
       const repo = must("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], wt);
       const slug = must("git", ["--git-dir", repo, "remote", "get-url", "origin"]).replace(/^.*[:/]([^/:]+\/[^/]+?)(\.git)?$/, "$1");
-      const green = jsonl(`${state}/runs.jsonl`).filter((r) => r.outcome === outcomes.released && r.commit).at(-1)?.commit as string | undefined;
+      const green = jsonl(`${state}/runs.jsonl`, "runs").filter((r) => r.outcome === outcomes.released && r.commit).at(-1)?.commit as string | undefined;
       const list = merges(must("git", ["--git-dir", repo, "log", "--first-parent", "--format=%H %s", `${green ?? head}..${head}`]).split("\n"));
       const has = (sha: string, name: string) => sh("git", ["--git-dir", repo, "ls-tree", "--name-only", sha, `${appRel}/tests/scenarios/${name}.cue`]).out !== "" || sh("git", ["--git-dir", repo, "grep", "-q", "-F", "-e", name, sha, "--", `${appRel}/tests/scenarios`]).ok;
       const ledger = `${state}/new-feature.jsonl`;
@@ -1390,11 +1407,11 @@ try {
         const c = introducedBy(list, Object.fromEntries(list.map((m: { sha: string }) => [m.sha, has(m.sha, name)])), has(green, name));
         return c?.pr ? [{ scenario: name, pr: c.pr, branch: c.branch }] : [];
       }) : [];
-      for (const f of untold(found, jsonl(ledger))) {
+      for (const f of untold(found, jsonl(ledger, "flaked"))) {
         const info = prInfo(slug, f.pr);
         const msg = `release-cron (${app}) released ${head.slice(0, 8)} on stable features, although the new scenario ${f.scenario} (added by PR #${f.pr}${f.branch ? `, ${f.branch}` : ""}) fails: a release is not held by a new feature's own scenarios. Fix it or take it out. Log: ${state}/runs/${started}.log`;
         const told = tellPr(slug, cron.notify, f.pr, info, msg, `release-cron-new-feature-${f.scenario.replace(/[^0-9A-Za-z-]/g, "")}.md`, `new scenario ${f.scenario} (PR #${f.pr}) fails in release-cron ${app}`);
-        if (told.includes("comment")) Deno.writeTextFileSync(ledger, JSON.stringify({ ...f, told, at: local(Date.now()) }) + "\n", { append: true });
+        if (told.includes("comment")) ledgerAppend(ledger, { ...f, told, at: local(Date.now()) });
       }
     } catch (e) { say(`new-feature scenarios not told: ${(e as Error).message.split("\n")[0]}`); }
   }

@@ -542,25 +542,37 @@ export const verdict = (commit, sig, ev) => {
   return seen.length ? seen.at(-1)[1] : "unknown";
 };
 
-// The bisect's verdict ledger, bisect/verdicts.v2.jsonl: a line a verdict, {commit, kind, names, verdict, at} (PRONTO-991). A line that cannot be
-// read (an append cut off by a crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line
-// counts for neither good nor bad (only "good" and "bad" are verdicts). `line` is the file's own line number, `text` the line cut to 120 characters.
-const isVerdictRecord = (r) => r !== null && typeof r === "object" && !Array.isArray(r) && typeof r.commit === "string" && r.commit !== "" && typeof r.kind === "string"
-  && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string")));
-export const ledgerParse = (text) => {
-  const verdicts = [], damaged = [];
+// The JSON-lines files release-cron keeps (runs.jsonl, bisect/bisects.jsonl, bisect/inconclusive.jsonl, bisect/verdicts.v2.jsonl, flaked.jsonl) and the
+// ones it reads of others' (the rehearsals' and releases' records), one record a line (PRONTO-991). A line that cannot be read (an append cut off by a
+// crash, two records run together) is reported and skipped; the lines that can be read are kept, and a damaged line is never read as a record, so it
+// decides nothing. `shape` names what a record of that file must be; `line` is the file's own line number, `text` the line cut to 120 characters.
+const isObject = (r) => r !== null && typeof r === "object" && !Array.isArray(r);
+const isStr = (v) => typeof v === "string" && v !== "";
+const recordShapes = {
+  object: isObject,
+  runs: (r) => isObject(r) && isStr(r.started) && isStr(r.outcome),
+  bisects: (r) => isObject(r) && isStr(r.of),
+  inconclusive: (r) => isObject(r) && isStr(r.of) && isStr(r.commit),
+  flaked: (r) => isObject(r) && isStr(r.scenario),
+  verdict: (r) => isObject(r) && isStr(r.commit) && typeof r.kind === "string" && (r.verdict === "good" || r.verdict === "bad") && (r.names === undefined || (Array.isArray(r.names) && r.names.every((n) => typeof n === "string"))),
+};
+export const jsonlParse = (text, shape = "object") => {
+  const ok = recordShapes[shape];
+  const records = [], damaged = [];
   (text ?? "").split("\n").forEach((l, i) => {
     if (!l.trim()) return;
     let rec, why = "";
-    try { rec = JSON.parse(l); why = isVerdictRecord(rec) ? "" : "not a verdict record"; } catch { why = "not JSON"; }
-    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else verdicts.push(rec);
+    try { rec = JSON.parse(l); why = ok(rec) ? "" : "not a record"; } catch { why = "not JSON"; }
+    if (why) damaged.push({ line: i + 1, why, text: l.slice(0, 120) }); else records.push(rec);
   });
-  return { verdicts, damaged };
+  return { records, damaged };
 };
-// What an append writes to the ledger: the record's line, after a newline when the file ends in anything but one (`tail`: its last character, "" for
+// The bisect's verdict ledger: only "good" and "bad" are verdicts.
+export const ledgerParse = (text) => { const { records, damaged } = jsonlParse(text, "verdict"); return { verdicts: records, damaged: damaged.map((d) => d.why === "not a record" ? { ...d, why: "not a verdict record" } : d) }; };
+// What an append writes to one of those files: the record's line, after a newline when the file ends in anything but one (`tail`: its last character, "" for
 // none), so a write that was cut off stays one damaged line of its own and the next record is not run into it.
 export const ledgerLine = (tail, record) => `${tail !== "" && tail !== "\n" ? "\n" : ""}${JSON.stringify(record)}\n`;
-// Appends a record to the ledger file as ledgerLine says, in one write, synced.
+// Appends a record to such a file as ledgerLine says, in one write, synced.
 export const ledgerAppend = (file, record) => {
   let tail = "";
   try {

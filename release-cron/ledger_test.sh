@@ -36,13 +36,14 @@ state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state/bisect" "$state/ru
 # main released c1, then failed on c3 (the merges between: c2 and c3).
 {
   echo "{\"app\":\"demo\",\"started\":\"2026-12-01T10:00:00-03:00\",\"outcome\":\"released\",\"commit\":\"${c[0]}\"}"
-  echo "{\"app\":\"demo\",\"started\":\"2026-12-01T12:00:00-03:00\",\"outcome\":\"failed\",\"commit\":\"${c[2]}\",\"why\":\"the rehearsal failed (exit 1): nothing released\",\"cause\":\"rehearsalFailed\"}"
+  echo "{\"app\":\"demo\",\"started\":\"2026-12-01T12:00:00-03:00\",\"outcome\":\"failed\",\"commit\":\"${c[2]}\",\"why\":\"release@gcp failed (exit 1): nothing live\",\"cause\":\"releaseFailed\"}"
 } > "$state/runs.jsonl"
 # An earlier bisect found c2 good for this failure; a later append was cut off mid-line (no closing brace, no newline).
 {
-  printf '{"commit":"%s","kind":"rehearsal","names":[],"verdict":"good","at":"2026-12-01T12:30:00.000Z"}\n' "${c[1]}"
-  printf '{"commit":"%s","kind":"rehearsal","names":[],"verdict":"bad","at":"2026-12-01T12:31:00.000Z"' "${c[1]}"
+  printf '{"commit":"%s","kind":"release","names":[],"verdict":"good","at":"2026-12-01T12:30:00.000Z"}\n' "${c[1]}"
+  printf '{"commit":"%s","kind":"release","names":[],"verdict":"bad","at":"2026-12-01T12:31:00.000Z"' "${c[1]}"
 } > "$state/bisect/verdicts.v2.jsonl"
+mkdir -p "$state/runs"; echo "verify: failed: check-online" > "$state/runs/2026-12-01T12:00:00-03:00.log"   # a release failure whose check a local run can retry (the machine's load decides a rehearsal's, so the case uses a release)
 before=$(cat "$state/bisect/verdicts.v2.jsonl")
 out=$T/out; code=0
 (cd apps/demo && env PATH="$T/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo bisect --dry > "$out" 2>&1) || code=$?
@@ -55,7 +56,7 @@ echo "ok 1 a torn ledger line is reported and skipped, the readable verdicts kep
 parsed=$(cd "$T" && deno eval --no-config "
 import { ledgerAppend, ledgerParse } from '$here/cron.js';
 const f = '$state/bisect/verdicts.v2.jsonl';
-ledgerAppend(f, { commit: '${c[2]}', kind: 'rehearsal', names: [], verdict: 'bad', at: '2026-12-01T12:40:00.000Z' });
+ledgerAppend(f, { commit: '${c[2]}', kind: 'release', names: [], verdict: 'bad', at: '2026-12-01T12:40:00.000Z' });
 const r = ledgerParse(Deno.readTextFileSync(f));
 console.log(JSON.stringify({ good: r.verdicts.map((v) => v.commit.slice(0, 8) + ':' + v.verdict), damaged: r.damaged.map((d) => d.line) }));
 ")
@@ -64,3 +65,21 @@ want="{\"good\":[\"${c[1]:0:8}:good\",\"${c[2]:0:8}:bad\"],\"damaged\":[2]}"
 [ "$(wc -l < "$state/bisect/verdicts.v2.jsonl" | tr -d ' ')" = 3 ] || fail "2. the file has three lines"
 [ "$(tail -c1 "$state/bisect/verdicts.v2.jsonl" | xxd -p)" = 0a ] || fail "2. the file ends a line"
 echo "ok 2 an append after a torn tail damages no line but the torn one"
+# 3. runs.jsonl and bisects.jsonl with a damaged line: the runs around it still read (the failed run is found and bisected), and a run a readable record settled stays settled.
+# (On main one bad line made both files read as empty: no failed run to bisect, or a settled one bisected and told again.)
+state=$HOME/.cache/pronto/release-cron/demo
+cp "$state/runs.jsonl" "$T/runs.good"
+{ echo '{"app":"demo","started":"2026-12-01T09:00:00-03:00","outcom'; cat "$T/runs.good"; } > "$state/runs.jsonl"
+rm -f "$state/bisect/verdicts.v2.jsonl"
+code=0; (cd apps/demo && env PATH="$T/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo bisect --dry > "$out" 2>&1) || code=$?
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "3. a torn line in runs.jsonl must not stop the bisect (exit $code)"; }
+grep -q "runs.jsonl:1 is not a record (not JSON)" "$out" || { cat "$out" >&2; fail "3. the torn runs.jsonl line is reported with its number"; }
+[ "$(grep -c 'runs.jsonl:1 is not a record' "$out")" = 1 ] || fail "3. the line is reported once"
+grep -q "failed on ${c[2]:0:8}" "$out" || { cat "$out" >&2; fail "3. the failed run after the torn line is still found"; }
+echo "ok 3 a torn runs.jsonl line is reported and skipped, the runs around it kept"
+printf '{"of":"2026-12-01T12:00:00-03:00","kind":"release","names":[],"green":"x","failing":"y","ran":0,"fromRecords":0,"why":"settled"}\n{"of":"2026-12-01T12:5' > "$state/bisect/bisects.jsonl"
+code=0; (cd apps/demo && env PATH="$T/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo bisect --dry > "$out" 2>&1) || code=$?
+[ "$code" -eq 0 ] || { cat "$out" >&2; fail "4. a torn line in bisects.jsonl must not stop the bisect (exit $code)"; }
+grep -q "bisects.jsonl:2 is not a record (not JSON)" "$out" || { cat "$out" >&2; fail "4. the torn bisects.jsonl line is reported"; }
+grep -q "no failed run unbisected" "$out" || { cat "$out" >&2; fail "4. the run its readable record settled stays settled"; }
+echo "ok 4 a torn bisects.jsonl line is reported and skipped, the settled runs stay settled"
