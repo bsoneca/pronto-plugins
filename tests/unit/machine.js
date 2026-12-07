@@ -1226,3 +1226,23 @@ export async function plainKeepsNoCancel() {
   const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped" }).output();
   return { code: o.code, said: decode(o.stdout).trim() };
 }
+// PRONTO-1092: what becomes of a passing local gate's tree (slot.ts gateStamp, the one function the stamp line asks): [stamp, said].
+export async function stampChoice(env, before = "k1", after = "k1") {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const c = slot.gateStamp(env, before, after);
+  return { stamp: c.stamp, said: c.say.split(/, so|: /)[0] };
+}
+// PRONTO-1092: the release's local pre-gate runs the gate's own command (gcp/engine/release.nu) with INTEGRATE_LOCAL_DRIVERS=all and never the caller's SLOW:
+// that line run against a ./saytw that says what it saw, with SLOW=0 exported.
+export async function releaseGateEnv() {
+  const src = await Deno.readTextFile(new URL("../../gcp/engine/release.nu", import.meta.url));
+  const m = src.match(/\^sh -c '(\( cd "\$1" && [^']*integrate@local \); echo "@@gate-exit \$\?")'/);
+  if (!m) return { found: false };
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} all=${SCENARIOS_ALL-unset} only=${ONLY-unset} absent=${ONLY_ABSENT-unset} queue=${SCENARIOS_QUEUE-unset} tester=${FLAGS_TESTER-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
+    await Deno.chmod(`${dir}/saytw`, 0o755);
+    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "1", SCENARIOS_ALL: "1", ONLY: "x", ONLY_ABSENT: "pass", SCENARIOS_QUEUE: "/q", FLAGS_TESTER: "t", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
+    return { found: true, said: new TextDecoder().decode(o.stdout).trim().split("\n") };
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

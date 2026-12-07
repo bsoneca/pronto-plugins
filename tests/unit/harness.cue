@@ -880,3 +880,26 @@ cases: "a foreign release record older than the hours cap counts for nothing (PR
 		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "11 6 prio=release", written: 1000000000, alive: true, started: 999999000, what: "x"}], 502, 1050000000, 12, 1050000000], expect: {held: 0, ahead: 0}, why: "written about 13.9 h before: a stale release stops holding"},
 	]
 }
+
+cases: "SLOW=0 turns slowing off, as tests/slow.ts's header says, and a bad SLOW still throws (PRONTO-1092)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.slowOf", args: [null], expect: {threw: false, slow: "", gate: false}, why: "unset: nothing slowed, outside the local gate"},
+		{call: "harness.slowOf", args: ["0"], expect: {threw: false, slow: "", gate: false}, why: "SLOW=0 is off, not an error"},
+		{call: "harness.slowOf", args: ["1"], expect: {threw: false, slow: "a CPU 4 times slower and 300 ms on every request", gate: false}},
+		{call: "harness.slowOf", args: ["2,50"], expect: {threw: false, slow: "a CPU 2 times slower and 50 ms on every request", gate: false}},
+		{call: "harness.slowOf", args: ["0.5"], expect: {threw: true, said: true}, why: "a CPU factor under 1 is still refused"},
+		{call: "harness.slowOf", args: ["x"], expect: {threw: true, said: true}},
+		{call: "harness.slowOf", args: ["Infinity,0"], expect: {threw: true, said: true}, why: "the pair is two finite numbers"},
+		{call: "harness.slowOf", args: ["1,2,3"], expect: {threw: true, said: true}, why: "exactly two"},
+		{call: "harness.slowOf", args: ["2,"], expect: {threw: true, said: true}, why: "a missing latency is no zero"},
+	]
+}
+cases: "the local gate (INTEGRATE_LOCAL_DRIVERS=all, from tests/scenarios.ts) slows an unset SLOW as the release's gate does, and SLOW=0 turns that off (PRONTO-1092)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.slowOf", args: [null, true], expect: {threw: false, slow: "a CPU 4 times slower and 300 ms on every request", gate: true}, why: "unset in the local gate: slowed, and a gate"},
+		{call: "harness.slowOf", args: ["0", true], expect: {threw: false, slow: "", gate: false}, why: "SLOW=0 in the local gate: off, no throw"},
+		{call: "harness.slowOf", args: ["", true], expect: {threw: false, slow: "", gate: false}, why: "an empty SLOW is off too"},
+	]
+}

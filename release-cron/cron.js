@@ -503,9 +503,10 @@ export const evidenceOf = (rehearsals, strict = false) => strict || rehearsals.s
 // then only its tagged records are evidence, whatever the history holds.
 // The rehearsal child's env: REHEARSE_LIVE names the commit that serves when the app's target is a command
 // (its release leaves no release record for the classifier to read), REHEARSE_COMMIT the commit the rehearsal runs on;
-// any inherited one is dropped first, so the child never reads a value another run left.
+// any inherited one is dropped first, so the child never reads a value another run left. So are SLOW, SCENARIOS_ALL and ONLY: what a rehearsal slows or runs is the app's rehearse command's to say (it sets them
+// itself where it wants them), never a left-over of the shell that started the run.
 export const rehearsalEnv = (env, live, isCommandTarget, rehearsed) => {
-  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, ...rest } = env;
+  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, ...rest } = env;
   return { ...rest, ...(isCommandTarget && live ? { REHEARSE_LIVE: live } : {}), ...(rehearsed ? { REHEARSE_COMMIT: rehearsed } : {}) };
 };
 // The rehearsal child as started: the whole environment is supplied (rehearsalEnv removed the stale keys from it), so nothing the parent has is inherited
