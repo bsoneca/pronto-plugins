@@ -25,7 +25,7 @@
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
-#  12  the Deployments (crud always rolls), their rollouts
+#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
@@ -428,6 +428,41 @@ export def stamp-secret-hashes [deployments: list, digests: record]: nothing -> 
 			$d | upsert spec.template.metadata.annotations $ann
 		}
 	}
+}
+
+# The Dapr Configuration a Deployment's pods read (`dapr.io/config`) is read live, after step 6 applied it, and its uid and generation are
+# stamped on the pod template (`pronto.dev/dapr-config`): a Configuration that drifted and was put back by the apply has a new generation,
+# and one deleted and made again a new uid, so the pods that started during the drift (and loaded its policy) roll. With no drift the stamp is the
+# same release to release and nothing extra rolls; the generation, not the resourceVersion, so the operator's own writes do not roll them. A
+# Configuration a template names that is not there fails the release before the apply, naming it. A Deployment that names none is left as it is.
+export def stamp-dapr-config [deployments: list, namespace: string]: nothing -> list {
+	let named = {|d| $d | get -o spec.template.metadata.annotations | default {} | get -o "dapr.io/config" }
+	mut live: any = {}
+	for n in ($deployments | each {|d| do $named $d } | where {|n| $n != null } | uniq) {
+		let r = (read-dapr-config $n $namespace)
+		let at = ($r.stdout | str trim)
+		if $r.exit_code != 0 or $at in ["" "/"] { error make {msg: $"the Dapr Configuration ($n) that a Deployment names \(dapr.io/config) cannot be read in ($namespace): ($r.stderr | str trim)"} }
+		$live = ($live | upsert $n $at)
+	}
+	let found = $live
+	$deployments | each {|d|
+		let n = (do $named $d)
+		if $n == null { $d } else {
+			$d | upsert spec.template.metadata.annotations (($d | get -o spec.template.metadata.annotations | default {}) | upsert "pronto.dev/dapr-config" ($found | get $n))
+		}
+	}
+}
+
+# A Dapr Configuration's `uid/generation`, read with a 20 s request timeout and up to three attempts when the API fails for a reason that may
+# pass (a dropped connection, a timeout); a Configuration that is not there (NotFound) or a read that is refused (Forbidden) is answered at once.
+def read-dapr-config [name: string, namespace: string]: nothing -> record {
+	mut r: any = null
+	for i in 1..3 {
+		$r = (^kubectl get configurations.dapr.io $name -n $namespace --request-timeout=20s -o "jsonpath={.metadata.uid}/{.metadata.generation}" | complete)
+		if $r.exit_code == 0 or ($r.stderr =~ '(?i)notfound|not found|forbidden') or $i == 3 { break }
+		sleep 1sec
+	}
+	$r
 }
 
 def data-digest [o: record]: nothing -> string {
@@ -1609,7 +1644,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 11b. what each Deployment reads is stamped on its pod template, so a changed Secret rolls the pods that read it
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
-			let stamped = (stamp-secret-hashes $rolled $digests)
+			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
 			apply-objects $stamped $ns
 			ensure-replicas $quiesced $ns
 			let runtime_names = ($runtime_services | columns)
