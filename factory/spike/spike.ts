@@ -22,7 +22,7 @@ async function runCmd(cmd: string, args: string[], opts: { cwd?: string; timeout
     const dec = new TextDecoder();
     return { ok: out.success, code: out.code, timedOut: false, seconds: (performance.now() - t0) / 1000, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
   }
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
     timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
@@ -101,8 +101,9 @@ async function runContainerCheck(opts: {
     "--pids-limit", String(job.pids),
     "--dns", "0.0.0.0",
     ...(opts.network ? ["--network", opts.network] : []),
+    "--entrypoint", "sh",
     opts.image,
-    "sh", "-c", script,
+    "-c", script,
   ];
   const created = await runCmd("docker", createArgs, { timeoutMs: 30_000 });
   if (!created.ok) throw new Error(`docker create failed: ${created.stderr.trim()}`);
@@ -159,7 +160,8 @@ async function probeNetworkIsolation(profile: string, context: string, runtime: 
     const peerCreate = await runCmd("docker", [
       "--context", context, "create", "--name", peerName, "--runtime", runtime, "--network", netName,
       "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-      image, "deno", "run", "--no-config", "--allow-net", "/tmp/peer.ts",
+      "--entrypoint", "deno",
+      image, "run", "--no-config", "--allow-net", "/tmp/peer.ts",
     ], { timeoutMs: 30_000 });
     if (!peerCreate.ok) throw new Error(`peer container create failed: ${peerCreate.stderr.trim()}`);
     await runCmd("docker", ["--context", context, "cp", peerScript, `${peerName}:/tmp/peer.ts`], { timeoutMs: 15_000 });
@@ -289,7 +291,7 @@ export async function main(args: string[]): Promise<number> {
     await createRepoBundle(repoDir, pluginsBundle);
     if (appRepoDir) await createRepoBundle(appRepoDir, appBundle);
     for (const spec of selected) {
-      const n = runs ?? ("runs" in spec ? spec.runs : 1);
+      const n = runs ?? ("runs" in spec && typeof spec.runs === "number" ? spec.runs : 1);
       if (spec.kind === "ratio") {
         const prev = (measured[spec.name] ?? {}) as Record<string, unknown>;
         const prevMem = (measured["peak-memory"] ?? {}) as Record<string, unknown>;

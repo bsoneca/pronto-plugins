@@ -24,7 +24,7 @@ async function runCmd(cmd: string, args: string[], opts: { env?: Record<string, 
     const dec = new TextDecoder();
     return { ok: out.success, code: out.code, timedOut: false, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
   }
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
     timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
