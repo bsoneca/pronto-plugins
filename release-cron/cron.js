@@ -303,8 +303,10 @@ export const report = (runs) => {
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
 // with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
-// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish.
-const EXIT_TIMEOUT = 420;
+// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish: the keyless wrapper's stop (60 s), the signal loop (STOP_GRACE
+// and a teardown, 360 s) and the reads and the end of the run round them. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: `install` and `uninstall`
+// refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
+export const EXIT_TIMEOUT = 600;
 export const plist = ({ label, program, args, poll, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
@@ -339,6 +341,8 @@ Description=release-cron ${label}
 
 [Service]
 Type=oneshot
+TimeoutStopSec=${EXIT_TIMEOUT}
+KillMode=mixed
 ExecStart=${[program, ...args].map(q).join(" ")}
 ${Object.entries(env).map(([k, v]) => `Environment=${q(`${k}=${v}`)}\n`).join("")}StandardOutput=append:${log}
 StandardError=append:${log}
@@ -938,6 +942,14 @@ const lockRemoveStale = (io, path, look) => {
 // Takes the lock at `path`: `{ got: true, stage }`, or `{ got: false, pid }` while another run holds it. A holder that cannot be told, a failed
 // write and more attempts than `tries` throw: a run that does not hold the lock must not go on, nor report itself as skipped for a holder
 // that does not exist.
+// The pid of the run that holds the lock and is alive, or 0 (no lock, or its holder gone): what `install` and `uninstall` refuse to cut short, since a stop of theirs gives a run only
+// ExitTimeOut seconds and a preview's `up` and `down` have no limit. The pid file is read through the lock (a link to its staging directory); only a missing one is no run, any other error throws.
+export const liveRun = (io, path) => {
+  let text;
+  try { text = io.readFile(`${path}/pid`); } catch (e) { if (e?.code === "ENOENT" || e instanceof Deno.errors.NotFound) return 0; throw e; }
+  const pid = Number.parseInt(String(text).trim(), 10);
+  return pid > 0 && io.alive(pid) ? pid : 0;
+};
 export const lockAcquire = (io, path, { tries = 5, graceMs = 10000, pollMs = 250 } = {}) => {
   const deadline = io.now() + graceMs + 30000;
   for (let n = 0; n < tries && io.now() < deadline;) {

@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -274,8 +274,14 @@ const takeLock = (): { got: true } | { got: false; pid: number } => {
 };
 // Gives the lock back (cron.js lockRelease): a lock this run holds and cannot remove throws.
 const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
+// `install` and `uninstall` stop the scheduler's job, and what launchd or systemd gives a run to stop is bounded (cron.js EXIT_TIMEOUT) where a preview's `up` and `down` are not: while a run holds the lock they refuse.
+const refuseWhileRunning = (what: string) => {
+  const pid = liveRun(lockIo, lockPath);
+  if (pid) throw new Error(`${label}: a run is under way (pid ${pid}, its lock ${lockPath}): ${what} would stop it. Try again when it has ended`);
+};
 if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`, "runs"))); Deno.exit(0); }
 if (verb === "uninstall") {
+  refuseWhileRunning("uninstall");
   // Whichever scheduler installed it: its files say.
   if (exists(`${units}.timer`)) {
     must("systemctl", ["--user", "disable", "--now", `${label}.timer`]);
@@ -740,6 +746,7 @@ if (verb === "install") {
     console.log(`${label}: nothing to install: releaseCron.scheduler is actions, so the app's workflow runs \`release-cron.ts ${app} run\` itself`);
     Deno.exit(0);
   }
+  refuseWhileRunning("install");
   const head = worktree();
   const { cron } = config(wt);
   // The scheduler's environment is bare: the tools the run calls by name are found as the app's mise finds
@@ -1028,11 +1035,15 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
 type Proc = { pid: number; ppid: number; pgid: number; start: string };
 // Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is. A read that fails (`ps` exits nonzero, or lists nothing, not even this
-// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on. Run in UTC and the C locale: the start time
+// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on (a read that hangs, once). Run in UTC and the C locale: the start time
 // `ps` prints is local time in the locale's words, and a change of the machine's zone or language between two readings must not make a process look like another.
-const procs = (): Proc[] | null => {
-  for (let i = 0; i < 3; i++) {
-    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, 30);
+// A read that hangs is given PS_LIMIT seconds (not tried again: a `ps` that did not answer in that time is not asked three times over), so a stop's loop, which reads several times, is
+// never held for minutes by one.
+const PS_LIMIT = 5, SIGALRM_EXIT = 142;
+const procs = (tries = 3): Proc[] | null => {
+  for (let i = 0; i < tries; i++) {
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, PS_LIMIT);
+    if (o.code === SIGALRM_EXIT) return null;
     if (!o.ok) continue;
     const rows = o.out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
     if (rows.some((r) => r.pid === Deno.pid)) return rows;
@@ -1062,8 +1073,6 @@ const send = (root: number, sig: string) => {
   if (rows === null) { if (!rootEnded.has(root)) sh("kill", [`-${sig}`, "--", `-${root}`], undefined, {}, 10); return; }
   signalTree(treeOf(root, rows), sig);
 };
-// Unreadable counts as alive for a child that has not ended: nothing is known to be gone.
-const alive = (root: number) => { const rows = procs(); return rows === null ? !rootEnded.has(root) : treeOf(root, rows).length > 0; };
 const HEARTBEAT = 5 * 60_000;
 // `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure or its ceiling gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
@@ -1072,6 +1081,18 @@ const HEARTBEAT = 5 * 60_000;
 // `blind`: a reading failed while the stop was under way, so what it holds may lack processes that exist: the run waits for the grace to end (`unknown`) before it believes nothing is left.
 const reaches = new Map<number, { before: Proc[]; at: number; grace: number; blind: boolean }>();
 const samplers = new Map<number, ReturnType<typeof setInterval>>();
+// The tree of each running child, read while it runs (every RECORD_EVERY ms, one read each, never tried again), so a stop that comes after the root has exited still knows what the root left
+// running: a stop reads the tree only while the root is there. What is kept is the processes in the root's tree now and those that descend from one read before and still there.
+const seen = new Map<number, Proc[]>();
+const RECORD_EVERY = 1000;
+const record = async (root: number) => {
+  while (children.has(root)) {
+    const rows = procs(1);
+    if (rows !== null) seen.set(root, descendants([...stillThere(seen.get(root), rows).map((q) => q.pid), ...(rootIs(root) ? [root] : [])], rows));
+    await new Promise((r) => setTimeout(r, RECORD_EVERY));
+  }
+  seen.delete(root);
+};
 // Added to the child's reading: the processes now in its tree and those that descend from a process already read and still there (one that outlived its parent and started more).
 const remember = (pgid: number) => {
   const r = reaches.get(pgid);
@@ -1085,7 +1106,12 @@ const remember = (pgid: number) => {
 // The processes of the child read before its stop that are still there (every one when ps cannot be read).
 const survivors = (pgid: number) => stillThere(reaches.get(pgid)?.before, procs());
 const unknown = (pgid: number) => { const r = reaches.get(pgid); return !!r?.blind && Date.now() < r.at + r.grace; };
-const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0 || unknown(pgid);
+// Unreadable counts as alive for a child that has not ended: nothing is known to be gone.
+const reachable = (pgid: number) => {
+  const rows = procs();
+  const live = rows === null ? !rootEnded.has(pgid) : treeOf(pgid, rows).length > 0;
+  return live || stillThere(reaches.get(pgid)?.before, rows).length > 0 || unknown(pgid);
+};
 // KILL: what the child's root still shows, then its group while it is the child's (the root is still the child or one of the processes read is in it: the kernel gives
 // no pid to another process while a group holds it, but a process that took the pid after the group ended could make a group of its own), then the processes read, by pid and start time.
 // With ps unreadable only a child that has not ended is killed, by its group.
@@ -1106,20 +1132,39 @@ function stop(pgid: number, grace = 60_000) {
   clearTimeout(killers.get(pgid));
   clearInterval(samplers.get(pgid));
   const old = reaches.get(pgid);
-  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace, blind: old?.blind ?? false });
+  reaches.set(pgid, { before: old?.before ?? seen.get(pgid) ?? [], at: Date.now(), grace, blind: old?.blind ?? false });
   remember(pgid);
   send(pgid, "TERM");
+  // What the root left running (out of its tree now, read while it ran) is asked to stop as the rest of the tree is, and killed after the grace.
+  const rows = procs();
+  if (rows !== null) {
+    const inTree = new Set(treeOf(pgid, rows).map((r) => r.pid));
+    for (const r of stillThere(reaches.get(pgid)!.before, rows)) if (!inTree.has(r.pid)) sh("kill", ["-TERM", String(r.pid)], undefined, {}, 10);
+  }
   samplers.set(pgid, setInterval(() => remember(pgid), 250));
   killers.set(pgid, setTimeout(() => { clearInterval(samplers.get(pgid)); killAll(pgid); }, grace));
 }
 // After a child's root has ended and its pipes closed: what was read before its stop is waited for until it is gone or the grace is over, and KILLed then, so no process
 // of it is left when the run goes on (the lock goes after this). The grace is read each time round: a second stop sets a new one.
+// The KILL is sent again at every tick of the 3 s after the grace (a `ps` that fails when the grace ends makes the first one miss what is there), and what is left after them is said.
+const KILL_RETRY = 3000;
 const settle = async (pgid: number) => {
-  for (let killed = false;;) {
+  for (let killedAt = 0;;) {
     const r = reaches.get(pgid);
     if (!r) return;
-    if (!survivors(pgid).length && !unknown(pgid)) return;
-    if (Date.now() >= r.at + r.grace + (killed ? 3000 : 0)) { if (killed) return; killAll(pgid); killed = true; }
+    const left = survivors(pgid);
+    if (!left.length && !unknown(pgid)) return;
+    const now = Date.now();
+    if (now < r.at + r.grace) killedAt = 0;
+    else {
+      if (!killedAt) killedAt = now;
+      if (now >= killedAt + KILL_RETRY) {
+        // The log may be the thing that failed: saying what is left never throws.
+        try { say(`${pgid}: still running after the kill: ${left.map((q) => q.pid).join(" ") || "none read"}${unknown(pgid) ? " (ps could not be read)" : ""}`); } catch { /* the log */ }
+        return;
+      }
+      killAll(pgid);
+    }
     await new Promise((x) => setTimeout(x, 250));
   }
 };
@@ -1159,28 +1204,32 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   };
   const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
   let code = 0, failure: unknown;
+  // A relay that throws (the log cannot be written) ends the wait at once, with that error, as it did before the pipes were waited for after the status; the child is not left running:
+  // it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first, whether the root is still there or has exited and left a child holding the output.
+  const fail = async (e: unknown) => {
+    failure = e;
+    if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
+    stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
+    await p.status.catch(() => {});
+  };
+  if (!undisturbed) record(p.pid);
   try {
     try {
-      // A relay that throws (the log cannot be written) ends the wait at once, with that error, as it did before the pipes were waited for after the status; the child is not left running:
-      // it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first.
       ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
-    } catch (e) {
-      failure = e;
-      if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
-      stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
-      await p.status.catch(() => {});
-    }
+    } catch (e) { await fail(e); }
     rootEnded.add(p.pid);
     // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
     // only until its grace and PIPES_WAIT have passed, which is after its KILL.
-    if (failure === undefined) for (;;) {
-      let t: ReturnType<typeof setTimeout> | undefined;
-      const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
-      clearTimeout(t);
-      if (closed) break;
-      const s = reaches.get(p.pid);
-      if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
-    }
+    if (failure === undefined) try {
+      for (;;) {
+        let t: ReturnType<typeof setTimeout> | undefined;
+        const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
+        clearTimeout(t);
+        if (closed) break;
+        const s = reaches.get(p.pid);
+        if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+      }
+    } catch (e) { await fail(e); }
     await settle(p.pid);
   } finally {
     clearInterval(beat);
