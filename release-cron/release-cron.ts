@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -856,7 +856,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // release-active.
   const bisects = outcome === outcomes.failed && !!run.commit && !Deno.env.get("RELEASE_CRON_NO_BISECT");
   // Never in the cd job's foreground, which held pronto-release, and with it every release, for the
-  // bisect's hours (2026-11-07 12:12-15:12 BRT): its own process in its own session, run from the run's
+  // bisect's hours (a bisect once held it for three): its own process in its own session, run from the run's
   // worktree (the job's checkout is the next job's), `gh` with the owner's login, not the job's token,
   // and out of the runner's reach (an empty RUNNER_TRACKING_ID: the runner ends a job's leftovers by it).
   const bisectEnv = () => {
@@ -1004,6 +1004,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   Deno.addSignalListener(signal, async () => {
     if (interrupted) return;
     interrupted = true;
+    markCancelled();
     // The preview's `up` is never stopped (cancel's own rule, previewCheck): killing the local ssh would leave the node running
     // release@k8s while the preview's `down` starts on the same namespace. It runs to its end, the probes are skipped (`interrupted`),
     // `down` runs, and the lock waits for all of it (signalStep).
@@ -1212,11 +1213,30 @@ async function previewCheck(pv: NonNullable<Command["preview"]>, dir: string, ca
   });
   return bad;
 }
+// The cancel marker (previewBody sets its path, one per run): written when the rehearsal beside the preview fails first or a signal comes, so what `up` would still run for a run that is already over can skip itself,
+// and a queued slot claim of `up` gives up. A failure to write it is said once and changes nothing else.
+let previewCancelFile = "";
+const markerTold = { done: false };
+// Why the preview was not started (the cancel marker could not be made ready): the machine's fault, not the tree's, so the failure has a cause that is no verdict of it.
+let previewNotStarted = "";
+const previewFailure = (bad: string[], stopped: boolean) => previewNotStarted ? failureOf("previewNotStarted", { why: previewNotStarted }) : failureOf("previewFailed", { bad, stopped });
+const markCancelled = () => {
+  if (previewCancelFile) previewMarkerWrite({ write: (f: string, t: string) => Deno.writeTextFileSync(f, t), say }, previewCancelFile, `cancelled ${new Date().toISOString()}\n`, markerTold);
+};
 async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, cancel: { stopped: boolean }, out: { downCode: number | null }): Promise<string[]> {
-  const env = { ...Deno.env.toObject(), STACK_PRIORITY: "release" };
+  // One marker for this run, its own path; removed before `up` starts if it is there (an error but "not found" stops the preview before `up`), and written by markCancelled when the preview is cancelled (or a signal came), also if that was before this point.
+  previewCancelFile = `${state}/preview.cancel.${Deno.pid}`;
+  // The markers of runs that are gone (killed before they could remove theirs) go first.
+  try { for (const n of previewMarkersGone([...Deno.readDirSync(state)].map((e) => e.name), (pid: number) => lockIo.alive(pid))) Deno.removeSync(`${state}/${n}`); } catch (e) { say(`stale cancel markers not removed: ${(e as Error).message.split("\n")[0]}`); }
+  const unready = previewMarkerReset({ remove: (f: string) => Deno.removeSync(f) }, previewCancelFile);
+  if (unready) { previewNotStarted = unready; out.downCode = 0; return [unready]; }
+  if (cancel.stopped || interrupted) markCancelled();
+  // The commands get exactly these environments (clearEnv): the whole of this one, less what previewEnv leaves out, which a merge with the driver's own would bring back.
+  const env = previewEnv(Deno.env.toObject(), previewCancelFile, false);
+  const upEnv = previewEnv(Deno.env.toObject(), previewCancelFile, true);
   previews++;
   const reachOf = (cmd: string[]) => {
-    const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
+    const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, clearEnv: true, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
     // Marked ended when its status resolves, the mark cleared at spawn: a stop that comes after it has gone never signals what holds its pid.
     rootEnded.delete(proc.pid);
     proc.status.then(() => rootEnded.add(proc.pid), () => rootEnded.add(proc.pid));
@@ -1225,8 +1245,8 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
   try {
     const { bad, downCode } = await previewRun(pv, {
       // A signal ends the preview as `cancel` does: its `down` still runs, and the run's lock waits for it.
-      up: () => child(pv.up[0], pv.up.slice(1), dir, env, undefined, "preview"),
-      down: () => child(pv.down[0], pv.down.slice(1), dir, env, undefined, "down"),
+      up: () => child(pv.up[0], pv.up.slice(1), dir, upEnv, undefined, "preview", true),
+      down: () => child(pv.down[0], pv.down.slice(1), dir, env, undefined, "down", true),
       heldOnce: async () => {
         const held: string[] = [];
         for (const a of previewPortAddresses(pv.origin)) {
@@ -1249,7 +1269,13 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
     }, previewProbes(cron.probes), causes.signal);
     out.downCode = downCode;
     return bad;
-  } finally { previews--; }
+  } finally {
+    previews--;
+    // The run's marker goes with the preview, once `down` has run (a cancel after this finds none to write).
+    const file = previewCancelFile;
+    previewCancelFile = "";
+    try { Deno.removeSync(file); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) say(`the preview's cancel marker ${file} could not be removed: ${(e as Error).message}`); }
+  }
 }
 const sayPreview = (bad: string[]) => say(bad.length ? `preview failed: ${bad.join("; ")}` : "preview answered every probe");
 
@@ -1413,7 +1439,7 @@ try {
     const bad = await previewCheck(pv, dir, { stopped: false });
     step(cron.steps.preview);
     sayPreview(bad);
-    if (bad.length) { const f = failureOf("previewFailed", { bad, stopped: false }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (bad.length) { const f = previewFailure(bad, false); end(outcomes.failed, f.why, 1, f.cause); }
   }
   const beside = !!pv && when === "beside" && !dry;
   let outcome: Awaited<ReturnType<typeof rehearsalRun>>;
@@ -1429,7 +1455,7 @@ try {
     // Once one has ended, the other is stopped when that is the verdict (cron.js besideOutcome).
     const decide = () => {
       const o = besideOutcome(race.r ?? null, race.p ?? null);
-      if (o.stop === "preview") { cancel.stopped = true; say(`${o.why}`); }
+      if (o.stop === "preview") { cancel.stopped = true; markCancelled(); say(`${o.why}`); }
       if (o.stop === "rehearsal") { rehearsalStopped = true; stopTagged("rehearsal", TEARDOWN_GRACE); say(`${o.why}`); }
     };
     const rP = rehearsalRun().then((x) => { rehearsalResult = x; race.r = { code: x.gate.code, at: Date.now() - t }; decide(); });
@@ -1439,6 +1465,7 @@ try {
     } catch (e) {
       // One of them threw: the rehearsal is stopped and the preview's `down` awaited before the run's own handler sees it.
       cancel.stopped = true;
+      markCancelled();
       stopTagged("rehearsal", TEARDOWN_GRACE);
       await Promise.allSettled([rP, pP]);
       throw e;
@@ -1455,7 +1482,7 @@ try {
     // no bisect (noVerdictRun). One that passed before the stop landed is a verdict.
     const stopped = rehearsalStopped && r.code !== 0;
     const o = besideOutcome(r, p, stopped);
-    if (o.failed === "preview") { const f = failureOf("previewFailed", { bad: p.bad, stopped }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (o.failed === "preview") { const f = previewFailure(p.bad, stopped); end(outcomes.failed, f.why, 1, f.cause); }
     // The rehearsal failed first: the preview was cut short, but a failed `down` (a preview left standing) is said in the run's reason.
     if (cancel.stopped) downFailed = p.bad.filter((b) => b.startsWith("removing the preview")).map((b) => `; ${b}`).join("");
     outcome = rehearsalResult!;
@@ -1502,7 +1529,7 @@ try {
     const bad = await previewCheck(pv, dir, { stopped: false });
     step(cron.steps.preview);
     sayPreview(bad);
-    if (bad.length) { const f = failureOf("previewFailed", { bad, stopped: false }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (bad.length) { const f = previewFailure(bad, false); end(outcomes.failed, f.why, 1, f.cause); }
   }
 
   // The tree the rehearsal and the preview ran on is the tree released: the preview ran before or beside the rehearsal, so

@@ -185,6 +185,10 @@ if verb == "delete" and "--raw" in args:
         fail(f'Error from server (NotFound): leases.coordination.k8s.io "{name}" not found')
     if exists("lock_delete_fail"):
         fail("Error from server (Forbidden): leases.coordination.k8s.io is forbidden")
+    # lock_delete_fail_once: only the first delete of the lock fails (the call before the API is reached again)
+    if exists("lock_delete_fail_once") and name == "registry-gc-lock":
+        os.remove(d + "/lock_delete_fail_once")
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
     cur = json.load(open(lease_path(name)))
     pre = objs[0].get("preconditions", {}) if objs else {}
     if exists("lock_taken_over"):
@@ -288,6 +292,9 @@ if verb == "patch":
             fail('Error from server (NotFound): configmaps "pronto-release" not found')
         o = json.load(open(p)) if os.path.exists(p) else {"metadata": {"name": "pronto-release", "labels": {}, "annotations": {}}, "data": {}}
         body = json.loads(opt("-p"))
+        # record_prune_fail: the write of the prune's outcome (not the release's own record, an apply) never lands
+        if exists("record_prune_fail") and "pruned" in body.get("data", {}):
+            fail("Unable to connect to the server: net/http: TLS handshake timeout")
         want = body.get("metadata", {}).get("resourceVersion")
         if exists("cm_race") and want is not None:
             server_stamp(o)  # another release wrote the record after it was read
@@ -314,6 +321,9 @@ if verb == "apply":
     if not dry:
         for o in objs:
             kind, name = o.get("kind"), o["metadata"]["name"]
+            # record_release_fail: the release's own record (which revision serves) cannot be written
+            if kind == "ConfigMap" and name == "pronto-release" and exists("record_release_fail"):
+                fail("Error from server (Forbidden): configmaps \"pronto-release\" is forbidden")
             if kind == "Namespace":
                 open(d + "/namespaces/" + name, "w").write(json.dumps(o.get("metadata", {}).get("labels", {})))
             if kind == "Deployment" and "replicas" in o.get("spec", {}) and read("no_replicas") != name:
@@ -382,6 +392,19 @@ if verb == "port-forward":
     signal.signal(signal.SIGTERM, stop)
     time.sleep(60)
     stop()
+
+# the API's readiness through a tunnel (what the prune's bookkeeping asks first): api_down (it never answers, a tunnel whose ssh lives but is hung),
+# api_down_first (a count: that many answers are lost, then it answers, as through a second tunnel)
+if verb == "get" and args[1:2] == ["--raw"] and args[2] == "/readyz":
+    if exists("api_down_first"):
+        n = int(read("api_down_first", "0"))
+        if n > 0:
+            open(d + "/api_down_first", "w").write(str(n - 1))
+            fail("Unable to connect to the server: net/http: TLS handshake timeout")
+    if exists("api_down"):
+        fail("Unable to connect to the server: net/http: TLS handshake timeout")
+    print("ok")
+    sys.exit(0)
 
 # an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
 # `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,

@@ -414,6 +414,8 @@ def main [] {
 	test_a_template_accepted_before_its_revision_moves_is_rolled_back
 	test_the_registry_restarts_after_its_collection_when_it_caches_blobs
 	test_the_prune_outcome_is_recorded_in_the_release_configmap
+	test_the_prunes_bookkeeping_never_fails_a_live_release
+	test_settling_the_maintenance_frees_only_what_the_prune_may_free
 	test_a_database_image_without_pg_major_is_an_explicit_error
 	test_adopt_applies_server_side_and_forced
 	test_schema_from_copies_the_live_schema_once_and_reads_only
@@ -3974,6 +3976,75 @@ def test_the_prune_outcome_is_recorded_in_the_release_configmap [] {
 	assert (has $p '"pruned":"true"') $p
 	assert (has $p '"prune_error":""') $p
 	rm -rf $w.dir
+}
+
+def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
+	print "test a failure of the prune's bookkeeping (outcome, lock, lease, API) ends a live release with status 3, a failure of its own record still fails it, a hung tunnel is reopened once (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e pruneBookkeeping --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
+		let run = (in-world $w $release_nu --app $w.app ...(if $c.spec.check { [--check --build] } else { [] }))
+		let failure = (try {
+			let out = $"($run.stdout)\n($run.stderr)"
+			let why = $"($c.name) \(($c.spec.why)\): exit ($run.exit_code)\n($out)"
+			assert equal $run.exit_code $c.spec.exit $why
+			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
+			for t in $c.spec.silent { assert (not (has $out $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) $c.spec.sshStarts $"($c.name): ssh processes started"
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
+			# the release's own record carries `at` (record-release); a patch of the outcome alone does not
+			assert equal (($data | get -o at | default "") | is-not-empty) $c.spec.recordWritten $"($c.name): the release's own record"
+			let outcome = ($data | get -o pruned | default "")
+			assert equal $outcome $c.spec.outcome $"($c.name): the prune's outcome in the record"
+			assert equal ((calls $w) | any {|k| $k | str contains "<- Lease/registry-gc-lock" }) $c.spec.pruneRan $"($c.name): the prune ran"
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone $"($c.name): the collector's lock is gone"
+			# the kubeconfig each call used: the outcome's write ran with another than the release's own after a reopen
+			let used = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json })
+			let own = ($used | where {|k| ($k.args | str join " ") =~ "get lease registry-gc-lock" } | get -o 0.as | default "")
+			let last = ($used | where {|k| ($k.args | str join " ") =~ "patch configmap pronto-release.*pruned" } | get -o 0.as | default $own)
+			assert equal ($last != $own) $c.spec.newKubeconfig $"($c.name): the bookkeeping's kubeconfig is a new one"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
+	print "test settle-maintenance deletes the release's lease, records the outcome, frees the collector's lock after a failed prune, and leaves a lock another holds or one the prune kept (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e settle --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
+		let holder = (if $c.spec.lock == "other" { "collector-bbbbbbbb" } else { "collector-aaaaaaaa" })
+		let lease = "registry-lease-aprende-abcdef"
+		let make = $"let ns = \($node.build.registry.namespace\); def lease [name: string, who: string] { {apiVersion: 'coordination.k8s.io/v1', kind: 'Lease', metadata: {name: $name, namespace: $ns}, spec: {holderIdentity: $who, renewTime: '2026-01-01T00:00:00.000000Z', leaseDurationSeconds: 600}} | to json | ^kubectl create -f - | ignore }; "
+		let lock_step = (if $c.spec.lock != "" { $"lease registry-gc-lock '($holder)'; " } else { "" })
+		let lease_step = (if $c.spec.lease { $"lease '($lease)' '($lease)'; " } else { "" })
+		let failure = (if $c.spec.failure == null { "null" } else { $"'($c.spec.failure)'" })
+		let call = $"print \(settle-maintenance $node '(if $c.spec.lease { $lease } else { '' })' 'collector-aaaaaaaa' ($failure) '($c.spec.pending)'\)"
+		let run = (in-world $w -c (script $w $"(inputs $w) ($make)($lock_step)($lease_step)($call)"))
+		let problem = (try {
+			assert equal $run.exit_code 0 $"($run.stdout)\n($run.stderr)"
+			if $c.spec.notes == "" { assert equal ($run.stdout | str trim) "" $"the answer: ($run.stdout)" } else { assert (has $run.stdout $c.spec.notes) $"the answer has ($c.spec.notes): ($run.stdout)" }
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone "the collector's lock"
+			assert equal (not ($w.state | path join lease $lease | path exists)) $c.spec.leaseGone "the release's lease"
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
+			assert equal ($data | get -o pruned | default "") $c.spec.outcome "the outcome in the record"
+			null
+		} catch {|e| $e.msg })
+		if $problem != null { $failed = ($failed | append $"($c.name): ($problem | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
 }
 
 def test_untracked_secret_looking_files_are_not_staged [] {

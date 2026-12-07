@@ -76,7 +76,7 @@ runcase() {
  "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
   [ -z "${SIGNAL_AFTER:-}${SIGNAL_ON:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')
-    if [ -n "${SIGNAL_ON:-}" ]; then until grep -q "$SIGNAL_ON" "$T/out$n" 2>/dev/null; do sleep 0.05; done; else sleep "$SIGNAL_AFTER"; fi; kill -TERM "$d" ) &
+    if [ -n "${SIGNAL_ON:-}" ]; then w=0; until grep -q "$SIGNAL_ON" "$T/out$n" 2>/dev/null || [ $w -ge 1200 ]; do sleep 0.05; w=$((w + 1)); done; else sleep "$SIGNAL_AFTER"; fi; kill -TERM "$d" ) &
   local out=$T/out$n code=0 s; s=$(date +%s)
   (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
   local took=$(( $(date +%s) - s )) last; last=$(grep '^{' "$state/runs.jsonl" | tail -1)
@@ -190,6 +190,40 @@ fake 'echo start; sleep 20'
 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a log that cannot be written leaves the preview's up to finish" "" 0 failed 60
 grep -q '^upend$' "$CALLS" || fail "the log failed on the preview's up: it was stopped before its end"
 grep -q '^down$' "$CALLS" || fail "the preview's down did not run after the log failed on its up"
+# 9d. The preview's `up` sees the run's cancel marker (PRONTO-1076): the rehearsal fails first, which cancels the preview; `up` (standing for the app's, whose one command that may be cancelled sets
+# STACK_CANCEL_FILE from RELEASE_CRON_PREVIEW_CANCEL, and exits 75 as a slot claim that gave up does) finds the marker its environment names, and that is no new failure of the preview. The driver sets no
+# STACK_CANCEL_FILE and passes none the run inherited (/elsewhere here), `down` is told no marker, and the run sets no slot wait of its own (STACK_WAIT_MINUTES is the run's environment's: 33 here).
+# The marker is gone once the run has ended, and the marker a dead run left (pid 999999) before it starts.
+export STACK_WAIT_MINUTES=33 STACK_CANCEL_FILE=/elsewhere
+mkdir -p "$T/home$((n + 1))/.cache/pronto/release-cron/demo"; : > "$T/home$((n + 1))/.cache/pronto/release-cron/demo/preview.cancel.999999"
+printf '#!/bin/sh\necho "wait $STACK_WAIT_MINUTES" >> "$CALLS"; echo "up cancel=${STACK_CANCEL_FILE:-none}" >> "$CALLS"; sleep 6; if [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; exit 75; else echo "marker no" >> "$CALLS"; fi\n' > "$T/bin/up.sh"
+printf '#!/bin/sh\necho "down cancel=${STACK_CANCEL_FILE:-none} marker=${RELEASE_CRON_PREVIEW_CANCEL:-none}" >> "$CALLS"; echo down >> "$CALLS"\n' > "$T/bin/down.sh"
+fake 'echo start; sleep 2; exit 1'
+PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a cancelled preview's up finds the cancel marker" "" 0 failed 60
+grep -q '^marker yes$' "$CALLS" || fail "the cancelled preview's up did not find the cancel marker (RELEASE_CRON_PREVIEW_CANCEL)"
+grep -q '^up cancel=none$' "$CALLS" || fail "the preview's up was given a STACK_CANCEL_FILE (the driver's, or the one the run inherited)"
+[ -z "$(ls "$HOME/.cache/pronto/release-cron/demo" | grep '^preview.cancel')" ] || fail "a cancel marker is left after the run (the run's own, or a dead run's)"
+grep -q '^wait 33$' "$CALLS" || fail "the run changed the preview's slot wait"
+grep -q '^down cancel=none marker=none$' "$CALLS" || fail "the preview's down was told a cancel marker"
+grep -q 'gave up its queued slot claim' "$T/out$n" || fail "an up that gave up for the cancel is not said so"
+! grep -q 'failed (exit 75)' "$T/out$n" || fail "an up that gave up for the cancel is reported as a failure"
+# 9e. With no cancel (`up` fails at once, so the rehearsal is the one stopped) there is no marker, and 75 is an exit like another.
+printf '#!/bin/sh\nif [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; else echo "marker no" >> "$CALLS"; fi; exit 75\n' > "$T/bin/up.sh"
+fake 'echo start; sleep 20'
+PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a preview nothing cancelled has no cancel marker" "" 0 failed 60
+grep -q '^marker no$' "$CALLS" || fail "a preview nothing cancelled finds a cancel marker"
+grep -q 'failed (exit 75)' "$T/out$n" || fail "an exit 75 of an up nothing cancelled is not a failure"
+unset STACK_WAIT_MINUTES STACK_CANCEL_FILE
+# 9f. A signal ends the preview as a cancel does: `up` finds the marker.
+printf '#!/bin/sh\nsleep 6; if [ -e "$RELEASE_CRON_PREVIEW_CANCEL" ]; then echo "marker yes" >> "$CALLS"; else echo "marker no" >> "$CALLS"; fi\n' > "$T/bin/up.sh"
+fake 'sleep 60 & echo $! >> "$PIDFILE"; echo start; wait'
+SIGNAL_AFTER=2 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a signal leaves the cancel marker for the preview's up" "" 0 signal 60
+grep -q '^marker yes$' "$CALLS" || fail "a signal: the preview's up did not find the cancel marker"
+# 9g. The preview's port-forward exits at once (the ssh dropped) and its pid is another process's by the time the preview ends it (the stub `ps` shows one in its place): nothing is signalled to that pid.
+printf '#!/bin/sh\necho "$$" > "$REUSE"; exit 1\n' > "$T/bin/reach.sh"; chmod +x "$T/bin/reach.sh"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/up.sh"
+fake 'sleep 20 & echo $! >> "$PIDFILE"; echo start; wait'
+PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"reach\":[\"$T/bin/reach.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a port-forward that has exited is never signalled" "" 0 failed 80
 # 10. `ps` fails for a while after the stop (it gives nothing: not the same as "nothing is running"): a child that ignores TERM, holds no output and outlives the root is still waited for, and killed when
 # `ps` answers again and the grace is over, not given up on with the lock freed.
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 9 > "$PSFAIL"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'

@@ -126,6 +126,9 @@ existed, so an app that names none of them runs as it did.
    process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either. A log that cannot be written
    ends the step with that error, after the child it was running is stopped (its teardown grace, for the rehearsal) and settled; the preview's `up` and `down` are never stopped for it: their
    output is read and dropped, and the error goes up when they have exited.
+   **The preview's environment** (PRONTO-1076): `up` and `down` run with `STACK_PRIORITY=release` and the run's own slot wait (the plugin never sets `STACK_WAIT_MINUTES`: an app that wants a long wait sets it itself).
+   `up` alone gets `RELEASE_CRON_PREVIEW_CANCEL=<state>/preview.cancel.<pid>`, the run's own marker: removed before `up` starts (any failure but "not found" fails the preview before `up`, as `previewNotStarted`, a cause that is no verdict of the tree, so nothing is bisected), written when the preview is cancelled (the rehearsal beside it failed first, or a signal came) and removed again after `down`; the markers of runs that are gone are removed at the next preview's start.
+   The driver sets no `STACK_CANCEL_FILE`. The app's `up` sets it, from `RELEASE_CRON_PREVIEW_CANCEL`, on the one command that may be cancelled (its kill rehearsal, say; the slot claim of that command is the one that queues): harness `slot.ts` then gives that claim up with exit 75 and a message when the file exists, before its first try, while it queues, and after it was granted (the slot is given back), and the driver reads the 75 of a stopped run as the cancel, not a new failure. `slot.ts` does not pass `STACK_CANCEL_FILE` to the command it admits, so a claim that command starts never gives up halfway through a deploy.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
    scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing
@@ -173,7 +176,7 @@ the `paused` file) is Brasília's, with its offset (`cron.js`'s `local`):
 
 The reasons release-cron itself gives a failed run are declared once, as `releaseCron.causes` (schema.cue; fixed, like `steps`, and tested in
 tests.cue): `noVerdict` "the rehearsal gave no verdict", `rehearsalFailed` "the rehearsal failed", `rehearsalStopped` "the rehearsal was stopped",
-`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `endedBeforeSlot` "ended before its slot", `signal`
+`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `previewNotStarted` "the preview could not be started", `endedBeforeSlot` "ended before its slot", `signal`
 "stopped by a signal", `treeMoved` "the run's tree moved", `androidFailed` "the android step failed", `preReleaseRefused` "the pre-release check refused" and `hung` "the rehearsal outran its ceiling". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
 record carries the key beside it as `run.cause` (`"noVerdict"`, `"rehearsalStopped"`, ...): a reader (the bisect, pronto's tools/metrics) matches
 the key; a record written before `cause` existed is read by its `why` and the phrases above. `why` is unchanged, byte for byte.

@@ -1,6 +1,6 @@
 // The flow's read-only MCP server (change 4c of the flow metrics sprint): `now`, `why`, `stats` and `whatif`, the verbs of `board.ts` that only read, offered to Claude Code over stdio as
 // tools (mcp.ts stays the Plane proxy, a second entry of the repository's .mcp.json). It reimplements nothing: the figures are flowread.ts `flowReadsOf` (the one read `flow` makes, with its
-// caps), flowsnap.ts `snapshotOf`, whatif.js `whatIfsOf` and `parseWhatIf`, and now.ts's `nowData`, `whyPrData` and `prStateOf`; the credentials are the CLI's (gh's own login, and the board's
+// caps), flowsnap.ts `snapshotOf`, whatif.js `whatIfsOf` and `parseWhatIf`, now.ts's `nowData` and why.ts's `whyIssue` and `whyPr` (the terminal's `why` too); the credentials are the CLI's (gh's own login, and the board's
 // token from PLANE_TOKEN or Secret Manager through spec.ts `tokenOf`). A client says what to read and nothing more: no path, no command, no free text goes past a check below.
 //   mcp_flow.ts <repo>
 //
@@ -15,14 +15,11 @@
 //   - what a stranger can write (a check's or a label's name on a pull request from a fork) reaches a client as `other` unless it is a check of the flow's prs.checks or a label the flow knows.
 import { type Board } from "./board/board.ts";
 import { cmd } from "../intents/shell.ts";
-import { issueReplay } from "./replay.js";
-import { ageOf, stuckOf } from "./flow.js";
 import { type FlowReadCtx, type FlowReadOpts, flowReadsOf } from "./flowread.ts";
 import { type FlowReads, snapshotOf } from "./flowsnap.ts";
-import { ghOr, lastCommitIn, nowData, nowPrs, prRefs, prStateOf, safe, verdictLine, whyPrData } from "./now.ts";
-import { prHistory } from "./events.ts";
-import { prFacts } from "./prs.ts";
-import { contextOf, gateOf, idleNow, pace, type Pace, type ReadCache, waits } from "./queue.ts";
+import { ghOr, nowData, nowPrs, safe, verdictLine } from "./now.ts";
+import { whyIssue, whyPr } from "./why.ts";
+import { gateOf, idleNow, pace, type Pace, type ReadCache } from "./queue.ts";
 import { adapterOf, type DevFlow, devflowOf, tokenOf } from "./spec.ts";
 import { parseWhatIf, whatIfParams, whatIfsOf } from "./whatif.js";
 
@@ -459,54 +456,26 @@ export function historyFor(flow: DevFlow, events: { src: { kind: string; ref?: s
   return { history: events.slice(cut).map((e) => ({ ...e, src: srcOf(flow, e.src) })), ...(cut ? { historyCut: cut } : {}) };
 }
 
+/** What the MCP surface does of a `why`: an error as its class (`errText`), a history through `historyFor`. */
+const whyIo = (d: Deps, gh: Gh) => ({
+  gh,
+  git: d.git,
+  repo: d.repo,
+  say: (e: unknown, what: "pr" | "history") => (what === "history" ? `history: unavailable (${errText(e)})` : errText(e)),
+  history: (events: { src: { kind: string; ref?: string } }[] | null) => historyFor(d.flow, events),
+});
+
 /** A pull request's `why` as `board.ts why --json` gives it: its facts, state, guard, steps, actor and history. */
 async function prWhy(d: Deps, repo: string, n: number, at: Date, gh: Gh) {
-  const facts = await prFacts(repo, n, d.flow, at, gh);
-  let events = null;
-  let error: string | null = null;
-  try {
-    events = await prHistory(repo, n, d.flow, at, gh, { updatedAt: facts.updatedAt, head: facts.headFull });
-  } catch (e) {
-    error = `history: unavailable (${errText(e)})`;
-  }
-  const { history, ...cut } = historyFor(d.flow, events);
-  return { ...whyPrData(repo, n, facts, history, error), ...cut };
+  return (await whyPr(repo, n, d.flow, at, whyIo(d, gh))).data;
 }
 
-/** An issue's `why` as `board.ts why --json` gives it, composed of the same reads: its state and age, the cause `stuckOf` names, its history (`issueReplay`) and `why` of each linked open pull request of the flow's repositories. */
+/** An issue's `why` as `board.ts why --json` gives it (why.ts `whyIssue`, the terminal's too), less its `moves`, its history cleaned and cut. */
 async function issueWhy(d: Deps, k: string, at: Date, gh: Gh) {
   const b = await d.board();
   if (!b) throw new Refuse("board: unavailable (no board token: PLANE_TOKEN, or Secret Manager's)");
-  const ctx = await contextOf(b.board as Board, d.flow, b.project);
-  const issue = await b.board.issue(k);
-  const state = ctx.stateName(issue.state);
-  const role = ctx.roleAt(issue.state);
-  const read = b.board.stateMoves ? await b.board.stateMoves(b.project, issue.id) : null;
-  const replay = read ? issueReplay({ key: k, createdAt: issue.created_at ?? "", state: issue.state, ...(ctx.lanes ? { lane: ctx.laneOf(issue) } : {}), moves: read.map((m) => ({ to: m.to, from: m.from ?? null, at: m.at })) }, (sid: string) => ctx.roleAt(sid)) : null;
-  const since = issue.updated_at ?? "";
-  const refs = prRefs((await b.board.links(b.project, issue.id)).map((l) => l.url)).filter((r) => d.flow.prs.repos.includes(r.repo));
-  const reads = await Promise.all(refs.map(async (ref) => ({ ref, read: await prStateOf(`https://github.com/${ref.repo}/pull/${ref.n}`, gh) })));
-  const unread = reads.filter((r) => !r.read.read);
-  const open = reads.filter((r) => r.read.read && (r.read as { pr: unknown }).pr);
-  const prs = [];
-  for (const { ref } of open) {
-    try {
-      prs.push(await prWhy(d, ref.repo, ref.n, at, gh));
-    } catch (e) {
-      prs.push({ pr: `${ref.repo}#${ref.n}`, unavailable: errText(e) });
-    }
-  }
-  const holds = ["implementing", "review"].includes(role ?? "") && !waits(ctx, issue);
-  let stuck: { why: string } | null = null;
-  let cause: string;
-  if (!holds) cause = `stuckOf does not apply: ${safe(state)} holds no slot`;
-  else if (unread.length) cause = `unknown (PR ${unread.map((r) => `${r.ref.repo}#${r.ref.n}`).join(", ")} unavailable)`;
-  else {
-    const pr = (open[0]?.read as { pr: { ci: "pass" | "fail" | "pending"; auto: boolean } } | undefined)?.pr ?? null;
-    stuck = stuckOf({ key: k, state, since, pr, commit: pr ? null : await lastCommitIn(d.repo, d.flow.board.project.identifier, k, d.git ?? cmd) }, at, d.flow.stuckHours);
-    cause = stuck ? stuck.why : "not stuck";
-  }
-  return { key: k, state, age: ageOf(since, at), since: since || null, stuck: holds && !unread.length ? stuck?.why ?? null : "n/a", cause, ...historyFor(d.flow, replay ? replay.events : null), prs };
+  const { data } = await whyIssue(b.board as Board, b.project, d.flow, k, at, whyIo(d, gh));
+  return { key: data.key, state: data.state, age: data.age, since: data.since, entered: data.entered, stuck: data.stuck, cause: data.cause, ...historyFor(d.flow, data.history), prs: data.prs };
 }
 
 async function statsTool(d: Deps, reads: Reads, a: Record<string, unknown>) {

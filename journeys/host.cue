@@ -4,7 +4,8 @@
 // assembled into runs by a collector, burned against the budget by vmalert
 // rules, and drawn by a Grafana dashboard, all generated from that one spec.
 //
-// pronto 0.14.0 has no journeys, so the host holds generated files, as the
+// pronto has no journeys (the installer needs the app on 1.1.0 or later:
+// journeys/min-pronto.sh), so the host holds generated files, as the
 // Android and Firebase hosts do: a seat beside pronto/config.cue's (a file of
 // the same package unifies into `pronto` the way the bootstrap splits seats),
 // the schema in the app's own package, and the step its generate runs after

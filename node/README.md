@@ -239,6 +239,12 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 - A release whose registry maintenance fails is live: the failure is recorded in `pronto-release` (`pruned`, `prune_error`),
   and the command ends with status 3 once its tunnel is closed. A prune stops before any deletion when a registry answers
   anything but 200 or 404 for an image the cluster names.
+  What follows the prune is bookkeeping of that maintenance, never of the release: the collector's lock freed after a failed prune (except one the prune kept on purpose, because its work may still run: that one expires), the
+  release's registry lease deleted and the outcome recorded. It runs once the release's own record is written, over an API that answers
+  (one request is asked through the release's tunnel first; if it does not answer, even with ssh alive, one new tunnel is opened, and a
+  second silence ends the bookkeeping). A step that fails is told in the status 3 message and in `prune_error` when that write lands;
+  none fails a release that is live. A lock or lease left behind only expires (a lock's hold is 600 s, a lease's 3600 s, and neither is
+  read as held once past it).
 
 ### Backups (`restore.nu`)
 
