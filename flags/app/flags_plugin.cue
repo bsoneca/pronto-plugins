@@ -504,7 +504,8 @@ _flagsShimToolsSql: """
 	END $f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.compare_stores(uuid[]) FROM PUBLIC;
 
-	-- Chooses the store the readers read. `live` always works, and takes no lock. `upstream` is refused while upstream's objects are
+	-- Chooses the store the readers read. `live` always works, but it writes the switch's row, so it can wait for another switch still open
+	-- (5 s at most, the limit of each lock it waits for), and the operator reads the row afterwards. `upstream` is refused while upstream's objects are
 	-- missing, or while the comparison (compare_stores, for the subjects given and every account the rules name) has a difference,
 	-- or when no subjects are given and either store has a `fractional` rule (it buckets players, who must be sampled);
 	-- it locks both stores against writes first, so none lands between the comparison and the switch, and the comparison's
@@ -526,7 +527,7 @@ _flagsShimToolsSql: """
 	      RAISE EXCEPTION 'pronto_flags: the switch compares in a read committed transaction, not %', current_setting('transaction_isolation');
 	    END IF;
 	    LOCK TABLE pronto_flags.live, pronto_flags.definitions IN SHARE MODE;
-	    IF coalesce(cardinality(subjects), 0) = 0 AND (
+	    IF coalesce(cardinality(array_remove(subjects, NULL)), 0) = 0 AND (
 	      EXISTS (SELECT 1 FROM pronto_flags.live l WHERE jsonb_path_exists(l.doc, '$.**.fractional'))
 	      OR EXISTS (SELECT 1 FROM pronto_flags.definitions u WHERE jsonb_path_exists(jsonb_build_array(u.definition, u.evaluators), '$.**.fractional'))) THEN
 	      RAISE EXCEPTION 'pronto_flags: a store has a fractional rule, which buckets by subject: give sampled players in subjects';
@@ -542,6 +543,159 @@ _flagsShimToolsSql: """
 	  RETURN to_store;
 	END $f$;
 	REVOKE EXECUTE ON FUNCTION pronto_flags.use_store(text, uuid[]) FROM PUBLIC;
+
+	-- A flag's value in a flagd document's entry for a host and a key (null: no one), as flag_read_live reads the stored one.
+	CREATE OR REPLACE FUNCTION pronto_flags.live_eval(f jsonb, flag text, host text, key text) RETURNS jsonb
+	LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE v jsonb := NULL;
+	BEGIN
+	  IF f ? 'targeting' AND f -> 'targeting' <> '{}'::jsonb THEN
+	    v := pronto_flags.rule(f -> 'targeting', jsonb_build_object('host', host, 'targetingKey', key,
+	      '$flagd', jsonb_build_object('flagKey', flag, 'timestamp', floor(extract(epoch FROM now()))::bigint)));
+	  END IF;
+	  IF v IS NULL OR v = 'null'::jsonb OR NOT (f -> 'variants') ? (v #>> '{}') THEN v := f -> 'defaultVariant'; END IF;
+	  RETURN f -> 'variants' -> (v #>> '{}');
+	END $f$;
+
+	-- The accounts a targeting names: the lists its `in` tests of targetingKey hold, sorted, none where it has no such test.
+	CREATE OR REPLACE FUNCTION pronto_flags.accounts_of(t jsonb) RETURNS jsonb
+	LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $f$
+	  SELECT coalesce(jsonb_agg(DISTINCT w), '[]'::jsonb)
+	    FROM jsonb_path_query(coalesce(t, 'null'::jsonb), '$.**."in"') i,
+	    jsonb_array_elements(CASE WHEN jsonb_typeof(i) = 'array' AND i #>> '{0,var}' = 'targetingKey' AND jsonb_typeof(i -> 1) = 'array' THEN i -> 1 ELSE '[]'::jsonb END) w
+	$f$;
+
+	-- What upstream's store must hold for a flag to answer as a live document's entry does, as a run-time override can say it:
+	-- {override: the variant to select (null: the declared default), values: the variants whose value is overridden}. The
+	-- flag's default variant answers everyone no rule reaches, and upstream's rule (the generated one: `in` targetingKey,
+	-- a variant, no else) the accounts it names, whose variant is overridden by value when live's answer for them is not the
+	-- declared one: an override of the default variant alone does not reach them. A boolean flag selects on or off; any other
+	-- overrides its default variant's value, so a later release that drops a variant never finds it selected. What an
+	-- override cannot say (a disabled flag, a percentage, an account list that is not upstream's, a rule upstream's
+	-- definition does not have, a value of another kind) raises, naming the flag: it needs a release.
+	CREATE OR REPLACE FUNCTION pronto_flags.translate(flag text, f jsonb, host text, def jsonb, dd text) RETURNS jsonb
+	LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE u jsonb := def -> 'variants'; t jsonb := def -> 'targeting'; rv text; up_who jsonb := '[]'; live_who jsonb;
+	        l0 jsonb; a jsonb; d text; vo jsonb := '{}';
+	BEGIN
+	  IF coalesce(f ->> 'state', 'ENABLED') <> 'ENABLED' THEN
+	    RAISE EXCEPTION 'pronto_flags: %: a disabled flag cannot be set while the app runs; this needs a release', flag;
+	  END IF;
+	  IF jsonb_path_exists(f -> 'targeting', '$.**.fractional') THEN
+	    RAISE EXCEPTION 'pronto_flags: %: a percentage of players cannot be set while the app runs; this needs a release', flag;
+	  END IF;
+	  IF t IS NOT NULL AND t <> 'null'::jsonb AND t <> '{}'::jsonb THEN
+	    IF jsonb_typeof(t -> 'if') = 'array' AND jsonb_array_length(t -> 'if') = 2 AND t #>> '{if,0,in,0,var}' = 'targetingKey'
+	       AND jsonb_typeof(t #> '{if,0,in,1}') = 'array' AND jsonb_typeof(t #> '{if,1}') = 'string' AND u ? (t #>> '{if,1}') THEN
+	      rv := t #>> '{if,1}';
+	      up_who := pronto_flags.accounts_of(t);
+	    ELSE
+	      RAISE EXCEPTION 'pronto_flags: %: upstream''s rule for this flag is not one that can be set while the app runs; this needs a release', flag;
+	    END IF;
+	  END IF;
+	  live_who := pronto_flags.accounts_of(f -> 'targeting');
+	  IF live_who <> '[]'::jsonb AND (rv IS NULL OR live_who <> up_who) THEN
+	    RAISE EXCEPTION 'pronto_flags: %: an account list that upstream''s flag does not have cannot be set while the app runs; this needs a release', flag;
+	  END IF;
+	  BEGIN
+	    l0 := pronto_flags.live_eval(f, flag, host, NULL);
+	    IF rv IS NOT NULL THEN a := pronto_flags.live_eval(f, flag, host, up_who ->> 0); END IF;
+	  EXCEPTION WHEN OTHERS THEN
+	    RAISE EXCEPTION 'pronto_flags: %: its rule cannot be evaluated (%); this needs a release', flag, SQLERRM;
+	  END;
+	  IF l0 IS NULL THEN RAISE EXCEPTION 'pronto_flags: %: it has no value; this needs a release', flag; END IF;
+	  d := CASE WHEN l0 IN ('true'::jsonb, 'false'::jsonb) AND u ? 'on' AND u ? 'off' THEN CASE WHEN l0 = 'true'::jsonb THEN 'on' ELSE 'off' END ELSE dd END;
+	  IF d = rv AND a IS DISTINCT FROM l0 THEN
+	    RAISE EXCEPTION 'pronto_flags: %: one variant would hold two values; this needs a release', flag;
+	  END IF;
+	  IF u -> d IS DISTINCT FROM l0 THEN
+	    IF jsonb_typeof(u -> d) <> jsonb_typeof(l0) THEN RAISE EXCEPTION 'pronto_flags: %: a value of another kind than the declared one cannot be set while the app runs; this needs a release', flag; END IF;
+	    vo := vo || jsonb_build_object(d, l0);
+	  END IF;
+	  IF rv IS NOT NULL AND rv <> d AND u -> rv IS DISTINCT FROM a THEN
+	    IF jsonb_typeof(u -> rv) <> jsonb_typeof(a) THEN RAISE EXCEPTION 'pronto_flags: %: a value of another kind than the declared one cannot be set while the app runs; this needs a release', flag; END IF;
+	    vo := vo || jsonb_build_object(rv, a);
+	  END IF;
+	  RETURN jsonb_build_object('override', CASE WHEN d = dd THEN NULL ELSE d END, 'values', vo);
+	END $f$;
+
+	-- The live document's flags into upstream's overrides (translate), as upstream's own admin update writes them: the
+	-- row's changed_at, so its client table is published, and a flag_override receipt per change in its pending events.
+	-- A flag the document or upstream lacks is left to the comparison. hard (the switch says upstream): a flag that cannot
+	-- be translated raises; otherwise it is said and skipped.
+	CREATE OR REPLACE FUNCTION pronto_flags.sync_upstream(doc jsonb, host text, hard boolean) RETURNS void
+	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE k text; f jsonb; r record; tr jsonb; ov text; vo jsonb; props jsonb; vk text; op text := 'pronto-flags';
+	BEGIN
+	  FOR k, f IN SELECT e.key, e.value FROM jsonb_each(CASE WHEN jsonb_typeof(doc -> 'flags') = 'object' THEN doc -> 'flags' ELSE '{}'::jsonb END) e ORDER BY e.key LOOP
+	    SELECT u.definition, u.deployment_default, u.override_variant, u.value_overrides INTO r
+	      FROM pronto_flags.definitions u WHERE u.key = k FOR UPDATE;
+	    IF NOT FOUND THEN CONTINUE; END IF;
+	    BEGIN
+	      tr := pronto_flags.translate(k, f, host, r.definition, r.deployment_default);
+	    EXCEPTION WHEN OTHERS THEN
+	      IF hard THEN RAISE; END IF;
+	      RAISE WARNING '%', SQLERRM;
+	      CONTINUE;
+	    END;
+	    ov := tr ->> 'override'; vo := tr -> 'values';
+	    IF r.override_variant IS NOT DISTINCT FROM ov AND r.value_overrides = vo THEN CONTINUE; END IF;
+	    UPDATE pronto_flags.definitions SET override_variant = ov, value_overrides = vo, changed_at = transaction_timestamp() WHERE key = k;
+	    IF to_regclass('pronto_flags.pending_events') IS NULL THEN CONTINUE; END IF;
+	    IF r.override_variant IS DISTINCT FROM ov THEN
+	      INSERT INTO pronto_flags.pending_events (id, event) VALUES (gen_random_uuid(), jsonb_build_object(
+	        'message_id', gen_random_uuid(), 'type', 'track', 'name', 'flag_override', 'anonymous_id', op, 'user_id', op,
+	        'at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+	        'properties', jsonb_build_object('flag', k, 'from', coalesce(r.override_variant, r.deployment_default),
+	          'to', coalesce(ov, r.deployment_default), 'override', ov, 'operator', op)));
+	    END IF;
+	    FOR vk IN SELECT x FROM jsonb_object_keys(r.value_overrides || vo) x ORDER BY x LOOP
+	      IF r.value_overrides -> vk IS NOT DISTINCT FROM vo -> vk THEN CONTINUE; END IF;
+	      props := jsonb_build_object('flag', k, 'variant', vk, 'from', coalesce(r.value_overrides -> vk, r.definition -> 'variants' -> vk),
+	        'to', coalesce(vo -> vk, r.definition -> 'variants' -> vk), 'cleared', NOT vo ? vk, 'operator', op);
+	      INSERT INTO pronto_flags.pending_events (id, event) VALUES (gen_random_uuid(), jsonb_build_object(
+	        'message_id', gen_random_uuid(), 'type', 'track', 'name', 'flag_override', 'anonymous_id', op, 'user_id', op,
+	        'at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 'properties', props));
+	    END LOOP;
+	  END LOOP;
+	END $f$;
+
+	-- Writes the live document and host as put() does, then upstream's overrides for it, then compares the stores, all in the
+	-- caller's transaction: every flip, rollback and restore of an app that opted in goes through it, never put() (fill_local()
+	-- calls that on replays). Live first, then definitions: the order use_store() locks them in. Where the switch says upstream
+	-- (and upstream's objects exist) anything that cannot be set there raises and any difference raises, so nothing is written:
+	-- but a flag only live has, which reads false there (a new flag off, waiting for its release), is no difference. Where it says
+	-- live, upstream's store may be missing, unseeded or lack a flag: the differences are said (a warning) and the write stands.
+	CREATE OR REPLACE FUNCTION pronto_flags.put_both(doc jsonb, host text) RETURNS void
+	LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $f$
+	DECLARE hard boolean; n int; sample text;
+	BEGIN
+	  PERFORM pronto_flags.put(doc, host);
+	  IF to_regclass('pronto_flags.definitions') IS NULL OR to_regprocedure('pronto_flags.resolved(text,text)') IS NULL THEN
+	    RAISE WARNING 'pronto_flags: upstream''s flags are not in this database; only the live store was written';
+	    RETURN;
+	  END IF;
+	  hard := (SELECT s.store FROM pronto_flags_switch.chosen s) = 'upstream';
+	  IF hard THEN
+	    PERFORM pronto_flags.sync_upstream(doc, host, true);
+	  ELSE
+	    BEGIN
+	      PERFORM pronto_flags.sync_upstream(doc, host, false);
+	    EXCEPTION WHEN OTHERS THEN
+	      RAISE WARNING 'pronto_flags: upstream''s overrides were not written: %', SQLERRM;
+	    END;
+	  END IF;
+	  SELECT count(*) FILTER (WHERE NOT (c.difference = 'only in live' AND coalesce(c.live_value, 'false'::jsonb) = 'false'::jsonb)),
+	         string_agg(format('%s%s: %s', c.flag, coalesce(' for ' || c.subject, ''), c.difference), '; ') FILTER (WHERE c.rn <= 5)
+	    INTO n, sample FROM (SELECT x.*, row_number() OVER () AS rn FROM pronto_flags.compare_stores('{}') x) c;
+	  IF hard AND n > 0 THEN
+	    RAISE EXCEPTION 'pronto_flags: % differences between the stores, nothing was written: %', n, sample;
+	  END IF;
+	  IF sample IS NOT NULL THEN RAISE WARNING 'pronto_flags: the stores differ: %', sample; END IF;
+	END $f$;
+	REVOKE EXECUTE ON FUNCTION pronto_flags.live_eval(jsonb, text, text, text), pronto_flags.accounts_of(jsonb),
+	  pronto_flags.translate(text, jsonb, text, jsonb, text), pronto_flags.sync_upstream(jsonb, text, boolean),
+	  pronto_flags.put_both(jsonb, text) FROM PUBLIC;
 	"""
 
 // flagd's ports, clear of pronto-perf's 8687, pronto-billing's 8688 and the

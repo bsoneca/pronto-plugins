@@ -162,5 +162,8 @@ def main [] {
 		$"package shop\nflagsMigration: \"($bad)\"\n" | save ($app | path join migration.cue)
 		let r = (cd $app; do { ^cue export . -e flagd.migration --out json } | complete)
 		check $"a flags migration named ($bad) is refused" ($r.exit_code != 0)
+		# The rule itself, as generate runs it: non-zero, and no SQL written anywhere.
+		let gen = (generate-sql $app)
+		check $"the generate rule exits non-zero for a flags migration named ($bad), writing nothing" (($gen.exit_code != 0) and ((sql-files $app) == []))
 	}
 }

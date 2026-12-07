@@ -69,6 +69,8 @@ def live [app: path] {
 	if $at == null { error make {msg: $"($app)'s flags_spec.cue names no flagsLive: say `flagsLive: {project: \"…\", bucket: \"…\"}` there"} }
 	# `url` is the object's; flagsLive.url, production's address, is `site`.
 	let at = ($at | upsert site ($at.url? | default null))
+	# An app that opted in to upstream's flags (flagsUpstream: true) writes its database through put_both(), both stores.
+	let at = ($at | upsert upstream ((cue-of $app flagsUpstream) == true))
 	if ($at.dir? | default null) != null {
 		if ($at.bucket? | default null) != null { error make {msg: $"($app)'s flagsLive names both a bucket and a dir: say one"} }
 		let dir = if ($at.dir | str starts-with "/") { $at.dir | path expand } else { $app | path expand | path join $at.dir | path expand }
@@ -302,16 +304,46 @@ def mirror [at: record, text: string] {
 # The flags written to the app's database too (flagsLive.database, a command that runs SQL on its stdin there),
 # through pronto_flags.put() (flags_plugin.cue's flagd.sql), with the host the document is served at (flagsLive.url's),
 # so the database's pronto_flags.flag_on() answers as flagd does. A write that fails there fails the push.
+# An app that opted in to upstream's flags (flagsUpstream) writes through pronto_flags.put_both() instead: the live store, then
+# upstream's overrides, then a comparison, in one transaction.
+def db-host [at: record]: nothing -> string {
+	if ($at.site? | default "" | is-empty) { "" } else { $at.site | url parse | get host }
+}
+def put-call [at: record, text: string]: nothing -> string {
+	let host = (db-host $at)
+	let fn = if ($at.upstream? | default false) { "put_both" } else { "put" }
+	$"SELECT pronto_flags.($fn)\('(sq ($text | from json | to json -r))'::jsonb, '(sq $host)'\);"
+}
+
+# What the database says beside its answer (put_both's warnings: the stores differ, a flag it could not set), said as ours.
+def database-says [r: record] {
+	for l in ($r.stderr | lines | where {|l| $l | str contains "pronto_flags:" }) { print -e $"flags: WARNING: the database: ($l | str trim)" }
+}
+
 def database [at: record, app: path, text: string] {
 	let cmd = ($at.database? | default "")
-	if ($cmd | is-empty) { print "flags: no flagsLive.database, so no database holds these flags"; return }
+	if ($cmd | is-empty) {
+		if ($at.upstream? | default false) { print -e "flags: WARNING: flagsUpstream is set but flagsLive.database is not, so no database holds these flags: the stores a switch to upstream would read are not written by this push" } else { print "flags: no flagsLive.database, so no database holds these flags" }
+		return
+	}
 	if (has-kubeconfig $at) { error make {msg: "flags: flagsLive.database runs the app's command beside a kubeconfig mirror's credential, unjailed: refused; nothing was written"} }
 	refuse-write $"the database through ($cmd)"
-	let host = if ($at.site? | default "" | is-empty) { "" } else { $at.site | url parse | get host }
-	let sql = $"SELECT pronto_flags.put\('(sq ($text | from json | to json -r))'::jsonb, '(sq $host)'\);\n"
-	let r = (do { cd $app; $sql | ^sh -c $cmd } | complete)
+	let r = (do { cd $app; $"(put-call $at $text)\n" | ^sh -c $cmd } | complete)
 	if $r.exit_code != 0 { error make {msg: $"flags: the database write through ($cmd) failed: ($r.stderr | str trim)"} }
-	print $"flags: written to the database through ($cmd), host ($host)"
+	database-says $r
+	print $"flags: written to the database through ($cmd), host (db-host $at)"
+}
+
+# Before anything is written anywhere (the bucket is written before the database): the same write, put_both, in a transaction
+# that is rolled back, so a push the database would refuse (what upstream cannot say while the app runs, a difference between the
+# stores where the switch says upstream) is refused here with nothing written. Only for an app that opted in; a dry run
+# asks nothing of the database.
+def database-check [at: record, app: path, text: string] {
+	let cmd = ($at.database? | default "")
+	if not ($at.upstream? | default false) or ($cmd | is-empty) or (dry) or (has-kubeconfig $at) { return }
+	let r = (do { cd $app; $"BEGIN;\n(put-call $at $text)\nROLLBACK;\n" | ^sh -c $cmd } | complete)
+	if $r.exit_code != 0 { error make {msg: $"flags: the database would refuse this write \(pronto_flags.put_both, rolled back\) through ($cmd): ($r.stderr | str trim); nothing was written"} }
+	database-says $r
 }
 
 # The flags that differ between two documents, by their default value: {flag, from, to}. A flag the other
@@ -688,7 +720,9 @@ def push-plain [app: path] {
 	# Through keep-live as every push is: a new flag that is on is written off, a non-bool one refused (PRONTO-1191).
 	let m = (keep-live {flags: {}} (cue-of $app flagd.document) null [] [])
 	for w in $m.written_off { print -e $"flags: WARNING: ($w.flag) is ($w.why)" }
-	write-flags (live $app) $m.doc $app --meta ({stage: all, note: "first push"} | merge (merge-meta $m)) | ignore
+	let at = (live $app)
+	database-check $at $app ($m.doc | to json)
+	write-flags $at $m.doc $app --meta ({stage: all, note: "first push"} | merge (merge-meta $m)) | ignore
 }
 
 # ---- A flip runs its flag's cases (flags_plugin.cue: flagsCases) ----
@@ -1067,6 +1101,13 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 	push-guard $old $doc $flip $sync $drop ($m.dropped | get flag) $several
 	let changed = (changed-flags $old $doc)
 	let staged = if ($stages | is-not-empty) { staged-checks $stages $flip $sync $changed $doc $old $keyed } else { null }
+	# The database, asked before anything is written: the document, and a staged push's first stage (a percentage, which upstream's
+	# store cannot say while the app runs, is refused there where the switch says upstream).
+	database-check $at $app ($doc | to json)
+	if $staged != null {
+		let early = ($stages | where {|s| $s < 100 })
+		if ($early | is-not-empty) { database-check $at $app ($doc | upsert flags ($doc.flags | upsert $staged.flag (stage-def ($doc.flags | get $staged.flag) $staged.oldv ($early | first))) | to json) }
+	}
 	if ($changed | is-empty) {
 		let v = (write-flags $at $doc $app --meta ({stage: all} | merge $kept) --from $before)
 		if ($flip | is-not-empty) { record-back $at $app $v "none" $owned | ignore }
@@ -1405,7 +1446,9 @@ export def rollback [app: path, version?: string, --expect: string] {
 	if $to == null or ($all | where version == $to | is-empty) { error make {msg: $"no version ($to) of ($at.url) to roll back to: `pronto-flags history` lists them"} }
 	let before = if $live == "" { {flags: {}} } else { store-version $at $live | from json }
 	let target = (store-version $at $to | from json)
-	let again = (commit $at $app (current-metadata-text (store-version $at $to) $app) {stage: rollback, note: $"rolled back from ($live) to ($to)"} $live --derive-flag)
+	let text = (current-metadata-text (store-version $at $to) $app)
+	database-check $at $app $text
+	let again = (commit $at $app $text {stage: rollback, note: $"rolled back from ($live) to ($to)"} $live --derive-flag)
 	print $"flags: ($at.url) is ($to)'s flags again, as version ($again)"
 	# The flags a rollback turned off are rolled back for the board: their Done issues are Live again.
 	tell-board $at $app (changes-between $before $target | where {|c| $c.to == false })

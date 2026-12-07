@@ -1917,5 +1917,116 @@ flags: xc: {default: false, local: true, after: ["xa"]}
 let pc3 = (pclive [push $pc --flip xb --untested "x"])
 check ($pc3.exit_code != 0 and ($pc3.stderr | flat | str contains "xb waits, through `after`, for itself")) "prerequisites: a three-flag cycle is refused too"
 
+# ---- An app that opted in to upstream's flags (flagsUpstream): its database is written through put_both, both stores ----
+# The database command is a stand-in that keeps the SQL it is sent (a push's preflight is a BEGIN ... ROLLBACK block, its write a
+# bare statement) and fails where DB_FAIL_CHECK (the preflight alone: what put_both raises for a percentage under the switch's
+# upstream) or DB_FAIL (any write) says; ssh is the mirror's stand-in above.
+let up = $"($dir)/up"
+mkdir $up
+"package up\n" | save $"($up)/program.cue"
+'[tools]
+"github:cue-lang/cue" = "0.16.1"
+' | save $"($up)/.mise.toml"
+^$real trust -q $"($up)/.mise.toml"
+^$real exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write $"($here)/../install.ts" $up | ignore
+waive-all $up up
+let ulog = $"($dir)/up-db.log"
+let ufake = $"($dir)/up-fakedb.sh"
+r#'input=$(cat)
+printf '%s\n' "$input" >> LOG
+case "$input" in *BEGIN*) if [ -n "$DB_FAIL_CHECK" ]; then echo 'ERROR:  pronto_flags: up_a: a percentage of players cannot be set while the app runs; this needs a release' >&2; exit 3; fi; echo 'WARNING:  pronto_flags: the stores differ: up_b: only in live' >&2; exit 0;; esac
+if [ -n "$DB_FAIL" ]; then echo refused >&2; exit 3; fi
+'# | str replace LOG $ulog | save -f $ufake
+def uspec [a: bool, b: bool, opted: bool = true] {
+	$"package up
+flags: up_a: {default: ($a), local: true}
+flags: up_b: {default: ($b), local: false, accounts: [\"u1\"]}
+flagsLive: {dir: \"flagstore\", url: \"https://up.example\", database: \"sh ($ufake)\", mirrors: [{ssh: \"ops@node.example\", namespace: \"up\", configMap: \"up-flags\"}]}
+" | save -f $"($up)/flags_spec.cue"
+	if $opted { "package up\nflagsUpstream: true\n" | save -f $"($up)/upstream.cue" } else { rm -f $"($up)/upstream.cue" }
+}
+let ustore = $"(($up | path expand))/flagstore"
+def ulive [args: list<string>, extra: record = {}] { livex $args ({PRONTO_FLAGS_JOURNAL: $"($dir)/up-journal.jsonl", PATH: ([$bin] | append $env.PATH), FLAGS_OFREP_CMD: $"python3 ($here)/fake_ofrep.py", FAKE_OFREP_FILE: $"($ustore)/flags.json"} | merge $extra) }
+def uversions [] { glob $"($ustore)/versions/*.meta.json" | length }
+def ulines [] { if ($ulog | path exists) { open --raw $ulog | lines } else { [] } }
+def uboth [] { ulines | where {|l| $l | str starts-with "SELECT pronto_flags.put_both(" } }
+def ubegins [] { ulines | where {|l| $l == "BEGIN;" } | length }
+# The writes proper: put_both statements outside a preflight's BEGIN block.
+def uwrites [] { (uboth | length) - (ubegins) }
+def udoc [line: string] { $line | str replace "SELECT pronto_flags.put_both('" "" | str replace "'::jsonb, 'up.example');" "" | str replace -a "''" "'" | from json }
+def ussh [] { if ($"($sent).args" | path exists) { open --raw $"($sent).args" | lines | length } else { 0 } }
+def udflt [f: string] { (open $"($ustore)/flags.json" | get flags | get $f).variants.default }
+
+uspec false false
+let us = (ulive [setup $up])
+check ($us.exit_code == 0 and (uversions) == 1 and (ubegins) == 1 and (uwrites) == 1 and ((ulines | get 0) == "BEGIN;") and ((ulines | get 2) == "ROLLBACK;")) "upstream: the first push asks the database first (BEGIN, put_both, ROLLBACK), then writes it"
+check (not ((open --raw $ulog) | str contains "SELECT pronto_flags.put(")) "upstream: never through put(), which fill_local's replays use"
+check ((udoc (uboth | last)) == (open $"($ustore)/flags.json") and ((uboth | last) | str ends-with "'up.example');")) "upstream: put_both is given the live document and flagsLive.url's host"
+check ($us.stderr | flat | str contains "WARNING: the database: WARNING:  pronto_flags: the stores differ: up_b: only in live") "upstream: what the database says of the stores is said, as a warning"
+
+# A refusal in the preflight writes nothing, anywhere.
+uspec true false
+let nv = (uversions)
+let nw = (uwrites)
+let nb = (ubegins)
+let nj = (open --raw $"($dir)/up-journal.jsonl" | lines | length)
+let ns = (ussh)
+let pre = (ulive [push $up --untested "x" --sync up_a] {DB_FAIL_CHECK: "1"})
+check ($pre.exit_code != 0 and ($pre.stderr | flat | str contains "the database would refuse this write") and ($pre.stderr | flat | str contains "up_a: a percentage of players cannot be set while the app runs; this needs a release") and ($pre.stderr | flat | str contains "nothing was written")) "upstream: a preflight refusal fails the push, saying what the database said"
+check ((uversions) == $nv and (uwrites) == $nw and (ubegins) == $nb + 1 and (open --raw $"($dir)/up-journal.jsonl" | lines | length) == $nj and (ussh) == $ns and (udflt up_a) == false) "upstream: and nothing was written to the bucket, the mirror, the database or the journal"
+let pre_st = (ulive [push $up --untested "x" --flip up_a --stages "5,100"] {DB_FAIL_CHECK: "1"})
+check ($pre_st.exit_code != 0 and ($pre_st.stderr | flat | str contains "the database would refuse") and (uversions) == $nv and (uwrites) == $nw and (ussh) == $ns) "upstream: a staged push is asked too, and refused before its first stage"
+
+# The same push, the database accepting: asked, then written; the stores hold what put_both was given.
+let flip = (ulive [push $up --untested "x" --sync up_a])
+check ($flip.exit_code == 0 and (uversions) == $nv + 1 and (uwrites) == $nw + 1 and (ubegins) == $nb + 3 and (udflt up_a) == true and (udoc (uboth | last)) == (open $"($ustore)/flags.json")) "upstream: a flip is asked of the database, then written to the bucket and to both stores"
+
+# A rollback is asked and reaches both stores.
+let nw2 = (uwrites)
+let nb2 = (ubegins)
+let rb = (ulive [rollback $up])
+check ($rb.exit_code == 0 and (udflt up_a) == false and (uwrites) == $nw2 + 1 and (ubegins) == $nb2 + 1 and (udoc (uboth | last)) == (open $"($ustore)/flags.json")) "upstream: a rollback is asked, then writes the version it restored to both stores"
+let nv3 = (uversions)
+let nw3 = (uwrites)
+let ns3 = (ussh)
+let rbf = (ulive [rollback $up] {DB_FAIL_CHECK: "1"})
+check ($rbf.exit_code != 0 and (uversions) == $nv3 and (uwrites) == $nw3 and (ussh) == $ns3) "upstream: a rollback the database would refuse writes nothing"
+
+# The automatic restore: a flip that is not live in time is written back, and the restore reaches both stores too.
+let nw4 = (uwrites)
+let nv4 = (uversions)
+let late = (ulive [push $up --untested "x" --sync up_a] {FLAGS_OFREP_CMD: "echo '{\"value\": false}'"})
+check ($late.exit_code != 0 and ($late.stderr | flat | str contains "rolled back to version") and (uversions) == $nv4 + 2 and (uwrites) == $nw4 + 2 and (udflt up_a) == false and (udoc (uboth | last)) == (open $"($ustore)/flags.json")) "upstream: a flip that is not live in time is restored, in the bucket and in both stores"
+
+# A write that fails after the preflight still fails the push (the database's own failure).
+let nv5 = (uversions)
+let wf = (ulive [push $up --untested "x" --sync up_a] {DB_FAIL: "1"})
+check ($wf.exit_code != 0 and ($wf.stderr | flat | str contains "the database write through")) "upstream: a write that fails past the preflight fails the push, as put's did"
+
+# A dry run asks and writes nothing.
+let nb6 = (ubegins)
+let nw6 = (uwrites)
+let dry = (ulive [push $up --untested "x" --sync up_a] {PRONTO_FLAGS_DRY_RUN: "1"})
+check ($dry.exit_code == 0 and (ubegins) == $nb6 and (uwrites) == $nw6) "upstream: a dry run asks the database nothing"
+
+# An app that opted in with no flagsLive.database: said, never refused (a flip, above all an off, still reaches flagd).
+$"package up
+flags: up_a: {default: true, local: true}
+flags: up_b: {default: false, local: false, accounts: [\"u1\"]}
+flagsLive: {dir: \"flagstore\", url: \"https://up.example\"}
+" | save -f $"($up)/flags_spec.cue"
+let nodb = (ulive [push $up --untested "x" --sync up_a])
+check ($nodb.exit_code == 0 and ($nodb.stderr | flat | str contains "flagsUpstream is set but flagsLive.database is not") and (udflt up_a) == true) "upstream: opted in with no flagsLive.database: said, and the push goes on"
+
+# An app that did not opt in keeps put(), with no preflight.
+uspec false false false
+let nb7 = (ubegins)
+let nw7 = (uboth | length)
+let plain = (ulive [push $up --untested "x" --sync up_a])
+check ($plain.exit_code == 0 and (ubegins) == $nb7 and (uboth | length) == $nw7 and ((ulines | last) | str starts-with "SELECT pronto_flags.put('")) "not opted in: put(), no preflight, as before"
+
+# Every push of every app above that did not opt in went through put(), unasked.
+check (not (open --raw $dbsql | str contains "put_both") and not (open --raw $dbsql | str contains "BEGIN")) "not opted in: the database was only ever sent put()"
+
 rm -rf $dir
 print "flags: live commands pass"
