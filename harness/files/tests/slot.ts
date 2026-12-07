@@ -2518,6 +2518,60 @@ export function ownSys(): RealSys {
   return realSys;
 }
 
+// PRONTO-3175: mise refuses a worktree's .mise.toml until it is trusted, in the record format of the mise that reads it, and the
+// mises a run can reach (the shims flap between versions) disagree on that record. MISE_TRUSTED_CONFIG_PATHS is read the same by
+// every mise, so the command a run launches is given the tracked mise config files of its own worktree through it, for that process
+// tree. It writes nothing to mise's trust store or config. The rule is narrow on purpose, because a mise config can run code:
+//  - only when this slot.ts is itself inside that worktree (real paths), so the repository whose code already runs is the one trusted;
+//    a slot.ts shared from another checkout, run in some other repository or worktree (a clone, a nested worktree), adds nothing;
+//  - files, never the folder: the files git tracks (index mode 100644 or 100755, so no link) that mise reads as config, so an ignored
+//    folder, a link to a file elsewhere or a nested repository gains nothing; a new config must be `git add`ed first;
+//  - git is asked without the inherited GIT_* variables and with fsmonitor off, and the top must hold a .git of its own, so neither a
+//    variable nor a core.worktree can move the top to a parent; never `/`, $HOME or a folder holding it; a path with ":" is skipped.
+// Setting the variable replaces mise's own trusted_config_paths setting for that command (mise reads one or the other), and the user's
+// config is not read here: a folder trusted only there is not trusted under a command that was given files. Nothing is set, and
+// so nothing hidden, when there is no file to add.
+const real = (p: string): string | undefined => { try { return Deno.realPathSync(p); } catch { return undefined; } };
+const MISE_CONFIG = /(^|\/)(\.?mise\.toml|\.?mise\.[^/]+\.toml|\.tool-versions|\.config\/mise\.toml|\.config\/mise\/.+\.toml|\.mise\/.+\.toml)$/;
+export function worktreeConfigs(cwd: string, self = real(decodeURIComponent(new URL(import.meta.url).pathname)), home = Deno.env.get("HOME")): string[] {
+  if (!self || new URL(import.meta.url).protocol !== "file:") return [];
+  const env = Object.fromEntries(Object.entries(Deno.env.toObject()).filter(([k]) => !k.startsWith("GIT_")));
+  const git = (dir: string, ...args: string[]) => {
+    try {
+      const o = new Deno.Command("git", { args: ["-C", dir, "-c", "core.fsmonitor=false", ...args], clearEnv: true, env, stdout: "piped", stderr: "null", stdin: "null" }).outputSync();
+      return o.code === 0 ? new TextDecoder().decode(o.stdout) : undefined;
+    } catch { return undefined; }
+  };
+  const top = real(git(cwd, "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "");
+  if (!top || top === "/" || !real(`${top}/.git`)) return [];
+  const h = home ? real(home) : undefined;
+  if (h && (top === h || h.startsWith(top + "/"))) return [];
+  if (!self.startsWith(top + "/")) return [];
+  const listed = git(top, "ls-files", "-s", "-z", "--full-name", "--", ":/");
+  if (!listed) return [];
+  const files: string[] = [];
+  for (const e of listed.split("\0")) {
+    const m = /^(100644|100755) [0-9a-f]+ 0\t(.+)$/s.exec(e);
+    if (!m || !MISE_CONFIG.test(m[2])) continue;
+    const f = `${top}/${m[2]}`;
+    // A plain file reached through no link, whatever the index says of it now.
+    if (f.includes(":") || real(f) !== f) continue;
+    files.push(f);
+  }
+  return files;
+}
+// The value of MISE_TRUSTED_CONFIG_PATHS with `files` added: what was there kept, in its order, and no file twice.
+export function trustedWith(existing: string | undefined, files: string[]): string | undefined {
+  const kept = (existing ?? "").split(":").filter(Boolean);
+  const have = new Set(kept.map((e) => real(e) ?? e));
+  const add = files.filter((f) => !have.has(f));
+  return add.length ? [...kept, ...add].join(":") : existing;
+}
+const withTrust = (env: Record<string, string>, cwd: string): Record<string, string> => {
+  const v = trustedWith(env.MISE_TRUSTED_CONFIG_PATHS, worktreeConfigs(cwd));
+  return v === env.MISE_TRUSTED_CONFIG_PATHS || v === undefined ? env : { ...env, MISE_TRUSTED_CONFIG_PATHS: v };
+};
+
 export type OwnOpts = {
   what?: string;
   // How long the root has, once it is told to stop, before it is killed (ms; 120 s as every wait for a child here).
@@ -2586,7 +2640,7 @@ async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string
 // reaped last. A passing root that left processes running still passes: each is said, as "left running by <what>".
 export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResult> {
   const what = opts.what ?? defaultWhat(cmd);
-  const env = { ...Deno.env.toObject(), ...opts.env };
+  const env = withTrust({ ...Deno.env.toObject(), ...opts.env }, opts.cwd ?? Deno.cwd());
   // Off on Linux until it has been run there: the ci of PR 381 broke the cue wrapper's end-to-end cases on it (stdout lost, nested
   // wrappers looping), which could not be reproduced on a Mac. The command runs as a plain child, as it did before the owner.
   // The leak PRONTO-684 is about is macOS's.

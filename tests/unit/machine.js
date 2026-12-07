@@ -1041,3 +1041,79 @@ export async function holdAge() {
     return { withinHolds: within !== 0, pastRuns: past === 0 };
   } finally { for (const p of procs) { try { p.kill("SIGKILL"); } catch { /* gone */ } } await sh(`rm -rf '${tmp}'`); }
 }
+
+// PRONTO-3175: the command a job launches is given the tracked mise config files of its own git worktree in MISE_TRUSTED_CONFIG_PATHS, and
+// only when the slot.ts that runs is itself inside that worktree: never a folder, a link, an ignored file, a foreign repository, a nested
+// worktree, or a top that git settings moved. Each probe runs slot.ts's --weight job as a process, its command printing what it was given.
+export async function miseTrust() {
+  const tmp = await sh("mktemp -d");
+  const rp = (p) => Deno.realPathSync(p);
+  const git = (dir, ...a) => sh(`git -C '${dir}' -c user.email=t@example.invalid -c user.name=t ${a.join(" ")}`);
+  const probe = async (slot, cwd, { trusted, home = `${tmp}/home`, more = {} } = {}) => {
+    const base = Deno.env.toObject();
+    delete base.MISE_TRUSTED_CONFIG_PATHS;
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slot, "--weight", "1", "--what", "mise trust probe", "--", "sh", "-c", 'printf "%s" "$MISE_TRUSTED_CONFIG_PATHS"'],
+      cwd, clearEnv: true, env: { ...base, STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, HOME: home, ...(trusted === undefined ? {} : { MISE_TRUSTED_CONFIG_PATHS: trusted }), ...more },
+      stdout: "piped", stderr: "null", signal: AbortSignal.timeout(120_000),
+    }).output();
+    return decode(o.stdout);
+  };
+  const list = (v) => (v === "" ? [] : v.split(":"));
+  try {
+    await sh(`mkdir -p '${tmp}/home' '${tmp}/plain' '${tmp}/main' && git -C '${tmp}/main' init -q && : > '${tmp}/main/f'`);
+    await git(`${tmp}/main`, "add", "f");
+    await git(`${tmp}/main`, "commit", "-q", "-m", "x");
+    const wt = `${tmp}/a worktree`, colon = `${tmp}/a:colon`, foreign = `${tmp}/foreign`;
+    await git(`${tmp}/main`, "worktree", "add", "-q", `'${wt}'`, "-b", "w");
+    await git(`${tmp}/main`, "worktree", "add", "-q", `'${colon}'`, "-b", "c");
+    // The slot.ts of each worktree is a copy of this one, as the apps carry theirs.
+    const copy = async (dir) => { await sh(`mkdir -p '${dir}/tests' && cp '${slotUrl}' '${dir}/tests/slot.ts'`); return `${dir}/tests/slot.ts`; };
+    const mine = await copy(wt), shared = slotUrl;
+    // Tracked: two configs, one of them in a folder, one linked to a file outside. Not tracked: an ignored folder's config and a new one.
+    await sh(`cd '${wt}' && mkdir -p sub/dir ignored && printf '[tools]\n' > .mise.toml && printf '[tools]\n' > sub/mise.toml && printf '[tools]\n' > sub/notes.toml && printf '[env]\n' > '${tmp}/outside.toml' && ln -s '${tmp}/outside.toml' sub/dir/.mise.toml && printf 'ignored/\n' > .gitignore && printf '[tools]\n' > ignored/.mise.toml && printf '[tools]\n' > new.mise.toml.untracked && printf '[tools]\n' > mise.new.toml`);
+    await git(wt, "add", ".gitignore", ".mise.toml", "sub/mise.toml", "sub/notes.toml", "sub/dir/.mise.toml", "-f");
+    const top = rp(wt);
+    const files = [`${top}/.mise.toml`, `${top}/sub/mise.toml`];
+    // A foreign repository: someone else's clone with a config that must not run, run under the shared slot.ts, and under this worktree's own.
+    await sh(`mkdir -p '${foreign}' && git -C '${foreign}' init -q && printf '[env]\nX = "{{ exec(command=\"touch PWNED\") }}"\n' > '${foreign}/.mise.toml'`);
+    await git(foreign, "add", ".mise.toml");
+    // A worktree nested in this one, with a config of its own.
+    await git(wt, "worktree", "add", "-q", `'${wt}/nested'`, "-b", "n");
+    await sh(`printf '[tools]\n' > '${wt}/nested/mise.nested.toml'`);
+    await git(`${wt}/nested`, "add", "mise.nested.toml");
+    const got = {
+      own: await probe(mine, wt),
+      ownSub: await probe(mine, `${wt}/sub/dir`),
+      shared: await probe(shared, wt),
+      foreign: await probe(shared, foreign),
+      foreignUnderMine: await probe(mine, foreign),
+      nested: await probe(mine, `${wt}/nested`),
+      kept: await probe(mine, wt, { trusted: "/keep/one:/keep/two" }),
+      twice: await probe(mine, wt, { trusted: files.join(":") }),
+      outside: await probe(shared, `${tmp}/plain`),
+      outsideKept: await probe(shared, `${tmp}/plain`, { trusted: "/keep/one" }),
+      gitVars: await probe(mine, wt, { more: { GIT_DIR: `${tmp}/main/.git`, GIT_WORK_TREE: tmp } }),
+      home: await probe(mine, wt, { home: top }),
+    };
+    const colonCopy = await copy(colon);
+    await sh(`printf '[tools]\n' > '${colon}/.mise.toml'`);
+    await git(colon, "add", ".mise.toml");
+    got.colon = await probe(colonCopy, colon, { trusted: "/keep/one" });
+    return {
+      ownIsTheTrackedFiles: list(got.own).sort().join(":") === [...files].sort().join(":"),
+      ownSubSame: got.ownSub === got.own,
+      sharedNothing: got.shared,
+      foreignNothing: got.foreign,
+      foreignUnderMineNothing: got.foreignUnderMine,
+      foreignRan: await Deno.stat(`${foreign}/PWNED`).then(() => true, () => false),
+      nestedNothing: got.nested,
+      kept: got.kept.startsWith("/keep/one:/keep/two:") && list(got.kept).slice(2).sort().join(":") === files.join(":"),
+      twiceNotAgain: got.twice === files.join(":"),
+      outside: got.outside, outsideKept: got.outsideKept,
+      gitVarsSame: got.gitVars === got.own,
+      homeNothing: got.home,
+      colon: got.colon,
+    };
+  } finally { await sh(`git -C '${tmp}/main' worktree prune; rm -rf '${tmp}'`); }
+}

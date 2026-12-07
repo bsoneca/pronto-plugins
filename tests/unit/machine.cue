@@ -1104,3 +1104,37 @@ cases: "a claim waits for a release within its hours cap and runs once its pid f
 		{get: "pastRuns", expect: true, why: "past the cap, with the weight file rewritten a second ago, it no longer holds, so the claim runs"},
 	]
 }
+cases: "a job's command is given the tracked mise config files of its own worktree, when its slot.ts is in that worktree, and nothing else (PRONTO-3175)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.miseTrust"},
+		{keep: "r"},
+		{get: "ownIsTheTrackedFiles", expect: true, why: "run by its own worktree's slot.ts (its path holds a space), the command is given exactly the tracked mise config files: not the folder, not a tracked link to a file outside, not an ignored folder's config, not a config nobody git added, not a tracked file that is no config"},
+		{use: "r"},
+		{get: "ownSubSame", expect: true, why: "the same from a folder of the worktree"},
+		{use: "r"},
+		{get: "kept", expect: true, why: "an existing value is kept, in its order, the files after it"},
+		{use: "r"},
+		{get: "twiceNotAgain", expect: true, why: "a file already listed is not listed twice"},
+		{use: "r"},
+		{get: "sharedNothing", expect: "", why: "a slot.ts shared from another checkout, run in this worktree, adds nothing"},
+		{use: "r"},
+		{get: "foreignNothing", expect: "", why: "a shared slot.ts run in another repository adds nothing"},
+		{use: "r"},
+		{get: "foreignUnderMineNothing", expect: "", why: "nor does a worktree's own slot.ts run in another repository"},
+		{use: "r"},
+		{get: "foreignRan", expect: false, why: "the other repository's config command did not run"},
+		{use: "r"},
+		{get: "nestedNothing", expect: "", why: "a worktree nested in the one the slot.ts is in is another worktree: nothing"},
+		{use: "r"},
+		{get: "gitVarsSame", expect: true, why: "GIT_DIR and GIT_WORK_TREE set from outside do not move the top to a parent"},
+		{use: "r"},
+		{get: "outside", expect: "", why: "outside a git worktree nothing is added"},
+		{use: "r"},
+		{get: "outsideKept", expect: "/keep/one", why: "and an existing value is left as it was"},
+		{use: "r"},
+		{get: "colon", expect: "/keep/one", why: "a config whose path holds the list separator is skipped"},
+		{use: "r"},
+		{get: "homeNothing", expect: "", why: "a worktree that is $HOME is never trusted"},
+	]
+}
