@@ -4,7 +4,7 @@
 # release makes. Nothing here reaches a cluster.
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
-# bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
+# bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), stuck_after_patch (once the Cluster's image is patched the old pod is Terminating past its grace), lease_steal_on_patch (the Lease is taken over by the patch), new_image (the image the last apply set: what new_pod_stopping's pod runs), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
 # bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace,
@@ -267,6 +267,10 @@ if verb == "patch":
             img = None
         if img:
             open(d + "/cluster_image", "w").write(img)
+            open(d + "/patched", "w").write("")
+            # lease_steal_on_patch: another release takes the Lease over just after the image is patched (the put-back's own wait then finds it lost)
+            if exists("lease_steal_on_patch"):
+                steal()
             if exists("stuck_image"):
                 os.remove(d + "/stuck_image")
     if len(args) > 1 and args[1].startswith("cluster.postgresql") and exists("live_clusters"):
@@ -336,6 +340,7 @@ if verb == "apply":
                 json.dump(cmo, open(d + "/cm/" + name, "w"))
             if kind == "Cluster" and not o.get("_yaml"):
                 open(d + "/cluster_image", "w").write(o["spec"]["imageName"])
+                open(d + "/new_image", "w").write(o["spec"]["imageName"])
                 if "parameters" in o["spec"].get("postgresql", {}):
                     open(d + "/cluster_params_before", "w").write(read("cluster_params"))
                     open(d + "/cluster_params", "w").write(json.dumps(o["spec"]["postgresql"]["parameters"], sort_keys=True))
@@ -345,6 +350,7 @@ if verb == "apply":
                 m = __import__("re").search(r"(?m)^  imageName:\s*(\S+)", o["_raw"])
                 if m:
                     open(d + "/cluster_image", "w").write(m.group(1))
+                    open(d + "/new_image", "w").write(m.group(1))
     for o in objs:
         print(f'{o.get("kind", "").lower()}/{o["metadata"]["name"]} configured')
     sys.exit(0)
@@ -507,14 +513,15 @@ if verb == "get":
             if exists("lease_get_fail_pods"):
                 os.remove(d + "/lease_get_fail_pods")
                 open(d + "/lease_get_fail", "w").close()
-            # new_pod_stopping: an instance on the new image is Terminating inside its grace on every read (replaced again and again)
-            if exists("new_pod_stopping"):
+            # new_pod_stopping: an instance on the new image (the image the last apply set) is Terminating inside its grace on every read (replaced again and again), until the Cluster's image is patched back
+            if exists("new_pod_stopping") and not exists("patched"):
                 import datetime
                 soon = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
+                out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": soon}, "spec": {"containers": [{"name": "postgres", "image": read("new_image", image)}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}]})
             # standby_on_new: another instance already runs the new image (Brawl Chess has three)
             standby = [{"metadata": {"name": "db-2"}, "spec": {"containers": [{"name": "postgres", "image": image}]}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}}] if exists("standby_on_new") else []
-            if exists("old_pod_stopping"):
+            # stuck_after_patch: once the Cluster's image has been patched (the release putting the old one back), the old pod is Terminating past its grace, as with old_pod_stopping
+            if exists("old_pod_stopping") or (exists("stuck_after_patch") and exists("patched")):
                 import datetime
                 gone = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 out({"items": [{"metadata": {"name": "db-1", "deletionTimestamp": gone}, "spec": {"containers": [{"name": "postgres", "image": "reg/old"}]}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}] + standby})
@@ -646,8 +653,13 @@ if verb == "rollout":
             hist = open(hp).read().split()
             if target_rev not in hist:
                 fail(f"error: unable to find specified revision {target_rev} in history")
+            # undo to the revision the Deployment is on is a no-op that exits 0
+            if target_rev == read("revision/" + args[2].split("/")[-1]):
+                print(f"{args[2]} skipped rollback (current template already matches revision {target_rev})")
+                sys.exit(0)
             new_rev = max(int(h) for h in hist) + 1
-            open(hp, "w").write(" ".join(hist + [str(new_rev)]))
+            # the revision rolled back to leaves the history as the new one is added (its ReplicaSet becomes the current)
+            open(hp, "w").write(" ".join([h for h in hist if h != target_rev] + [str(new_rev)]))
             open(d + "/revision/" + args[2].split("/")[-1], "w").write(str(new_rev))
         # the Deployment is back on its earlier revision: its rollout no longer fails
         if read("rollout_fail") == args[2].split("/")[-1]:

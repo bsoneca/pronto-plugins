@@ -875,8 +875,9 @@ import (
 	interval:        =~"^[0-9]+s$" | *"30s"
 }
 
-// A public host as DNS and a certificate take it: lowercase RFC 1123 labels, at least two (a bare name routes nowhere), no trailing dot.
-#PublicHost: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$"
+// A public host as DNS and a certificate take it: lowercase RFC 1123 labels, at least two (a bare name routes nowhere), no trailing dot,
+// a last label that is not all digits (it would read as an IPv4 address), at most 253 characters.
+#PublicHost: =~"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$" & !~"\\.[0-9]+$" & strings.MaxRunes(253)
 
 // #Release is an app on the node.
 #Release: {
@@ -923,8 +924,11 @@ import (
 		production: #PublicHost
 		[string]:   #PublicHost
 	}
-	// A preview named like a host of `hosts` that is production's own is refused (the conflict is the error).
-	_previewHostIsNotProduction: true & [if preview != "" if hosts[preview] != _|_ {hosts[preview] != hosts.production}, true][0]
+	// A preview whose resolved host is production's is refused (the conflict is the error): its own `hosts` entry, or the default
+	// <namespace>.<domainSuffix> when it has none, and its origin, which may be set apart from the host. A tenant's release is the
+	// operator's: its host is the tenant's, and a preview of it is refused by the engine with its own message.
+	_previewHostIsNotProduction: true & [if preview != "" if !_publisher {host != hosts.production}, true][0]
+	_previewOriginIsNotProduction: true & [if preview != "" if !_publisher {origin != "https://\(hosts.production)"}, true][0]
 	// A tenant's release (`tenant.namespace`): the one a namespace's publisher makes, in the namespace its provisioner made.
 	_publisher: [if tenant != _|_ if tenant.namespace != _|_ {true}, false][0]
 	if _publisher {

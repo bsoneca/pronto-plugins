@@ -26,6 +26,7 @@ _render:   _ @embed(file="render.nu", type=text)
 _runtime:  _ @embed(file="runtime.nu", type=text)
 _build:    _ @embed(file="build.nu", type=text)
 _tunnel:   _ @embed(file="tunnel.nu", type=text)
+_scratch:  _ @embed(file="scratch.nu", type=text)
 _push:     _ @embed(file="push.nu", type=text)
 _registry: _ @embed(file="registry.nu", type=text)
 _nslease:  _ @embed(file="nslease.nu", type=text)
@@ -42,6 +43,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/runtime.nu":      _runtime
 	"node/build.nu":        _build
 	"node/tunnel.nu":       _tunnel
+	"node/scratch.nu":      _scratch
 	"node/push.nu":         _push
 	"node/registry.nu":     _registry
 	"node/nslease.nu":      _nslease

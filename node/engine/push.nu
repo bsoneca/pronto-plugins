@@ -9,6 +9,7 @@
 # would carry node_modules and keys into the upload. Images are not reused by source key: an unchanged
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
 
+use scratch.nu
 use build.nu [stamp]
 use render.nu
 export use render.nu [nearest-on-path]
@@ -190,7 +191,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 	let app = $node.name
 	let host = $node.build.registry.host
 	let dir = ($app_dir | path expand)
-	let work = (mktemp -d -t node-build.XXXXXX | str trim | path expand)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include)
@@ -259,7 +260,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 	let odd = ($services | where {|s| not ($s =~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') })
 	if ($odd | is-not-empty) { error make {msg: $"a tenant's build targets are service names: ($odd | length) of them are not \(lowercase letters, digits and '-'\)"} }
 	let dir = ($app_dir | path expand)
-	let work = (mktemp -d -t node-build.XXXXXX | str trim | path expand)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include --tenant)

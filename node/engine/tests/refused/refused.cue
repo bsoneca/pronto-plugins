@@ -2,6 +2,7 @@ package refused
 
 import (
 	"list"
+	"strings"
 
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
 )
@@ -78,6 +79,14 @@ hostTrailingDot:     schema.#Release & _base & {preview: "rc", hosts: rc: "rc.ap
 hostNoDot:           schema.#Release & _base & {preview: "rc", hosts: rc: "rc"}
 hostUnderscore:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc_1.app.example.com"}
 productionUppercase: schema.#Release & _base & {hosts: production: "App.example.com"}
+hostNumericTld:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.123"}
+// 254 characters, and the same at 253 (which holds).
+hostTooLong: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 58) + ".com"}
+hostMaxLength: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 57) + ".com"}
+
+// A preview with no host of its own is served at <namespace>.<domainSuffix>: that is never production's host either, nor is its origin.
+previewDefaultHostIsProduction: schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", preview: "rc", environment: domainSuffix: "example.com", hosts: production: "app-rc.example.com"}
+previewOriginIsProduction:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", origin: "https://app.example.com"}
 
 // A service is only what #Service says: no field it does not know, no reserved variable, no seed out of the app.
 serviceUnknownField:    schema.#Release & _base & {services: billing: {port: 8688, privileged: true}}

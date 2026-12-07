@@ -319,20 +319,25 @@ def test_ssh_must_be_user_at_host [] {
 }
 
 def test_a_preview_cannot_take_the_production_host [] {
-	print "test a preview named production, or on production's host, is refused; one with its own host is not..."
+	print "test a preview named production, or on production's host (its own entry, the default <namespace>.<domainSuffix>, or its origin), is refused; one with its own host is not..."
 	for e in [previewProduction previewOnProductionHost] {
 		assert (refused $e | str contains "preview") $e
 	}
 	let ok = (cue-in export ./node/engine/tests/refused -e previewOwnHost --out json)
 	assert equal $ok.exit_code 0 $ok.stderr
+	for e in [previewDefaultHostIsProduction previewOriginIsProduction] {
+		assert (refused $e | str contains "_preview") $e
+	}
+	let long = (cue-in export ./node/engine/tests/refused -e hostMaxLength --out json)
+	assert equal $long.exit_code 0 $long.stderr
 }
 
 def test_a_preview_is_never_named_for_a_tag_production_pushes [] {
-	print "test a preview named release, check, prod or live is refused (release and check are production's image tags), and a host must be lowercase RFC 1123 with a dot..."
+	print "test a preview named release, check, prod or live is refused (release and check are production's image tags), and a host must be lowercase RFC 1123 with a dot, a last label that is not all digits and at most 253 characters..."
 	for e in [previewRelease previewCheck previewProd previewLive] {
 		assert (refused $e | str contains "preview") $e
 	}
-	for e in [hostUppercase hostTrailingDot hostNoDot hostUnderscore productionUppercase] {
+	for e in [hostUppercase hostTrailingDot hostNoDot hostUnderscore productionUppercase hostNumericTld hostTooLong] {
 		assert (refused $e | str contains "hosts.") $e
 	}
 }
