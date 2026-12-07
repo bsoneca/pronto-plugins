@@ -1671,7 +1671,7 @@ try {
   // The revision stays in the ledger as released; failed flag bookkeeping is the job's nonzero exit, retried by the next wake on the already-serving path.
   const flagsFailed = flagsExit(run.flagsReleased as string | undefined);
   // A release that exited with the target's maintenanceExit is told, not hidden behind "released": the log line and the record say it, and so does `notify`.
-  if (maint && mutates(dry)) say(`released, but its maintenance failed: ${tellNote(cron.notify, `release-cron (${app}) released ${head.slice(0, 8)}, but its maintenance failed (the release exited ${rel.code}). It is live; what failed is the upkeep after it, which the next release repeats. Log: ${state}/release-cron.log`, `release-cron-maintenance-failed-${head.slice(0, 8)}.md`, `${app}: released, maintenance failed`)}`);
+  if (maint && mutates(dry)) say(`released, but its maintenance failed: ${tellNote(cron.notify, `release-cron (${app}) released ${head.slice(0, 8)}, but its maintenance failed (the release exited ${rel.code}). It is live; what failed is the upkeep after it, which the next release repeats. Log: ${state}/runs/${run.started}.log`, `release-cron-maintenance-failed-${head.slice(0, 8)}.md`, `${app}: released, maintenance failed`)}`);
   end(outcomes.released, [!target && run.revision === before ? `same image, nothing served changed: ${before} kept` : "", maint ? `maintenance failed (the release exited ${rel.code})` : "", flagsFailed ? `flags bookkeeping ${run.flagsReleased}` : ""].filter(Boolean).join("; "), flagsFailed);
 } catch (e) {
   step(cron?.steps.error ?? "error");

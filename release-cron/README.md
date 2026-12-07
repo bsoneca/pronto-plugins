@@ -329,10 +329,10 @@ count as released while the old pods still serve; PRONTO-870).
 
 `maintenanceExit` (no default: a target that does not name it keeps every non-zero exit a failure) is the exit status of
 `release`, and of the preview's `up`, that means "live, its maintenance failed": the node engine ends with 3 after a release that
-is served while the upkeep after it (the registry's prune and its bookkeeping) failed. A release that ends with it goes on as after
+is served while the upkeep after it (the registry's prune, or the release of its lease) failed. A release that ends with it goes on as after
 exit 0 (confirm, the revision, hooks, the flags record) and ends `released`; the run's record has `maintenanceFailed`, its log line
 and the `notify` channel say so, and the job's exit stays 0. A preview whose `up` ends with it is up: the probes run and `down` runs;
-a failed probe still fails it. Nothing is skipped because of it: a confirm or probe that fails fails the run, and 255, the rehearsal's
+a failed probe still fails it. Nothing is skipped because of it: confirm runs as ever (retried until it passes, with no limit, as for exit 0) and a failed probe fails the run. The target must make `serving` name the commit after this exit too, and no earlier step of `release` may end with it: a release that left `serving` unwritten would wait in confirm. 255, the rehearsal's
 and the pre-release check's exits (3 among them, which stay "no verdict") are unchanged.
 
 `preview.origin` is either `http://localhost:<port>` (the default, `http://localhost:18080`), reached through `preview.reach`, a

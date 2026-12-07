@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the target's `maintenanceExit`: bash release-cron/maintenance_test.sh (deno, git; no network). A release that ends with the exit the target names is live with its maintenance failed: the run goes on to
-# confirm, ends `released` and says so (log line, record, notes); any other exit, that status from a target that names none, or a failed confirm, fails the run as before. Run as prerelease_test.sh is: a scratch
+# confirm, ends `released` and says so (log line, record, notes); any other exit, or that status from a target that names none, fails the run as before. Confirm is retried without limit, so a failed confirm is not a case. Run as prerelease_test.sh is: a scratch
 # repository, stubs for the release and what serves, a fresh HOME, RELEASE_CRON_NO_BISECT=1; nothing is released.
 set -euo pipefail
 unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN   # nothing ambient: a real publisher, ref, account or token must never reach a case
@@ -18,16 +18,7 @@ git add -A; git -c user.email=t@t -c user.name=t commit -qm x
 head=$(git rev-parse HEAD)
 git clone -q --bare . "$T/origin.git"; git remote add origin "$T/origin.git"
 mkdir -p "$T/bin"
-# The stubs: each appends its name to $CALLS. serving prints what the release stub wrote last (the head once released, else an older commit).
-cat > "$T/bin/check.sh" <<'EOS'
-#!/bin/sh
-echo check >> "$CALLS"
-echo "${STACK_PRIORITY:-unset}" > "$PRIO"
-[ "${CHECK_TOUCH:-}" = 1 ] && echo two >> "$CHECK_DIR/tracked.txt"
-[ "${CHECK_BREAK:-}" = 1 ] && echo garbage > "$(git -C "$CHECK_DIR" rev-parse --absolute-git-dir)/index"
-[ "${CHECK_COMMIT:-}" = 1 ] && git -C "$CHECK_DIR" -c user.email=t@t -c user.name=t commit -q --allow-empty -m c
-exit "${CHECK_EXIT:-0}"
-EOS
+# The stubs: the release appends its name to $CALLS. serving prints what the release stub wrote last (the head once released, else an older commit).
 cat > "$T/bin/release.sh" <<'EOS'
 #!/bin/sh
 echo release >> "$CALLS"; echo "$HEAD_SHA" > "$SERVED"; exit "${REL_EXIT:-0}"
@@ -47,7 +38,7 @@ pass=0; n=0
 # case <name> <maintenanceExit JSON or ""> <the release stub's exit> <expected outcome: released|failed> <must be in the log line or "">
 runcase() {
   n=$((n + 1)); local name=$1 maint=$2 outcome=$4 says=$5
-  export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n PRIO=$T/prio$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head REL_EXIT=$3
+  export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head REL_EXIT=$3
   mkdir -p "$HOME"; : > "$CALLS"
   local prejson=""; [ -n "$maint" ] && prejson=", \"maintenanceExit\": $maint"
   cat > "$CONFIG" <<EOJ

@@ -176,7 +176,8 @@ releaseCron: #Cron
 	// (confirm, record, hooks) and is recorded as released with the maintenance failure said; a preview whose `up` ends with it is up
 	// (probes, `down`). Named by the target, never defaulted: another command's exit 3 keeps failing the run. The rehearsal's and
 	// the pre-release check's exits are their own, and 255 (ssh's own failure) and the statuses of a timeout, a command that did
-	// not run or a signal (124, 126, 127, 128 and above) are never it.
+	// not run or a signal (124, 126, 127, 128 and above) are never it. `serving` must name the commit after this exit too (confirm
+	// waits for it, with no limit, as after exit 0), and no step of `release` before the release is live may end with it.
 	maintenanceExit?: int & >=1 & <=123
 	// A check run right before the release, on the tree the rehearsal passed (Studio: its apt snapshot age, PRONTO-854, PRONTO-933). Any
 	// non-zero exit means nothing is released and gives no verdict on the tree: the run ends `preReleaseRefused` and its bisect never
