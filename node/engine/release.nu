@@ -2058,7 +2058,8 @@ def main [
 					if $lease_failure != null {
 						let why = $"the registry lease ($lease) was not released: ($lease_failure)"
 						$maintenance = $why
-						try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" }
+						# a check released nothing: the live release's record says nothing of it, so no outcome is written there
+						if not $check { try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" } }
 					}
 					if $live and $body_failure == null {
 						$maintenance = (settle-maintenance $node $lease $holder $pruned.failure $pruned.pending)
@@ -2071,7 +2072,11 @@ def main [
 		}
 	})
 	if $maintenance_failure != null {
-		print -e $"node: (stamp) MAINTENANCE FAILED: released, but the registry maintenance failed, which pronto-release records, when that write landed, and --serving reports: ($maintenance_failure)"
+		if $check {
+			print -e $"node: (stamp) MAINTENANCE FAILED: the check released nothing, but its registry lease was left behind, which blocks the registry's maintenance for an hour: ($maintenance_failure)"
+		} else {
+			print -e $"node: (stamp) MAINTENANCE FAILED: released, but the registry maintenance failed, which pronto-release records, when that write landed, and --serving reports: ($maintenance_failure)"
+		}
 		exit 3
 	}
 }

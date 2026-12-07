@@ -3982,7 +3982,7 @@ def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
 	for c in ($r.stdout | from json | transpose name spec) {
 		let w = (sandbox)
 		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
-		let run = (in-world $w $release_nu --app $w.app)
+		let run = (in-world $w $release_nu --app $w.app ...(if $c.spec.check { [--check --build] } else { [] }))
 		let failure = (try {
 			let out = $"($run.stdout)\n($run.stderr)"
 			let why = $"($c.name) \(($c.spec.why)\): exit ($run.exit_code)\n($out)"
@@ -4018,6 +4018,7 @@ def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
 	mut failed = []
 	for c in ($r.stdout | from json | transpose name spec) {
 		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
 		let holder = (if $c.spec.lock == "other" { "collector-bbbbbbbb" } else { "collector-aaaaaaaa" })
 		let lease = "registry-lease-aprende-abcdef"
 		let make = $"let ns = \($node.build.registry.namespace\); def lease [name: string, who: string] { {apiVersion: 'coordination.k8s.io/v1', kind: 'Lease', metadata: {name: $name, namespace: $ns}, spec: {holderIdentity: $who, renewTime: '2026-01-01T00:00:00.000000Z', leaseDurationSeconds: 600}} | to json | ^kubectl create -f - | ignore }; "
@@ -4031,7 +4032,8 @@ def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
 			if $c.spec.notes == "" { assert equal ($run.stdout | str trim) "" $"the answer: ($run.stdout)" } else { assert (has $run.stdout $c.spec.notes) $"the answer has ($c.spec.notes): ($run.stdout)" }
 			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone "the collector's lock"
 			assert equal (not ($w.state | path join lease $lease | path exists)) $c.spec.leaseGone "the release's lease"
-			let data = (open --raw ($w.state | path join cm pronto-release) | from json | get data)
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
 			assert equal ($data | get -o pruned | default "") $c.spec.outcome "the outcome in the record"
 			null
 		} catch {|e| $e.msg })

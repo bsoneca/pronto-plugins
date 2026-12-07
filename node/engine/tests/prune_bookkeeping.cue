@@ -10,6 +10,8 @@ package tests
 	why: string
 	// the files made in the fake kubectl's state folder, with their content
 	switches: {[string]: string}
+	// the run is `--check --build` (releases nothing, takes a registry lease for its build)
+	check: *false | bool
 	exit: 0 | 1 | 3
 	// text the command's output has, and text it has not
 	says: [...string]
@@ -118,6 +120,20 @@ pruneBookkeeping: "api never answers": {
 	lockGone:      true
 }
 
+pruneBookkeeping: "check lease not deleted": {
+	why: "a --check --build cannot delete its registry lease: it says so in words of its own and writes no prune outcome in the live release's record, which a check never changes"
+	check: true
+	switches: lease_delete_fail: ""
+	exit: 3
+	says: ["MAINTENANCE FAILED", "the check released nothing", "was not released"]
+	silent: ["released, but the registry maintenance failed"]
+	sshStarts:     1
+	recordWritten: false
+	outcome:       ""
+	pruneRan:      false
+	lockGone:      true
+}
+
 // `settle-maintenance` alone, over a lock and a lease the case sets up: what it frees, what it records, what it answers. `lock` is whose
 // the collector's lock is ("" none, "mine" the holder the call names, "other" another's); `failure` is the prune's error (null: it passed).
 #Settle: {
@@ -125,6 +141,8 @@ pruneBookkeeping: "api never answers": {
 	failure: *null | string
 	pending: *"" | string
 	lock:    *"" | "mine" | "other"
+	// the files made in the fake kubectl's state folder, with their content (as the release cases' `switches`)
+	switches: *{} | {[string]: string}
 	// a registry lease of the release exists
 	lease: *true | bool
 	// text the answer has ("" for an empty answer)
@@ -132,7 +150,8 @@ pruneBookkeeping: "api never answers": {
 	// what is left
 	lockGone:  bool
 	leaseGone: bool
-	outcome:   "true" | "false" | "pending"
+	// "" when no outcome landed in the record
+	outcome: "" | "true" | "false" | "pending"
 }
 
 settle: [string]: #Settle
@@ -182,4 +201,22 @@ settle: "a kept lock stays": {
 	lockGone:  false
 	leaseGone: true
 	outcome:   "false"
+}
+
+settle: "lease not deleted after a passed prune": {
+	why:       "a prune that passed and a lease that cannot be deleted: the outcome is recorded as failed, with the lease named"
+	switches: lease_delete_fail: ""
+	notes:     "was not released"
+	lockGone:  true
+	leaseGone: false
+	outcome:   "false"
+}
+
+settle: "outcome not written after a passed prune": {
+	why:       "a prune that passed and an outcome whose write fails: the lease is deleted, the answer says the outcome could not be recorded, and no outcome is in the record"
+	switches: record_prune_fail: ""
+	notes:     "the prune's outcome could not be recorded"
+	lockGone:  true
+	leaseGone: true
+	outcome:   ""
 }
