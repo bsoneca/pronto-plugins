@@ -4,7 +4,6 @@
 // cue comes from PATH, as the plugins tree pins it; flagd from FLAGD, the
 // binary an app's `http:flagd` installs, and its test is ignored without one; the door's route
 // is tested in Caddy, from CADDY, the same way.
-import { request } from "node:http";
 const eq = (a: unknown, b: unknown, m: string) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`); };
 const dec = new TextDecoder();
 
@@ -189,17 +188,22 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   const caddyProc = launch(caddy!, ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
     { PRONTO_UPSTREAM_FLAGD: `127.0.0.1:${ofrep}`, PRONTO_UPSTREAM_AUTH: `127.0.0.1:${auth}` });
   // A request through the door, as a page at host `host` sends it: its body's targetingKey, a header it made up, its token.
-  // node's http, since fetch drops a Host header: the door says which host it was reached at from it.
+  // Through the unix socket by fetch (Deno.createHttpClient's unix proxy), the host in the address: the door says which host it was reached at
+  // from the Host header, which fetch takes from the URL and not from a header of its own. (node:http's `socketPath` leaks a stream resource on Deno 2.5.0.)
+  const client = Deno.createHttpClient({ proxy: { transport: "unix", path: door } });
+  const through = async (host: string, path: string, init: RequestInit): Promise<[number, string]> => {
+    try {
+      const res = await fetch(`http://${host}${path}`, { ...init, client });
+      return [res.status, await res.text()];
+    } catch {
+      return [0, ""];
+    }
+  };
   const ask = async (opts: { host?: string; key?: string; claim?: string; token?: string }): Promise<[number, unknown]> => {
     const body = JSON.stringify({ context: opts.key ? { targetingKey: opts.key } : {} });
     for (let i = 0; ; i++) {
-      const [status, text] = await new Promise<[number, string]>((resolve, reject) => {
-        const req = request({ socketPath: door, path: "/ofrep/v1/evaluate/flags/premium", method: "POST", headers: {
-          "content-type": "application/json", host: opts.host ?? "shop.example", ...(opts.claim ? { "x-pronto-account": opts.claim } : {}), ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) } },
-        (res) => { let t = ""; res.on("data", (c) => t += c); res.on("end", () => resolve([res.statusCode!, t])); });
-        req.on("error", reject);
-        req.end(body);
-      }).catch(() => [0, ""] as [number, string]);
+      const [status, text] = await through(opts.host ?? "shop.example", "/ofrep/v1/evaluate/flags/premium", { method: "POST", body, headers: {
+        "content-type": "application/json", ...(opts.claim ? { "x-pronto-account": opts.claim } : {}), ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}) } });
       if (status === 0 || status === 502) { const d = flagdProc.died() ?? caddyProc.died(); if (d) throw d; }
       if ((status === 0 || status === 502) && i < 50) { await new Promise((r) => setTimeout(r, 100)); continue; }
       return [status, JSON.parse(text || "{}").value];
@@ -208,12 +212,7 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
   // Any path, method and headers through the door: what a page that wants a server-only flag would try.
   const raw = async (path: string, headers: Record<string, string> = {}, body = "{}"): Promise<[number, Body]> => {
     for (let i = 0; ; i++) {
-      const [status, text] = await new Promise<[number, string]>((resolve, reject) => {
-        const req = request({ socketPath: door, path, method: "POST", headers: { "content-type": "application/json", host: "shop.example", ...headers } },
-          (res) => { let t = ""; res.on("data", (c) => t += c); res.on("end", () => resolve([res.statusCode!, t])); });
-        req.on("error", reject);
-        req.end(body);
-      }).catch(() => [0, ""] as [number, string]);
+      const [status, text] = await through("shop.example", path, { method: "POST", body, headers: { "content-type": "application/json", ...headers } });
       if (status === 0 || status === 502) { const d = flagdProc.died() ?? caddyProc.died(); if (d) throw d; }
       if ((status === 0 || status === 502) && i < 50) { await new Promise((r) => setTimeout(r, 100)); continue; }
       return [status, JSON.parse(text || "{}")];
@@ -246,6 +245,7 @@ Deno.test({ name: "the door gives flagd the account of the verified session, nev
     eq(await ask({}), [200, false], "a signed-out page still gets its flags");
     eq(await ask({ host: "localhost" }), [200, true], "the hosts at hand still read local");
   } finally {
+    client.close();
     await caddyProc.stop(); await flagdProc.stop();
     await authServer.shutdown();
     await Deno.remove(dir, { recursive: true });
