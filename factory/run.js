@@ -4,7 +4,12 @@
 // Opus review verdict parsing, transcript path validation, and 5% ledger cost agreement.
 // Tested as CUE cases in tests/unit/factory_run.cue.
 
-/** Effective budget cap for this attempt: min(attempt, issue - issueSpent, week - weekSpent[, overrideCap]), never below 0. */
+/** Effective budget cap for this attempt: min(attempt, issue - issueSpent, week - weekSpent[, overrideCap]), never below 0.
+ * @param {{ attempt: number, issue: number, week: number }} caps
+ * @param {number} issueSpent
+ * @param {number} weekSpent
+ * @param {number | null} [overrideCap]
+ */
 export function effectiveCap(caps, issueSpent, weekSpent, overrideCap = null) {
   const remIssue = Math.max(0, caps.issue - Math.max(0, issueSpent));
   const remWeek = Math.max(0, caps.week - Math.max(0, weekSpent));
@@ -127,7 +132,9 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
 }
 
 /** Publish gate (step 5): refuses any change under `.github/`, any scanner config/ignore file (`.gitleaksignore`, `.gitleaks.toml`),
- * any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch. */
+ * any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch.
+ * @param {{ changedFiles?: string[], secretFindings?: number, existingPr?: number | null }} opts
+ */
 export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr = null }) {
   const files = changedFiles.map((f) => String(f).replace(/^\.\/+/, ""));
   if (files.length === 0) {
@@ -184,18 +191,30 @@ export function parseNulPaths(nulText) {
 export function hasReleaseHold(records = []) {
   for (const raw of records) {
     const line = String(raw ?? "").trim();
-    if (!line || !/\bprio=release\b/.test(line)) continue;
+    if (!line || /\bprio=normal\b/.test(line) || !/\bprio=release\b/.test(line)) continue;
     const cols = line.split(/\s+/);
-    // Holder pid file: "<pid> <weight> ... prio=release", queue ticket: "<weight> ... prio=release"
+    // Holder weight file: "<pid> <weight> ... prio=release", queue ticket: "<weight> ... prio=release"
     const w0 = Number(cols[0]);
     const w1 = Number(cols[1]);
     if ((Number.isFinite(w0) && w0 > 0 && cols.length >= 2) || (Number.isFinite(w1) && w1 > 0)) {
       // For holder files (`pid weight ...`), cols[1] must be > 0; for tickets (`weight ...`), cols[0] > 0.
-      const isTicket = /^\d+(?:\.\d+)?\s+(?:nested=|mem=|prio=)/.test(line);
+      const isTicket = /^\d+(?:\.\d+)?\s+(?:nested=|mem=|cores=|prio=|release=1)/.test(line);
       if (isTicket ? w0 > 0 : w1 > 0) return true;
     }
   }
   return false;
+}
+
+/** Returns the most recently pushed commit SHA for an issue's implement/fix attempts, for safe `--force-with-lease`.
+ * Never returns an unpushed `head` from a refused publish or failed push, which would lock out subsequent pushes. */
+export function lastPushedHead(attempts = []) {
+  for (let i = attempts.length - 1; i >= 0; i--) {
+    const a = attempts[i];
+    if ((a?.kind === "implement" || a?.kind === "fix") && typeof a.pushed_head === "string" && a.pushed_head.length > 0) {
+      return a.pushed_head;
+    }
+  }
+  return null;
 }
 
 /** Strips HTML comments iteratively and escapes any remaining comment delimiters so nested comments can never forge an `opus-review` marker. */

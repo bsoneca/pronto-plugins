@@ -2,6 +2,7 @@
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
+import { isReleaseHeld } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
 
@@ -157,6 +158,37 @@ export async function attemptsRoundTrip(files, attempts, key, from, to) {
     const caps = spendForCaps(db, key, from, to);
     db.close();
     return { count: forKey.length, summary, caps };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Verifies `isReleaseHeld` against a real temporary `slot.ts`-format pool directory (slot-1/weight, queue/<ms>-<pid>, live vs dead pid). */
+export async function releasePoolCheck() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-pool-' });
+  const livePid = Deno.pid;
+  const deadPid = 999999;
+  try {
+    Deno.mkdirSync(`${dir}/slot-1`, { recursive: true });
+    Deno.mkdirSync(`${dir}/queue`, { recursive: true });
+
+    // Live release holder in slot-1/weight
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 6 prio=release`);
+    const liveHolder = await isReleaseHeld(dir);
+
+    // Dead release holder in slot-1/weight is ignored
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${deadPid} 6 prio=release`);
+    const deadHolder = await isReleaseHeld(dir);
+
+    // Live normal holder in slot-1/weight is not a release hold
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 2 prio=normal`);
+    const normalHolder = await isReleaseHeld(dir);
+
+    // Live queued release ticket in queue/<ms>-<pid>
+    Deno.writeTextFileSync(`${dir}/queue/1700000000000-${livePid}`, `6 prio=release beside=1 release-cron`);
+    const liveQueue = await isReleaseHeld(dir);
+
+    return { liveHolder, deadHolder, normalHolder, liveQueue };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

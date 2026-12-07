@@ -83,6 +83,17 @@ cases: {
 		{call: "factoryjob.hasReleaseHold", args: [["12345 8 prio=release release-cron"]], expect: true},
 		{call: "factoryjob.hasReleaseHold", args: [["8 prio=release beside=1 release-cron"]], expect: true},
 		{call: "factoryjob.hasReleaseHold", args: [["12345 2 prio=normal unit-test"]], expect: false},
+		{call: "factoryrun.releasePoolCheck", holds: {liveHolder: true, deadHolder: false, normalHolder: false, liveQueue: true}},
+	]}
+	"factory run: lastPushedHead ignores unpushed heads from refused publishes and keeps the last pushed commit": {suite: "factory", steps: [
+		{call: "factoryjob.lastPushedHead", args: [[
+			{kind: "implement", head: _factorySha, pushed_head: null, exit: 8},
+		]], expect: null},
+		{call: "factoryjob.lastPushedHead", args: [[
+			{kind: "implement", head: "1111111111111111111111111111111111111111", pushed_head: "1111111111111111111111111111111111111111", exit: 8},
+			{kind: "fix", head: "2222222222222222222222222222222222222222", pushed_head: null, exit: 8},
+			{kind: "review", head: "3333333333333333333333333333333333333333", pushed_head: "3333333333333333333333333333333333333333", exit: 0},
+		]], expect: "1111111111111111111111111111111111111111"},
 	]}
 	"factory run: validateTranscriptEntry accepts only regular .jsonl files with safe relative paths": {suite: "factory", steps: [
 		{call: "factoryjob.validateTranscriptEntry", args: ["proj/s-1.jsonl", {isFile: true, isSymlink: false}], holds: {ok: true}},

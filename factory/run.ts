@@ -12,6 +12,7 @@ import {
   checkPublish,
   effectiveCap,
   hasReleaseHold,
+  lastPushedHead,
   needsSecurityReview,
   parseClaudeResult,
   parseNulPaths,
@@ -70,26 +71,38 @@ async function loadUnifiedConfig() {
   return { exists: true as const, config: JSON.parse(r.stdout) };
 }
 
-/** Checks whether a live release holds or waits in the machine's `slot.ts` pool (`slot-*`, `job-*`, `queue/*`). */
-function isReleaseHeld(): boolean {
-  const poolDir = Deno.env.get("STACK_POOL") ?? join(HOME, ".cache", "pronto-stacks");
+/** Returns whether `pid` currently refers to a live process (using `kill -0`, matching `machine/slot.ts`). */
+async function processAlive(pid: number): Promise<boolean> {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const r = await runCmd("kill", ["-0", String(pid)], { env: { ...Deno.env.toObject(), LC_ALL: "C" } });
+  return r.ok || /not permitted/i.test(r.stderr);
+}
+
+/** Checks whether a live release holds or waits in the machine's `slot.ts` pool (`queue`, `cue-queue`, `slot-<n>/weight`, `job-<pid>/weight`).
+ * Reads tickets before holders (matching `slot.ts` so a release moving from queue to holder cannot slip between checks) and ignores dead PIDs. */
+export async function isReleaseHeld(poolDir = Deno.env.get("STACK_POOL") ?? "/tmp/pronto-stacks"): Promise<boolean> {
   const records: string[] = [];
-  const tryRead = (p: string) => {
-    try { records.push(Deno.readTextFileSync(p)); } catch { /* absent or unreadable */ }
-  };
+  for (const q of ["queue", "cue-queue"]) {
+    const qDir = join(poolDir, q);
+    try {
+      for (const e of Deno.readDirSync(qDir)) {
+        if (!e.isFile) continue;
+        const m = /^([0-9]+)-([0-9]+)(?:-w)?$/.exec(e.name);
+        if (!m) continue;
+        const pid = Number(m[2]);
+        if (!await processAlive(pid)) continue;
+        try { records.push(Deno.readTextFileSync(join(qDir, e.name))); } catch { /* raced away */ }
+      }
+    } catch { /* queue dir absent */ }
+  }
   try {
     for (const e of Deno.readDirSync(poolDir)) {
-      const p = join(poolDir, e.name);
-      if (e.isDirectory && (e.name.startsWith("slot-") || e.name.startsWith("job-"))) {
-        tryRead(join(p, "pid"));
-        tryRead(join(p, "holder"));
-      } else if (e.isDirectory && e.name === "queue") {
-        try {
-          for (const q of Deno.readDirSync(p)) {
-            if (q.isFile) tryRead(join(p, q.name));
-          }
-        } catch { /* ignore */ }
-      }
+      if (!e.isDirectory || !/^(slot|job)-[0-9]+$/.test(e.name)) continue;
+      let text = "";
+      try { text = Deno.readTextFileSync(join(poolDir, e.name, "weight")); } catch { continue; }
+      const pid = Number(text.trim().split(/\s+/)[0]);
+      if (!await processAlive(pid)) continue;
+      records.push(text);
     }
   } catch { /* pool directory absent */ }
   return hasReleaseHold(records);
@@ -238,19 +251,19 @@ async function publishWork(opts: {
       "-c", "safe.directory=/work/repo",
       "-C", "/work/repo", "bundle", "create", "/work/out.bundle", opts.branch,
     ]);
-    if (!pack.ok) return { ok: false, exit: 8, reason: `bundle export failed: ${pack.stderr.trim()}`, pr: null, head: null, changedFiles: [] as string[], diffText: "" };
+    if (!pack.ok) return { ok: false, exit: 8, reason: `bundle export failed: ${pack.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     const cp = await runCmd("docker", ["--context", opts.context, "cp", `${helper}:/work/out.bundle`, bundlePath]);
-    if (!cp.ok) return { ok: false, exit: 8, reason: `docker cp bundle failed: ${cp.stderr.trim()}`, pr: null, head: null, changedFiles: [] as string[], diffText: "" };
+    if (!cp.ok) return { ok: false, exit: 8, reason: `docker cp bundle failed: ${cp.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     const bStat = Deno.lstatSync(bundlePath);
     if (!bStat.isFile || bStat.isSymlink || bStat.size > 100 * 1024 * 1024) {
-      return { ok: false, exit: 8, reason: "refused non-regular or oversized bundle from container", pr: null, head: null, changedFiles: [] as string[], diffText: "" };
+      return { ok: false, exit: 8, reason: "refused non-regular or oversized bundle from container", pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     }
 
     // Clone with --no-checkout so no untrusted branch file (.gitleaksignore, .gitleaks.toml) ever lands in the working tree.
     const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", opts.repoDir, cloneDir]);
-    if (!cl.ok) return { ok: false, exit: 8, reason: `local clone failed: ${cl.stderr.trim()}`, pr: null, head: null, changedFiles: [] as string[], diffText: "" };
+    if (!cl.ok) return { ok: false, exit: 8, reason: `local clone failed: ${cl.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
     const fe = await runCmd("git", ["-C", cloneDir, "-c", "core.hooksPath=/dev/null", "fetch", bundlePath, `${opts.branch}:refs/heads/${opts.branch}`]);
-    if (!fe.ok) return { ok: false, exit: 8, reason: `bundle fetch failed: ${fe.stderr.trim()}`, pr: null, head: null, changedFiles: [] as string[], diffText: "" };
+    if (!fe.ok) return { ok: false, exit: 8, reason: `bundle fetch failed: ${fe.stderr.trim()}`, pr: null, head: null, pushedHead: null, changedFiles: [] as string[], diffText: "" };
 
     const headRes = await runCmd("git", ["-C", cloneDir, "rev-parse", `refs/heads/${opts.branch}`]);
     const head = headRes.stdout.trim();
@@ -280,7 +293,7 @@ async function publishWork(opts: {
     const existing = ownPrs[0]?.number ?? null;
 
     const gate = checkPublish({ changedFiles, secretFindings, existingPr: existing });
-    if (!gate.ok) return { ok: false, exit: 8, reason: gate.reason!, pr: existing, head, changedFiles, diffText };
+    if (!gate.ok) return { ok: false, exit: 8, reason: gate.reason!, pr: existing, head, pushedHead: null, changedFiles, diffText };
 
     const tokenService = Deno.env.get("PRONTO_FACTORY_GIT_KEYCHAIN") ?? `pronto-factory-gh-${opts.ghRepo.replace("/", "-")}`;
     const token = Deno.env.get("PRONTO_FACTORY_GIT_TOKEN") ?? await keychainSecret(tokenService);
@@ -293,9 +306,9 @@ async function publishWork(opts: {
     const push = await runCmd("git", pushArgs, {
       env: { ...Deno.env.toObject(), GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: "0", PRONTO_FACTORY_ASKPASS_TOKEN: token },
     });
-    if (!push.ok) return { ok: false, exit: 8, reason: `git push failed: ${push.stderr.trim()}`, pr: existing, head, changedFiles, diffText };
+    if (!push.ok) return { ok: false, exit: 8, reason: `git push failed: ${push.stderr.trim()}`, pr: existing, head, pushedHead: null, changedFiles, diffText };
 
-    let prNumber = existing;
+    let prNumber: number | null = existing;
     if (gate.action === "create") {
       const prCreate = await runCmd("gh", [
         "pr", "create", "-R", opts.ghRepo,
@@ -303,11 +316,11 @@ async function publishWork(opts: {
         "--title", `${opts.key}: ${opts.title}`,
         "--body", `Automated factory run for ${opts.key}.\n\nHead: \`${head}\``,
       ]);
-      if (!prCreate.ok) return { ok: false, exit: 8, reason: `gh pr create failed: ${prCreate.stderr.trim()}`, pr: null, head, changedFiles, diffText };
+      if (!prCreate.ok) return { ok: false, exit: 8, reason: `gh pr create failed: ${prCreate.stderr.trim()}`, pr: null, head, pushedHead: head, changedFiles, diffText };
       const m = /\/pull\/(\d+)/.exec(prCreate.stdout);
       prNumber = m ? Number(m[1]) : null;
     }
-    return { ok: true, exit: 0, reason: null, pr: prNumber, head, changedFiles, diffText };
+    return { ok: true, exit: 0, reason: null, pr: prNumber, head, pushedHead: head, changedFiles, diffText };
   } finally {
     await runCmd("docker", ["--context", opts.context, "rm", "-f", helper]);
     Deno.removeSync(tmpDir, { recursive: true });
@@ -443,7 +456,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     configExists: true,
     freeMemFrac: mem.freeMemFrac,
     swapGB: mem.swapGB,
-    releaseHeld: remoteContext ? false : isReleaseHeld(),
+    releaseHeld: remoteContext ? false : await isReleaseHeld(),
     foreignVms: vms.foreignRunning,
     cap: capDecision.cap,
     capReason: capDecision.reason,
@@ -514,6 +527,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
   let session: string | null = null;
   let prNumber: number | null = null;
   let headSha: string | null = null;
+  let pushedHead: string | null = null;
   let cpuSec: number | null = null;
   let gibSec: number | null = null;
 
@@ -648,10 +662,11 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     if (exitCode === 0) {
       exitCode = 8;
       reason = "publish failed";
-      const lastHead = prior.filter((a) => (a.kind === "implement" || a.kind === "fix") && a.head).at(-1)?.head ?? null;
+      const lastHead = lastPushedHead(prior);
       const pub = await publishWork({ context, runtime: cfg.job.containerRuntime, volume: volName, key, branch: slugBranch, title: issueInfo.title, ghRepo, repoDir, lastHead });
       prNumber = pub.pr;
       headSha = pub.head;
+      pushedHead = pub.pushedHead;
       exitCode = pub.exit;
       reason = pub.reason;
       if (pub.ok && prNumber && headSha) {
@@ -696,7 +711,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     recordAttempt(rdb, {
       key, n: attemptN, kind: mode, started, ended: new Date().toISOString(),
       cap_usd: capDecision.cap, claude_cost_usd: costUsd, session,
-      exit: exitCode, reason, pr: prNumber, head: headSha,
+      exit: exitCode, reason, pr: prNumber, head: headSha, pushed_head: pushedHead,
       cpu_sec: cpuSec, gib_sec: gibSec,
     });
     rdb.close();

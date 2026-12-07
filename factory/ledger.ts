@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS attempts (
   key TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL,
   started TEXT NOT NULL, ended TEXT,
   cap_usd REAL NOT NULL, claude_cost_usd REAL,
-  session TEXT, exit INTEGER, reason TEXT, pr INTEGER, head TEXT,
+  session TEXT, exit INTEGER, reason TEXT, pr INTEGER, head TEXT, pushed_head TEXT,
   cpu_sec REAL, gib_sec REAL,
   PRIMARY KEY (key, n, kind)
 );
@@ -152,6 +152,7 @@ export function open(path: string): DatabaseSync {
   const attCols = (db.prepare("PRAGMA table_info(attempts)").all() as { name: string }[]).map((c) => c.name);
   if (!attCols.includes("cpu_sec")) db.exec("ALTER TABLE attempts ADD COLUMN cpu_sec REAL");
   if (!attCols.includes("gib_sec")) db.exec("ALTER TABLE attempts ADD COLUMN gib_sec REAL");
+  if (!attCols.includes("pushed_head")) db.exec("ALTER TABLE attempts ADD COLUMN pushed_head TEXT");
   lock(path);
   return db;
 }
@@ -169,6 +170,7 @@ export interface AttemptRecord {
   reason: string | null;
   pr: number | null;
   head: string | null;
+  pushed_head?: string | null;
   cpu_sec?: number | null;
   gib_sec?: number | null;
 }
@@ -176,17 +178,17 @@ export interface AttemptRecord {
 /** Inserts or updates one factory job attempt in the ledger database. */
 export function recordAttempt(db: DatabaseSync, a: AttemptRecord) {
   db.prepare(
-    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, cpu_sec, gib_sec)
-     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :cpu_sec, :gib_sec)
+    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec)
+     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec)
      ON CONFLICT(key, n, kind) DO UPDATE SET
        started = excluded.started, ended = excluded.ended, cap_usd = excluded.cap_usd,
        claude_cost_usd = excluded.claude_cost_usd, session = excluded.session, exit = excluded.exit,
-       reason = excluded.reason, pr = excluded.pr, head = excluded.head,
+       reason = excluded.reason, pr = excluded.pr, head = excluded.head, pushed_head = excluded.pushed_head,
        cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec`,
   ).run({
     key: a.key, n: a.n, kind: a.kind, started: a.started, ended: a.ended,
     cap_usd: a.cap_usd, claude_cost_usd: a.claude_cost_usd, session: a.session,
-    exit: a.exit, reason: a.reason, pr: a.pr, head: a.head,
+    exit: a.exit, reason: a.reason, pr: a.pr, head: a.head, pushed_head: a.pushed_head ?? null,
     cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null,
   });
 }
@@ -194,7 +196,7 @@ export function recordAttempt(db: DatabaseSync, a: AttemptRecord) {
 /** Returns all recorded attempts for `key`, ordered by start time then attempt number. */
 export function attemptsForKey(db: DatabaseSync, key: string): AttemptRecord[] {
   return db.prepare(
-    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, cpu_sec, gib_sec
+    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec
      FROM attempts WHERE key = ? ORDER BY started, n`,
   ).all(key) as unknown as AttemptRecord[];
 }
