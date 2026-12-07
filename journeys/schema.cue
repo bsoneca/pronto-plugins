@@ -69,7 +69,17 @@ import (
 	// ticket is all a journey has: runs alone cannot tell few readers sent
 	// here from readers who cannot start. A browser-reported counter is blind
 	// in an outage (its pages report nothing): uptime, the synthetic runs and
-	// the burns are what cover that.
+	// the burns are what cover that. Both rules read it with `increase()`, which
+	// misses a load that arrives after a gap: the series reappears with its running
+	// value and has no earlier sample in the window, so the load reads 0. Over
+	// 4-7 Dec the per-series count was 316 loads against 308 by `increase()`
+	// (about 3%), all of the difference in quiet hours (a load at 21:40 on 6 Dec
+	// and one at 00:48 on 7 Dec read 0). So both rules read arrivals low in a quiet
+	// hour: JourneyArrivedNoRun may stay silent on a few real arrivals (its floor is
+	// read low, 30), JourneyDropWithArrivals may read arrivals as fallen. The
+	// backtests behind their limits use the policy's own expression, the
+	// counter's `sum(increase(...[window]))` read through the Prometheus API, not
+	// the per-series count.
 	arrivals: *"" | string
 	// The fewest the burn alerts' long window must hold of what their ratio
 	// reads — good and bad runs, or timed moments — before they judge it: below

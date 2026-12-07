@@ -59,10 +59,21 @@ _arrWeeks: (_weeks & {m: _arr}).out
 trafficDropTickets: _alert["journey-checkout/JourneyTrafficDrop"].labels & {severity: "ticket", owner: "payments"}
 trafficDropExpr: _alert["journey-checkout/JourneyTrafficDrop"].expr & "(sum(increase(\(_runs)[3h])) or vector(0)) < 0.5 * min(\(_runWeeks)) and count(\(_runWeeks)) == 2"
 trafficDropNoFloor: strings.Contains(_alert["journey-checkout/JourneyTrafficDrop"].expr, ">= 200") & false
-_fire: [string]: {today: number, weeks: [number, ...number], out: today < 0.5*list.Min(weeks)}
-// 300 and 280 runs in the weeks before, 120 now: under half of the least.
+// Each limit has a case just inside it (fires), one at it (does not: the comparison is
+// strict) and the same case with the limit loosened one step (fires), so a case that
+// stops pinning its limit fails. The limits are the rule's own (`_journeysDrop`).
+_fire: [string]: {today: number, weeks: [number, ...number], ratio: *_journeysDrop.ratio | number, out: today < ratio*list.Min(weeks)}
+// 300 and 280 runs in the weeks before, 120 now: well under half of the least.
 _fire: halfDropFires: {today: 120, weeks: [300, 280]}
 halfDropFires: _fire.halfDropFires.out & true
+// Just inside the ratio: 139 against half of 280 (140) fires; at it (140) does not; at it, with
+// the ratio loosened to 0.51, fires.
+_fire: dropInside: {today: 139, weeks: [300, 280]}
+dropInside: _fire.dropInside.out & true
+_fire: dropAtLimit: {today: 140, weeks: [300, 280]}
+dropAtLimit: _fire.dropAtLimit.out & false
+_fire: dropAtLimitLoosened: {today: 140, weeks: [300, 280], ratio: 0.51}
+dropAtLimitLoosened: _fire.dropAtLimitLoosened.out & true
 // 300 and 280 before, 160 now: a 43% drop from the least, not a ticket.
 _fire: smallDropQuiet: {today: 160, weeks: [300, 280]}
 smallDropQuiet: _fire.smallDropQuiet.out & false
@@ -73,9 +84,6 @@ inflatedWeekQuiet: _fire.inflatedWeekQuiet.out & false
 // No run now where 300 ran in each of the weeks before: a total drop opens it.
 _fire: totalDropFires: {today: 0, weeks: [300, 280]}
 totalDropFires: _fire.totalDropFires.out & true
-// An 80% drop opens it.
-_fire: eightyDropFires: {today: 60, weeks: [300, 280]}
-eightyDropFires: _fire.eightyDropFires.out & true
 // The 6 Dec night, the counts the issue gave (17 runs in the 3 h to 20:00 against
 // 168 and 484), and 2026-12-07 00:42 (none against 45 and 474): each is a drop
 // while the baseline slides, and none closes because the baseline fell under 200.
@@ -116,9 +124,14 @@ arrivedNoRunPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-fir
 dropWithArrivalsPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-dropwitharrivals"{p}][0] & {severity: "page", duration: "0s", interval: "3600s"}
 
 // Runs fell while arrivals held. Counts in 3 h, 23 Nov to 7 Dec 2026 (Bonk Chess,
-// every hour, backtested in PRONTO-3213): runs now and the two weeks before,
-// arrivals now and the two weeks before. One page in the fortnight.
-_held: [string]: {runs: number, runWeeks: [number, ...number], loads: number, loadWeeks: [number, ...number], floor: *200 | number, out: runs < 0.5*list.Min(runWeeks) && list.Min(runWeeks) >= floor && loads >= 0.5*list.Min(loadWeeks) && list.Min(loadWeeks) >= 10}
+// every hour, backtested in PRONTO-3213 with the policy's own `increase()` expression):
+// runs now and the two weeks before, arrivals now and the two weeks before. One page
+// in the fortnight. The limits are the rule's own, each a field a case can loosen.
+_held: [string]: {
+	runs: number, runWeeks: [number, ...number], loads: number, loadWeeks: [number, ...number]
+	ratio: *_journeysDrop.ratio | number, floor: *200 | number, heldRatio: *_journeysDrop.held.ratio | number, heldFloor: *_journeysDrop.held.floor | number
+	out: runs < ratio*list.Min(runWeeks) && list.Min(runWeeks) >= floor && loads >= heldRatio*list.Min(loadWeeks) && list.Min(loadWeeks) >= heldFloor
+}
 // 4 Dec 21:00 BRT: 136 runs against 319, 18 loads against 29: after the 18:00 pause,
 // the ads still sent readers and they did not play. The page.
 _held: dec4Page: {runs: 136, runWeeks: [319, 621], loads: 18, loadWeeks: [29, 97]}
@@ -132,13 +145,38 @@ dec6Evening3: _held.dec6Evening3.out & false
 // 6 Dec 21:00 (the incident that closed on the baseline): 16 against 201, loads 3 against 46.
 _held: dec6Night: {runs: 16, runWeeks: [201, 296], loads: 3, loadWeeks: [50, 46]}
 dec6Night: _held.dec6Night.out & false
-// A baseline of arrivals under 10 judges nothing.
-_held: tinyArrivals: {runs: 0, runWeeks: [300, 300], loads: 2, loadWeeks: [4, 3]}
-tinyArrivals: _held.tinyArrivals.out & false
+// The runs ratio: 99 against half of 200 fires, 100 does not, 100 with the ratio at 0.51 does.
+_held: runsRatioInside: {runs: 99, runWeeks: [200, 300], loads: 20, loadWeeks: [20, 30]}
+runsRatioInside: _held.runsRatioInside.out & true
+_held: runsRatioAt: {runs: 100, runWeeks: [200, 300], loads: 20, loadWeeks: [20, 30]}
+runsRatioAt: _held.runsRatioAt.out & false
+_held: runsRatioLoosened: {runs: 100, runWeeks: [200, 300], loads: 20, loadWeeks: [20, 30], ratio: 0.51}
+runsRatioLoosened: _held.runsRatioLoosened.out & true
+// The runs floor (200): a baseline of 200 is judged, 199 is a quiet spell; 199 with the floor at 150 is judged.
+_held: runsFloorAt: {runs: 0, runWeeks: [200, 300], loads: 20, loadWeeks: [20, 30]}
+runsFloorAt: _held.runsFloorAt.out & true
+_held: runsFloorUnder: {runs: 0, runWeeks: [199, 300], loads: 20, loadWeeks: [20, 30]}
+runsFloorUnder: _held.runsFloorUnder.out & false
+_held: runsFloorLoosened: {runs: 0, runWeeks: [199, 300], loads: 20, loadWeeks: [20, 30], floor: 150}
+runsFloorLoosened: _held.runsFloorLoosened.out & true
+// Arrivals held (half): 10 against 20 held, 9 did not; 9 with the ratio at 0.4 held.
+_held: heldAt: {runs: 0, runWeeks: [300, 300], loads: 10, loadWeeks: [20, 30]}
+heldAt: _held.heldAt.out & true
+_held: heldUnder: {runs: 0, runWeeks: [300, 300], loads: 9, loadWeeks: [20, 30]}
+heldUnder: _held.heldUnder.out & false
+_held: heldLoosened: {runs: 0, runWeeks: [300, 300], loads: 9, loadWeeks: [20, 30], heldRatio: 0.4}
+heldLoosened: _held.heldLoosened.out & true
+// The arrivals floor (10): a baseline of 10 arrivals is judged, 9 judges nothing; 9 with the floor at 5 is judged.
+_held: heldFloorAt: {runs: 0, runWeeks: [300, 300], loads: 5, loadWeeks: [10, 12]}
+heldFloorAt: _held.heldFloorAt.out & true
+_held: heldFloorUnder: {runs: 0, runWeeks: [300, 300], loads: 5, loadWeeks: [9, 12]}
+heldFloorUnder: _held.heldFloorUnder.out & false
+_held: heldFloorLoosened: {runs: 0, runWeeks: [300, 300], loads: 5, loadWeeks: [9, 12], heldFloor: 5}
+heldFloorLoosened: _held.heldFloorLoosened.out & true
 
 // Readers arrived and nobody ran it: 30 loads and under half a run in 12 h, held 2 h.
 // Counts at each hourly evaluation, 9 Nov to 7 Dec 2026 (loads in 12 h, runs in 12 h).
-_none: [string]: {loads: number, runs: number, out: loads >= 30 && runs < 0.5}
+_none: [string]: {loads: number, runs: number, floor: *_journeysDrop.arrived.floor | number, runsUnder: *0.5 | number, out: loads >= floor && runs < runsUnder}
 // 4 Dec 08:00-11:00 BRT: 48, 52, 63 loads and 0, 0, 0.2 runs: held for 4 evaluations, so
 // the 2 h hold passes and the page opens at 10:00.
 _none: dec4_08: {loads: 48, runs: 0}
@@ -163,9 +201,27 @@ _none: nov27_01: {loads: 116, runs: 366}
 nov27_01: _none.nov27_01.out & false
 _none: nov27_10: {loads: 26, runs: 54}
 nov27_10: _none.nov27_10.out & false
-// 6 Dec 21:00-22:00: 19 loads, 40 runs in 12 h: runs in the window, no page; the plain ticket is what opens.
+// 6 Dec 21:00-22:00: 19 loads, 40 runs in 12 h: runs in the window, no page.
 _none: dec6Night: {loads: 19, runs: 40.3}
 dec6NightNoRun: _none.dec6Night.out & false
+// The arrivals floor (30): 30 loads hold, 29 do not; 29 with the floor at 25 holds.
+_none: floorAt: {loads: 30, runs: 0}
+floorAt: _none.floorAt.out & true
+_none: floorUnder: {loads: 29, runs: 0}
+floorUnder: _none.floorUnder.out & false
+_none: floorLoosened: {loads: 29, runs: 0, floor: 25}
+floorLoosened: _none.floorLoosened.out & true
+// "No run" is under half a run (an idle counter's increase() reads a fraction): 0.49 holds, 0.5 does not;
+// 0.5 with the limit at 1 holds.
+_none: runsAt: {loads: 40, runs: 0.49}
+runsAt: _none.runsAt.out & true
+_none: runsOver: {loads: 40, runs: 0.5}
+runsOver: _none.runsOver.out & false
+_none: runsLoosened: {loads: 40, runs: 0.5, runsUnder: 1}
+runsLoosened: _none.runsLoosened.out & true
+// The hold (2 h) and the 12 h window are the policy's: 7200 s every 60 s (arrivedNoRunPolicy above).
+holdIsTwoHours: _journeysDrop.arrived.hold & "2h"
+windowIsTwelveHours: _journeysDrop.arrived.window & "12h"
 
 // The latency SLI reads a bucket the collector exports, as either exporter
 // spells a boundary.
