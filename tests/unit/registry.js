@@ -30,6 +30,7 @@ import * as cronlock from './cronlock.js';
 import * as notes from '../../release-notes/notes.js';
 import * as watch from '../../prod-watch/watch.js';
 import * as watchruns from './watchruns.js';
+import * as driverruns from './driverruns.js';
 import * as status from '../../status/status.js';
 import * as statusrun from './status.js';
 import * as alerts from '../../alerts/inbox.js';
@@ -56,5 +57,5 @@ import * as lessonsdb from './lessons_db.js';
 import * as lessonsinstall from './lessons_install.js';
 
 export function registry(_suite) {
-  return { stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, identity, idcore, phone, otp, fb, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, native, lessons, toy, lessonsdb, lessonsinstall };
+  return { stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, identity, idcore, phone, otp, fb, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, native, lessons, toy, lessonsdb, lessonsinstall };
 }

@@ -226,7 +226,9 @@ _verbs:               _host.files[".say.cue"].text
 _verify:              strings.Split(strings.Split(_verbs, "verify: rulemap: infra")[1], "release: rulemap: infra")[0]
 _release:             strings.Split(_verbs, "release: rulemap: infra")[1]
 verifyMakesSavedPlan: strings.Contains(_verify, "saved-plan make") & true
-vetsBeforeExport:     strings.Index(_verify, "cue vet -c .") < strings.Index(_verify, "cue export . -e plan.tofu") & true
+vetsBeforeExport:     strings.Index(_verify, "cue vet -c .") < strings.Index(_verify, "\\(_export)") & true
+exportsThePlan:       strings.Contains(_verbs, "cue export . -e plan.tofu --out json | complete") & true
+noSaveOfExport:       strings.Contains(_verbs, "| save -f tofu/main.tf.json") & false
 releaseAppliesDigest: strings.Contains(_release, "saved-plan apply ($env.INFRA_PLAN_SHA256? | default '')") & true
 
 // fresh marks a binding on its own, so a parent that exists can be given a new binding; and it
@@ -321,7 +323,8 @@ secretAddersWaitForAccount:  _n.google_secret_manager_secret_iam_binding.example
 invokerGrantWaitsForAccount: _n.google_cloud_run_v2_service_iam_binding.example_project_123_my_app.depends_on & _waitsAccount
 
 // Every plan file the verbs write is ignored.
-ignoresPlans: strings.Contains(_host.files[".gitignore"].text, "tofu/*.tfplan*") & true
+ignoresTempFiles: strings.Contains(_host.files[".gitignore"].text, "*.pronto-tmp") & true
+ignoresPlans:     strings.Contains(_host.files[".gitignore"].text, "tofu/*.tfplan*") & true
 
 // An account made in one project is waited for by a grant in another.
 _two: #Plan & {

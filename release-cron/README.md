@@ -98,7 +98,7 @@ existed, so an app that names none of them runs as it did.
    gate or launch (an app's `slot.ts` without priorities keeps it first come, first served).
    It waits for the slot as long as it takes (no limit); the run's lock keeps another run from
    starting meanwhile, and the log says it is still waiting every 5 minutes.
-3. **rehearse**: the rehearsal, to its verdict (no limit). An ordinary scenario failure is not
+3. **rehearse**: the rehearsal, to its verdict (no limit unless the app sets one: below). An ordinary scenario failure is not
    retried (no `RETRY_FAILED`): one failure fails the pass, and only a wedged browser is run again
    (pronto's docs/release-cron.md).
    A failed rehearsal never releases: the run is **failed**. The next run on the same tree
@@ -109,8 +109,19 @@ existed, so an app that names none of them runs as it did.
    record then carries the job's minutes and its cost (vCPU- and GiB-seconds at Cloud Run's
    prices), shown in the log line and by `report`, which prices it per run and per month at 16
    releases a day.
+   **Ceiling** (PRONTO-990, optional): an app may set `releaseCron.rehearsal.ceiling`, in minutes (10 at the least), the most the rehearsal runs after it holds its slot. Unset (the
+   default, and Studio) there is no ceiling. The running time is added up every few seconds, each tick counting at most twice its length, so a sleeping machine or a clock that jumped
+   does not count; the wait for the slot does not count either (an app whose `rehearsal.slot` is false counts from the start). Past it the driver ends the rehearsal's own process tree
+   (the child it started and what that started, no other process) as a signal does, with the rehearsal's teardown grace (5 minutes), and the run fails with the cause `hung`:
+   `the rehearsal outran its ceiling (it ran N min after its slot, the ceiling is M min) and was ended: nothing released`. `hung` follows the no-verdict path (never bisected), is told to
+   `notify`, and the record carries `hung: {ranMin, ceilingMin, exit, lastLines}`, the rehearsal's last 40 lines, since the log is rotated.
+   **How a stop ends** (the ceiling's, a failed preview beside the rehearsal, and a signal to the driver alike): the child's tree is read, with each process's start time, before TERM and
+   every 250 ms while the grace runs. The run then waits until the processes read are gone or the grace is over, and KILLs the ones left (by pid and start time, and the child's own group
+   while it is still the child's), whether or not they hold the output, before the run goes on and before its lock is given back. A pid is signalled only while its start time is the one read
+   (the child's own is recorded when it is spawned), so a pid another process has taken since is never touched. The output pipes are waited for no longer than the grace and 10 s, so a
+   process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
-   scenarios on an emulator, run in the app's folder (no limit, as the rehearsal). Its exit says pass or
+   scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing
    released`) and its bisect says "not bisected", since the bisect's check (`integrate@local`) runs no
    emulator. Where release-cron does not run on a Mac the step is skipped and the log says so; the
@@ -157,7 +168,7 @@ the `paused` file) is Brasília's, with its offset (`cron.js`'s `local`):
 The reasons release-cron itself gives a failed run are declared once, as `releaseCron.causes` (schema.cue; fixed, like `steps`, and tested in
 tests.cue): `noVerdict` "the rehearsal gave no verdict", `rehearsalFailed` "the rehearsal failed", `rehearsalStopped` "the rehearsal was stopped",
 `previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `endedBeforeSlot` "ended before its slot", `signal`
-"stopped by a signal", `treeMoved` "the run's tree moved", `androidFailed` "the android step failed" and `preReleaseRefused` "the pre-release check refused". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
+"stopped by a signal", `treeMoved` "the run's tree moved", `androidFailed` "the android step failed", `preReleaseRefused` "the pre-release check refused" and `hung` "the rehearsal outran its ceiling". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
 record carries the key beside it as `run.cause` (`"noVerdict"`, `"rehearsalStopped"`, ...): a reader (the bisect, pronto's tools/metrics) matches
 the key; a record written before `cause` existed is read by its `why` and the phrases above. `why` is unchanged, byte for byte.
 
@@ -169,7 +180,7 @@ compares the newest's phases with the median of the ones before, slowest first. 
 change to the release goes where the time is, and the next run's report shows whether it
 helped.
 
-No step has a time limit, and none is ever killed for its time: a stuck step must be seen, not
+No step has a time limit, and none is ever killed for its time, unless the app sets the rehearsal's ceiling (step 3: unset by default, and Studio does not set it): a stuck step must be seen, not
 stopped. While a step runs, the run's log (`<state>/runs/<start>.log`) gets a line every 5 minutes
 saying it is still running and how long into the run it is (confirm says what is still wrong), and
 each step's minutes stay in `runs.jsonl` and `report`, so the slowest phase still shows. Only the
@@ -244,7 +255,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
    (`~/.cache/pronto/releases/`: live is good, a failed rc test run bad) for a release failure, the
    rehearsal records (`~/.cache/pronto/rehearsals/`: passed, failed) for a rehearsal failure, a dirty
    tree none, plus the verdicts earlier bisects ran (`bisect/verdicts.v2.jsonl`, the v2 ledger: a verdict an older rule saved is never
-   read, and a line that cannot be read stops the bisect unrecorded rather than dropping the verdicts before it).
+   read, and a line that cannot be read (an append cut off, two records run together) is skipped and said in the process's output (once per line; the automatic bisect's goes nowhere, its stdout and stderr are null), told through `notify` once per set of damaged lines (`bisect/damage-told.jsonl` keeps the sets told), and recorded as `damaged` in the bisect's record: the verdicts that can be read are kept, and a damaged line is neither good nor bad. A damaged `runs.jsonl` line after the last release the bisect read may have been a newer release, so the bisect names nobody and records nothing (the next readable release clears it); a damaged verdict line after verdicts a culprit rests on does the same, for it may hold the newer verdict of a commit. An append starts a line of its own after a tail with no newline, so one torn write damages one line only; a ledger file that cannot be read at all still stops the bisect unrecorded). `runs.jsonl`, `bisect/bisects.jsonl`, `bisect/inconclusive.jsonl` and `flaked.jsonl` are read and appended the same way, and the records of others' files (the rehearsals', the releases') are read the same way: a damaged line is said once per process, skipped and read as no record, never as a run, a settled bisect or a try; a file that cannot be read at all is said and read as empty (`inconclusive.jsonl`'s still stops the bisect).
 3. For the middle merge the records leave unknown, `#Cron.bisect.command` (`./saytw integrate@local`)
    runs in that commit's tree with `ONLY=<the failed scenarios>`, `SCENARIOS_ALL=1` and `SLOW=1`, as a plain claim on the
    machine's slots (the app's `tests/slot.ts`): it waits for release-active like any job, never holds
@@ -262,6 +273,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
      bisect, twice; the third inconclusive check records the bisect as stopped, no commit named.
    - A rehearsal that gave no verdict (exit 3, 124 or 128 and above) ends the run as `the rehearsal gave no verdict`: it is never
      bisected.
+   - A rehearsal ended past its ceiling (`hung`, step 3) is the same: no verdict of the tree, never bisected.
 4. The culprit is mapped to its pull request (`Merge pull request #N from …`, or a squash's trailing `(#N)`). The pull request gets a
    comment; a notes file goes to the author session when the PR body names one (`local_<uuid>`) and
    its notes folder exists, else to `notify.lead`'s

@@ -168,7 +168,8 @@
             "signal",
             "treeMoved",
             "androidFailed",
-            "preReleaseRefused"
+            "preReleaseRefused",
+            "hung"
         ],
         "unknownDomains": {
             "unhandled": [
