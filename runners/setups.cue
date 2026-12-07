@@ -21,7 +21,7 @@ setups: "bsoneca-mac": {
 	// What a trusted account's jobs may run: gh, pinned (versions.gh: added with the first trusted account's
 	// runner), git and jq the system's own (/usr/bin), none of them Homebrew's, which bruno can write.
 	trustedTools: ["gh", "git", "jq"]
-	// The gh a trusted account's PATH holds (github.com/cli/cli v2.106.0, 2026-12-03): the release asset's sha256 is the one in the release's
+	// The gh a trusted account's PATH holds (github.com/cli/cli v2.106.0): the release asset's sha256 is the one in the release's
 	// own gh_2.106.0_checksums.txt (checked), `binary` the sha256 of bin/gh inside it (otool -L: system libraries only).
 	versions: gh: "osx-arm64": {
 		url:    "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip"
@@ -47,8 +47,8 @@ setups: "bsoneca-mac": {
 	// Releases only (cd.yml's release job runs on this label): a release never waits behind ci,
 	// whose queue on pronto-mac can be long. Two runners, so two apps release at once; one release
 	// per app at a time is cd.yml's concurrency group, not a runner count. Never plan, mirror or
-	// bisect work here: a long job there held every release behind it (2026-11-07: a 1 h 40 min
-	// bisect kept six cd runs queued).
+	// bisect work here: a long job there held every release behind it (a long
+	// bisect kept several cd runs queued).
 	// pronto-release runs as pronto-cd-1 (PRONTO-2544) and releases Bonk Chess; pronto-release-2 runs as pronto-cd-2 and releases Studio and aprende (a release-cron app's
 	// state lives in its runner's account: cd.cue's `runner`). One release per app at a time is cd.yml's concurrency group, not a runner count. Only cd.yml at main, on the
 	// events that start a release, runs on either (the job-started hook, root's). Each has a slot pool of its own and reads the others' (`path:uid`, comma-separated): bruno's
@@ -109,14 +109,14 @@ setups: "bsoneca-mac": {
 	hostRunners: "pronto-gate-3": {repo: "pronto", labels: ["pronto-gate"]}
 	// Light jobs only (ci.yml's `changed` and its `ci` summary): they take seconds and claim no
 	// slot, so a pull request's ci starts at once instead of queueing behind checks that hold the
-	// pronto-mac runners while they wait in tests/slot.ts (2026-11-06: a PR's `changed` waited up to
-	// 7 h, and ci took a median 6.3 h end to end).
+	// pronto-mac runners while they wait in tests/slot.ts (a PR's `changed` waited for
+	// hours, and ci took hours end to end).
 	hostRunners: "ci-light-1": {repo: "pronto", labels: ["ci-light"]}
 	hostRunners: "ci-light-2": {repo: "pronto", labels: ["ci-light"]}
 	hostRunners: "ci-light-3": {repo: "pronto", labels: ["ci-light"]}
 	// Bulk jobs (pronto's ci.yml heavy checks, PR #804), apart from pronto-mac so light and release
 	// work never queues behind them. Three: six let a change to a file every app copies start ten
-	// checks at once (20 to 29 min queue, 2026-11-07), two left a full fan-out (a change to ci.yml) at
+	// checks at once (a long queue), two left a full fan-out (a change to ci.yml) at
 	// 15 checks on 2 runners; gates have pronto-gate now.
 	hostRunners: "pronto-bulk-1": {repo: "pronto", labels: ["pronto-bulk"]}
 	hostRunners: "pronto-bulk-2": {repo: "pronto", labels: ["pronto-bulk"]}

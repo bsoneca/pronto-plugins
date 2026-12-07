@@ -1,7 +1,7 @@
 #!/bin/sh
 # cue, through the machine's memory budget. One evaluation of a large spec holds tens of GB, and
 # many at once (gates, generates and tests of several apps side by side) can hold more than the
-# machine has: on 2026-11-05, 21 held 210 GB of a 128 GB Mac until it ran out of memory and swap.
+# machine has: once, many together held more than the Mac's memory until it ran out of memory and swap.
 # This file stands at the root of pronto's runtime, which mise puts on an app's PATH ahead of cue's
 # own, so every `cue` an app's tooling runs through mise (generate, lint, tests, derive, write)
 # comes through it, in any app, with nothing set up per app or per machine.

@@ -25,9 +25,9 @@ An app gets the harness files from `bin/pronto-harness <app-dir>`, never by hand
 
 ## 1. One machine-wide budget
 
-**Problem.** Local stacks, gates and rehearsals each used every core they could. Load reached 64
-to 131 on an 18-core Mac, renderers wedged, and a page's first request for its flags timed out
-(the rehearsal of 2026-11-03, and again 2026-11-19).
+**Problem.** Local stacks, gates and rehearsals each used every core they could. Load reached several
+times the core count of an 18-core Mac, renderers wedged, and a page's first request for its flags timed out
+(a rehearsal, and again later).
 
 **Mechanism.** `tests/slot.ts` is a static semaphore, the same file in every app. It admits by what
 a job declares, not by what it measures when it starts.
@@ -48,11 +48,11 @@ a job declares, not by what it measures when it starts.
 samples where it uses at least 0.1 core, rounded up to the next half. The pool adds declared
 weights and compares the sum to cores, so the sum of busy means is the load the holders add. A mean
 over the whole life lets idle stretches under-count; the p90 charges every holder its burst at
-once. Measured 2026-11-05 (10 695 samples), and for gates again 2026-11-19 (about 2.9 cores). A
+once. Measured over thousands of samples, and for gates again later (about 3 cores). A
 weight is never read off a saturated machine: each figure is a lower bound, so move a weight only
 where the measure is far from it. The tables are in `apps/brawl-chess/README.md` (pronto only).
 
-The pool sees only part of the load. On 2026-11-05 about 17 percent of the busy cores ran in a
+The pool sees only part of the load. In one measurement about a sixth of the busy cores ran in a
 holder's process tree; the rest was `cue` evaluations and sessions outside it. That is why
 section 3 exists.
 
@@ -85,7 +85,7 @@ at least `--weight 2`). Copy `slot.ts` unchanged: pronto's guard fails an app wh
 ## 2. cd and ci on separate queues
 
 **Problem.** A release waited for pull-request work and pull-request work waited for a release.
-The owner (2026-11-07): "cd must not compete with ci." The causes were `slot.ts` blocking every
+The owner: "cd must not compete with ci." The causes were `slot.ts` blocking every
 non-release claim while `~/.cache/pronto/release-active` was live, and cd's plan and mirror jobs
 sharing runners with ci.
 
@@ -106,13 +106,13 @@ sharing runners with ci.
    yet. A push cancels the pull request's older gate. Queued `release-plan` jobs collapse to one
    per trigger kind (cd.yml's concurrency group).
 
-2. **The Mac's budget.** #809 (2026-11-07) gave `slot.ts` a release lane (`STACK_RELEASE_LANE`, 8)
-   and a ci lane (`STACK_CI_LANE`, 3), so neither queue blocked the other. PRONTO-894 (2026-11-19
-   and 20) replaced the lanes: both variables are now accepted and ignored. The rule today:
+2. **The Mac's budget.** #809 gave `slot.ts` a release lane (`STACK_RELEASE_LANE`, 8)
+   and a ci lane (`STACK_CI_LANE`, 3), so neither queue blocked the other. PRONTO-894
+   replaced the lanes: both variables are now accepted and ignored. The rule today:
    - A claim made with `STACK_PRIORITY=release` and weight above 0 is a **release**. While one
-     holds or waits, every other weighted claim waits ("Gates wait", 2026-11-19). The wait does
+     holds or waits, every other weighted claim waits ("Gates wait"). The wait does
      not use up `STACK_WAIT_MINUTES`.
-   - **Beside a release** (2026-11-20, "Admit while there's room"): while a release holds a slot
+   - **Beside a release** ("Admit while there's room"): while a release holds a slot
      and none waits for one, another claim is admitted when the one-minute load is under
      `STACK_HOLD_LOAD` (one per core) and its weight fits beside the holders and older tickets.
      A release claim waits only for room beside the holders and skips other claims' tickets.
@@ -121,7 +121,7 @@ sharing runners with ci.
    - A release counts only if its process started before its record, and for
      `STACK_RELEASE_HOLD_MAX` hours (12), so a hung release stops holding.
    - Weight-0 claims (cue memory alone, watches) and nested claims are never held. So are ci's
-     `security` scan and the Codex reviews, by exception (2026-11-22): a rehearsal once held all
+     `security` scan and the Codex reviews, by exception: a rehearsal once held all
      three `pronto-mac` runners in that wait for 40 minutes.
 
    The exact cases live once, in `slot.ts`'s header, "A release holds the machine".
@@ -137,8 +137,8 @@ Never design a mechanism where one queue waits on the other. Pronto only: the wo
 
 ## 3. The cue memory budget
 
-**Problem.** A `cue vet -c ./spec` of a large spec holds 16 to 17 GB for about a minute. On
-2026-11-05 at 07:35 BRT, 21 `cue` processes held 210 GB of a 128 GB Mac and macOS ran out of
+**Problem.** A `cue vet -c ./spec` of a large spec holds 16 to 17 GB for about a minute. Once, many
+`cue` processes together held more memory than the Mac has and macOS ran out of
 memory and swap. `GOMEMLIMIT` does not help (the memory is live data), macOS ignores `ulimit -v`,
 and there are no cgroups. Specs are never slimmed to fit the machine.
 
@@ -196,7 +196,7 @@ cases can reach (`deno info`), every file, directory, variable and command the r
 the Deno version. A red run leaves no record; a suite that reached another machine keeps none.
 Records are `.task/unit/<suite>/<slot>.json`; ci shares `~/.cache/pronto/unit/<project>` across
 runners. `UNIT_ALL=1` runs everything, and pronto's gate uses it, since the key cannot see reads
-inside npm packages and similar. Measured 2026-11-01 on brawl-chess: `test` took 46 s with every
+inside npm packages and similar. Measured on one app: `test` took under a minute with every
 suite, 8 s with nothing changed and 14 s with one case changed.
 
 **Scenarios** (`tests/scenarios/select.ts`). A scenario is skipped when it has a green record and
@@ -245,7 +245,7 @@ and ci workflows, which choose the projects a pull request changes.
 **Problem.** macOS's `com.apple.bsd.dirhelper` runs daily at 03:35 and deletes files in `$TMPDIR`
 older than 3 days. A stack's served folder lived there, and its copies kept their sources' old
 times. A rehearsal running at 03:35 lost every old static file: caddy answered 404 for fonts,
-sounds and pages (release-cron run 3e2b249e, 2026-11-19, PRONTO-851).
+sounds and pages (a release-cron run, PRONTO-851).
 
 **Mechanism.** A launch's and a gate's work folders (`slot.<pid>.*`, `gate.<pid>.*`) live in
 `STACK_RUNS`, default `~/.cache/pronto/stacks`. A claim removes those whose pid is dead and that

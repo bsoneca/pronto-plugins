@@ -88,7 +88,7 @@ def apply-objects [objects: list, namespace: string = ""] {
 
 # The rendered Deployments whose strategy is Recreate and whose node object still carries `rollingUpdate` (an older apply's, client-side, which a
 # forced server-side apply leaves, as it is not this manager's): the apiserver refuses the apply, "rollingUpdate may not be specified when type is
-# Recreate" (brawl-chess-metrics-export, 2026-12-03). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
+# Recreate" (an app's metrics export). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
 export def recreate-migrations [objects: list, default_namespace: string]: nothing -> list {
 	$objects | where {|o| $o.kind? == "Deployment" and ($o | get -o spec.strategy.type) == "Recreate" } | each {|o|
 		let ns = ($o.metadata.namespace? | default $default_namespace)
@@ -514,8 +514,7 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 	}
 }
 
-# PRONTO-2918: what a Cluster switchover waits for the old primary's fast shutdown is `spec.switchoverDelay` (CloudNativePG's default is 3600 s; brawl-chess-db sat
-# 61 min on it, 2026-12-05). A render that changes the image or a parameter (parameters count as restart-needing, as in cluster-steps) is refused over a live
+# PRONTO-2918: what a Cluster switchover waits for the old primary's fast shutdown is `spec.switchoverDelay` (CloudNativePG's default is 3600 s; a database waited that long on it). A render that changes the image or a parameter (parameters count as restart-needing, as in cluster-steps) is refused over a live
 # multi-instance Cluster that still has more than #SwitchoverDelayGuardSeconds of it (300): lower it first. Single instances have no switchover.
 export def guard-switchover [rendered: any, live: any] {
 	if $rendered == null or $live == null { return }
@@ -557,7 +556,7 @@ def patch-switchover-delay [app: string, namespace: string, delay: int] {
 }
 
 # The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
-# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", brawl-chess-db, 2026-12-03). When the live
+# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", an app's database). When the live
 # Cluster's image differs from the render's and a rendered `postgresql.parameters` value differs from the live one (CloudNativePG fills its own
 # defaults into the live list, so only the render's keys are compared), the render is applied twice: first with the live image, then whole.
 # Otherwise once. No live Cluster (a first release) is one apply.
@@ -1025,8 +1024,8 @@ export def check-schema-source [app: string, node: record, from: string] {
 
 # What the remote shell of a database call prints after the command's own output: `<done> <status>` on a line of its own.
 # `kubectl exec` drops the tail of a call's stdout, with exit 0, when the process exits while the client is still reading:
-# the apiserver and kubelet close the stream with output unsent (2026-12-01, a pg_dump of 23.8 MB: 18 to 23 MB arrived, 6 reads
-# in 6 with a client that pauses between reads, over both protocols, from this Mac and from the node; a client reading at full
+# the apiserver and kubelet close the stream with output unsent (a large pg_dump arrived short on every try
+# with a client that pauses between reads, over both protocols, from this Mac and from the node; a client reading at full
 # speed lost nothing). Bonk's rc copy took it on its whole pgroll dump: the cut fell in the last row, the next statement of the
 # copy became that row's tail, and psql refused the JSON. What is lost is the end, so an output that does not end in this line
 # is a short one.
@@ -1504,7 +1503,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		invalidate-verified $ns
 		# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
 		# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
-		# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
+		# node): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
 		# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
 		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
 		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }

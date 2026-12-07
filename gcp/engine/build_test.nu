@@ -126,7 +126,7 @@ def test_tag_action [] {
 	assert equal (tag-action "sha256:b" "sha256:a") "move"
 }
 
-# A tag already on the digest is left: the previews' account may not delete one (2026-11-04).
+# A tag already on the digest is left: the previews' account may not delete one.
 def test_tag_image_leaves_a_tag_that_names_the_digest [] {
 	let d = (fake-gcloud)
 	"sha256:a\n" | save -f ($d | path join tags src-k)

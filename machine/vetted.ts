@@ -3,7 +3,7 @@
 // Every app's lint runs `cue vet -c ./...`, and the same CUE is vetted again and again: in the
 // worktree's gate, on each ci runner that checks the pull request, on main after it merges, and in
 // every other pull request that touched none of it. For a large spec that is one 20 GB evaluation of
-// several minutes each time (aprende, 2026-11-07: 343 % CPU and 20 GB for 5+ minutes per lint).
+// several minutes each time (one app's lint: several cores and tens of GB for minutes).
 // CUE is declarative: a vet's answer is a function of what it reads, nothing else. So a vet is cut
 // into its packages, each keyed by exactly what vetting it reads, and a package whose key passed
 // before, anywhere on this machine, is not evaluated again. Only the packages a change reaches are.

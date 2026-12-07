@@ -304,7 +304,7 @@ import (
 // The longest a stopping instance may wait, in seconds (stopDelay and smartShutdownTimeout): a tenant's pod stops in half an hour at most.
 #TenantMaxStopSeconds: 1800
 // PRONTO-2918: the switchoverDelay a multi-instance Cluster renders. CloudNativePG's default (3600 s) is how long a switchover waits for the old primary's fast shutdown;
-// brawl-chess-db sat 61 min on it (2026-12-05). A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
+// a database could wait that long on it. A tenant's cap is #TenantMaxSwitchoverSeconds, and the release guard (release.nu) refuses an image switchover over a live value past #SwitchoverDelayGuardSeconds.
 // The cap on a tenant's switchoverDelay is CloudNativePG's own default, which the API server fills into every stored Cluster (#TenantClusterDefaults), so it cannot be lower.
 #TenantMaxSwitchoverSeconds:  3600
 #SwitchoverDelaySeconds:      120
@@ -672,7 +672,7 @@ import (
 }
 
 // PRONTO-2624: a generator-backed ExternalSecret (dataFrom[].sourceRef.generatorRef) is frozen once it exists. A re-apply that touches its labels, annotations or spec makes
-// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (2026-12-03, the `studio` namespace itself).
+// external-secrets generate a new password (0.10.5 has no CreatedOnce), which rotated the databases' and sign-in Secrets behind their users (the publisher's own namespace).
 // Cluster-wide, not tenant-only: it names no namespace, because what it matches (an UPDATE of an ExternalSecret that already has a generatorRef) is the same in a tenant's namespace and in
 // an app's (`studio`, `aprende`, `brawl-chess`). Only UPDATE of `externalsecrets` is matched, so DELETE (how a Secret is rotated on purpose) and the `externalsecrets/status`
 // subresource pass, and external-secrets' own account (`externalSecretsAccount`) is not judged. `objects` are the policy and its binding, applied once per node, with the node.
@@ -998,7 +998,7 @@ import (
 	blobs?:         #Blobs
 	metricsExport?: #MetricsExport
 	// The door (caddy) proxies to https upstreams past the cluster (a Caddyfile's `reverse_proxy https://...`: Bonk's umami and errors
-	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc, 2026-12-03): true adds
+	// hosts). Upstream's caddy policy has no egress past the cluster, so these answered 502 (the rc): true adds
 	// `<app>-caddy-egress`, caddy's TCP 443 to the internet and nothing private, link-local or the metadata address.
 	doorEgress: *false | bool
 	// The SOPS file applied into the namespace; absent, `secrets.metal.enc.yaml` when it exists.
@@ -1373,8 +1373,8 @@ import (
 		}],
 		// A sign-in broker past the cluster (Node.auth.oidc's ISSUER or INTERNAL, Bonk's id.bonkchess.com): auth fetches its discovery
 		// and keys, but upstream's backends policy gives auth no egress past the cluster, so the fetch is refused and Google's start answers
-		// 500 (the rc's preview, 2026-12-03 18:46 BRT). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
-		// address, under the name of production's live policy (PRONTO-6's, made by hand on 2026-11-09), which this adopts.
+		// 500 (the rc's preview). auth gets TCP 443 to the internet and nothing private, link-local or the metadata
+		// address, under the name of production's live policy (PRONTO-6's, made by hand), which this adopts.
 		[if release.auth != _|_ if release.auth.oidc != _|_ if !publisher
 			if len([for k, _ in release.auth.oidc if k =~ "^OIDC_([A-Z0-9_]*_)?(ISSUER|INTERNAL)$" {k}]) > 0 {
 			apiVersion: "networking.k8s.io/v1"

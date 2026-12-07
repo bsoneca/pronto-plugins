@@ -91,7 +91,7 @@ cases: {
 		{call: "identity.started", args: [false], expect: ["google"]},
 	]}
 	"a send that fails is logged with Firebase's code and message, and tried once more against the emulator alone": {suite: "identity", steps: [
-		{call: "identity.sendTries", args: [true, 1], expect: {sent: true, tries: 2, lines: ["phone: no code sent (try 1): request dropped"]}, why: "a loaded machine's emulator dropped a send with no code: a gate's phone sign-in failed on it (2026-11-02)"},
+		{call: "identity.sendTries", args: [true, 1], expect: {sent: true, tries: 2, lines: ["phone: no code sent (try 1): request dropped"]}, why: "a loaded machine's emulator dropped a send with no code: a gate's phone sign-in failed on it"},
 		{call: "identity.sendTries", args: [true, 2], expect: {sent: false, tries: 2, lines: ["phone: no code sent (try 1): request dropped", "phone: no code sent (try 2): request dropped"]}, why: "once more, never a loop"},
 		{call: "identity.sendTries", args: [false, 1, "auth/network-request-failed"], expect: {sent: false, tries: 1, lines: ["phone: no code sent (try 1): auth/network-request-failed request dropped"]}, why: "against Firebase a tap sends one SMS at most, so the operator's SMS limits count every one"},
 		{call: "identity.sendTries", args: [false, 0], expect: {sent: true, tries: 1, lines: []}},
@@ -100,10 +100,10 @@ cases: {
 		{call: "identity.pageSends", holds: {defines: true, sendsThrough: true, sendsOtherwise: 1}, why: "the retry runs in the browser; a send past it would not be retried or logged"},
 	]}
 	"a tap before Firebase's SDK has loaded waits for it, and is never sent to an SDK not there": {suite: "identity", steps: [
-		{call: "identity.pageSends", holds: {startedOnce: true, sendWaits: true}, why: "a phone sign-in scenario under load: 'Cannot read properties of undefined (reading RecaptchaVerifier)', twice, the retry included (2026-11-02)"},
+		{call: "identity.pageSends", holds: {startedOnce: true, sendWaits: true}, why: "a phone sign-in scenario under load: 'Cannot read properties of undefined (reading RecaptchaVerifier)', twice, the retry included"},
 	]}
 	"the local broker's Hydra keeps its rows in a file whose writers wait, so two sign-ins at once both go through": {suite: "identity", steps: [
-		{call: "identity.hydraLocalStore", expect: {memory: false, file: true, waits: true, migratedFirst: true}, why: "Hydra in memory answered a sign-in 500, 'Unable to serialize access due to a concurrent update', when another wrote at once (a phone sign-in scenario, 2026-11-02); a production Hydra met the same"},
+		{call: "identity.hydraLocalStore", expect: {memory: false, file: true, waits: true, migratedFirst: true}, why: "Hydra in memory answered a sign-in 500, 'Unable to serialize access due to a concurrent update', when another wrote at once (a phone sign-in scenario); a production Hydra met the same"},
 	]}
 
 	// PHONE_OTP=broker (identity/broker/otp.ts): the broker issues and checks the codes, a sender texts them, a gate admits each SMS.

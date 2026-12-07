@@ -11,8 +11,8 @@ const lease_label = "pronto.dev/registry-lease"
 # How long a release's lease holds before it is taken for a dead release's: far past any release.
 const hold_seconds = 3600
 # How long the collector's lock holds without a renewal before it is taken for a dead collector's. A whole prune (the
-# cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took 6.5 to 7.5 min on the node
-# (2026-12-04), and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
+# cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took several minutes on the node,
+# and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
 # a collector killed mid-prune blocks the node's releases for ten minutes, not an hour (a release waits 180 s for it). A lock
 # an older engine wrote (leaseDurationSeconds 3600) is honoured for the hold it states, admission and takeover alike.
 const lock_hold_seconds = 600
@@ -394,7 +394,7 @@ def kill-gc [ns: string, target: string, holder: string]: nothing -> record { gc
 
 # The registry's pod, by name, resolved once: the collection, its stamps, the kill and the count must all reach the same pod, and a
 # `deploy/<name>` target resolves a pod on every call. The name comes from the API (the Deployment's selector), never from the pod's
-# `hostname`: the node's registry runs on the host's network, where the hostname is the node's, not a pod's (2026-12-05: `pod/<node>`
+# `hostname`: the node's registry runs on the host's network, where the hostname is the node's, not a pod's (`pod/<node>`
 # was NotFound, the clock was never read, and every release ended "maintenance failed"). Exactly one pod, running and not terminating:
 # with two (a rollout), which one collects is a guess, so the collection waits for the next release.
 def registry-pod [ns: string, target: string]: nothing -> string {

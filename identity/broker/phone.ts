@@ -613,7 +613,7 @@ ${brokerMode ? "" : `<div id="recaptcha"></div>\n`}<p><a class="back" id="phone-
 // runs it (SCRIPT embeds this function's source). A failure is logged with Firebase's code and its
 // message, which a code-less error (a dropped request) carries alone. Against the emulator only, a
 // failed send is tried once more: a loaded developer's machine drops one now and then (a
-// gate's run, 2026-11-02). Against Firebase itself a tap sends one SMS at most, so the SMS limits stay
+// gate's run). Against Firebase itself a tap sends one SMS at most, so the SMS limits stay
 // the operator's.
 export async function sendCode<T>(send: () => Promise<T>, emulator: boolean, warn: (line: string) => void): Promise<T> {
   for (let attempt = 1; ; attempt++) {

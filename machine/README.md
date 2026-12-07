@@ -1,9 +1,8 @@
 # machine: specs of any size, one machine
 
 A CUE evaluation of a large spec holds tens of GB: `cue vet -c ./spec` of `apps/aprende` peaks at
-16-17 GB for about a minute, and grows by about 2 GB with each ENEM edition. On 2026-11-05 at
-07:35 BRT, 21 `cue` processes held 210 GB of this 128 GB Mac and macOS ran out of memory and swap
-(`/Library/Logs/DiagnosticReports/JetsamEvent-2026-11-05-073538.ips`). `GOMEMLIMIT` does not help
+16-17 GB for about a minute, and grows by about 2 GB with each ENEM edition. Once, many
+`cue` processes together held more than this Mac's memory and macOS ran out of memory and swap. `GOMEMLIMIT` does not help
 (the memory is live data), macOS does not enforce `ulimit -v`, and there are no cgroups. Specs are
 not slimmed to fit: the tooling makes room for them.
 
@@ -54,7 +53,7 @@ the same wrapper at its root (`cue`, with `cue-budget/slot.ts`); the two claim o
 - **Only what changed is vetted** (`vetted.ts`). Every app's lint runs `cue vet -c ./...`, and the
   same CUE used to be evaluated again in each worktree's gate, on each ci runner that checked the pull
   request, on main after the merge, and in every pull request that touched none of it: for aprende,
-  20 GB and 5+ minutes each time (2026-11-07, the largest load on this Mac). CUE is declarative, so
+  20 GB and 5+ minutes each time (the largest load on this Mac). CUE is declarative, so
   a vet's answer depends only on what it reads. A claimed `cue vet` is cut into its packages; each is
   keyed by the SHA-256 of the files vetting it reads (its folder's CUE and its parents' of the same
   package, every module package it imports, transitively, the files their `@embed`s name, cue.mod),
