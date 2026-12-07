@@ -731,7 +731,7 @@ cases: {
 		{pick: ["exact", "today", "value", "lane"], expect: [true, 1, 2, "engineer"]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", null, null], ["readyToMerge", null, null], ["readyToRelease", null, null], ["waitingAt", 0, 0]], why: "no issue is in the cohort: its times are none, not 0m"},
+		{map: {pick: ["name", "observed", "whatif"]}, expect: [["readyStage", 300000, 300000], ["readyToMerge", 7200000, 7200000], ["readyToRelease", null, null], ["waitingAt", 0, 0]], why: "the cohort is the issues that reached Merged in the window: Ready to merge is 2 h either way (B merges at 10:10 with two slots, 08:10 to 10:10), no release log names them, so Ready to release is none"},
 		{use: "r"},
 		{get: "bounds", expect: {latencyKept: 2, attributesNow: 2}},
 	]}
@@ -927,16 +927,33 @@ cases: {
 		{use: "r"},
 		{get: "figures.5.delta", matches: "^(null|-\\d+)$"},
 	]}
-	"whatif: an issue the policy alone releases is in no figure and is counted apart: with a gap of 240 minutes the run that was before the merge moves after it": {suite: "devflow", steps: [
+	"whatif: an issue still waiting for a release is in the cohort at its wait so far, and the policy that releases it shows the wait ending: with a gap of 240 minutes the run that was before the merge moves after it": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wLateFix, {param: "gap", value: 240}]},
 		{keep: "r"},
-		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 0}},
+		{pick: ["exact", "partial"], expect: [true, false]},
 		{use: "r"},
-		{get: "figures.0", holds: {name: "readyToRelease", observed: null, whatif: null, say: "none in the window"}, why: "the cohort is empty: nothing was observed released, and an empty figure is none, not 0m"},
+		{get: "figures.0", holds: {name: "readyToRelease", observed: 32400000, whatif: 14400000, n: [1, 1]}, why: "03:00 to now (12:00) is 9 h, a wait so far; B moves to 06:04 and ends 07:00: 4 h"},
 		{use: "r"},
-		{get: "releasedOnlyByPolicy", expect: 1},
-		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 240, exact: true, partial: false, releasedOnlyByPolicy: 1, figures: [], bounds: {}}]},
-		{get: "2", expect: "  releasedOnlyByPolicy: 1 issue the policy would also release (not in the figures)"},
+		{get: "figures.1", holds: {name: "gapStage", observed: 23400000, whatif: 2040000, n: [1, 1]}, why: "05:30 to now is 6.5 h; 05:30 to 06:04 is 34 minutes"},
+		{use: "r"},
+		{get: "figures.2", holds: {name: "released", observed: 0, whatif: 1, n: [0, 1]}},
+		{use: "r"},
+		{get: "releasedOnlyByPolicy", matches: "^undefined$", why: "an issue only the policy releases is in the cohort, waiting: no longer counted apart"},
+		{use: "r"},
+		{get: "figures.0.say", matches: "^p50 ≥ 9\\.0h → 4\\.0h "},
+	]}
+	"whatif: the sentence of a change says which side is a lower bound, and in which direction it bounds the change: today's open side bounds the change from above (at most when it grew, at least X less when it fell), the what-if's from below, both is so far, and neither is the plain change": {suite: "devflow", steps: [
+		// The change is what-if minus today. Today's side open (a lower bound of what was observed): the true change is at most the one shown. The what-if's side open: at least the one shown. Both: neither bounds it.
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 14400000, n: 9, atLeast: true, read: true}, {x: 36000000, n: 9, atLeast: false, read: true}, 7], expect: "p50 ≥ 4.0h → 10.0h (at most +6.0h, n 9)", why: "today open, a rise"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 36000000, n: 9, atLeast: true, read: true}, {x: 14400000, n: 9, atLeast: false, read: true}, 7], expect: "p50 ≥ 10.0h → 4.0h (at least 6.0h less, n 9)", why: "today open, a fall: before it said at most -6.0h, which reads backwards"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 36000000, n: 9, atLeast: true, read: true}, {x: 36000000, n: 9, atLeast: false, read: true}, 7], expect: "p50 ≥ 10.0h → 10.0h (at most +0m, n 9)", why: "today open, no change"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 14400000, n: 9, atLeast: false, read: true}, {x: 36000000, n: 9, atLeast: true, read: true}, 7], expect: "p50 4.0h → ≥ 10.0h (at least +6.0h, n 9)", why: "what-if open, a rise"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 36000000, n: 9, atLeast: false, read: true}, {x: 14400000, n: 9, atLeast: true, read: true}, 7], expect: "p50 10.0h → ≥ 4.0h (at most 6.0h less, n 9)", why: "what-if open, a fall"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 36000000, n: 9, atLeast: false, read: true}, {x: 36000000, n: 9, atLeast: true, read: true}, 7], expect: "p50 10.0h → ≥ 10.0h (at least +0m, n 9)", why: "what-if open, no change"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 32400000, n: 9, atLeast: true, read: true}, {x: 36000000, n: 9, atLeast: true, read: true}, 7], expect: "p50 ≥ 9.0h → ≥ 10.0h (so far +1.0h, n 9)", why: "both open, a rise"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 36000000, n: 9, atLeast: true, read: true}, {x: 32400000, n: 9, atLeast: true, read: true}, 7], expect: "p50 ≥ 10.0h → ≥ 9.0h (so far -1.0h, n 9)", why: "both open, a fall"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 14400000, n: 9, atLeast: false, read: true}, {x: 18000000, n: 9, atLeast: false, read: true}, 7], expect: "p50 4.0h → 5.0h (+1.0h, n 9)", why: "neither a bound: the plain change"},
+		{call: "whatif.sayOf", args: ["readyToRelease", {x: 18000000, n: 9, atLeast: false, read: true}, {x: 14400000, n: 9, atLeast: false, read: true}, 7], expect: "p50 5.0h → 4.0h (-1.0h, n 9)", why: "neither a bound, a fall"},
 	]}
 	"whatif: the sentence for an issue censored at what it has waited says so, and a name the terminal prints is made of printable characters": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "released", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0\u001b"}], bounds: {issuesCensored: 2}}]},
@@ -955,17 +972,19 @@ cases: {
 		{use: "r"},
 		{get: "figures.1.say", matches: "^p50 2\\.2h → ≥ ", why: "readyToMerge and readyStage are censored too, not null"},
 	]}
-	"whatif: the lead's cohort is the issues observed released in the window, the same in every variant: A released at 2h is the cohort, B released only by the policy at 4h is in no figure and is counted apart": {suite: "devflow", steps: [
-		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}, {key: "B", tEnd: null, tReady: 0, tMerge: 1}], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1, stages: {gap: 1}}, {key: "B", tEnd: null, tReady: 0, tMerge: 1, stages: {gap: 0}}], 20]},
-		{pick: ["keys", "released", "onlyByPolicy", "readyToRelease.count", "readyToRelease.atLeast"], expect: [["A"], 1, 0, 1, false]},
-		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}, {key: "B", tEnd: null, tReady: 0, tMerge: 1}], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1, stages: {gap: 1}}, {key: "B", tEnd: 4, tReady: 0, tMerge: 1, stages: {gap: 2}}], 20]},
-		{pick: ["keys", "released", "onlyByPolicy", "readyToRelease.count", "readyToRelease.p85", "gapStage.count"], expect: [["A"], 1, 1, 1, 2, 1], why: "A alone, as observed: B is not 'one hour worse', it is not in the figures"},
+	"whatif: the lead's figures are over the cohort's issues, the same on every side: the ships (issues observed released or waiting) are taken from the observed rows, so a policy that releases another issue does not make it a release sample": {suite: "devflow", steps: [
+		{call: "devflow.leadFigures", args: [{keys: ["A", "B"], ships: ["A"], entered: _entAB}, [_lfA, _lfBWait], [_lfA, _lfBDone], 20]},
+		{pick: ["figs.toRelease.count", "figs.toRelease.p50", "figs.gap.count", "figs.run.count", "figs.toMerge.count", "figs.ready.count", "figs.ready.p50", "released", "pushed", "absent"], expect: [1, 2, 1, 1, 2, 2, 0, 1, 0, 0], why: "B is no ship (it has no run to wait for): the run the policy gives it is in no release figure, and its zero Ready wait is a sample"},
+		{call: "devflow.leadFigures", args: [{keys: ["A", "B"], ships: ["A", "B"], entered: _entAB}, [_lfA, _lfBWait], [_lfA, _lfBWait], 20]},
+		{pick: ["figs.toRelease.p50", "figs.toRelease.p85", "figs.toRelease.open", "figs.gap.p85", "figs.gap.open", "figs.run.count", "released", "pushed"], expect: [2, 20, 1, 19, 1, 1, 1, 0], why: "the observed side: A released at 2, B still waiting, counted at 20 - 0 and 20 - 1, open"},
+		{call: "devflow.leadFigures", args: [{keys: ["A", "B"], ships: ["A", "B"], entered: _entAB}, [_lfA, _lfBWait], [_lfA, _lfBDone], 20]},
+		{pick: ["figs.toRelease.p50", "figs.toRelease.p85", "figs.toRelease.open", "figs.gap.p85", "figs.gap.open", "released", "pushed"], expect: [2, 4, 0, 2, 0, 2, 0], why: "an issue observed waiting that the policy releases ends its wait: a sample, not a bound, and not pushed"},
 	]}
 	"whatif: an issue of the cohort whose release the policy moves past now is censored at what it has waited, and one with no row is absent and censored from its observed Ready": {suite: "devflow", steps: [
-		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 5, tReady: 0, tMerge: 2}], [{key: "A", tEnd: null, tReady: 0, tMerge: 2, stages: {gap: 0}}], 20]},
-		{pick: ["released", "pushed", "absent", "readyToRelease.p50", "readyToRelease.atLeast", "gapStage.p50"], expect: [0, 1, 0, 20, true, 18]},
-		{call: "whatif.leadCohort", args: [["A"], [{key: "A", tEnd: 2, tReady: 0, tMerge: 1}], [], 20]},
-		{pick: ["absent", "pushed", "readyToRelease.count", "readyToRelease.p50", "gapStage.count"], expect: [1, 0, 1, 20, 1], why: "the gap is censored from its observed merge too"},
+		{call: "devflow.leadFigures", args: [{keys: ["A"], ships: ["A"], entered: _entA}, [{key: "A", tReady: 0, tImpl: 0, tPr: 0, tMerge: 2, tStart: 4, tEnd: 5, stages: {ready: 0, work: 0, pr: 2, gap: 2, run: 1}}], [{key: "A", tReady: 0, tImpl: 0, tPr: 0, tMerge: 2, tStart: null, tEnd: null, stages: {ready: 0, work: 0, pr: 2, gap: 0, run: 0}}], 20]},
+		{pick: ["released", "pushed", "absent", "figs.toRelease.p50", "figs.toRelease.open", "figs.gap.p50", "figs.gap.open", "figs.run.count", "figs.run.open"], expect: [0, 1, 0, 20, 1, 18, 1, 0, 0], why: "the run has no sample until a releasing run is known, and it is not a bound either"},
+		{call: "devflow.leadFigures", args: [{keys: ["A"], ships: ["A"], entered: _entA}, [{key: "A", tReady: 0, tImpl: 0, tPr: 0, tMerge: 1, tStart: 1, tEnd: 2, stages: {ready: 0, work: 0, pr: 1, gap: 0, run: 1}}], [], 20]},
+		{pick: ["absent", "pushed", "figs.toRelease.count", "figs.toRelease.p50", "figs.gap.count", "figs.gap.p50", "figs.toMerge.p50", "figs.toMerge.open"], expect: [1, 0, 1, 20, 1, 19, 20, 1], why: "the gap is censored from its observed merge too"},
 	]}
 	"whatif: the sentence for issues that no longer merge says they are censored, and a figure named like an object's own property prints its name, not a function": {suite: "devflow", steps: [
 		{call: "whatif.whatIfLines", args: [{param: "gap", today: 120, value: 60, exact: true, partial: false, figures: [{name: "constructor", observed: 1, whatif: 0, n: [1, 0], delta: -1, say: "1 → 0"}], bounds: {issuesPushedOut: 2}}]},
@@ -979,6 +998,16 @@ cases: {
 		{call: "queue.restoreAgainstObserved", args: [_wFix], expect: {observed: 4500000, moved: 9900000}},
 	]}
 }
+
+// Every issue of these hand cohorts entered Ready, Implementing and the PR stage.
+_entAB: {ready: ["A", "B"], work: ["A", "B"], pr: ["A", "B"]}
+_entA: {ready: ["A"], work: ["A"], pr: ["A"]}
+_entB: {ready: ["B"], work: ["B"], pr: ["B"]}
+
+// Rows of the lead, reduced to what the figures read: A released by a run from 1 to 2; B observed waiting at the window's end (20), and B as a policy that releases it at 4 would have it.
+_lfA: {key: "A", tReady: 0, tImpl: 0, tPr: 0, tMerge: 1, tStart: 1, tEnd: 2, stages: {ready: 0, work: 0, pr: 1, gap: 0, run: 1}}
+_lfBWait: {key: "B", tReady: 0, tImpl: 0, tPr: 0, tMerge: 1, tStart: null, tEnd: null, stages: {ready: 0, work: 0, pr: 1, gap: 19, run: 0}}
+_lfBDone: {key: "B", tReady: 0, tImpl: 0, tPr: 0, tMerge: 1, tStart: 3, tEnd: 4, stages: {ready: 0, work: 0, pr: 1, gap: 2, run: 1}}
 
 // --- 4: the issues behind the figures are the same on every side, for every parameter. ---
 _wOldFix: {
@@ -1003,13 +1032,13 @@ _wSlotFix: _wFix & {
 	queue: {facts: {"PRONTO-1": #QF & {key: "PRONTO-1", sequence: 1}}, events: _wFix.issueEvents, today: {slots: {engineer: 1, SRE: 1, architect: 1}, reserved: 0, order: "ready", jump: ["P0", "P1"]}, unread: 0}
 }
 cases: {
-	"whatif: for every parameter every issue figure is taken over the same set of issues on the observed, today's and the what-if's side, and that set is the cohort: the issues observed released in the window, one merged before it included": {suite: "devflow", steps: [
-		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
-		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "rounds", value: 0}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
-		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "slots", lane: "engineer", value: 3}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
-		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "fixFirst", value: false}], holds: {cohort: ["PRONTO-0", "PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}},
-		{call: "queue.issueSetCheck", args: [_wFixEarly, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["readyStage", "readyToMerge", "prStage", "gapStage", "readyToRelease", "fixFirstReady"]}, why: "even when the policy moves the release past now"},
-		{call: "queue.issueSetCheck", args: [_wLateFix, {param: "gap", value: 240}], holds: {cohort: [], same: true}, why: "an issue released only by the policy is in no set"},
+	"whatif: for every parameter every issue figure is taken over the same set of issues on the observed, today's and the what-if's side, and that set is the cohort (the issues that reached Merged, Live or Done in the window; the ships for the release figures): one merged before the window is not in it, one still waiting is": {suite: "devflow", steps: [
+		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-1"], ships: ["PRONTO-1"], same: true, equalCohort: true, figures: ["ready", "work", "pr", "gap", "run", "toMerge", "toRelease", "fixFirstReady"]}, why: "PRONTO-0 merged on 11-27, before the window: it is not in the cohort"},
+		{call: "queue.issueSetCheck", args: [_wOldFix, {param: "rounds", value: 0}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["ready", "work", "pr", "gap", "run", "toMerge", "toRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "slots", lane: "engineer", value: 3}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["ready", "work", "pr", "gap", "run", "toMerge", "toRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wOldSlotFix, {param: "fixFirst", value: false}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["ready", "work", "pr", "gap", "run", "toMerge", "toRelease", "fixFirstReady"]}},
+		{call: "queue.issueSetCheck", args: [_wFixEarly, {param: "gap", value: 300}], holds: {cohort: ["PRONTO-1"], same: true, equalCohort: true, figures: ["ready", "work", "pr", "gap", "run", "toMerge", "toRelease", "fixFirstReady"]}, why: "even when the policy moves the release past now"},
+		{call: "queue.issueSetCheck", args: [_wLateFix, {param: "gap", value: 240}], holds: {cohort: ["PRONTO-1"], ships: ["PRONTO-1"], same: true, equalCohort: true}, why: "an issue released only by the policy is in the cohort, waiting"},
 	]}
 }
 
@@ -1054,8 +1083,8 @@ cases: {
 		{get: "figures.1.say", matches: "→ ≥ "},
 		{use: "r"},
 		{get: "bounds.issuesPushedOut", expect: 1},
-		{call: "whatif.leadCohort", args: [["B"], [{key: "B", tReady: 0, tPr: 3, tMerge: 6, tEnd: 8}], [], 20, [], [{id: "B", to: "implementing", at: "1970-01-01T00:00:00.007Z"}]]},
-		{pick: ["figs.readyStage.p50", "figs.readyStage.atLeast", "figs.readyToMerge.p50", "figs.readyToMerge.atLeast"], expect: [7, false, 20, true], why: "ends at Implementing at 7, not merged"},
+		{call: "devflow.leadFigures", args: [{keys: ["B"], ships: ["B"], entered: _entB}, [{key: "B", tReady: 0, tImpl: 3, tPr: 3, tMerge: 6, tStart: 7, tEnd: 8, stages: {ready: 3, work: 0, pr: 3, gap: 1, run: 1}}], [], 20, {events: [{id: "B", to: "implementing", at: "1970-01-01T00:00:00.007Z"}]}]},
+		{pick: ["figs.ready.p50", "figs.ready.open", "figs.toMerge.p50", "figs.toMerge.open"], expect: [7, 0, 20, 1], why: "ends at Implementing at 7, not merged"},
 	]}
 	"whatif: the pull requests behind prToMerge are those that finished in the window, the snapshot's own set, so one merged before the window of an issue released in it is not counted": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wOldFix, {param: "rounds", value: 0}]},
@@ -1132,13 +1161,13 @@ _wEdge: {now: _wFix.now, days: 7, prEvents: [
 ], links: {}}
 
 cases: {
-	"whatif: releases unread: the lead's figures are n/a with releaseLines named, never none in the window, and the what-if is partial": {suite: "devflow", steps: [
+	"whatif: releases unread: the figures that rest on the release lines are n/a with releaseLines named, never none in the window, and the what-if is partial; Ready to merge and the PR stage no longer rest on them": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wNoRel, {param: "rounds", value: 0}]},
 		{keep: "r"},
 		{pick: ["partial", "missing", "empty"], expect: [true, ["releaseLines"], null]},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "say"]}, expect: [["prToMerge", 4200000, "p50 1.2h → 1.2h (too few to compare (n 1, floor 7))"], ["prStage", null, "n/a"], ["readyToMerge", null, "n/a"], ["readyToRelease", null, "n/a"]]},
+		{map: {pick: ["name", "observed", "say"]}, expect: [["prToMerge", 4200000, "p50 1.2h → 1.2h (too few to compare (n 1, floor 7))"], ["prStage", 4200000, "p50 1.2h → 1.2h (too few to compare (n 1, floor 7))"], ["readyToMerge", 7800000, "p50 2.2h → 2.2h (too few to compare (n 1, floor 7))"], ["readyToRelease", null, "n/a"]], why: "the cohort is the issues that reached Merged, from the board alone: the PR stage and Ready to merge are numbers, only Ready to release needs the release lines"},
 	]}
 	"whatif: pull requests unread (gh failed): the issue figures and released are n/a, pullRequests is named, and the what-if is partial": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wNoPr, {param: "gap", value: 60}]},
@@ -1148,13 +1177,13 @@ cases: {
 		{get: "figures"},
 		{map: {pick: ["name", "observed", "say"]}, expect: [["readyToRelease", null, "n/a"], ["gapStage", null, "n/a"], ["released", null, "n/a"], ["releaseRun", 2700000, "p50 45m → 45m (too few to compare (n 4, floor 7))"], ["waitingGap", 7200000, "p50 2.0h → 1.0h (too few to compare (n 3, floor 7))"], ["restore", 4500000, "p50 1.3h → 2.3h (too few to compare (n 1, floor 7))"]], why: "the release figures were read and are shown"},
 	]}
-	"whatif: pull requests listed but none read (budget): n/a, not none in the window, and partial": {suite: "devflow", steps: [
+	"whatif: pull requests listed but none read (budget): what rests on the pull requests is n/a, not none in the window, and partial; the board's own figures are numbers": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wNoPrRead, {param: "rounds", value: 0}]},
 		{keep: "r"},
-		{pick: ["partial", "missing", "empty"], expect: [true, ["pullRequests"], true]},
+		{pick: ["partial", "missing", "empty"], expect: [true, ["pullRequests"], null], why: "the issue's Ready to merge is a sample, so something was compared"},
 		{use: "r"},
 		{get: "figures"},
-		{map: {pick: ["name", "observed", "say"]}, expect: [["prToMerge", null, "n/a"], ["prStage", null, "n/a"], ["readyToMerge", null, "n/a"], ["readyToRelease", null, "n/a"]]},
+		{map: {pick: ["name", "observed", "whatif", "say"]}, expect: [["prToMerge", null, null, "n/a"], ["prStage", 4200000, null, _wRoundsWithheld], ["readyToMerge", 7800000, null, _wRoundsWithheld], ["readyToRelease", null, null, "n/a"]], why: "the pull requests were read in part, so no figure that rounds would move can be taken on them: the observed value stays, the what-if's is withheld (it said p50 1.2h → 1.2h, as if rounds moved nothing)"},
 	]}
 	"whatif: an unread what-if says not checked only when nothing at all was compared: three released runs make a fixFirst what-if checked": {suite: "devflow", steps: [
 		{call: "queue.whatIfFrom", args: [_wRuns, {param: "fixFirst", value: true}]},
@@ -1216,4 +1245,165 @@ _wFixPart: {now: _wFix.now, days: 1, runs: _wPush.runs, prRead: true, prPartial:
 		#PE & {id: "bsoneca/pronto#1", at: "2026-12-05T01:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
 	]
 	links: {"bsoneca/pronto#1": {keys: ["PRONTO-1"], apps: ["brawl-chess"]}}
+}
+
+// --- PRONTO-3133: one lead-time rule. The snapshot's lead figures and the what-if's observed ones are the same figures over the same issues, whichever parameter is asked. ---
+cases: {
+	"whatif: the snapshot's lead figures (the stages, Ready to merge and Ready to release by p50, n and open) and the issues behind them are the what-if's observed ones, on every fixture and for each of the four parameters": {suite: "devflow", steps: [
+		for fx in [_wFix, _wOldFix, _wLateFix, _wFixEarly] for spec in [{param: "gap", value: 180}, {param: "rounds", value: 0}, {param: "fixFirst", value: false}] for step in [{call: "queue.snapshotVsWhatIf", args: [fx, spec], holds: {same: true, diffs: []}}] {step},
+		for fx in [_wSlotFix, _wOldSlotFix, _wQFix, _wImplFix] for step in [{call: "queue.snapshotVsWhatIf", args: [fx, {param: "slots", lane: "engineer", value: 2}], holds: {same: true, diffs: []}}] {step},
+		{call: "queue.snapshotVsWhatIf", args: [_wLateFix, {param: "gap", value: 240}], holds: {same: true, keys: ["PRONTO-1"]}, why: "the waiting issue is in both, open in both"},
+		{call: "queue.snapshotVsWhatIf", args: [_wOldFix, {param: "gap", value: 180}], holds: {keys: ["PRONTO-1"]}, why: "PRONTO-0 merged before the window is in neither"},
+		{call: "queue.snapshotVsWhatIf", args: [_wNoRel, {param: "rounds", value: 0}], holds: {same: true}, why: "with the releases not read both say the same"},
+		{call: "queue.snapshotVsWhatIf", args: [_wNoPr, {param: "gap", value: 60}], holds: {same: true}, why: "and with the pull requests not read"},
+	]}
+	"whatif: the same figures on 60 seeded made-up reads (issues in every state, with and without a pull request or an app, waiting, Live, released) for gap, rounds, slots and fixFirst": {suite: "devflow", steps: [
+		{call: "queue.leadFuzz", args: [60], expect: {trials: 60, failures: []}},
+	]}
+	"whatif: a what-if with an issue waiting for a release is the same whatever the order the events are read in": {suite: "devflow", steps: [
+		{call: "queue.whatIfSameReversed", args: [_wLateFix, {param: "gap", value: 240}], expect: true},
+		{call: "queue.whatIfSameReversed", args: [_wFixEarly, {param: "gap", value: 300}], expect: true},
+		{call: "queue.whatIfSameReversed", args: [_wImplFix, {param: "slots", lane: "engineer", value: 1}], expect: true},
+		{call: "queue.whatIfSameReversed", args: [_wLateFix, {param: "fixFirst", value: false}], expect: true},
+	]}
+	"whatif: missing follows the figures a parameter shows: Ready to merge and the PR stage need the board only, Ready to release the board, the pull requests and the release lines": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNoRel, {param: "rounds", value: 0}], holds: {missing: ["releaseLines"]}, why: "rounds shows Ready to release too"},
+		{call: "queue.whatIfFrom", args: [_wNoPr, {param: "gap", value: 60}], holds: {missing: ["pullRequests"]}},
+		{call: "queue.whatIfFrom", args: [{now: _wFix.now, days: 7, runs: _wFix.runs}, {param: "gap", value: 180}], holds: {missing: ["board"]}},
+	]}
+}
+
+// --- PRONTO-3133, second pass. ---
+_wRoundsWithheld: "values withheld: the pull requests were not read in full, so what rounds would change for this figure is not known"
+
+// Nine issues, each Ready 10:00, Implementing 11:00, Review 12:00 and merged 18:00 on 12-01, each with a pull request: checking from 12:00, a Codex fix of round 1 from 13:00 to 16:00 (3 h), the recheck from 16:00 to 17:00 (1 h),
+// green, merged 18:00; and a released run of brawl-chess from 19:00 to 20:00. rounds=0 takes out the fix and the recheck: each pull request merges at 14:00.
+_nineN: list.Range(41, 50, 1)
+_nineIssue: [for n in _nineN for step in [
+	{at: "2026-12-01T10:00:00Z", from: "backlog", to: "ready"},
+	{at: "2026-12-01T11:00:00Z", from: "ready", to: "implementing"},
+	{at: "2026-12-01T12:00:00Z", from: "implementing", to: "review"},
+	{at: "2026-12-01T18:00:00Z", from: "review", to: "merged"},
+] {#QE & step & {id: "PRONTO-\(n)"}}]
+_ninePr: [for n in _nineN for step in [
+	{at: "2026-12-01T12:00:00Z", from: null, to: "checking", facts: {round: 0}},
+	{at: "2026-12-01T13:00:00Z", from: "checking", to: "codex-fix", facts: {round: 1}},
+	{at: "2026-12-01T16:00:00Z", from: "codex-fix", to: "checking", facts: {round: 1}},
+	{at: "2026-12-01T17:00:00Z", from: "checking", to: "green", facts: {round: 1}},
+	{at: "2026-12-01T18:00:00Z", from: "green", to: "merged", facts: {round: 1}},
+] {#PE & step & {id: "bsoneca/pronto#\(n)"}}]
+_nineRuns: "brawl-chess": [_wRel & {started: "2026-12-01T19:00:00.000Z", ended: "2026-12-01T20:00:00.000Z", commit: "99999999"}]
+_wNine: {now: "2026-12-06T00:00:00Z", days: 7, runs: _nineRuns, issueEvents: _nineIssue, prEvents: _ninePr, links: {for n in _nineN {"bsoneca/pronto#\(n)": {keys: ["PRONTO-\(n)"], apps: ["brawl-chess"]}}}}
+// None of the pull requests read (the list failed), and 2 of the 9 read (the budget ran out).
+_wNineNone: {now: _wNine.now, days: 7, runs: _nineRuns, issueEvents: _nineIssue, prEvents: [], links: {}, prRead: false, prPartial: true}
+_wNineSome: {now: _wNine.now, days: 7, runs: _nineRuns, issueEvents: _nineIssue, prEvents: [for e in _ninePr if e.id == "bsoneca/pronto#41" || e.id == "bsoneca/pronto#42" {e}], links: {"bsoneca/pronto#41": _wNine.links["bsoneca/pronto#41"], "bsoneca/pronto#42": _wNine.links["bsoneca/pronto#42"]}, prRead: true, prPartial: true}
+
+// Three issues on 12-01, each merged at 10:00 with a pull request and released by the run of 11:00 to 12:00. 61 was made in Review (08:00), 62 in Implementing (07:00, Review 08:30), 63 went Ready 06:00, Implementing 07:00, Review 08:00.
+_wEnter: {
+	now:  "2026-12-06T00:00:00Z"
+	days: 7
+	runs: "brawl-chess": [_wRel & {started: "2026-12-01T11:00:00.000Z", ended: "2026-12-01T12:00:00.000Z", commit: "61616161"}]
+	issueEvents: [
+		#QE & {id: "PRONTO-61", at: "2026-12-01T08:00:00Z", from: null, to: "review"},
+		#QE & {id: "PRONTO-61", at: "2026-12-01T10:00:00Z", from: "review", to: "merged"},
+		#QE & {id: "PRONTO-62", at: "2026-12-01T07:00:00Z", from: null, to: "implementing"},
+		#QE & {id: "PRONTO-62", at: "2026-12-01T08:30:00Z", from: "implementing", to: "review"},
+		#QE & {id: "PRONTO-62", at: "2026-12-01T10:00:00Z", from: "review", to: "merged"},
+		#QE & {id: "PRONTO-63", at: "2026-12-01T06:00:00Z", from: "backlog", to: "ready"},
+		#QE & {id: "PRONTO-63", at: "2026-12-01T07:00:00Z", from: "ready", to: "implementing"},
+		#QE & {id: "PRONTO-63", at: "2026-12-01T08:00:00Z", from: "implementing", to: "review"},
+		#QE & {id: "PRONTO-63", at: "2026-12-01T10:00:00Z", from: "review", to: "merged"},
+	]
+	prEvents: [
+		#PE & {id: "bsoneca/pronto#61", at: "2026-12-01T08:00:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#61", at: "2026-12-01T10:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#62", at: "2026-12-01T08:30:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#62", at: "2026-12-01T10:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#63", at: "2026-12-01T08:00:00Z", from: null, to: "checking", facts: {round: 0}},
+		#PE & {id: "bsoneca/pronto#63", at: "2026-12-01T10:00:00Z", from: "checking", to: "merged", facts: {round: 0}},
+	]
+	links: {
+		"bsoneca/pronto#61": {keys: ["PRONTO-61"], apps: ["brawl-chess"]}
+		"bsoneca/pronto#62": {keys: ["PRONTO-62"], apps: ["brawl-chess"]}
+		"bsoneca/pronto#63": {keys: ["PRONTO-63"], apps: ["brawl-chess"]}
+	}
+}
+
+cases: {
+	"whatif: a stage is a sample only for an issue that entered it, the same set on every side: of an issue made in Review, one made in Implementing and one that went through Ready, Ready has 1 sample, work 2 and the PR stage 3": {suite: "devflow", steps: [
+		{call: "queue.leadOfFix", args: [_wEnter]}, {pick: ["stages.ready.count", "stages.ready.p50", "stages.work.count", "stages.work.p50", "stages.work.p85", "stages.pr.count", "stages.pr.p50"], expect: [1, 3600000, 2, 3600000, 5400000, 3, 7200000], why: "Ready: 63 an hour (06:00 to 07:00). Work: 63 an hour, 62 an hour and a half. PR: 2 h, 1.5 h, 2 h. Before: Ready n 3 with two zeros"},
+		{call: "queue.issueSetCheck", args: [_wEnter, {param: "gap", value: 120}], holds: {cohort: ["PRONTO-61", "PRONTO-62", "PRONTO-63"], entered: {ready: ["PRONTO-63"], work: ["PRONTO-62", "PRONTO-63"], pr: ["PRONTO-61", "PRONTO-62", "PRONTO-63"]}, same: true, equalCohort: true}},
+		{call: "queue.issueSetCheck", args: [_wEnter, {param: "rounds", value: 0}], holds: {same: true, equalCohort: true}},
+		{call: "queue.snapshotVsWhatIf", args: [_wEnter, {param: "gap", value: 180}], holds: {same: true, diffs: []}},
+		{call: "queue.snapshotVsWhatIf", args: [_wEnter, {param: "rounds", value: 0}], holds: {same: true, diffs: []}},
+	]}
+	"whatif: rounds=0 with all nine pull requests read moves every issue figure that rests on them: Ready to merge 8 h to 4 h, the PR stage 6 h to 2 h, the pull request 6 h to 2 h, Ready to release unchanged": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNine, {param: "rounds", value: 0}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, false, null]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "n", "say"]}, expect: [
+			["prToMerge", 21600000, 7200000, -14400000, [9, 9], "p50 6.0h → 2.0h (-4.0h, n 9)"],
+			["prStage", 21600000, 7200000, -14400000, [9, 9], "p50 6.0h → 2.0h (-4.0h, n 9)"],
+			["readyToMerge", 28800000, 14400000, -14400000, [9, 9], "p50 8.0h → 4.0h (-4.0h, n 9)"],
+			["readyToRelease", 36000000, 36000000, 0, [9, 9], "p50 10.0h → 10.0h (+0m, n 9)"],
+		]},
+	]}
+	"whatif: rounds=0 with none of the pull requests read gives no what-if value for any issue figure: the observed value stays (the review and merged entries stand for the pull requests), the PR stage is n/a, and the delta is withheld": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNineNone, {param: "rounds", value: 0}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["pullRequests"]]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "n", "say"]}, expect: [
+			["prToMerge", null, null, null, [0, 0], "n/a"],
+			["prStage", null, null, null, [0, 0], "n/a"],
+			["readyToMerge", 28800000, null, null, [9, 0], _wRoundsWithheld],
+			["readyToRelease", null, null, null, [0, 0], "n/a"],
+		], why: "before: readyToMerge 8.0h → 8.0h (+0m, n 9)"},
+	]}
+	"whatif: rounds=0 with 2 of the 9 pull requests read does not say +0m at full n: every issue figure's what-if is withheld, the observed one stays, and the pull request figure of the two read is still computed": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNineSome, {param: "rounds", value: 0}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["pullRequests"]]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "n", "say"]}, expect: [
+			["prToMerge", 21600000, 7200000, null, [2, 2], "p50 6.0h → 2.0h (too few to compare (n 2, floor 7))"],
+			["prStage", 21600000, null, null, [9, 0], _wRoundsWithheld],
+			["readyToMerge", 28800000, null, null, [9, 0], _wRoundsWithheld],
+			["readyToRelease", 36000000, null, null, [2, 0], _wRoundsWithheld],
+		], why: "before: readyToMerge 8.0h → 8.0h (+0m, n 9), the 2 that moved lost among the 7 that could not"},
+	]}
+}
+
+// --- PRONTO-3133, third pass: at today's value rounds moves nothing, so its figures are kept on a partial read. ---
+// 8 of the 9 pull requests read.
+_wNineEight: {now: _wNine.now, days: 7, runs: _nineRuns, issueEvents: _nineIssue, prEvents: [for e in _ninePr if e.id != "bsoneca/pronto#49" {e}], links: {for n in list.Range(41, 49, 1) {"bsoneca/pronto#\(n)": _wNine.links["bsoneca/pronto#\(n)"]}}, prRead: true, prPartial: true}
+
+cases: {
+	"whatif: rounds=none is today's policy: on a partial read (8 of 9 pull requests) every figure is kept with its change 0, and with none read the PR stage stays n/a": {suite: "devflow", steps: [
+		{call: "queue.whatIfFrom", args: [_wNineEight, {param: "rounds", value: null}]},
+		{keep: "r"},
+		{pick: ["exact", "partial", "missing"], expect: [true, true, ["pullRequests"]]},
+		{use: "r"},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "n", "say"]}, expect: [
+			["prToMerge", 21600000, 21600000, 0, [8, 8], "p50 6.0h → 6.0h (+0m, n 8)"],
+			["prStage", 21600000, 21600000, 0, [9, 9], "p50 6.0h → 6.0h (+0m, n 9)"],
+			["readyToMerge", 28800000, 28800000, 0, [9, 9], "p50 8.0h → 8.0h (+0m, n 9)"],
+			["readyToRelease", 36000000, 36000000, 0, [8, 8], "p50 10.0h → 10.0h (+0m, n 8)"],
+		], why: "before: the what-if values and deltas were withheld (null) at today's value"},
+		{call: "queue.whatIfFrom", args: [_wNineNone, {param: "rounds", value: null}]},
+		{get: "figures"},
+		{map: {pick: ["name", "observed", "whatif", "delta", "say"]}, expect: [
+			["prToMerge", null, null, null, "n/a"],
+			["prStage", null, null, null, "n/a"],
+			["readyToMerge", 28800000, 28800000, 0, "p50 8.0h → 8.0h (+0m, n 9)"],
+			["readyToRelease", null, null, null, "n/a"],
+		]},
+		{call: "queue.whatIfFrom", args: [_wNineEight, {param: "rounds", value: 0}]},
+		{get: "figures.2.say", expect: _wRoundsWithheld, why: "a value other than today's is still withheld on a partial read"},
+	]}
 }

@@ -55,22 +55,33 @@ package devflow
 // `wip` is the issues in work now, for the current window only: null for a window past.
 #IssueStats: {lanes: {[#Lane]: {done: int & >=0, perDay: number & >=0, wip: int & >=0 | null}}}
 
-// The lead from Ready to release of the issues that reached Merged, Live or Done in the window, split into stages that add up to it.
+// A figure of the lead (flow.js leadFigures): a percentile over the issues, some of which may be waits so far. `open` is how many samples are the wait of an issue not yet released, counted to the window's end, so p50 and p85
+// are lower bounds when it is above 0 (the page and the terminal say `≥`). A new snapshot always writes it, even 0; a snapshot saved before it was counted has none, and its figures are not comparable with a new one's.
+#LeadPct:   {#Pct, open?: int & >=0}
+#LeadStage: {#StateStat, open?: int & >=0}
+
+// The lead from Ready to release of the issues that reached Merged, Live or Done in the window, split into stages that add up to it. An issue still waiting for a release counts at its wait so far (`notReleased`), and a
+// zero is a sample. A field that rests on a source that was not read (the pull requests, the releases) is null, never 0: a snapshot saved before it was null holds zeros there.
 #LeadStats: {
-	count:       int & >=0
-	released:    int & >=0
-	notReleased: int & >=0
-	noRelease:   int & >=0
+	count: int & >=0
+	// Released by a run that ended by the window's end.
+	released: int & >=0 | null
+	// Still waiting for a release: its app has a release event by the window's end, the board does not have it Live or Done, no run has released it.
+	notReleased: int & >=0 | null
+	noRelease:   int & >=0 | null
+	// Its app has no release event by the window's end, or the board already had it Live or Done: nothing to wait for. Absent in a snapshot saved before it was counted.
+	noRun?: int & >=0 | null
 	// No pull request names its key.
-	unlinked: int & >=0
+	unlinked: int & >=0 | null
 	// Pull requests name its key, but none was read (the budget, the list's limit).
-	unread: int & >=0
+	unread: int & >=0 | null
 	// Pull requests opened after the issue reached Merged that reuse its key: left out of its lead.
-	followUps: int & >=0
-	// Ready to merge for all of them, Ready to the release run's end for the released.
-	toMerge:   #Pct
-	toRelease: #Pct
-	stages: {ready: #StateStat, work: #StateStat, pr: #StateStat, gap: #StateStat, run: #StateStat}
+	followUps: int & >=0 | null
+	// Ready to merge for all of them, Ready to the release run's end for the released (and the wait so far for those still waiting).
+	toMerge:   #LeadPct
+	toRelease: #LeadPct | null
+	// The gap and the run are null when the pull requests or the releases were not read (a 0 would say nothing was waiting).
+	stages: {ready: #LeadStage, work: #LeadStage, pr: #LeadStage, gap: #LeadStage | null, run: #LeadStage | null}
 	// The split of the `pr` stage by the PR machine's states.
 	prStates: {[#PrStateName]: {share: #Share, unknownShare: #Share}}
 }
@@ -97,12 +108,16 @@ package devflow
 #Bottlenecks: {
 	// Issues: lead.count.
 	count: int & >=0
+	// Issues still waiting for a release, counted at their wait so far in the gap. Absent in a snapshot saved before it was counted.
+	// The issues still waiting for a release, counted in the gap at their wait so far; null when the pull requests or the releases were not read (absent in a snapshot saved before it).
+	open?: int & >=0 | null
 	// ms: the lead stages' total.
 	total:   int & >=0
 	wait:    #Share
 	work:    #Share
 	unknown: #Share
-	byMachine: {issue: #Share, pr: #Share, release: #Share}
+	// release is null when the pull requests or the releases were not read.
+	byMachine: {issue: #Share, pr: #Share, release: #Share | null}
 	rows: [...#Bottleneck]
 }
 
@@ -163,13 +178,13 @@ whatifParams: {
 	differs?: [...#WhatIfFigure]
 	// The read left issues or pull requests out: the figures rest on part of the data.
 	partial: bool
-	// What was not read that a figure needs, when `partial`: the board (the lead's figures), the queue (every issue of two windows, for the fix-first issues and the lane), the pull requests (the rounds'), the release lines.
+	// What was not read that a figure the what-if shows needs, when `partial`: the board (every issue figure), the queue (every issue of two windows, for the fix-first issues and the lane), the pull requests (the rounds', and with the release lines the gap, Ready to release and released), the release lines. A source no shown figure needs is not named.
 	missing?: [...("board" | "queue" | "pullRequests" | "releaseLines")]
 	// How far runs moved (ms) and the poll in minutes the tick lags are right to.
 	drift?: {median: int & >=0, max: int & >=0}
 	poll?: int & >0
 	// `observed` and `whatif` are a p50 in ms or a count; `n` the samples behind each; `delta` is null when either side has fewer than the sample floor, or no value.
-	// Issues the policy releases that were not observed released in the window: in no figure, counted here.
+	// Issues the policy releases that were not observed released in the window: not produced any more (they are in the cohort, waiting), kept so a saved snapshot still fits.
 	releasedOnlyByPolicy?: int & >0
 	// No figure, shown or only compared by the oracle (times, counts, runs and outcomes), has an observed sample: the replay of today's policy checked nothing, so `exact` is not evidence.
 	empty?: true

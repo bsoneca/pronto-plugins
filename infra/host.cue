@@ -40,6 +40,10 @@ _verbs: _ @embed(file="say.cue.txt", type=text)
 				tofu/main.tf.json
 				tofu/*.tfplan*
 				tofu/.terraform/
+				# A write of tofu/main.tf.json that was interrupted.
+				*.pronto-tmp
+				# A fetch of the plugin that was interrupted (plugin.nu).
+				.say.cue.*.next
 
 				"""
 		}

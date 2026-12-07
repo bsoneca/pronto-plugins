@@ -47,6 +47,20 @@ def main [] {
 	let tofu = ["exec" "opentofu@1.13.2" "--" "tofu"]
 	# The CUE this repository pins, the way tofu is run: nothing is taken from the PATH.
 	let cue = ["exec" $"github:cue-lang/cue@(open .mise.toml | get tools | get 'github:cue-lang/cue')" "--" "cue"]
+	# plugin.nu, and the verbs' own snippets (say.cue.txt, exported to JSON) run in folders of their own against a local git repository.
+	cp infra/say.cue.txt ($work | path join say.cue)
+	^mise ...$cue export ($work | path join say.cue) --out json | save --force ($work | path join say.json)
+	# A folder's keep_going: true conflicts with verify's and release's.
+	for v in [verify release] {
+		let conflict = ($work | path join $"conflict-($v)")
+		mkdir $conflict
+		cp infra/say.cue.txt ($conflict | path join say.cue)
+		$"package say\nsay: ($v): keep_going: true\n" | save --force ($conflict | path join folder.cue)
+		let merged = ^mise ...$cue export ($conflict | path join say.cue) ($conflict | path join folder.cue) --out json | complete
+		check $"a folder's keep_going: true conflicts with ($v)'s" ($merged.exit_code != 0)
+	}
+	let fetching = ^$nu.current-exe infra/plugin_test.nu ($work | path join say.json) | complete
+	check "infra/plugin.nu and the verbs' snippets (plugin_test.nu)" ($fetching.exit_code == 0) --said $"($fetching.stdout)($fetching.stderr)"
 	for p in $plans {
 		let name = $"($p.0)/($p.1)" | str replace --all --regex '[^a-zA-Z0-9]+' "_"
 		let dir = $work | path join $name
