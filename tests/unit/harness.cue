@@ -77,6 +77,54 @@ cases: "a suite held to a lock runs frozen to it, and a module the lock lacks fa
 	]
 }
 
+// A unit step against the unit schema (harness/files/tests/unit/schema.cue, PRONTO-3232): one act at most, and the
+// two guards that keep what its disjunction refused once an if chain replaced it.
+cases: "a unit step holds one act at most, and each act is accepted with its own fields": {
+	suite: "harness"
+	steps: [
+		{call: "harness.unitStepRefused", args: [{call: "a.b", args: [1], throws: "x", expect: 1}], expect: null, why: "a call takes args and throws"},
+		{call: "harness.unitStepRefused", args: [{get: "a.0"}], expect: null},
+		{call: "harness.unitStepRefused", args: [{pick: ["a", 1]}], expect: null},
+		{call: "harness.unitStepRefused", args: [{filter: "f"}], expect: null},
+		{call: "harness.unitStepRefused", args: [{map: {get: "z"}}], expect: null},
+		{call: "harness.unitStepRefused", args: [{map: {map: {call: "a.b", args: []}}}], expect: null, why: "a map nests"},
+		{call: "harness.unitStepRefused", args: [{keep: "k"}], expect: null},
+		{call: "harness.unitStepRefused", args: [{use: "u"}], expect: null},
+		{call: "harness.unitStepRefused", args: [{value: null}], expect: null},
+		{call: "harness.unitStepRefused", args: [{expect: {a: 1}, why: "w"}], expect: null, why: "a check-only step: no act, the value as it is"},
+		{call: "harness.unitStepRefused", args: [{near: {value: 1}}], expect: null, why: "a check-only step with near"},
+		{call: "harness.unitStepRefused", args: [{}], matches: "steps\\.0: invalid value", why: "an empty step does nothing, so it is refused"},
+		{call: "harness.unitStepRefused", args: [{call: "a.b", get: "x"}], matches: "field not allowed", why: "two acts"},
+		{call: "harness.unitStepRefused", args: [{get: "x", keep: "k"}], matches: "field not allowed", why: "two acts, neither a call"},
+		{call: "harness.unitStepRefused", args: [{args: [1]}], matches: "field not allowed", why: "args are a call's"},
+		{call: "harness.unitStepRefused", args: [{get: "x", throws: "y"}], matches: "field not allowed", why: "throws is a call's"},
+		{call: "harness.unitStepRefused", args: [{pick: ["a"], filter: "f"}], matches: "field not allowed", why: "two acts: pick, then filter"},
+		{call: "harness.unitStepRefused", args: [{filter: "f", map: {get: "z"}}], matches: "field not allowed", why: "two acts: filter, then map"},
+		{call: "harness.unitStepRefused", args: [{map: {get: "z"}, keep: "k"}], matches: "field not allowed", why: "two acts: map, then keep"},
+		{call: "harness.unitStepRefused", args: [{keep: "k", use: "u"}], matches: "field not allowed", why: "two acts: keep, then use"},
+		{call: "harness.unitStepRefused", args: [{use: "u", value: 1}], matches: "field not allowed", why: "two acts: use, then value"},
+		{call: "harness.unitStepRefused", args: [{get: "a", expct: 1}], matches: "field not allowed", why: "a misspelt check is an unknown key"},
+		{call: "harness.unitStepRefused", args: [{map: {get: "a", expect: 1}}], matches: "field not allowed", why: "a map holds an act, not checks: those are the step's"},
+		{call: "harness.unitStepRefused", args: [{why: "w"}], expect: null, why: "a why alone is a check-only step with nothing to check, and does no harm"},
+		{call: "harness.unitStepRefused", args: ["a"], matches: "steps\\.0: conflicting values", why: "guard: a scalar step is refused, not passed as no step"},
+		{call: "harness.unitStepRefused", args: [{map: "a"}], matches: "steps\\.0\\.map: conflicting values", why: "guard: a map is a struct"},
+		{call: "harness.unitStepRefused", args: [{map: {}}], matches: "steps\\.0\\.map: invalid value", why: "guard: a map holds an act"},
+	]
+}
+
+// The runner on a check-only step (no act): it checks the value the step before left.
+cases: "a check-only step checks the value as it is": {
+	suite: "harness"
+	steps: [
+		{value: 5},
+		{expect: 5, why: "no act, so the value is as the last step left it"},
+		{near: {value: 5, within: 0.1}},
+		{matches: "^5$"},
+		{value: {a: [1, 2]}},
+		{holds: {a: [1, 2]}},
+	]
+}
+
 // Which files outside the app concern a scenario (harness/files/tests/scenarios/select.ts, PRONTO-870): the
 // paths are relative to the app, as the selector sees them. null: none; a string: why it does (fail open).
 cases: "a file of a sibling app concerns no scenario, and any other file above the app still concerns every one": {
