@@ -112,21 +112,92 @@ export function featureOf(labels, labelId) {
   return !!labelId && (labels ?? []).includes(labelId);
 }
 
+/** How many issues a lane may have Implementing under the usage cap (`usageCap`, null: none): the engineer lane's slots
+ * at most the cap's engineers; the SRE's and the architect's all of theirs, but none at a cap of 0. */
+/** @param {{engineers: number} | null} [cap] */
+export function usageLimit(lane, slots, cap = null) {
+  if (!cap) return slots;
+  return lane === "engineer" ? Math.min(slots, cap.engineers) : cap.engineers === 0 ? 0 : slots;
+}
+
+/** What a cap says it allows: `no new work (P0 only)` at 0, else `at most N engineers at once`. */
+const capSays = (engineers) => (engineers === 0 ? "no new work (P0 only)" : `at most ${engineers} engineer${engineers === 1 ? "" : "s"} at once`);
+
 /** Whether an issue may start (move to Implementing): its lane has `slots`, the lane's issues already
  * Implementing take one each, and an urgent one (P0, `urgent` in the board's own word) starts
  * regardless. `split`, for the engineer lane, is `{reserved, featureBusy, feature}`: `reserved` of the
  * slots take only feature issues, `featureBusy` of the busy ones are features, and `feature` says whether
- * this issue is one. A feature takes any free slot; another issue only one of the slots left open to it. */
-/** @param {{reserved: number, featureBusy: number, feature: boolean} | null} [split] */
-export function mayStart(busy, slots, priority, lane, urgent = "urgent", split = null) {
+ * this issue is one. A feature takes any free slot; another issue only one of the slots left open to it.
+ * `cap` is the usage cap (`usageCap`): the lane has `usageLimit` slots, the reserved ones within them, and
+ * work already Implementing is never stopped, only not joined. */
+/**
+ * @param {{reserved: number, featureBusy: number, feature: boolean} | null} [split]
+ * @param {{engineers: number, why: string} | null} [cap]
+ */
+export function mayStart(busy, slots, priority, lane, urgent = "urgent", split = null, cap = null) {
   if (priority === urgent) return { ok: true, why: "P0: starts past the slots" };
   if (slots === 0) return { ok: false, why: `the team has no ${lane}` };
+  const limit = usageLimit(lane, slots, cap);
+  if (limit < slots && busy >= limit) return { ok: false, capped: true, why: `usage is ${cap.why}: ${capSays(cap.engineers)}; ${busy} of ${slots} ${lane} slots busy` };
   if (busy >= slots) return { ok: false, why: `all ${slots} ${lane} slots are busy` };
   if (split && split.reserved > 0 && !split.feature) {
-    const open = slots - Math.min(split.reserved, slots);
-    if (busy - split.featureBusy >= open) return { ok: false, reserved: true, why: `the ${open} ${lane} slots open to any issue are busy; ${slots - open} are kept for feature issues` };
+    const reserved = limit < slots ? Math.min(split.reserved, Math.max(0, limit - 1)) : split.reserved;
+    const open = limit - Math.min(reserved, limit);
+    if (reserved > 0 && busy - split.featureBusy >= open) return { ok: false, reserved: true, why: `the ${open} ${lane} slots open to any issue are busy; ${limit - open} are kept for feature issues` };
   }
-  return { ok: true, why: `${lane} slot ${busy + 1} of ${slots}` };
+  return { ok: true, why: limit < slots ? `${lane} slot ${busy + 1} of ${limit} (usage cap)` : `${lane} slot ${busy + 1} of ${slots}` };
+}
+
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+
+/** `10 Dec 19:00 BRT`: a time as the usage lines say it. */
+function usageTime(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hourCycle: "h23", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return `${p.day} ${p.month} ${p.hour}:${p.minute} BRT`;
+}
+
+/** The weekly usage reading `{used, resets, at}` in a file's text: `{reading}`, or `{error}` when the text is no such reading (a
+ * closed shape: the percent used, when the week resets and when it was read, nothing else). */
+export function usageParse(text) {
+  let r;
+  try {
+    r = JSON.parse(text);
+  } catch {
+    return { error: "not JSON" };
+  }
+  if (!r || typeof r !== "object" || Array.isArray(r) || Object.keys(r).sort().join() !== "at,resets,used") return { error: "not {used, resets, at}" };
+  if (typeof r.used !== "number" || !(r.used >= 0 && r.used <= 100)) return { error: "used is not a percent from 0 to 100" };
+  if (typeof r.resets !== "string" || !Number.isFinite(Date.parse(r.resets))) return { error: "resets is not a time" };
+  if (typeof r.at !== "string" || !Number.isFinite(Date.parse(r.at))) return { error: "at is not a time" };
+  return { reading: { used: r.used, resets: new Date(r.resets).toISOString(), at: new Date(r.at).toISOString() } };
+}
+
+/** The cap the weekly usage gives the lanes, `{engineers, why}`, or null: no reading, a reading past its reset time (it counts as none),
+ * or no limit reached. `reading` is `{used, resets, at}`, `usage` the flow's `usage` (schema.cue): the stage whose `from` the percent has
+ * reached, and the pace cap when the percent is `pace.points` or more ahead of the share of the 7-day window elapsed since
+ * `resets` less a week; the lowest cap that applies wins. A reading's age never lifts its cap (`usageLine` says it is old). */
+export function usageCap(reading, usage, now) {
+  if (!reading || !usage) return null;
+  const t = new Date(now).getTime();
+  const resets = Date.parse(reading.resets);
+  if (!(t < resets)) return null;
+  const caps = usage.stages.filter((s) => reading.used >= s.from).map((s) => s.engineers);
+  const elapsed = Math.min(100, Math.max(0, ((t - (resets - WEEK_MS)) / WEEK_MS) * 100));
+  if (reading.used - elapsed >= usage.pace.points) caps.push(usage.pace.engineers);
+  if (!caps.length) return null;
+  return { engineers: Math.min(...caps), why: `${+reading.used.toFixed(1)}% of the week, resets ${usageTime(resets)}` };
+}
+
+/** The line status and now print: `usage: 90% of the week, resets 10 Dec 19:00 BRT: no new work (P0 only)`, `...: no cap` below every
+ * limit, and when the reading is older than `usage.staleHours` a request to record a new one. null with no reading or one past its reset. */
+export function usageLine(reading, usage, now) {
+  if (!reading || !usage) return null;
+  const t = new Date(now).getTime();
+  if (!(t < Date.parse(reading.resets))) return null;
+  const cap = usageCap(reading, usage, now);
+  const head = cap ? `${cap.why}: ${capSays(cap.engineers)}` : `${+reading.used.toFixed(1)}% of the week, resets ${usageTime(Date.parse(reading.resets))}: no cap`;
+  const age = t - Date.parse(reading.at);
+  return `usage: ${head}${age > usage.staleHours * 3600 * 1000 ? ` (read ${Math.floor(age / 3600000)}h ago: record a new one with usage <repo> --used <percent> --resets <time>)` : ""}`;
 }
 
 /** P0..P3 as the board's priority, in `priorities` (P to the board's word; Plane's by default). */
@@ -189,7 +260,8 @@ export function nextReady(queued, lane, cfg = {}) {
   });
   const order = pullOrder(rows, cfg.order ?? "ready");
   const name = cfg.name ?? "engineer";
-  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature)).ok);
+  const cap = lane.cap === undefined || lane.cap === null ? null : { engineers: lane.cap, why: "capped" };
+  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature), cap).ok);
   return first ? first.key : null;
 }
 

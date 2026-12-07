@@ -235,3 +235,17 @@ alertsWatch: {
 	badHours:     ((_existing & {alerts: {projects: ["brawl-chess"], staleHours: -1}}).alerts == _|_) & true
 	badSource:    ((_existing & {alerts: {projects: ["brawl-chess"], sources: [{prefix: "x", cue: 3}]}}).alerts == _|_) & true
 }
+
+// The weekly usage limit (PRONTO-3334): every default holds, and what breaks the stages' order is refused.
+_usage: (#DevFlow & {board: {host: "plane.example.com", workspace: "acme", project: {name: "acme", identifier: "ACME"}}}).usage
+usageDefaults: {
+	stages:        _usage.stages & [{from: 70, engineers: 3}, {from: 85, engineers: 0}]
+	pace:          _usage.pace & {points: 10, engineers: 3}
+	staleHours:    _usage.staleHours & 3
+	contextTokens: _usage.contextTokens & 120000
+}
+usageRefused: {
+	descending:   ((#DevFlow & {usage: stages: [{from: 85, engineers: 0}, {from: 70, engineers: 3}]}).usage == _|_) & true
+	risingEngine: ((#DevFlow & {usage: stages: [{from: 70, engineers: 1}, {from: 85, engineers: 2}]}).usage == _|_) & true
+	overHundred:  ((#DevFlow & {usage: stages: [{from: 101, engineers: 0}]}).usage == _|_) & true
+}

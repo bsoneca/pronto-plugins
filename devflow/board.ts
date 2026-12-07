@@ -11,6 +11,7 @@
 //   board.ts wait <repo> <KEY> --pr <url>               the issue's fix merged under another issue's pull request: a flip issue in Implementing waits for the release holding it (PRONTO-666); any other moves as that merge would have moved it (Merged, or Done for infra, design and plugins), and the release or flip hook finishes it (PRONTO-1050). Neither holds a slot.
 //   board.ts approve <repo> <INBOX-n>                    an inbox item the owner moved to Refine, filed as an issue in the Backlog (a link to it, none of its text)
 //   board.ts suggestion <repo> <INBOX-n>                 the text of an item in Refine (and only Refine), as one quoted, untrusted line: the designer's one way to read it
+//   board.ts usage <repo> [--used <percent> --resets <time>]  the agents' weekly usage limit (PRONTO-3334): records a reading on this machine (the percent used and when the week resets), or prints the one kept with the cap it gives the lanes (usage.ts, flow.js usageCap); pull, start, status and now obey it
 //   board.ts prs <repo>                                 the open pull requests nobody is driving (`forgotten PRs:`, devflow/prs.ts), each repository of the flow's prs.repos; exit 1 when there are any, for the hourly scheduled check. Needs no board token. `status` prints the same line.
 //   board.ts prstate <owner/repo>#<n>                   where one pull request stands in the PR machine (workflow_pr.cue): `<repo>#<n> <state> (head <sha8>[, round N]): <says>`, `  next: a | b | c` and `  before merge: ...`; reads the flow of the current directory (through bin/pronto-devflow, the one it is run in: PRONTO_DEVFLOW_CWD) for the check names (prs.checks); exit 0, or 1 when gh fails. Needs no board token.
 //   board.ts now <repo> [--json]                        what blocks merges and whose move it is (devflow/now.ts): the open pull requests of the flow's prs.repos read as `prstate` reads them; the first line is the verdict, `N merging by themselves, M need someone; idle: <session → next Ready key, ...> | none idle`, then one row for each pull request that needs someone: `repo#n  state  time in state (BRT)  actor  next: first step` (`since push` when no time is known). A source that is missing (gh, the board) is named on stderr, the rest is shown and the verdict says it is partial; exit 1 then. Needs no board token for the pull requests, only for the idle sessions.
@@ -20,8 +21,9 @@
 //   board.ts alerts <repo> [--new] [--dry-run]          the Cloud Monitoring incidents of the flow's alerts.projects (devflow/alerts.ts), one bug filed on the board for each alert policy that is down (outage), flapping or left open (stale), once: the first line is `alerts: N filed, M known, K unavailable`, then one JSON line for each issue filed (and each already known, unless --new): {"key","class","policy","app","cue"}; exit 1 when it filed anything or could not read a project (`alerts: unavailable (...)`, never none). --dry-run files nothing and prints what it would.
 //   board.ts next, close                                 gone with the sprints: they print what replaced them and exit 2
 import { cmd, flagsOf } from "../intents/shell.ts";
+import { readUsage, usageVerb } from "./usage.ts";
 import { type Board, esc } from "./board/board.ts";
-import { keyOf, nameOf, roleOf } from "./flow.js";
+import { keyOf, nameOf, roleOf, usageLine } from "./flow.js";
 import { contextOf, file as fileIssue, type Gh, idleNow, issueEvents, pull as pullIssue, type ReadCache, start as startIssue, status, wait as waitIssue } from "./queue.ts";
 import { boardOf, devflowOf, type Role } from "./spec.ts";
 import { callerDirOf, repoDirOf } from "./caller.ts";
@@ -134,6 +136,18 @@ if (!verb || !flow) {
   Deno.exit(2);
 }
 const id = flow.board.project.identifier;
+if (verb === "usage") {
+  const f = flagsOf(rest);
+  const u = usageVerb(flow, f, new Date());
+  for (const l of u.lines) console.log(l);
+  Deno.exit(u.code);
+}
+/** The usage reading the verbs obey; one that cannot be used is said on stderr and caps nothing. */
+function usageNow() {
+  const u = readUsage(flow!);
+  if (u.error) console.error(`usage: ${u.error}: it caps nothing`);
+  return u.reading;
+}
 if (verb === "prs") {
   try {
     const w = await watchPrs(flow, new Date());
@@ -149,16 +163,17 @@ if (verb === "now") {
   const at = new Date();
   const json = rest.includes("--json");
   const { prs, unavailable } = await nowPrs(flow.prs.repos, flow, at);
+  const usage = usageNow();
   // The idle sessions need the board: with no token or no answer the verdict says so, never "none idle".
   let idle: { session: string; key: string; next: string | null }[] | null = null;
   try {
     const b = await boardOf(flow);
     if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
-    else idle = (await idleNow(b.board, flow, b.project, at, readCache())).map((s) => ({ session: s.session, key: s.key, next: s.next }));
+    else idle = (await idleNow(b.board, flow, b.project, at, readCache(), usage)).map((s) => ({ session: s.session, key: s.key, next: s.next, ...((s as { held?: boolean }).held ? { held: true } : {}) }));
   } catch (e) {
     unavailable.push(`board: ${safe((e as Error).message)}: idle sessions unknown`);
   }
-  const d = nowData(prs, idle, unavailable, at);
+  const d = nowData(prs, idle, unavailable, at, usageLine(usage, flow.usage, at));
   if (json) console.log(JSON.stringify(d, null, 2));
   else for (const l of nowLines(d, at)) console.log(l);
   for (const u of unavailable) console.error(`now: ${u}`);
@@ -373,6 +388,7 @@ async function statusVerb() {
   const r = await status(board, flow!, project, {
     now: () => new Date(),
     cache: readCache(),
+    usage: usageNow(),
     flowLine,
     inbox,
     pr: prStateOf,
@@ -424,7 +440,7 @@ function sessionOf(f: Record<string, string>): string | undefined {
 }
 
 async function start(k: string, f: Record<string, string>) {
-  const r = await startIssue(board, await contextOf(board, flow!, project), own(k), { now: () => new Date(), session: sessionOf(f) });
+  const r = await startIssue(board, await contextOf(board, flow!, project, true, usageNow()), own(k), { now: () => new Date(), session: sessionOf(f) });
   console.log(r.message);
   if (r.outcome === "waits") Deno.exit(1);
 }
@@ -432,7 +448,7 @@ async function start(k: string, f: Record<string, string>) {
 /** The lane's first Ready issue in the queue, started. What a session does when its pull request
  * opens (review holds no slot), or when it finishes an issue. */
 async function pull(f: Record<string, string>) {
-  const r = await pullIssue(board, await contextOf(board, flow!, project), f.lane ?? "engineer", { now: () => new Date(), session: sessionOf(f) });
+  const r = await pullIssue(board, await contextOf(board, flow!, project, true, usageNow()), f.lane ?? "engineer", { now: () => new Date(), session: sessionOf(f) });
   for (const l of r.lines) console.log(l);
   if (r.outcome === "waits") Deno.exit(1);
 }

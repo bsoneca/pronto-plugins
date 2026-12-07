@@ -10,7 +10,8 @@ import * as run from '../../intents/run.ts';
 import { bottlenecks, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
 import { callerDirOf, repoDirOf } from '../../devflow/caller.ts';
 import { prLines } from '../../devflow/prs.ts';
-import { whyPrData, whyPrLines } from '../../devflow/now.ts';
+import { nowData, nowLines, whyPrData, whyPrLines } from '../../devflow/now.ts';
+import { readUsage, usageFile, usageVerb } from '../../devflow/usage.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
@@ -47,6 +48,7 @@ function flowOf(seed) {
     roles: { backlog: 'Backlog', refine: 'Refine', ready: 'Ready', implementing: 'Implementing', review: 'Review', merged: 'Merged', live: 'Live', done: 'Done', cancelled: 'Cancelled' },
     states: SPEC,
     team: { featureEngineers: 3, ...(seed.team ?? { engineers: 6, sre: 1, architect: 1, product: 1 }) },
+    usage: { stages: [{ from: 70, engineers: 3 }, { from: 85, engineers: 0 }], pace: { points: 10, engineers: 3 }, staleHours: 3, contextTokens: 120000 },
     infra: ['infra'],
     design: ['design'],
     released: seed.released ?? ['aprende'],
@@ -256,7 +258,7 @@ export async function pulls(seed, lane, n, session = undefined) {
   const f = boardOf(seed);
   const flow = flowOf(seed);
   const now = new Date(seed.now);
-  const ctx = await contextOf(f.board, flow, 'p-acme');
+  const ctx = await contextOf(f.board, flow, 'p-acme', true, seed.reading ?? null);
   const started = [];
   let error = null;
   try {
@@ -296,7 +298,7 @@ export async function waited(seed, key, url, gh = {}) {
 export async function starts(seed, key, claim = false, session = undefined) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
-  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme', true, seed.reading ?? null);
   let error = null;
   let o = {};
   try {
@@ -410,7 +412,7 @@ export function workflowMdCompact() {
     ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'], ['Incident (Cloud Monitoring)', 'is filed again once a complete run has seen it clear'], ['Owner asks (notify)', 'never on an agent'], ['Owner asks (notify)', "their exact words"], ['Pull request', 'even when every other check passed'],
   ];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1500,
+    under: md.split(/\s+/).filter(Boolean).length < 1650,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
     missing,
     askMissing,
@@ -483,7 +485,7 @@ export async function statusRuns(seed, runs = 1) {
     for (const k of Object.keys(f.served)) delete f.served[k];
     const lines = [];
     const res = await statusOf(f.board, flow, 'p-acme', {
-      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), pr: (url) => { asked.push(url); return Promise.resolve(seed.prRead?.[url] ?? { read: true, pr: null }); }, lastCommit: () => Promise.resolve(seed.commit ?? null), print: (l) => lines.push(l),
+      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), usage: seed.reading ?? null, pr: (url) => { asked.push(url); return Promise.resolve(seed.prRead?.[url] ?? { read: true, pr: null }); }, lastCommit: () => Promise.resolve(seed.commit ?? null), print: (l) => lines.push(l),
     });
     for (const t of (seed.touches ?? []).filter((x) => x.after === r)) {
       const i = f.issues['p-acme'].find((x) => x.sequence_id === t.seq);
@@ -1955,4 +1957,41 @@ export function callerRuns(rows) {
     const caller = callerDirOf(env ?? undefined, cwd);
     return [caller, repoDirOf(arg ?? undefined, caller)];
   });
+}
+
+/** The `usage` verb (devflow/usage.ts) on a temporary cache folder: each step is `{flags, at}` (the verb's flags and its clock) or `{raw}`
+ * (a file's text written as it is, to say an invalid one); what each said and its code, and the file's reading after the last (and its error). */
+export function usageRuns(steps) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  try {
+    const flow = flowOf({});
+    const out = [];
+    for (const st of steps) {
+      if (st.raw !== undefined) {
+        Deno.mkdirSync(`${dir}/pronto-devflow`, { recursive: true });
+        Deno.writeTextFileSync(usageFile(flow), st.raw);
+        continue;
+      }
+      out.push(usageVerb(flow, st.flags ?? {}, new Date(st.at)));
+    }
+    const kept = readUsage(flow);
+    return { runs: out, reading: kept.reading, error: kept.error ?? null, file: (() => { try { return Deno.readTextFileSync(usageFile(flow)); } catch { return null; } })() };
+  } finally {
+    if (was === undefined) Deno.env.delete('XDG_CACHE_HOME');
+    else Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The lines `now` prints for no pull requests, the idle sessions `idle` and the usage line `usage`. */
+export function nowUsageLines(idle, usage) {
+  const at = '2026-12-07T15:00:00Z';
+  return nowLines(nowData([], idle, [], at, usage), at);
+}
+
+/** Whether a rule of the workflow's machines says `needle` (the usage rules, which a prose rule is held to by its words). */
+export function workflowRuleHas(needle) {
+  return JSON.stringify(workflowJson()).includes(needle);
 }

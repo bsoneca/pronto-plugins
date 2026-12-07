@@ -38,9 +38,12 @@ Rules:
 - the order in force is the flow's queue.order, filed in this repository, never readiness (devflow/devflow.cue: "We are not making features readiness a FIFO")
 - only a bug at a priority of queue.jump jumps; no other issue is ordered by priority (pronto-plugins:devflow/dev-flow.md: "Priority orders nothing else: a P1 feature waits its turn like any other.")
 - a P0 starts past the slots, so a full lane still starts it (pronto-plugins:devflow/flow.js: "P0: starts past the slots")
+- the lead records the weekly usage at each status check (usage <repo> --used <percent> --resets <time>) and starts nothing above the cap (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
+- from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
+- at a cap of 0: finish what is running, merge what is ready, keep production watch and releases going (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
 - some engineer slots take only feature issues; the rest take any (pronto-plugins:devflow/schema.cue: "How many of the engineer slots take only feature issues")
 - one issue at a time in Implementing for each person (pronto-plugins:devflow/dev-flow.md: "**WIP is 1 in Implementing per person**")
-- when an engineer's pull request opens, its session pulls the next issue (pronto-plugins:devflow/dev-flow.md: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,")
+- when an engineer's pull request opens, a fresh agent pulls the next issue (pronto-plugins:devflow/dev-flow.md: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,")
 - an engineer is never idle while the queue holds work (pronto-plugins:skills/pronto-sprint-plan/SKILL.md: "No idle engineer, ever.")
 - an issue that waits longer than queue.starvingDays in Ready is starving, and status says so (pronto-plugins:devflow/dev-flow.md: "`queue.starvingDays` (default 3) is how long an issue may wait in Ready before `starving:` names it.")
 - an on-hold issue is skipped by the queue and returns to its place when the label is lifted (owner, 2026-12-04: "the queue skips an issue labelled on-hold; lifting the label returns it to its place")
@@ -59,6 +62,9 @@ Rules:
 
 Rules:
 - a red check sends the session back to that pull request until it is green (owner, 2026-11-16: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails.")
+- one issue, one agent: the next issue goes to a fresh agent with a short brief, and so does the next pull request to a reviewer; the slot is filled by a fresh agent, not by the same session, and only within the usage cap (this narrows the fresh branch rule) (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
+- an agent whose context passes usage.contextTokens commits, writes a short handoff and ends; a fresh one continues (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
+- an agent waits for a test or a check with one background command that ends when it does, never by polling (owner, 2026-12-07: "About token consumption. Fix the pronto-plugins workflow to support what we said here.")
 
 Never:
 - starting a newer key while an older one waits at the head of the queue (pronto-plugins:devflow/dev-flow.md: "pulls the oldest filed")
