@@ -426,3 +426,19 @@ export async function psqlSeen() {
     return new TextDecoder().decode(r.stdout).trim().split("\n");
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+
+// What tests/slow.ts makes of SLOW (PRONTO-1092): a fresh deno imports it with SLOW as given (null: unset) and no gate variables, and says the `slow` text it exported, or that the import threw.
+export async function slowOf(slowEnv) {
+  const dir = await Deno.makeTempDir();
+  try {
+    const mod = new URL("../../harness/files/tests/slow.ts", import.meta.url).href;
+    await Deno.writeTextFile(`${dir}/m.ts`, `import { slow } from "${mod}";\nconsole.log(JSON.stringify({ slow }));\n`);
+    const env = { ...Deno.env.toObject() };
+    for (const k of ["SLOW", "SLOW_GATE", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL"]) delete env[k];
+    if (slowEnv != null) env.SLOW = slowEnv;
+    const r = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", `${dir}/m.ts`], env, clearEnv: true, stdout: "piped", stderr: "piped" }).output();
+    const text = (b) => new TextDecoder().decode(b);
+    if (!r.success) return { threw: true, said: text(r.stderr).includes("SLOW is 1 or <cpu>,<latency ms>, not ") };
+    return { threw: false, slow: JSON.parse(text(r.stdout)).slow };
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

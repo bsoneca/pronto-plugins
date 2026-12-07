@@ -33,7 +33,7 @@ const asked = Deno.env.get("SLOW") ?? "";
 const [cpu, latency] = asked === "" || asked === "0" ? [0, 0]
   : asked === "1" ? [4, 300]
   : asked.split(",").map(Number);
-if (asked !== "" && !(cpu >= 1 && latency >= 0)) throw new Error(`SLOW is 1 or <cpu>,<latency ms>, not ${asked}`);
+if (asked !== "" && asked !== "0" && !(cpu >= 1 && latency >= 0)) throw new Error(`SLOW is 1 or <cpu>,<latency ms>, not ${asked}`);
 
 export const slow = cpu ? `a CPU ${cpu} times slower and ${latency} ms on every request` : "";
 
