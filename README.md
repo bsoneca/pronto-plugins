@@ -43,6 +43,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [probe](probe/README.md): a journey run against the released app every few seconds, and an alert naming the flag write just before it broke.
 - [machine](machine/README.md): one Mac's budget: the `cue` wrapper (memory and cores from the slot pool, only what changed vetted or exported), its watchdog and shared memory, installed by `bin/pronto-machine`.
 - [harness](harness/README.md): the test files every pronto app holds the same (slot.ts, unit.ts and its schema, lint.ts, browser.ts, and the scenarios' runner, schema and selector), written by `bin/pronto-harness`.
+- [factory](factory/README.md): the software factory's tools; first the cost ledger, every Claude request on a Mac with its price, issue and pull request: `bin/pronto-factory ledger import|report`.
 - [graph](graph/README.md): the dependency graph of a repository of pronto apps, read from the references in its code: which apps a change reaches, and a key for each CI part from the git trees of what it reads, written by `bin/pronto-graph`.
 - [release-cron](release-cron/README.md): an app released to production on a schedule, from main, by launchd.
 - [runners](runners/README.md): GitHub Actions runners on your own cluster, an ARC scale set per repository sharing one BuildKit.
