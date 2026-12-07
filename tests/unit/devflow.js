@@ -173,7 +173,7 @@ function boardOf(seed) {
     },
     links: (_p, iid) => {
       if (seed.failLinks) throw new Error('plane GET links: 500');
-      return (linked[iid] ?? []).map((l) => ({ ...l }));
+      return [...(seed.links?.[iid] ?? []).map((url) => ({ url })), ...(linked[iid] ?? []).map((l) => ({ ...l }))];
     },
     link: (_p, iid, url) => { write('link', iid, url); (linked[iid] ??= []).push({ url }); },
     // The cycle calls are logged too: a case can say that none was made.
@@ -469,11 +469,13 @@ export async function filed(seed, flags) {
 
 /** `status` as the verb runs it (devflow/queue.ts status), `runs` times on one board with the cache the verb
  * keeps between runs; the git and gh probes answer nothing. Each run: the lines printed in order, the JSON,
- * the failures, every request the board served (and its activity and links reads among them) and the writes. */
+ * the failures, every request the board served (and its activity and links reads among them), the writes and the pull request addresses it asked `pr` about. The seed's `links` `{issue id: [urls]}` are the board's links, `prRead` `{url: what prStateOf says}` (a url
+ * not in it reads as not open) and `commit` the newest commit time of every key. */
 export async function statusRuns(seed, runs = 1) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
-  const flow = flowOf(seed);
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } } };
+  const asked = [];
   const kept = new Map();
   const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
   const out = [];
@@ -481,7 +483,7 @@ export async function statusRuns(seed, runs = 1) {
     for (const k of Object.keys(f.served)) delete f.served[k];
     const lines = [];
     const res = await statusOf(f.board, flow, 'p-acme', {
-      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), pr: () => Promise.resolve(null), lastCommit: () => Promise.resolve(null), print: (l) => lines.push(l),
+      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), pr: (url) => { asked.push(url); return Promise.resolve(seed.prRead?.[url] ?? { read: true, pr: null }); }, lastCommit: () => Promise.resolve(seed.commit ?? null), print: (l) => lines.push(l),
     });
     for (const t of (seed.touches ?? []).filter((x) => x.after === r)) {
       const i = f.issues['p-acme'].find((x) => x.sequence_id === t.seq);
@@ -489,7 +491,8 @@ export async function statusRuns(seed, runs = 1) {
       i.updated_at = t.updated;
       if (t.move) f.moves[i.id].push({ to: `s-acme-${t.move.state}`, at: t.move.at });
     }
-    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, reads: f.served.comments ?? 0, writes: f.take() });
+    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, reads: f.served.comments ?? 0, writes: f.take(), asked: [...asked] });
+    asked.length = 0;
   }
   return out;
 }
@@ -1474,7 +1477,14 @@ export function wantedRuns(events, now, days, probes) {
 const MCP_REPOS = ['acme/app', 'acme/web'];
 const MCP_SECRET = 'tok-secret-0123456789';
 
-/** A gh that answers the reads the server makes from `opts` (`prs` the open pull requests of each repository, `ghErr` an error text every call fails with) and records each call. */
+/** What `gh pr view` answers for a pull request of a `kind` (`green`: open, ci passed, auto-merge armed; `red`: a check failed; `unarmed`: no auto-merge; `closed`: merged), `over` laid on it. */
+function viewOf(kind = 'green', over = {}) {
+  const hex = 'a'.repeat(40);
+  const run = [{ name: 'ci', status: 'COMPLETED', conclusion: kind === 'red' ? 'FAILURE' : 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }];
+  return { state: kind === 'closed' ? 'MERGED' : 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: run, autoMergeRequest: kind === 'unarmed' ? null : { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...over };
+}
+
+/** A gh that answers the reads the server makes from `opts` (`prs` the open pull requests of each repository, `kinds` `{owner/repo#n: kind}` how each pull request views (`viewOf`, or `unread`: gh cannot read it), `ghErr` an error text every call fails with) and records each call. */
 function mcpGh(opts, calls) {
   // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
   return async (args) => {
@@ -1483,8 +1493,10 @@ function mcpGh(opts, calls) {
     if (args[0] === 'pr' && args[1] === 'list') return { ok: true, err: '', out: JSON.stringify(((opts.prs ?? {})[args[args.indexOf('--repo') + 1]] ?? []).map((number) => ({ number }))) };
     if (args[0] === 'pr' && args[1] === 'view') {
       if (opts.viewFails && String(args[2]).startsWith('https://')) return { ok: false, out: '', err: 'gh: no such pull request\n' };
-      const hex = 'a'.repeat(40);
-      return { ok: true, err: '', out: JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }], autoMergeRequest: { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...(opts.view ?? {}) }) };
+      const at = String(args[2]).startsWith('https://') ? /github\.com\/(.+)\/pull\/(\d+)$/.exec(args[2]) : [null, args[args.indexOf('--repo') + 1], args[2]];
+      const kind = opts.kinds?.[`${at?.[1]}#${at?.[2]}`];
+      if (kind === 'unread') return { ok: false, out: '', err: 'gh: no such pull request\n' };
+      return { ok: true, err: '', out: JSON.stringify(viewOf(kind, opts.view)) };
     }
     if (args[0] === 'api' && args.includes('--paginate')) return { ok: true, err: '', out: '' };
     // The pull request's timeline (opts.timeline: the pullRequest object of the answer), for the history `why` replays.
@@ -1780,37 +1792,108 @@ export async function mcpFlowRun(seed, steps) {
   return out;
 }
 
-/** `board.ts why <KEY>` run as a process (the way a session runs it) on a copy of this repository's flow, a fake Plane that answers in the process's own `fetch` (a preload) with one Implementing issue and no link, no gh (nothing is linked) and a
- * directory that is no git repository: its exit code and what it printed. */
-export function whyIssueCli(key) {
+/** `board.ts why <KEY>` run as a process (the way a session runs it) on a copy of this repository's flow, a fake Plane that answers in the process's own `fetch` (a preload, which also fixes the clock at the seed's `now`) with one Implementing issue
+ * (updated 2026-11-16 10:00 UTC) and the links of `spec.links` (urls), a fake `gh` first on PATH that answers each `pr view` as `spec.kinds` `{owner/repo#n: kind}` says (`viewOf`; `unread` fails, a pull request not named is no pull request) and logs every address it is asked of, and a
+ * directory that is no git repository (`spec.json`: with --json, the JSON parsed), or with `spec.commit` a git repository with a branch of the issue's key whose newest commit is that time: its exit code, what it printed and the pull request addresses gh was asked of. */
+export function whyIssueCli(key, spec = {}) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
+    Deno.mkdirSync(`${dir}/bin`);
+    Deno.mkdirSync(`${dir}/gh`);
     Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GH_FAKE: `${dir}/gh` };
+    if (spec.commit) {
+      const git = (...args) => { const r = new Deno.Command('git', { args: ['-C', `${dir}/repo`, '-c', 'commit.gpgsign=false', ...args], env: { ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: spec.commit, GIT_COMMITTER_DATE: spec.commit }, stdout: 'null', stderr: 'piped' }).outputSync(); if (!r.success) throw new Error(new TextDecoder().decode(r.stderr)); };
+      git('init', '-q');
+      git('checkout', '-q', '-b', 'feat/pronto-1-work');
+      git('commit', '-q', '--allow-empty', '-m', 'x');
+    }
+    const kinds = Object.entries(spec.kinds ?? {});
+    for (const kind of new Set(kinds.map(([, k]) => k).filter((k) => k !== 'unread'))) Deno.writeTextFileSync(`${dir}/gh/${kind}.json`, JSON.stringify(viewOf(kind)));
+    Deno.writeTextFileSync(`${dir}/gh/kinds`, kinds.map(([ref, kind]) => `https://github.com/${ref.replace('#', '/pull/')}\t${kind}\n`).join(''));
+    Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh
+if [ "$1 $2" = "pr view" ]; then
+  case "$3" in https://*) url="$3" ;; *) url="https://github.com/$5/pull/$3" ;; esac
+  echo "$url" >> "$GH_FAKE/asked"
+  kind=$(grep -F "$url	" "$GH_FAKE/kinds" | cut -f2)
+  if [ -z "$kind" ] || [ "$kind" = unread ]; then echo "gh: no such pull request" >&2; exit 1; fi
+  cat "$GH_FAKE/$kind.json"
+  exit 0
+fi
+if [ "$1" = api ]; then case "$2" in *comments*|*files*) exit 0 ;; esac; fi
+echo "gh: no network" >&2
+exit 1
+`, { mode: 0o755 });
     Deno.writeTextFileSync(`${dir}/plane.js`, `
+const FIXED = Date.parse(${JSON.stringify(spec.now ?? DEFAULT_NOW)});
+const RealDate = Date;
+globalThis.Date = class extends RealDate { constructor(...a) { a.length ? super(...a) : super(FIXED); } static now() { return FIXED; } };
 const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
-const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-17T10:00:00Z', labels: [] };
+const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-16T10:00:00Z', labels: [] };
 const answers = {
   '/workspaces/pronto/projects/': [{ id: 'p1', name: 'pronto', identifier: 'PRONTO' }],
   '/workspaces/pronto/projects/p1/states/': states,
   '/workspaces/pronto/projects/p1/labels/': [],
   '/workspaces/pronto/projects/p1/modules/': [],
   '/workspaces/pronto/issues/PRONTO-1/': issue,
-  '/workspaces/pronto/projects/p1/issues/i-1/activities/': [{ field: 'state', new_identifier: 's-Implementing', old_identifier: null, created_at: '2026-11-17T10:00:00Z' }],
-  '/workspaces/pronto/projects/p1/issues/i-1/links/': [],
+  '/workspaces/pronto/projects/p1/issues/i-1/activities/': [{ field: 'state', new_identifier: 's-Implementing', old_identifier: null, created_at: '2026-11-16T10:00:00Z' }],
+  '/workspaces/pronto/projects/p1/issues/i-1/links/': ${JSON.stringify((spec.links ?? []).map((url, n) => ({ id: `l${n}`, url })))},
 };
 globalThis.fetch = (url) => {
   const a = answers[new URL(String(url)).pathname.replace('/api/v1', '')];
   return Promise.resolve(a === undefined ? new Response('{"detail":"not faked"}', { status: 404 }) : new Response(JSON.stringify(a), { status: 200 }));
 };
 `);
-    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache` };
-    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/board.ts', import.meta.url).pathname, 'why', key, `${dir}/repo`], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/board.ts', import.meta.url).pathname, 'why', key, ...(spec.json ? ['--json'] : []), `${dir}/repo`], env, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
-    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr) };
+    let asked = [];
+    try { asked = Deno.readTextFileSync(`${dir}/gh/asked`).split('\n').filter(Boolean); } catch { /* gh was never run */ }
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), asked, ...(spec.json ? { json: JSON.parse(text(r.stdout)) } : {}) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** One issue holding a slot, updated 2026-11-16 10:00 UTC, with `spec.links` `[{repo, n, kind}]` (kinds as `viewOf`, `unread`) and `spec.commit` (the newest commit of a branch naming its key, or none), why-ed by the three surfaces that say what is wrong with it:
+ * the terminal (`board.ts why`, as a process, on bsoneca/pronto-plugins, which it prints as acme/app and PRONTO as ACME), the MCP server's `why` and `status`' stuck lines, all on the same clock. For each: its cause (status: its stuck line, or null), the exit code or failures,
+ * and what gh (status: its probe) was asked of other/zzz, a repository outside the flow's. */
+export async function whySurfaces(spec) {
+  // A link as the board holds it: `as` the spelling of its repository, `suffix` what follows the number (`/files`, `#issuecomment-1`).
+  const asTerm = (repo) => (repo === 'acme/app' ? 'bsoneca/pronto-plugins' : repo === 'Acme/app' ? 'Bsoneca/pronto-plugins' : repo);
+  const urlOf = (l, repo = l.as ?? l.repo) => `https://github.com/${repo}/pull/${l.n}${l.suffix ?? ''}`;
+  const bare = (l, repo = l.repo) => `https://github.com/${repo}/pull/${l.n}`;
+  const kinds = Object.fromEntries(spec.links.map((l) => [`${l.repo}#${l.n}`, l.kind]));
+  const outside = (u) => u.includes('other/zzz');
+  const term = whyIssueCli('PRONTO-1', { links: spec.links.map((l) => urlOf(l, asTerm(l.as ?? l.repo))), kinds: Object.fromEntries(spec.links.map((l) => [`${asTerm(l.repo)}#${l.n}`, l.kind])), commit: spec.commit });
+  const normal = (t) => t.replaceAll('bsoneca/pronto-plugins', 'acme/app').replaceAll('Bsoneca/pronto-plugins', 'Acme/app').replaceAll('PRONTO-', 'ACME-');
+  const mcp = await mcpRun({ issues: [{ seq: 1, state: 'Implementing', name: 'one', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state: 'Implementing', at: '2026-11-16T10:00:00Z' }] }] }, [{ tool: 'why', args: { target: 'ACME-1' } }], { links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, kinds, git: spec.commit ? `refs/heads/feat/acme-1-work\t${spec.commit}\n` : undefined });
+  const prRead = Object.fromEntries(spec.links.map((l) => [bare(l), l.kind === 'unread' ? { read: false } : l.kind === 'closed' ? { read: true, pr: null } : { read: true, pr: { ci: l.kind === 'red' ? 'fail' : 'pass', auto: l.kind !== 'unarmed' } }]));
+  const [status] = await statusRuns({ issues: [{ seq: 1, state: 'Implementing', name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z' }], links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, prRead, commit: spec.commit ?? null });
+  return {
+    terminal: { cause: /^ {2}stuck: (.*)$/m.exec(normal(term.stdout))?.[1] ?? null, code: term.code, outside: term.asked.filter(outside) },
+    mcp: { cause: mcp.results[0].data?.cause ?? mcp.results[0].text, outside: mcp.ghCalls.filter(outside) },
+    status: { line: status.lines.find((l) => l.startsWith('stuck:')) ?? null, failures: status.failures, outside: status.asked.filter(outside) },
+  };
+}
+
+/** `why` of an issue (why.ts `whyIssue` and `whyIssueLines`) in process on a fake board and gh: the issue in `spec.state` (Implementing), linked to `spec.links` (urls) that read as `spec.kinds` `{owner/repo#n: kind}` say, `spec.timeline` the pull request timeline gh answers
+ * (so a history can be read). Returns whether it failed (the terminal's exit 1), its lines, the cause, `prs` of its data, the last line, and whether it is, trimmed, the same as the `next:` line `prstate` prints for acme/app#5 (`sameNext`), and each gh call. */
+export async function whyIssueRun(spec) {
+  const { whyIssue, whyIssueLines } = await import('../../devflow/why.ts');
+  const { prFacts, prLines } = await import('../../devflow/prs.ts');
+  const state = spec.state ?? 'Implementing';
+  const seed = { now: DEFAULT_NOW, issues: [{ seq: 1, state, name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state, at: '2026-11-16T10:00:00Z' }] }], links: { 'i-acme-1': spec.links } };
+  const f = boardOf(seed);
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
+  const calls = [];
+  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline }, calls);
+  const at = new Date(DEFAULT_NOW);
+  const r = await whyIssue(f.board, 'p-acme', flow, 'ACME-1', at, { gh, repo: '/work/acme', git: () => Promise.resolve({ ok: false, out: '', err: '' }), say: (e) => String(e.message ?? e) });
+  const lines = whyIssueLines(r, at);
+  let sameNext = null;
+  if (spec.timeline) sameNext = lines.at(-1).trim() === prLines('acme/app', 5, await prFacts('acme/app', 5, flow, at, gh)).find((l) => l.startsWith('  next:')).trim();
+  return { failed: r.failed, lines, cause: r.data.cause, prs: r.data.prs, last: lines.at(-1), sameNext, ghCalls: calls.map((c) => c.join(' ')) };
 }
 
 /** `srcOf` on the sources a pull request's or an issue's history can have (the flow's checks are ci, gate and the two Codex reviews). */
