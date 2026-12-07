@@ -133,7 +133,7 @@ export async function previewCycle(c = {}) {
 // `probes` the [name, spec] list, `upCode`/`downCode` the commands' exits. `events` is what happened in sequence (a repeat is `x<n>`): "up", "held" (the port
 // checked), "reach" (a forward started), "ask <path>", "reach stop", "down"; `bad` what failed; `waited` the virtual seconds the run took.
 export async function previewDrive(c = {}) {
-  const { origin = 'https://rc.example', reach = null, answers = {}, probes = [['home', { path: '/' }], ['player', { path: '/player/1', has: ['rc'] }]], upCode = 0, downCodes = [0] } = c;
+  const { origin = 'https://rc.example', reach = null, answers = {}, probes = [['home', { path: '/' }], ['player', { path: '/player/1', has: ['rc'] }]], upCode = 0, downCodes = [0], maintenanceExit } = c;
   const pv = { up: ['mise', 'run', 'up'], down: ['mise', 'run', 'down'], origin, ...(reach ? { reach } : {}) };
   const events = [];
   const turns = {};
@@ -154,7 +154,7 @@ export async function previewDrive(c = {}) {
     sleep: (ms) => { t += ms; return Promise.resolve(); },
     now: () => t, say: () => {}, stopped: () => false, interrupted: () => false,
   };
-  const { bad, downCode } = await previewRun(pv, io, previewProbes(Object.fromEntries(probes)), 'stopped by a signal');
+  const { bad, downCode } = await previewRun(pv, io, previewProbes(Object.fromEntries(probes)), 'stopped by a signal', maintenanceExit);
   const runs = events.reduce((a, e) => (a.at(-1)?.[0] === e ? a.at(-1)[1]++ : a.push([e, 1]), a), []).map(([e, n]) => (n > 1 ? `${e} x${n}` : e));
   return { events: runs, bad, downCode, waited: Math.round(t / 1000), deadline: previewAnswerWait / 1000 };
 }

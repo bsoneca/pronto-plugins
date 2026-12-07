@@ -29,6 +29,8 @@ export const activeLine = (app, pid, started, phase) => JSON.stringify({ app, pi
 // 255; either way, what the node serves decides (landed)
 // (PRONTO-758: two such drops on 2026-11-18, 07:05 and 11:34 BRT, the path to the node losing packets for minutes).
 export const sshDropped = (code) => code === 255;
+// The target's `maintenanceExit` (none when the app names none): the exit of a release or a preview's up that is live with its maintenance failed.
+export const maintenanceFailed = (code, maintenanceExit) => Number.isInteger(maintenanceExit) && code === maintenanceExit;
 // A release whose ssh dropped has landed when the node serves the commit it was releasing (`serving`, read after the
 // drop): the release ran to its end on the node, its update-ref too, and only the session died. That holds only when
 // `serving` reads what is written after the release finished (`afterRelease`, the target's servingAfterRelease); a
@@ -1034,7 +1036,7 @@ export const previewAnswerWait = 10 * 60_000;
 // io: up() and down() -> {code}; heldOnce() -> the addresses that answer on the preview's port now; startReach(cmd) -> {status:
 // Promise<{code}>, stop()}; ask(path, spec) -> {status, body, location} (spec null for `/`), throwing when nothing answers; sleep(ms),
 // now(), say(text), stopped(); `probes` the [name, spec] list the preview is asked; `signal` the reason a signal gives.
-export const previewRun = async (pv, io, probes, signal) => {
+export const previewRun = async (pv, io, probes, signal, maintenanceExit) => {
   const bad = [];
   let reach;
   let downCode = null;
@@ -1045,8 +1047,11 @@ export const previewRun = async (pv, io, probes, signal) => {
   try {
     const up = await io.up();
     unknown = sshDropped(up.code);
+    // An `up` that ended with the target's maintenanceExit is up: the preview serves, only its maintenance failed.
+    const upMaint = maintenanceFailed(up.code, maintenanceExit);
+    if (upMaint) io.say(`preview: up exited ${up.code}: the preview is live, its maintenance failed; the probes run`);
     if (unknown) bad.push(`the preview (${pv.up.join(" ")}) lost its connection (exit ${up.code}): what runs on the node is unknown, so it is not removed and its record stays`);
-    else if (up.code !== 0) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
+    else if (up.code !== 0 && !upMaint) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
     else if (!io.stopped() && pv.reach) {
       // The port is the forward's alone (previewPortAddresses): what answers there now is someone else's listener, which the
       // probes would ask in the preview's place. A listener still closing (the kill rehearsal's own forward on the same port) is given
@@ -1062,7 +1067,7 @@ export const previewRun = async (pv, io, probes, signal) => {
       const why = previewPortHeld(pv.origin, held);
       if (why) bad.push(why);
     }
-    if (up.code === 0 && !bad.length && !io.stopped()) {
+    if ((up.code === 0 || upMaint) && !bad.length && !io.stopped()) {
       // In a process group of its own, so ending it ends the ssh forward and what it started; its stdin stays open (nothing
       // is written to it), which is how the remote side knows to stop: it reads it until the connection closes.
       const fwd = pv.reach;

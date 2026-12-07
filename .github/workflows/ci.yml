@@ -103,6 +103,8 @@ jobs:
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/origin_test.sh
           # a target's preRelease check: refused is no verdict, nothing released; the release follows only a check that passed: PRONTO-933
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/prerelease_test.sh
+          # a target's maintenanceExit: a release that is live with its maintenance failed goes on and is told; no default
+          sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/maintenance_test.sh
           # each app's run fetches main into a ref of its own: another git's lock on origin/main does not stop it: PRONTO-962
           sayt --script tools.nu mise exec deno@2.5.0 -- bash release-cron/fetchref_test.sh
           # the owner's pause latch and the private pause each stop a run, neither clearing the other; a cd.cue naming another app refuses: PRONTO-2544, PRONTO-3185

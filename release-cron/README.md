@@ -327,6 +327,14 @@ before PRONTO-758. Studio's `refs/released/studio`, written after `release@k8s` 
 worktree's HEAD does not (Bonk Chess's moves before `mise install` and `release@k8s`, so a drop after the checkout would
 count as released while the old pods still serve; PRONTO-870).
 
+`maintenanceExit` (no default: a target that does not name it keeps every non-zero exit a failure) is the exit status of
+`release`, and of the preview's `up`, that means "live, its maintenance failed": the node engine ends with 3 after a release that
+is served while the upkeep after it (the registry's prune and its bookkeeping) failed. A release that ends with it goes on as after
+exit 0 (confirm, the revision, hooks, the flags record) and ends `released`; the run's record has `maintenanceFailed`, its log line
+and the `notify` channel say so, and the job's exit stays 0. A preview whose `up` ends with it is up: the probes run and `down` runs;
+a failed probe still fails it. Nothing is skipped because of it: a confirm or probe that fails fails the run, and 255, the rehearsal's
+and the pre-release check's exits (3 among them, which stay "no verdict") are unchanged.
+
 `preview.origin` is either `http://localhost:<port>` (the default, `http://localhost:18080`), reached through `preview.reach`, a
 forward the run starts and kills, which is then required; or a long-lived `https://` origin (scheme, host, optional port: no
 userinfo, path, query or fragment, and no loopback host, so `https://rc.bonkchess.com`), already reachable, which has no `reach`.

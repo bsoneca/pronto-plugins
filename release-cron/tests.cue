@@ -199,3 +199,9 @@ _preT: #Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving:
 preReleaseNone: (_preT.target.preRelease == _|_) & true
 preReleaseSet:  (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: ["sh", "-c", "check"]}}).target.preRelease & ["sh", "-c", "check"]
 preReleaseEmptyRefused: [if (#Cron & {watch: ["x"], probes: {}, target: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example", preRelease: []}}) == _|_ {"refused"}, "accepted"][0] & "refused"
+
+// A target says which exit of its release means "live, its maintenance failed" (maintenanceExit); it has no default, so another engine's exit 3 keeps failing the run.
+_maintT: {release: ["./r.sh"], serving: ["./s.sh"], origin: "https://x.example"}
+maintenanceNone:  ((#Cron & {watch: ["x"], probes: {}, target: _maintT}).target.maintenanceExit == _|_) & true
+maintenanceNamed: (#Cron & {watch: ["x"], probes: {}, target: _maintT & {maintenanceExit: 3}}).target.maintenanceExit & 3
+maintenanceRefused: {for n in [0, 124, 126, 127, 128, 255, "3"] {"\(n)": [if (#Cron & {watch: ["x"], probes: {}, target: _maintT & {maintenanceExit: n}}) == _|_ {"refused"}, "accepted"][0] & "refused"}}
