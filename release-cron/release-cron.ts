@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, rootOurs, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -1026,67 +1026,97 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // its own, so the tree is read from ps (every descendant of the child) and each process and group
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
 type Proc = { pid: number; ppid: number; pgid: number; start: string };
-// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is.
-const procs = (): Proc[] => sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30).out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
-// The start time each child had when it was spawned (child()): once it has ended, its pid may be another process's, whose tree must never be read as the child's.
+// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is. A read that fails (`ps` exits nonzero, or lists nothing, not even this
+// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on.
+const procs = (): Proc[] | null => {
+  for (let i = 0; i < 3; i++) {
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30);
+    if (!o.ok) continue;
+    const rows = o.out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+    if (rows.some((r) => r.pid === Deno.pid)) return rows;
+  }
+  return null;
+};
+// The start time each child had when it was spawned (child()), kept after it ends until the next child spawned with that pid, and the children that have ended (waited for): from then
+// on its pid is free for any process, whose tree must never be read as the child's nor be signalled (cron.js rootOurs).
 const rootStart = new Map<number, string>();
-const treeOf = (root: number, rows: Proc[]) => {
-  const was = rootStart.get(root);
-  if (was !== undefined && stillThere([{ pid: root, start: was }], rows).length === 0) return [] as Proc[];
-  const pids = new Set([root]);
+const rootEnded = new Set<number>();
+const rootIs = (root: number, rows: Proc[] | null) => rootOurs({ ended: rootEnded.has(root), was: rootStart.get(root), pid: root }, rows);
+// The processes of `rows` that are one of `roots` or descend from one.
+const descendants = (roots: number[], rows: Proc[]) => {
+  const pids = new Set(roots);
   for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
   return rows.filter((r) => pids.has(r.pid));
 };
-const tree = (root: number) => { const mine = treeOf(root, procs()); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
-const send = (root: number, sig: string) => {
-  const t = tree(root);
-  for (const g of t.groups) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
-  for (const p of t.pids) sh("kill", [`-${sig}`, String(p)], undefined, {}, 10);
+const treeOf = (root: number, rows: Proc[]) => rootIs(root, rows) ? descendants([root], rows) : [] as Proc[];
+// The pids and groups of a child's tree now; empty when ps cannot be read.
+const tree = (root: number) => { const rows = procs(); const mine = rows === null ? [] : treeOf(root, rows); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
+const signalTree = (mine: Proc[], sig: string) => {
+  for (const g of new Set(mine.map((r) => r.pgid))) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
+  for (const r of mine) sh("kill", [`-${sig}`, String(r.pid)], undefined, {}, 10);
 };
-const alive = (root: number) => tree(root).pids.length > 0;
+// With ps unreadable a child that has not ended is signalled by its own group (it made one: its pid is its group, and the pid is its own until it is waited for); an ended one is not signalled.
+const send = (root: number, sig: string) => {
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(root)) sh("kill", [`-${sig}`, "--", `-${root}`], undefined, {}, 10); return; }
+  signalTree(treeOf(root, rows), sig);
+};
+// Unreadable counts as alive for a child that has not ended: nothing is known to be gone.
+const alive = (root: number) => { const rows = procs(); return rows === null ? !rootEnded.has(root) : treeOf(root, rows).length > 0; };
 const HEARTBEAT = 5 * 60_000;
 // `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure or its ceiling gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
 // The tree is read before TERM and again every 250 ms while the grace runs: a child that ignores TERM and outlives its parent is re-parented, so the tree read
 // after would no longer reach it. A child that is gone is one whose pid and start time are no longer there (`stillThere`): a pid taken again is never signalled.
-const reaches = new Map<number, { before: Proc[]; at: number; grace: number }>();
+// `blind`: a reading failed while the stop was under way, so what it holds may lack processes that exist: the run waits for the grace to end (`unknown`) before it believes nothing is left.
+const reaches = new Map<number, { before: Proc[]; at: number; grace: number; blind: boolean }>();
 const samplers = new Map<number, ReturnType<typeof setInterval>>();
+// Added to the child's reading: the processes now in its tree and those that descend from a process already read and still there (one that outlived its parent and started more).
 const remember = (pgid: number) => {
   const r = reaches.get(pgid);
   if (!r) return;
-  for (const q of treeOf(pgid, procs())) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
+  const rows = procs();
+  if (rows === null) { r.blind = true; return; }
+  const roots = stillThere(r.before, rows).map((q) => q.pid);
+  if (rootIs(pgid, rows)) roots.push(pgid);
+  for (const q of descendants(roots, rows)) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
 };
-// The processes of the child read before its stop that are still there.
+// The processes of the child read before its stop that are still there (every one when ps cannot be read).
 const survivors = (pgid: number) => stillThere(reaches.get(pgid)?.before, procs());
-const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0;
+const unknown = (pgid: number) => { const r = reaches.get(pgid); return !!r?.blind && Date.now() < r.at + r.grace; };
+const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0 || unknown(pgid);
 // KILL: what the child's root still shows, then its group while it is the child's (the root is still the child or one of the processes read is in it: the kernel gives
 // no pid to another process while a group holds it, but a process that took the pid after the group ended could make a group of its own), then the processes read, by pid and start time.
+// With ps unreadable only a child that has not ended is killed, by its group.
 const killAll = (pgid: number) => {
-  if (alive(pgid)) send(pgid, "KILL");
-  const rows = procs(), left = stillThere(reaches.get(pgid)?.before, rows);
-  const was = rootStart.get(pgid);
-  if (rows.some((r) => r.pgid === pgid) && (was === undefined || stillThere([{ pid: pgid, start: was }], rows).length > 0 || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10); return; }
+  signalTree(treeOf(pgid, rows), "KILL");
+  const left = stillThere(reaches.get(pgid)?.before, rows);
+  if (rows.some((r) => r.pgid === pgid) && (rootIs(pgid, rows) || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
   for (const r of left) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
 };
 const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
+  // A child that has ended and is not being waited for has nothing to stop, and its pid may be another process's.
+  if (rootEnded.has(pgid) && !reaches.has(pgid)) return;
   // A second stop (a signal while the ceiling's is under way) replaces the first's timers, and keeps what it read.
   clearTimeout(killers.get(pgid));
   clearInterval(samplers.get(pgid));
   const old = reaches.get(pgid);
-  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace });
+  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace, blind: old?.blind ?? false });
   remember(pgid);
   send(pgid, "TERM");
   samplers.set(pgid, setInterval(() => remember(pgid), 250));
   killers.set(pgid, setTimeout(() => { clearInterval(samplers.get(pgid)); killAll(pgid); }, grace));
 }
 // After a child's root has ended and its pipes closed: what was read before its stop is waited for until it is gone or the grace is over, and KILLed then, so no process
-// of it is left when the run goes on (the lock goes after this).
+// of it is left when the run goes on (the lock goes after this). The grace is read each time round: a second stop sets a new one.
 const settle = async (pgid: number) => {
-  const r = reaches.get(pgid);
-  if (!r) return;
   for (let killed = false;;) {
-    if (!survivors(pgid).length) return;
+    const r = reaches.get(pgid);
+    if (!r) return;
+    if (!survivors(pgid).length && !unknown(pgid)) return;
     if (Date.now() >= r.at + r.grace + (killed ? 3000 : 0)) { if (killed) return; killAll(pgid); killed = true; }
     await new Promise((x) => setTimeout(x, 250));
   }
@@ -1104,7 +1134,9 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   // A file given as stdin (the wrapper's git bundle) is piped in and closed.
   if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
-  { const st = procs().find((r) => r.pid === p.pid)?.start; if (st) rootStart.set(p.pid, st); }
+  rootEnded.delete(p.pid);
+  rootStart.delete(p.pid);
+  { const st = procs()?.find((r) => r.pid === p.pid)?.start; if (st) rootStart.set(p.pid, st); }
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${wrapLabel(cmd, args)}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
   const relay = async (from: ReadableStream<Uint8Array>) => {
@@ -1120,7 +1152,26 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   };
   const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
   // A relay that throws (the log cannot be written) ends child() at once, with that error, as it did before the pipes were waited for after the status.
-  const { code } = await Promise.race([p.status, pipes.then(() => p.status)]);
+  // A log that cannot be written ends child() with that error, but the child is not left running: it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first.
+  let code: number;
+  try {
+    ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
+  } catch (e) {
+    if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
+    stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
+    await p.status.catch(() => {});
+    rootEnded.add(p.pid);
+    await settle(p.pid);
+    clearInterval(beat);
+    clearTimeout(killers.get(p.pid));
+    clearInterval(samplers.get(p.pid));
+    killers.delete(p.pid);
+    samplers.delete(p.pid);
+    reaches.delete(p.pid);
+    children.delete(p.pid);
+    throw e;
+  }
+  rootEnded.add(p.pid);
   // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
   // only until its grace and PIPES_WAIT have passed, which is after its KILL.
   for (;;) {
@@ -1138,7 +1189,6 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   killers.delete(p.pid);
   samplers.delete(p.pid);
   reaches.delete(p.pid);
-  rootStart.delete(p.pid);
   children.delete(p.pid);
   return { code };
 }

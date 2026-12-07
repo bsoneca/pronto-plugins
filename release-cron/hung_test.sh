@@ -32,6 +32,26 @@ cat > "$T/bin/mise" <<'EOS'
 #!/bin/sh
 case "$*" in *"cue export"*) cat "$CONFIG" ;; *) exit 1 ;; esac
 EOS
+# `ps` and `kill` as the driver sees them (a stub in front of the real ones, which they call): both do nothing unless a case asks. PSFAIL: a file whose number is how many more reads of `ps` fail
+# (nothing on stdout, exit 1). REUSE: a file with a pid: once no process has that pid, `ps` shows another process in its place (a pid taken again), and a signal to it is written to STALE,
+# whatever it is sent to, since it was never the run's. Every signal is also appended to KILLLOG.
+realps=$(type -P ps); realkill=$(type -P kill || echo /bin/kill)
+cat > "$T/bin/ps" <<EOS
+#!/bin/sh
+if [ -n "\${PSFAIL:-}" ] && [ -s "\$PSFAIL" ]; then c=\$(cat "\$PSFAIL"); if [ "\$c" -gt 0 ]; then echo \$((c - 1)) > "\$PSFAIL"; echo "ps: failed (stub)" >&2; exit 1; fi; fi
+$realps "\$@"; rc=\$?
+if [ -n "\${REUSE:-}" ] && [ -s "\$REUSE" ]; then p=\$(cat "\$REUSE"); kill -0 "\$p" 2>/dev/null || printf '%s     1 %s %s\n' "\$p" "\$p" "Mon Jan  1 00:00:01 2001"; fi
+exit \$rc
+EOS
+cat > "$T/bin/kill" <<EOS
+#!/bin/sh
+echo "\$*" >> "\${KILLLOG:-/dev/null}"
+if [ -n "\${REUSE:-}" ] && [ -s "\$REUSE" ]; then
+  r=\$(cat "\$REUSE")
+  for a in "\$@"; do n=\${a#-}; [ "\$n" = "\$r" ] && ! kill -0 "\$r" 2>/dev/null && echo "\$*" >> "\$STALE"; done
+fi
+exec $realkill "\$@"
+EOS
 chmod +x "$T/bin/"*
 # The fake rehearsals take their slot as the driver reads it (a pool slot whose owner line names them and whose pid is their own), after HOLD_AFTER seconds, and leave every pid they start in $PIDFILE.
 slot='echo "$$" > "$PIDFILE"; sleep "${HOLD_AFTER:-0}"; mkdir -p "$STACK_POOL/slot-1"; echo "$$" > "$STACK_POOL/slot-1/pid"; echo "$$ 2026-12-01T00:00:00Z $(pwd -P) x (weight 10)" > "$STACK_POOL/slot-1/owner"'
@@ -43,6 +63,7 @@ runcase() {
   n=$((n + 1)); local name=$1 ceiling=$2 hold=$3 want=$4 most=$5
   export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head PIDFILE=$T/pids$n STACK_POOL=$T/pool$n HOLD_AFTER=$hold
   export ESCAPED=$T/escaped$n CLEAN=$T/clean$n
+  export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n
   mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
   local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
   local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
@@ -51,11 +72,12 @@ runcase() {
  "scheduler": {"kind": "launchd"}, "target": {"kind": "command", "release": ["$T/bin/release.sh"], "serving": ["$T/bin/serving.sh"], "servingAfterRelease": false, "origin": "https://x.example"$pv},
  "rehearsal": {"command": ["$T/bin/rehearse.sh"], "slot": true, "holder": "x"$c}, "notify": {"kind": "none"}, "hooks": [], "flagsReleased": null, "gap": 60, "poll": 10, "watch": [], "ready": [], "holder": "x", "bisect": {"command": "x"}, "probes": {}}}
 EOJ
-  [ -z "${SIGNAL_AFTER:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; sleep "$SIGNAL_AFTER"; kill -TERM "$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' ')" ) &
+  [ -z "${SIGNAL_AFTER:-}" ] || ( until [ -s "$PIDFILE" ]; do sleep 0.2; done; d=$(ps -o ppid= -p "$(head -1 "$PIDFILE")" | tr -d ' '); sleep "$SIGNAL_AFTER"; kill -TERM "$d" ) &
   local out=$T/out$n code=0 s; s=$(date +%s)
   (cd apps/demo && env PATH="$T/bin:$PATH" RELEASE_CRON_NO_BISECT=1 RELEASE_CRON_NOW=1 perl -e 'alarm shift; exec @ARGV' 120 deno run -A release-cron/release-cron.ts demo run > "$out" 2>&1) || code=$?
   local took=$(( $(date +%s) - s )) last; last=$(grep '^{' "$state/runs.jsonl" | tail -1)
   [ ! -e "$state/lock" ] || fail "$name: the run's lock is still held"
+  [ ! -s "$STALE" ] || { cat "$STALE" >&2; fail "$name: a signal went to a pid that was no longer the child's (it may be another process's now)"; }
   [ "$took" -le "$most" ] || { cat "$out" >&2; fail "$name: the run took $took s, over the $most s it may take"; }
   if [ "$want" = hung ]; then
     [ "$code" -eq 1 ] || { cat "$out" >&2; fail "$name: the run must exit 1, not $code"; }
@@ -70,7 +92,7 @@ EOJ
   elif [ "$want" = signal ]; then
     [ "$code" -eq 130 ] || { cat "$out" >&2; fail "$name: a run stopped by a signal exits 130, not $code"; }
     while read -r p; do kill -0 "$p" 2>/dev/null && fail "$name: process $p of the rehearsal's tree is still running"; done < "$PIDFILE" || true
-    [ ! -s "$CALLS" ] || fail "$name: nothing is released"
+    ! grep -q "^release" "$CALLS" || fail "$name: nothing is released"
   elif [ "$want" = failed ]; then
     [ "$code" -ne 0 ] || fail "$name: the run must not exit 0"
     echo "$last" | grep -q '"outcome":"failed"' || { echo "$last" >&2; cat "$out" >&2; fail "$name: the run is recorded as failed"; }
@@ -116,6 +138,22 @@ runcase "a child of its own group that ignores TERM and holds no output is kille
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; perl -e '"'"'setpgrp(0,0); $SIG{TERM}=sub { sleep 3; open F, ">$ENV{CLEAN}"; close F; exit 0 }; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; echo start; wait'
 SIGNAL_AFTER=8 runcase "a signal ends a child that ignores TERM and holds no output, after the grace the others had" "" 0 signal 40
 [ -e "$CLEAN" ] || fail "a signal: the child that tears down on TERM was killed before it finished"
+# 5e. The ceiling's own stop gives a rehearsal its teardown grace: a child tears down for 1 s on TERM (the grace here is 2 s) and must be let finish (it writes $CLEAN), as the signal's does.
+# A grace of 0 kills it at once, and this case fails.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}=sub { sleep 1; open F, ">$ENV{CLEAN}"; close F; exit 0 }; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; echo start; wait'
+runcase "the ceiling lets a rehearsal's teardown finish inside its grace" 0.1 0 hung 40
+[ -e "$CLEAN" ] || fail "the ceiling: the child that tears down on TERM was killed before it finished (the teardown grace is 0?)"
+# 5f. A child the root starts while it is being stopped, out of its group and its session, and the root lives on for a second: the 250 ms re-read of the tree finds it, so it is killed after the grace.
+fake 'trap '"'"'perl -MPOSIX -e "POSIX::setsid(); exec q(sleep), q(100)" >/dev/null 2>&1 & echo $! >> "$PIDFILE"; sleep 1; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a child started during the stop, out of group and session, is found by the re-read and killed" 0.1 0 hung 40
+# 5g. A child (O) that outlives the root and starts another (G, a session of its own) when it is stopped, after the root has gone: only a walk from the processes already read (O) finds G.
+fake 'sh -c '"'"'trap "perl -MPOSIX -e \"POSIX::setsid(); exec q(sleep), q(100)\" >/dev/null 2>&1 & echo \$! >> \"$PIDFILE\"; trap \"\" TERM" TERM; while :; do sleep 1; done'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap "exit 0" TERM; echo start; while :; do sleep 0.1; done'
+runcase "a child started during the stop by one that outlived the root is found and killed" 0.1 0 hung 40
+# 5h. A signal while the ceiling's stop is under way replaces its timers: the child tears down for 5 s from the ceiling's TERM, after the ceiling's grace (2 s) and inside the signal's (6 s from its own
+# TERM), and must be let finish. The first stop's timer would KILL it at 2 s. The driver sees the rehearsal's slot at its next 5 s look, so the ceiling (6 s) ends it about 11 s in: the signal comes at 12.5 s.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}=sub { unless ($d++) { sleep 5; open F, ">$ENV{CLEAN}"; close F; exit 0 } }; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; echo start; wait'
+SIGNAL_AFTER=12.5 runcase "a signal during the ceiling's stop replaces its timers" 0.1 0 signal 40
+[ -e "$CLEAN" ] || fail "a second stop: the child that tears down was killed by the first stop's timer"
 # 6. No ceiling set: the rehearsal runs to its verdict, however long (here 14 s).
 fake 'echo one; sleep 14; echo two; exit 0'
 runcase "no ceiling: the rehearsal runs to its verdict" "" 0 released 60
@@ -136,4 +174,16 @@ git add -A; git -c user.email=t@t -c user.name=t commit -qm y; git push -q origi
 fake 'sleep 7; echo DISKFULL; sleep 60 & echo $! >> "$PIDFILE"; wait'
 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a log that cannot be written ends the run recorded, with the preview's down run" "" 0 failed 60
 grep -q '^down$' "$CALLS" || fail "the preview's down did not run after the log failed"
+# 9b. The same with no preview: nothing else stops the rehearsal, so the driver does, and settles it, before it gives up the run.
+fake 'sleep 7; echo DISKFULL; sleep 60 & echo $! >> "$PIDFILE"; wait'
+PV= runcase "a log that cannot be written, with no preview, stops the rehearsal" "" 0 failed 60
+# 10. `ps` fails for a while after the stop (it gives nothing: not the same as "nothing is running"): a child that ignores TERM, holds no output and outlives the root is still waited for, and killed when
+# `ps` answers again and the grace is over, not given up on with the lock freed.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 9 > "$PSFAIL"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a failed ps is not read as nothing left to wait for" 0.1 0 hung 40
+# 11. A signal ends the rehearsal while a preview's `up` runs on: the rehearsal's pid is another process's by then (the stub `ps` shows one in its place, as a pid taken again would be). The wait
+# for `up` goes on for longer than the grace, and no signal goes to that pid.
+printf '#!/bin/sh\necho up >> "$CALLS"; sleep 12; echo upend >> "$CALLS"\n' > "$T/bin/up.sh"
+fake 'echo "$$" > "$REUSE"; sleep 60 & echo $! >> "$PIDFILE"; echo start; wait'
+SIGNAL_AFTER=2 PV="{\"up\":[\"$T/bin/up.sh\"],\"down\":[\"$T/bin/down.sh\"],\"origin\":\"http://127.0.0.1:59431\",\"when\":\"beside\"}" runcase "a signal never goes to the pid of a child that has ended" "" 0 signal 60
 echo "hung_test.sh: $pass passed"
