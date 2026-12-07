@@ -1025,6 +1025,27 @@ export const previewRecorded = async (io, path, text, body) => {
   return out;
 };
 
+// The environment the preview's commands run in (PRONTO-1076): the release lane for any slot they claim. `up`'s (`forUp`) also names the cancel marker, twice: STACK_CANCEL_FILE, with which a slot claim of its own
+// that is still queued gives up when the file appears (harness tests/slot.ts, exit `slotGaveUp`), and RELEASE_CRON_PREVIEW_CANCEL, for a command of `up` that checks it itself. `down` gets neither: it
+// is never cancelled. The slot wait (STACK_WAIT_MINUTES) is the run's own environment's, never set here, and what the run's environment holds for these names never decides them.
+export const previewEnv = (inherited, marker, forUp) => {
+  const { STACK_CANCEL_FILE: _a, RELEASE_CRON_PREVIEW_CANCEL: _b, ...rest } = inherited;
+  return { ...rest, STACK_PRIORITY: "release", ...(forUp ? { STACK_CANCEL_FILE: marker, RELEASE_CRON_PREVIEW_CANCEL: marker } : {}) };
+};
+// The exit of a command whose queued slot claim gave up because its cancel marker appeared (tests/slot.ts CANCELLED_EXIT).
+export const slotGaveUp = 75;
+// The cancel marker made ready before `up`: a leftover is removed. Only "not found" is nothing to say: any other error (a folder where the file should be, no right to remove it) returns the reason, and the
+// preview does not start, since a stale marker would make `up` skip what the run still needs. `io.remove(path)` throws as Deno.removeSync does.
+export const previewMarkerReset = (io, path) => {
+  try { io.remove(path); return ""; } catch (e) { return e?.name === "NotFound" ? "" : `the preview's cancel marker ${path} cannot be removed (${e?.message ?? e}): the preview is not started`; }
+};
+// The marker written when the preview is cancelled: a failure says one line (once), and never throws, whatever `io.say` does. Returns whether it was written.
+export const previewMarkerWrite = (io, path, text, told) => {
+  try { io.write(path, text); return true; } catch (e) {
+    if (!told.done) { told.done = true; try { io.say(`the preview's cancel marker ${path} could not be written (${e?.message ?? e}): a command of the preview that looks for it will not see the cancel`); } catch { /* a log that fails cannot fail the run */ } }
+    return false;
+  }
+};
 // How long a preview with no forward is waited for to answer `/` below 500 before the probes: `up` (the node's release@k8s
 // --preview=rc) can return while the rollout is still going, and a long-lived origin may still serve the previous rc.
 export const previewAnswerWait = 10 * 60_000;
@@ -1046,6 +1067,8 @@ export const previewRun = async (pv, io, probes, signal) => {
     const up = await io.up();
     unknown = sshDropped(up.code);
     if (unknown) bad.push(`the preview (${pv.up.join(" ")}) lost its connection (exit ${up.code}): what runs on the node is unknown, so it is not removed and its record stays`);
+    // A queued slot claim of `up` that gave up for the cancel marker is the cancel's doing, not a failure of the preview.
+    else if (up.code === slotGaveUp && io.stopped()) io.say(`the preview's up gave up its queued slot claim: the run was cancelled`);
     else if (up.code !== 0) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
     else if (!io.stopped() && pv.reach) {
       // The port is the forward's alone (previewPortAddresses): what answers there now is someone else's listener, which the

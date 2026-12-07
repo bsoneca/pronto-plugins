@@ -126,6 +126,9 @@ existed, so an app that names none of them runs as it did.
    process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either. A log that cannot be written
    ends the step with that error, after the child it was running is stopped (its teardown grace, for the rehearsal) and settled; the preview's `up` and `down` are never stopped for it: their
    output is read and dropped, and the error goes up when they have exited.
+   **The preview's environment** (PRONTO-1076): `up` and `down` run with `STACK_PRIORITY=release` and the run's own slot wait (the plugin never sets `STACK_WAIT_MINUTES`: an app that wants a long wait sets it itself). `RELEASE_CRON_PREVIEW_CANCEL=<state>/preview.cancel.<pid>`
+   names a marker the driver removes before `up` starts (any failure but "not found" fails the preview before `up`) and writes when the preview is cancelled (the rehearsal beside it failed first, or a signal came). `up`, never `down`, also gets
+   `STACK_CANCEL_FILE=<the same marker>`: a queued slot claim of harness `slot.ts` gives up, exit 75, once that file exists, and the driver reads that exit of a cancelled `up` as the cancel, not as a new failure. A command of `up` that only adds to a run already over can check the marker too.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
    scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing

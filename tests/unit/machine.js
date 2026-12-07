@@ -1164,3 +1164,36 @@ export async function stackVerbJob() {
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
+// PRONTO-1076: a queued claim (budget 1, held by a job of its own) gives up, exit 75 and a message naming the file, once the file STACK_CANCEL_FILE names
+// exists: not before, and not with the variable unset (which is how the claim runs everywhere else).
+export async function queuedGivesUp() {
+  const tmp = await sh("mktemp -d");
+  const run = (what, more) => new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", what, "--", ...more],
+    env: { STACK_POOL: `${tmp}/pool`, STACK_BUDGET: "1", ...(what === "queued" ? { STACK_CANCEL_FILE: `${tmp}/cancel` } : {}) }, stdout: "piped", stderr: "piped",
+  }).spawn();
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const kids = [];
+  try {
+    const holder = run("holder", ["sleep", "40"]); kids.push(holder);
+    await nap(3000);
+    const queued = run("queued", ["echo", "ran"]); kids.push(queued);
+    let ended = false; const done = queued.output().then((o) => { ended = true; return o; });
+    await nap(5000);
+    const waitingBefore = !ended;
+    await Deno.writeTextFile(`${tmp}/cancel`, "");
+    const o = await done;
+    const text = decode(o.stderr);
+    // Unset: the same queued claim keeps waiting although a file of that name exists.
+    const plain = new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "plain", "--", "echo", "ran"],
+      env: { STACK_POOL: `${tmp}/pool`, STACK_BUDGET: "1" }, stdout: "piped", stderr: "piped",
+    }).spawn(); kids.push(plain);
+    let plainEnded = false; plain.output().then(() => { plainEnded = true; });
+    await nap(5000);
+    return { waitingBefore, code: o.code, ran: decode(o.stdout).includes("ran"), says: /gave up waiting for a slot: .*cancel \(STACK_CANCEL_FILE\) exists/.test(text), unsetWaits: !plainEnded };
+  } finally {
+    for (const k of kids) { try { k.kill("SIGKILL"); } catch { /* gone */ } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+}

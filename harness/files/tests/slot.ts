@@ -144,6 +144,8 @@
 //   place in the line, and gives back no slot when it is not admitted then. The wait has no
 //   wall-clock limit but progress: a claim fails after STACK_WAIT_MINUTES (else 120) in which no
 //   ticket ahead of it left and no weight held dropped.
+//   STACK_CANCEL_FILE=<path> (unset: off): a claim that is still queued gives up, in the same poll that would wait, once that file exists: `slot: gave up waiting for a slot: <path> ...` and exit 75
+//   (PRONTO-1076: release-cron names its cancel marker for a preview's `up`, so a cancelled run does not hold its lock while a command of `up` queues).
 //
 //   deno run -A tests/slot.ts <command...>   the command on a slot, in the slot's copy, with
 //                                            APP_URL, ORIGIN and every port variable set
@@ -1339,6 +1341,14 @@ export const ancestry = async (pid: number, strict = false) => {
 export const claimEnv = (weight: number): Record<string, string> => weight > 0 ? { STACK_CLAIM_WEIGHT: String(weight) } : {};
 export const nestedUnder = (holders: number[], above: number[]) => holders.find((h) => heldByAncestor(h, above)) ?? 0;
 
+// A queued claim whose STACK_CANCEL_FILE exists gives up (PRONTO-1076): the run that asked for it was cancelled, and what it would start is not wanted. Checked in the wait loop, once a poll
+// (no timer of its own); a claim that is admitted at once never looks. Unset (the default): no claim ever gives up for this. The command's exit is 75 (CANCELLED_EXIT), apart from a timeout's 1.
+export const CANCELLED_EXIT = 75;
+export class ClaimCancelled extends Error {}
+// The claim of a command, given up cleanly: the message on stderr and CANCELLED_EXIT, the ticket already gone (claim's own finally).
+const orGiveUp = async <T>(f: () => Promise<T>): Promise<T> => {
+  try { return await f(); } catch (e) { if (e instanceof ClaimCancelled) { console.error(`slot: ${e.message}`); Deno.exit(CANCELLED_EXIT); } throw e; }
+};
 export async function claim(pid?: number, what?: string, weight?: number, wait?: true, job?: boolean, mem?: number, cores?: number): Promise<Slot>;
 export async function claim(pid: number, what: string, weight: number, wait: false, job?: boolean, mem?: number, cores?: number): Promise<Slot | undefined>;
 export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weight = Number(Deno.env.get("STACK_WEIGHT") ?? weights.stack), wait = true, job = false, mem = 0, cores = 0): Promise<Slot | undefined> {
@@ -1399,6 +1409,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
   const put = async (file: string, text: string) => { await Deno.writeTextFile(`${file}.${pid}.tmp`, text); await Deno.rename(`${file}.${pid}.tmp`, file); };
   if (line !== "none") await put(`${queue}/${mine}`, ticketText({ weight, nested, mem: line === "cue" ? mem : undefined, cores: line === "cue" ? cores : undefined, release, marked: true, what }));
   const minutes = Number(Deno.env.get("STACK_WAIT_MINUTES") ?? 120);
+  const cancelFile = Deno.env.get("STACK_CANCEL_FILE") ?? "";
   let end = Date.now() + minutes * 60_000, fewest = Infinity, fewestCores = Infinity, lightest = Infinity, leanest = Infinity;
   const warned = new Set<string>();
   // What dead postgres left, freed once a claim: the stack this claim starts may need a segment.
@@ -1656,6 +1667,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
     fewest = Math.min(fewest, got.ahead);
     fewestCores = Math.min(fewestCores, got.coresAhead);
     lightest = Math.min(lightest, got.used);
+    if (cancelFile && await Deno.stat(cancelFile).then(() => true, () => false)) throw new ClaimCancelled(`gave up waiting for a slot: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled: ${got.why}`);
     if (Date.now() > end) throw new Error(`no slot, and the line did not move for ${minutes} minutes: ${got.why}`);
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -2983,7 +2995,7 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   const series: { t: number; cpu: number }[] = [];
   let peak = 0, cpu = 0, wall = 0, waited = 0, status: { success: boolean; code: number; signal: string | null };
   for (let attempt = 1; ; attempt++) {
-    slot = await claim(Deno.pid, what, weight, true, true, mem, cores);
+    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, mem, cores));
     // The seconds from its ticket to its admission, over every attempt, for the wrapper's log.
     waited += (slot.admitted - slot.queued) / 1000;
     if (waitOut) await Deno.writeTextFile(waitOut, `${Math.round(waited)}\n`).catch(() => {});
@@ -3187,7 +3199,7 @@ if (import.meta.main) {
   // Under a claim of its own (a job: no stack, no ports), so the build takes its weight from the budget
   // like any heavy work; the stack's slot is claimed after, once generate has written its definition.
   if (args !== Deno.args || hostGate) {
-    const prep = await claim(Deno.pid, `generate and build for ${defaultWhat(args)}`, weights.stack, true, true);
+    const prep = await orGiveUp(() => claim(Deno.pid, `generate and build for ${defaultWhat(args)}`, weights.stack, true, true));
     for (const verb of ["generate", "build"]) {
       say(`${verb}, in the checkout, as ${hostGate ? "integrate@host" : Deno.args[1] === "launch@host" ? "launch@host" : "launch@local"} does before its stack`);
       const { code } = await new Deno.Command("./saytw", { args: [verb], cwd: app, stdin: "null", stdout: "inherit", stderr: "inherit" }).output();
@@ -3197,7 +3209,7 @@ if (import.meta.main) {
   }
   // The tree as it is when its stack starts: generate and build have written what they write.
   const before = gateSteps?.mode === "all" ? await gateSteps.key() : "";
-  const slot = await claim(Deno.pid, defaultWhat(args), Number(Deno.env.get("STACK_WEIGHT") ?? commandWeight(args, Deno.env.toObject())));
+  const slot = await orGiveUp(() => claim(Deno.pid, defaultWhat(args), Number(Deno.env.get("STACK_WEIGHT") ?? commandWeight(args, Deno.env.toObject()))));
   let stopping: (() => Promise<void>) | undefined;
   // Where the command was run from: the owner dir an expiry names (the cwd, not the slot's copy).
   const checkout = Deno.cwd();

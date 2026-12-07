@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { previewEnv, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -1004,6 +1004,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   Deno.addSignalListener(signal, async () => {
     if (interrupted) return;
     interrupted = true;
+    markCancelled();
     // The preview's `up` is never stopped (cancel's own rule, previewCheck): killing the local ssh would leave the node running
     // release@k8s while the preview's `down` starts on the same namespace. It runs to its end, the probes are skipped (`interrupted`),
     // `down` runs, and the lock waits for all of it (signalStep).
@@ -1212,8 +1213,21 @@ async function previewCheck(pv: NonNullable<Command["preview"]>, dir: string, ca
   });
   return bad;
 }
+// The cancel marker (previewBody sets its path, one per run): written when the rehearsal beside the preview fails first or a signal comes, so what `up` would still run for a run that is already over can skip itself,
+// and a queued slot claim of `up` gives up. A failure to write it is said once and changes nothing else.
+let previewCancelFile = "";
+const markerTold = { done: false };
+const markCancelled = () => {
+  if (previewCancelFile) previewMarkerWrite({ write: (f: string, t: string) => Deno.writeTextFileSync(f, t), say }, previewCancelFile, `cancelled ${new Date().toISOString()}\n`, markerTold);
+};
 async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, cancel: { stopped: boolean }, out: { downCode: number | null }): Promise<string[]> {
-  const env = { ...Deno.env.toObject(), STACK_PRIORITY: "release" };
+  // One marker for this run, its own path; removed before `up` starts if it is there (an error but "not found" stops the preview before `up`), and written by markCancelled when the preview is cancelled (or a signal came), also if that was before this point.
+  previewCancelFile = `${state}/preview.cancel.${Deno.pid}`;
+  const unready = previewMarkerReset({ remove: (f: string) => Deno.removeSync(f) }, previewCancelFile);
+  if (unready) { out.downCode = 0; return [unready]; }
+  if (cancel.stopped || interrupted) markCancelled();
+  const env = previewEnv(Deno.env.toObject(), previewCancelFile, false);
+  const upEnv = previewEnv(Deno.env.toObject(), previewCancelFile, true);
   previews++;
   const reachOf = (cmd: string[]) => {
     const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
@@ -1225,7 +1239,7 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
   try {
     const { bad, downCode } = await previewRun(pv, {
       // A signal ends the preview as `cancel` does: its `down` still runs, and the run's lock waits for it.
-      up: () => child(pv.up[0], pv.up.slice(1), dir, env, undefined, "preview"),
+      up: () => child(pv.up[0], pv.up.slice(1), dir, upEnv, undefined, "preview"),
       down: () => child(pv.down[0], pv.down.slice(1), dir, env, undefined, "down"),
       heldOnce: async () => {
         const held: string[] = [];
@@ -1429,7 +1443,7 @@ try {
     // Once one has ended, the other is stopped when that is the verdict (cron.js besideOutcome).
     const decide = () => {
       const o = besideOutcome(race.r ?? null, race.p ?? null);
-      if (o.stop === "preview") { cancel.stopped = true; say(`${o.why}`); }
+      if (o.stop === "preview") { cancel.stopped = true; markCancelled(); say(`${o.why}`); }
       if (o.stop === "rehearsal") { rehearsalStopped = true; stopTagged("rehearsal", TEARDOWN_GRACE); say(`${o.why}`); }
     };
     const rP = rehearsalRun().then((x) => { rehearsalResult = x; race.r = { code: x.gate.code, at: Date.now() - t }; decide(); });
@@ -1439,6 +1453,7 @@ try {
     } catch (e) {
       // One of them threw: the rehearsal is stopped and the preview's `down` awaited before the run's own handler sees it.
       cancel.stopped = true;
+      markCancelled();
       stopTagged("rehearsal", TEARDOWN_GRACE);
       await Promise.allSettled([rP, pP]);
       throw e;

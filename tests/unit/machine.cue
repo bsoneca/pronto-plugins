@@ -1187,3 +1187,19 @@ cases: "a --weight job refuses a stack verb of saytw started with no slot, befor
 		{get: "testRan", expect: true},
 	]
 }
+cases: "a queued claim gives up, exit 75, once the file STACK_CANCEL_FILE names exists; not before it, and not with the variable unset": {
+	suite: "machine"
+	steps: [
+		{call: "machine.queuedGivesUp"},
+		{keep: "r"},
+		{get: "waitingBefore", expect: true, why: "with no file the queued claim keeps waiting"},
+		{use: "r"},
+		{get: "code", expect: 75, why: "its own exit status"},
+		{use: "r"},
+		{get: "ran", expect: false, why: "the command never ran"},
+		{use: "r"},
+		{get: "says", expect: true, why: "the message names the file and the variable"},
+		{use: "r"},
+		{get: "unsetWaits", expect: true, why: "with the variable unset an existing file changes nothing"},
+	]
+}
