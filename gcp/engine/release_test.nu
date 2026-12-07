@@ -193,7 +193,7 @@ def golive [d: string, extra: record = {}]: nothing -> record {
 def log-of [d: string]: nothing -> string { open --raw ($d | path join gcloud.log) }
 
 # A SetIamPolicy that changes nothing still opens Cloud Run's window of 401s for bearer tokens
-# (bonk-chess-rc-render died of one, 2026-11-03), so a grant already held is left alone.
+# (the rc's renderer died of one), so a grant already held is left alone.
 def test_golive_grants_public_once [] {
 	print "test go-live sets no policy on a door and sidecar allUsers already invokes, and grants one that lacks it..."
 	let more = {plan: {project: "p", region: "r", service: "svc", iap: false, domain: null, aliases: [], sidecarServicesYaml: {render: "x"}, clock: null, names: {job: "j", migrateJob: "mj", secrets: {}, sidecarServices: {render: "svc-render"}}}}

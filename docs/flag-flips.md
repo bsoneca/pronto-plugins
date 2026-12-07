@@ -12,9 +12,9 @@ This page records why the mechanism has this shape and what was decided.
 
 A deploy never changes behaviour; only a flag does (pronto's AGENTS.md). That rule makes the flip
 the risky step. A `pronto-flags push` changes what production does with no release, so none of a
-release's checks run for it: no rehearsal, no rc preview, no scenarios. On 2026-11-04, Bonk Chess's
-`birosca_army` went on at 22:43 BRT, and the shop stopped taking clicks. The flag was rolled back at
-22:47. Its scenarios had passed at hand with the flag `local: true`. Production still broke. Until
+release's checks run for it: no rehearsal, no rc preview, no scenarios. A flag once
+went on for everyone and the shop stopped taking clicks; the flag was rolled back a few minutes
+later. Its scenarios had passed at hand with the flag `local: true`. Production still broke. Until
 this change, the only check of a flip was the owner clicking around by hand.
 
 A flip therefore needs a test of its own, and it must be:
@@ -90,7 +90,7 @@ A flip therefore needs a test of its own, and it must be:
      for a client flag too; if one never does, the push rolls back and runs no case (tested:
      slow pickup, never, a rollback). The ConfigMap a pod mounts reaches it a minute or two after
      the write, pod by pod (kubelet's refresh and cache), so the first pod to answer proves nothing
-     about the rest (2026-11-23, capture_fights: the cases read a pod that had not caught up).
+     about the rest (a case read a pod that had not caught up).
    - After each flag's cases, the output is read (`vacuous` in `flags/live.nu`). It is refused,
      and rolled back like a failed case, when it holds no `✓ <scenario>` verdict, when a verdict
      names the flipped flag in `steps behind <flags> skipped, off here` (Bonk Chess's runner

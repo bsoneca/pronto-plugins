@@ -28,7 +28,7 @@
 
 # A dry run (--dry-run, or PRONTO_FLAGS_DRY_RUN) writes nothing, enforced where each write happens, not only
 # at the top of a command: the gcloud call (only the reads below go through), the ssh mirror and the directory
-# store each refuse under it. So a dry run reaching a write by any path fails instead of writing (2026-11-07: a
+# store each refuse under it. So a dry run reaching a write by any path fails instead of writing (a
 # "dry run" that stood gcloud in through SAYT_MISE_BIN, which ./saytw replaced, wrote the live bucket).
 def dry []: nothing -> bool { not (($env.PRONTO_FLAGS_DRY_RUN? | default "") in ["" "0"]) }
 def refuse-write [what: string] {
@@ -635,7 +635,7 @@ def off-form [def: record]: nothing -> record {
 
 # The flags a push writes, as a table: each flag's values and the accounts it names. A flag's default is the
 # value its default variant holds: a canary's is `old`, with no `default` variant for a flag new to the live
-# object (2026-11-08 18:02 BRT, trial_banner: the push failed past its testers write, PRONTO-43).
+# object (the push failed past its testers write).
 def summary [doc: record] {
 	$doc.flags | transpose flag def | each {|f| {flag: $f.flag, default: (default-of $f.def), local: ($f.def.variants.local? | default "—"), accounts: (accounts-of $f.def | str join ", ")}}
 }
@@ -769,7 +769,7 @@ def run-cases [app: path, cmd: string, vars: record, --wrap: string = ""] {
 # Where the flags are mirrored to a node over ssh (flagsLive.mirrors), each flagd pod is asked itself, from the node, at its
 # endpoint's address (the mirror's `flagd` Service, default "flagd", port `ofrepPort`, default 8693): the Service picks a pod at
 # random and each pod's ConfigMap mount catches up on its own (kubelet's sync, a minute or two), so one pod's new answer says
-# nothing of the others (2026-11-23, capture_fights). The app's door names the account from a verified session alone and drops a
+# nothing of the others. The app's door names the account from a verified session alone and drops a
 # body's targetingKey (pronto-plugins#113), so the site's /ofrep/ answers every request as no account (PRONTO-257), and a node's
 # flagd answers before a cache could. A client flag (`site`) is asked at the site's /ofrep/ too, the address the cases use.
 # Elsewhere, the site's /ofrep/. FLAGS_OFREP_CMD stands in for the request in tests: an sh command printing the reply, a line of
@@ -1075,7 +1075,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 	# --no-canary was the way past the testers' stage (pronto-plugins#184); every push is that way now.
 	if $no_canary != null { print -e "flags: --no-canary is every push's way now (PRONTO-284); its reason is kept in the journal" }
 	# A flag turned fully off (its default false, no accounts) returns to the path the app ran before it went on; its
-	# cases test it on (2026-11-08, card_chess: the user's "Rollback card game"). No cases run.
+	# cases test it on. No cases run.
 	let off = ($changed | where {|f| fully-off ($doc.flags | get $f) })
 	if ($off | is-not-empty) { print -e $"flags: ($off | str join ', ') turned off: no cases run \(they test the flag on\)" }
 	let all = ($changed | where {|f| $f not-in $off } | each {|f| cases-of $app $f })
@@ -1120,7 +1120,7 @@ export def push [app: path, --untested: string, --no-canary: string, --expect: s
 		return
 	}
 	# Not `try ... finally`: nu runs what follows it and raises the error only at the end, so a failed flip
-	# told the board its flags were on for everyone (PRONTO-15 Done at 18:02 BRT, 2026-11-08; PRONTO-43).
+	# told the board its flags were on for everyone (PRONTO-15 Done; PRONTO-43).
 	let v = (flip-live $at $app $doc $live $cmds $before ({stage: all, flag: $names, note: $notes} | merge $kept) --guard $guard)
 	tell-board $at $app $moved
 	if ($flip | is-not-empty) { record-back $at $app $v "passed" $owned | ignore }
@@ -1335,7 +1335,7 @@ def flip-live [at: record, app: path, doc: record, live: list<record>, cmds: rec
 	print $"flags: ($on | str join ', ') is on for everyone; waiting for every flagd to say so"
 	let ran = (try {
 		# Every flagd, and the site's /ofrep/ for a client flag, must say the new value before a case reads it: a pod that
-		# has not caught up would answer a case with the old one and roll a correct flip back (2026-11-23, capture_fights).
+		# has not caught up would answer a case with the old one and roll a correct flip back.
 		await-live $at (want-of (store-version $at $before | from json) $doc)
 		for c in $live {
 			print $"flags: ($c.flag): running its production cases \(($c.production | str join ', ')\)"

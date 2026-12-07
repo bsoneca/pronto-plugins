@@ -19,7 +19,7 @@ export def stamp []: nothing -> string {
 # A read that failed on the network (its name did not resolve, no connection opened, or none
 # answered in time) is asked again: it changes nothing, so asking twice is safe. A write is not
 # repeated, since gcloud may have sent it before the part that failed (a release lost on one failed
-# lookup of cloudbuild.googleapis.com while it polled the rc's tests, 2026-11-03).
+# lookup of cloudbuild.googleapis.com while it polled the rc's tests).
 const reads = [describe list read get-iam-policy get-default-service-account]
 const writes = [add add-iam-policy-binding apply cancel create delete deploy execute import remove remove-iam-policy-binding replace set set-iam-policy submit update]
 const offline = "NameResolutionError|Failed to resolve|nodename nor servname|NewConnectionError|Failed to establish a new connection|ConnectionError|ReadTimeout|timed out|Connection reset|Connection aborted|RemoteDisconnected|UNAVAILABLE|HTTPError 503"
@@ -86,7 +86,7 @@ export def --wrapped exists [...args]: nothing -> bool {
 # The message of a failure, down to its cause. A closure of each or par-each fails with nu's
 # wrapper ("Eval block failed with pipeline input", code nu::shell::eval_block*), the cause
 # nested in `details.inner`: `$e.msg` alone is the wrapper and the run log and release record
-# said nothing (2026-11-04). Any other error keeps its own message.
+# said nothing. Any other error keeps its own message.
 export def failure-message [e: record]: nothing -> string {
 	let own = ($e.details? | default {msg: $e.msg})
 	messages-of $own | uniq | str join "\n"

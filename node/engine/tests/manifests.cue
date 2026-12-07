@@ -143,7 +143,7 @@ cases: {
 		_got:  [for o in _t.objects if o.kind == "NetworkPolicy" {o.metadata.name}]
 		_want: ["app-tenant-egress"]
 	}
-	// The rc's Google start answered 500 (2026-12-03 18:46 BRT): upstream's backends policy left auth no egress to its broker.
+	// The rc's Google start answered 500: upstream's backends policy left auth no egress to its broker.
 	"a sign-in broker past the cluster gives auth, alone, TCP 443 to the internet and nothing private: production's live policy": {
 		_t: schema.#Manifests & {
 			release:  schema.#Release & _base & {auth: oidc: {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_GOOGLE_INTERNAL: "https://id.bonkchess.com"}}
@@ -178,7 +178,7 @@ cases: {
 		}
 		_want: {none: [], noIssuer: []}
 	}
-	// The rc's /e/ and analytics answered 502 (2026-12-03): upstream's caddy policy has no egress past the cluster.
+	// The rc's /e/ and analytics answered 502: upstream's caddy policy has no egress past the cluster.
 	"a door with https upstreams gives caddy, alone, TCP 443 to the internet and nothing private": {
 		_t: schema.#Manifests & {
 			release:  schema.#Release & _base & {doorEgress: true}

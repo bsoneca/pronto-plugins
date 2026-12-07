@@ -642,7 +642,7 @@ def assert-never-settles [w: record, says: string] {
 	assert equal (cluster-applies $w | where not dry | get image) ["reg/aprende-database:17@sha256:old"] $says
 }
 
-# PRONTO-2918: brawl-chess-db's image switchover waited 61 min (2026-12-05) on CloudNativePG's default switchoverDelay (3600 s).
+# PRONTO-2918: an image switchover waited out CloudNativePG's default switchoverDelay (3600 s).
 def switchover-cluster [fields: record]: nothing -> record {
 	{metadata: {name: "aprende-db"}, spec: ({instances: 3, primaryUpdateMethod: "switchover", imageName: "reg/db:old", postgresql: {parameters: {max_connections: "200"}}} | merge $fields)}
 }

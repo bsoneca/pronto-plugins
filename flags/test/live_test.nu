@@ -159,7 +159,7 @@ let hist = (with-env {SAYT_MISE_BIN: $"($here)/fake_mise.sh", REAL_MISE: $real, 
 check ($hist.0.stage == "all" and $hist.0.cases == "passed" and $hist.1.cases == "running") "history: the stage and the verdict of each version"
 
 # A flag turned off (its default now false) skips its cases, which test it on: stage=all, none run, the
-# note says so (2026-11-08, card_chess).
+# note says so (card_chess).
 let n4 = (object | length)
 let ran4 = (ran | length)
 full-spec false "light"
