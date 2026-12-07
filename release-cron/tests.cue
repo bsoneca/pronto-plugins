@@ -44,7 +44,7 @@ _comment: #Cron & {watch: ["x"], probes: {}, notify: kind: "github-comment"}
 comment: _comment.notify & {kind: "github-comment"}
 // The notify is bound first: cue 0.18 does not finish evaluating `(#Cron & {...}).notify.lead` in the comprehension's own condition (it never ends, in gigabytes).
 _noLead: (#Cron & {watch: ["x"], probes: {}, notify: kind: "claude-session"}).notify
-// `json.Marshal` fails on a required field that is not set and succeeds if it is only optional or a string, so noLead stops being a refusal when `lead!` is loosened (as devflow/workflow_notify.cue's noDedup).
+// `json.Marshal` fails on a required field that is not set and succeeds if it is only optional, so noLead stops being a refusal when `lead!` is loosened (as devflow/workflow_notify.cue's noDedup).
 noLead: (json.Marshal(_noLead) == _|_) & true
 _okLead: (#Cron & {watch: ["x"], probes: {}, notify: {kind: "claude-session", lead: "L"}}).notify
 okLead: (json.Marshal(_okLead) == _|_) & false
