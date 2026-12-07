@@ -2477,7 +2477,7 @@ export function ownSys(): RealSys {
     // ("<code> <signal>"), and leaves when `release` appears.
     Deno.mkdirSync(runsDir(), { recursive: true, mode: 0o755 });
     const dir = Deno.makeTempDirSync({ dir: runsDir(), prefix: "k-" });
-    const pid = spawn([Deno.execPath(), "eval", "--no-config", "--no-lock", "-A", KEEPER, dir, import.meta.url, String(Deno.pid), String(row(Deno.pid).start), ...cmd], env, cwd, { pgroup: opts.pgroup });
+    const pid = spawn([Deno.execPath(), "eval", "--no-config", "--no-lock", KEEPER, "--", dir, import.meta.url, String(Deno.pid), String(row(Deno.pid).start), ...cmd], env, cwd, { pgroup: opts.pgroup });
     const read = (f: string) => { try { return Deno.readTextFileSync(`${dir}/${f}`).trim(); } catch { return undefined; } };
     const poll = async (f: string, ms: number) => {
       for (const end = Date.now() + ms; Date.now() < end;) {
