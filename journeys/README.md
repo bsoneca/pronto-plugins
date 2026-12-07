@@ -7,7 +7,7 @@ Monitors a pronto app's critical user journeys against SLOs, from the terminal's
 A journey is an ordered list of the gestures a reader makes on the app's screens. From one spec the host derives:
 
 - the collector that assembles runs (Vector, as a `container` hatch);
-- vmalert rules that burn the error budget (multi-window burn rates, plus a no-data alert and a traffic-drop ticket per journey; with `arrivals` set, pages for runs that fell while readers kept arriving and for readers who arrived and nobody ran it);
+- vmalert rules that burn the error budget (multi-window burn rates, plus a no-data alert per journey; a journey that names its `arrivals` counter also gets a traffic-drop ticket (24 h of arrivals under half of the same day 1 and 2 weeks ago) and pages for runs that fell while readers kept arriving and for readers who arrived and nobody ran it);
 - a Grafana dashboard.
 
 A host-DOM hatch on every screen ([`telemetry.js`](telemetry.js)) reports each gesture and the outcome the screen's `data-state` shows. It works on the released terminal, which is not changed.

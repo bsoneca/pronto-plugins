@@ -59,15 +59,17 @@ import (
 	// the baseline is a quiet spell, whose half is noise. 200 in 3 hours keeps
 	// every journey of Bonk Chess but play-a-game (the next busiest takes
 	// about 40 runs a day) from ever paging; a journey with many readers at
-	// any hour can raise it, a rare one has too few runs to page. The plain
-	// JourneyTrafficDrop ticket reads no floor (PRONTO-3213).
+	// any hour can raise it, a rare one has too few runs to page.
 	dropFloor: *200 | int & >0
 	// The counter of readers arriving, as a PromQL selector with no range
-	// (Bonk Chess: `perf_loads_total`). With it the journey also pages when
-	// runs fell while arrivals held (JourneyDropWithArrivals) and when readers
-	// arrived and nobody ran it (JourneyArrivedNoRun). Without it the plain
-	// ticket is all a journey has: runs alone cannot tell few readers sent
-	// here from readers who cannot start. A browser-reported counter is blind
+	// (Bonk Chess: `perf_loads_total`). With it the journey has a traffic ticket
+	// (JourneyTrafficDrop: 24 h of arrivals under half of a day 1 and 2 weeks
+	// ago) and two pages: when runs fell while arrivals held
+	// (JourneyDropWithArrivals) and when readers arrived and nobody ran it
+	// (JourneyArrivedNoRun). Without it the journey has no traffic alert at all:
+	// runs alone cannot tell few readers sent here from readers who cannot start.
+	// Arrivals are app-wide, so name them on the one journey that stands for the
+	// app's traffic, not on every journey (one ticket for one fact). A browser-reported counter is blind
 	// in an outage (its pages report nothing): uptime, the synthetic runs and
 	// the burns are what cover that. Both rules read it with `increase()`, which
 	// misses a load that arrives after a gap: the series reappears with its running
@@ -111,7 +113,7 @@ _journeysWindows: {
 	[for i, w in all if !list.Contains(list.Slice(all, 0, i), w) {w}]
 }
 
-// JourneyTrafficDrop's numbers, once. Runs are bursty (play-a-game swings from
+// JourneyDropWithArrivals's numbers (and the ticket's weeks), once. Runs are bursty (play-a-game swings from
 // 0 to 839 in 3 hours, and has whole hours with none in the afternoon), so
 // the rate is read over `window`, long enough to ride a burst out, and held
 // against the same window `weeks` ago, never a single one: a week that ran
@@ -141,6 +143,21 @@ _journeysDrop: {
 	// backtest, PRONTO-3213) it fires once, 4 Dec 21:00 (136 runs against 319,
 	// 18 arrivals against 29); the 6 Dec drops had arrivals fall with runs.
 	held: {ratio: 0.5, floor: 10}
+	// JourneyTrafficDrop, the ticket: the last `daily.window` of arrivals against the
+	// least of the same window `weeks` ago, under `daily.ratio` of it, once that least
+	// held `daily.floor` arrivals. A whole day holds the same hours on both sides, so
+	// a night cannot open or close it. It reads arrivals, not runs: the same 24 h
+	// test on runs opened 5 times in 14 days at any floor from 0 to 300, because a
+	// day's runs are a few heavy players (daily runs swing from 242 to 1,268):
+	//   opens (BRT)   open for  runs now / baseline (24 h)
+	//   1 Dec 10:00   14 h      69 / 172
+	//   2 Dec 17:00   3 h       287 / 604
+	//   3 Dec 05:00   6 h       212 / 467
+	//   3 Dec 21:00   21 h      284 / 730
+	//   6 Dec 15:00   10 h      591 / 1,242
+	// On arrivals it opens once, 6 Dec 16:00 for 9 h, after the ads were paused on
+	// 4 Dec at 18:00 (arrivals 24 h baseline: least 66, median 216, most 276).
+	daily: {window: "24h", ratio: 0.5, floor: 100}
 	// JourneyArrivedNoRun: `floor` arrivals and no run in `window`, held for
 	// `hold`. Since 9 Nov it holds on 14 Nov 13:00, 16 Nov 11:00-12:00 and 4 Dec
 	// 08:00-11:00; the first two overlapped a release (12:26-12:56, 11:18-12:00),
@@ -341,39 +358,35 @@ _journeysHours: {
 		}],
 		// A partial drop in traffic burns no budget: a page that never loads
 		// reports nothing (2026-11-24, half of Bonk Chess's requests hung for
-		// 26 minutes), and NoData waits out `quiet`. So the run count over
-		// `_journeysDrop.window` is held against the least of the same window
-		// 1 and 2 weeks ago (why the least, and why that long: see
-		// `_journeysDrop`), and falling below `ratio` of it is a ticket, once
-		// every one of the weeks has data (each is tagged `week` so `or` keeps
-		// all; a week with no series is no week of zero runs, and one with a
-		// week missing is not judged at all, see `_journeysDrop`). No run today
-		// reads 0, not no data, so a total drop opens one too. Runs alone cannot
-		// tell few readers sent here from readers who cannot start, so it pages
-		// nobody, and it reads no floor on the baseline: with one, the baseline
-		// sliding under it through the night closed the incident while no run
-		// had come back (2026-12-06 22:42, PRONTO-3213). It closes when the
-		// count is back over `ratio` of the baseline, or the baseline has gone
-		// to nothing.
-		[for n, j in J_spec {
-			// Good and bad runs only: they close when the run ends, while an
-			// abandoned one closes after `idle`, so during an outage the runs
-			// begun before it would keep the count up for that long.
-			let w = _journeysDrop.window
-			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
-			let now = "(sum(increase(\(runs)[\(w)])) or vector(0))"
-			let weeks = strings.Join([for k in _journeysDrop.weeks {"label_replace(sum(increase(\(runs)[\(w)] offset \(k*7)d)), \"week\", \"\(k)\", \"\", \"\")"}], " or ")
+		// 26 minutes), and NoData waits out `quiet`. So the journey's arrivals over
+		// the last `_journeysDrop.daily.window` are held against the least of the
+		// same window 1 and 2 weeks ago, and falling below `ratio` of it is a ticket,
+		// once that least held `floor` arrivals and every one of the weeks has data
+		// (each is tagged `week` so `or` keeps all; a week with no series is no week
+		// of zero, and one with a week missing is not judged at all). A ticket,
+		// because arrivals alone say few readers are sent here, not that anything
+		// broke: the pages are JourneyDropWithArrivals and JourneyArrivedNoRun. A
+		// whole day compares the same hours on both sides, so the night neither
+		// opens it nor closes it (the 3 h run count with a floor closed an incident
+		// on 2026-12-06 22:42 while no run had come back, PRONTO-3213). A journey
+		// with no `arrivals` has no traffic ticket: runs alone are too bursty to hold
+		// to a day (see `_journeysDrop`).
+		[for n, j in J_spec if j.arrivals != "" {
+			let w = _journeysDrop.daily.window
+			let a = j.arrivals
+			let now = "(sum(increase(\(a)[\(w)])) or vector(0))"
+			let weeks = strings.Join([for k in _journeysDrop.weeks {"label_replace(sum(increase(\(a)[\(w)] offset \(k*7)d)), \"week\", \"\(k)\", \"\", \"\")"}], " or ")
 			let before = "min(\(weeks))"
 			let have = "count(\(weeks)) == \(len(_journeysDrop.weeks))"
-			let ratio = strconv.FormatFloat(_journeysDrop.ratio, 103, -1, 64)
+			let ratio = strconv.FormatFloat(_journeysDrop.daily.ratio, 103, -1, 64)
 			alert:    "JourneyTrafficDrop"
 			hours:    list.Max(_journeysDrop.weeks)*7*24 + (_journeysHours & {in: w}).out
 			journey:  n
 			owner:    j.owner
 			severity: "ticket"
 			for:      "2m"
-			expr:     "\(now) < \(ratio) * \(before) and \(have)"
-			summary:  "\(n) has run under \(strconv.FormatFloat(_journeysDrop.ratio*100, 103, -1, 64))% as often in the last \(w) as the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: fewer readers, or readers who cannot start"
+			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(_journeysDrop.daily.floor) and \(have)"
+			summary:  "\(n): arrivals in the last \(w) are under \(strconv.FormatFloat(_journeysDrop.daily.ratio*100, 103, -1, 64))% of the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago: fewer readers are being sent here"
 		}],
 		// Runs fell while readers kept arriving: the page. The runs half is the
 		// ticket's, held to `dropFloor` (a baseline under it is a quiet spell),

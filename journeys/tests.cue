@@ -44,69 +44,86 @@ quietOffNoAlert: len([for a in _never.alerts if a.alert == "JourneyNoData" {a}])
 quietOffNoRule: len([for g in _never.rules.groups for r in g.rules if r.alert == "JourneyNoData" {r}]) & 0
 quietOffBurns: len([for a in _never.alerts if a.alert == "JourneyAvailabilityBurnFast" {a}]) & 1
 
-// A journey's run count over 3 hours below half of the least of the same window
-// 1 and 2 weeks ago is a ticket: no page, no floor on the baseline (PRONTO-3213:
-// the floor ended an incident while no run had come back). A 50% drop opens it;
-// a burst against a week that ran twice the usual does not. The rule holds the
-// exact expression, and the cases below evaluate its comparison on the counts as
-// the operators read it.
+// Arrivals: the counter a journey names, as the page rules and the ticket read it.
 _runs: "journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}"
 _arr:  "perf_loads_total"
-_week: {m: string, k: string, o: string, out: "label_replace(sum(increase(\(m)[3h] offset \(o))), \"week\", \"\(k)\", \"\", \"\")"}
-_weeks: {m: string, out: "\((_week & {"m": m, k: "1", o: "7d"}).out) or \((_week & {"m": m, k: "2", o: "14d"}).out)"}
-_runWeeks: (_weeks & {m: _runs}).out
+_week: {m: string, w: string, k: string, o: string, out: "label_replace(sum(increase(\(m)[\(w)] offset \(o))), \"week\", \"\(k)\", \"\", \"\")"}
+_weeks: {m: string, w: *"3h" | string, out: "\((_week & {"m": m, "w": w, k: "1", o: "7d"}).out) or \((_week & {"m": m, "w": w, k: "2", o: "14d"}).out)"}
 _arrWeeks: (_weeks & {m: _arr}).out
-trafficDropTickets: _alert["journey-checkout/JourneyTrafficDrop"].labels & {severity: "ticket", owner: "payments"}
-trafficDropExpr: _alert["journey-checkout/JourneyTrafficDrop"].expr & "(sum(increase(\(_runs)[3h])) or vector(0)) < 0.5 * min(\(_runWeeks)) and count(\(_runWeeks)) == 2"
-trafficDropNoFloor: strings.Contains(_alert["journey-checkout/JourneyTrafficDrop"].expr, ">= 200") & false
+_arrDay:   (_weeks & {m: _arr, w: "24h"}).out
+
+// The traffic ticket: a journey's arrivals over the last 24 hours below half of the least
+// of the same 24 hours 1 and 2 weeks ago, once that least held 100 (PRONTO-3213). A whole
+// day holds the same hours on both sides, so the night neither opens nor closes it. A
+// journey that names no `arrivals` has no traffic ticket.
+_ticket: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr}}
+_ticketAlert: [for a in _ticket.alerts if a.alert == "JourneyTrafficDrop" {a}][0]
+trafficDropTickets: _ticketAlert & {severity: "ticket", owner: "growth", for: "2m", hours: 360}
+trafficDropExpr: _ticketAlert.expr & "(sum(increase(perf_loads_total[24h])) or vector(0)) < 0.5 * min(\(_arrDay)) and min(\(_arrDay)) >= 100 and count(\(_arrDay)) == 2"
+noArrivalsNoTicket: len([for a in _j.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
+noArrivalsNoTicketEvenQuiet: len([for a in _never.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 0
+// Cloud Monitoring takes it as a ticket policy that looks back 360 h: evaluated every hour.
+trafficDropPolicy: [for p in _ticket.alertPolicies if p.name == "shop-first-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
 // Each limit has a case just inside it (fires), one at it (does not: the comparison is
 // strict) and the same case with the limit loosened one step (fires), so a case that
 // stops pinning its limit fails. The limits are the rule's own (`_journeysDrop`).
-_fire: [string]: {today: number, weeks: [number, ...number], ratio: *_journeysDrop.ratio | number, out: today < ratio*list.Min(weeks)}
-// 300 and 280 runs in the weeks before, 120 now: well under half of the least.
-_fire: halfDropFires: {today: 120, weeks: [300, 280]}
-halfDropFires: _fire.halfDropFires.out & true
-// Just inside the ratio: 139 against half of 280 (140) fires; at it (140) does not; at it, with
-// the ratio loosened to 0.51, fires.
-_fire: dropInside: {today: 139, weeks: [300, 280]}
-dropInside: _fire.dropInside.out & true
-_fire: dropAtLimit: {today: 140, weeks: [300, 280]}
-dropAtLimit: _fire.dropAtLimit.out & false
-_fire: dropAtLimitLoosened: {today: 140, weeks: [300, 280], ratio: 0.51}
-dropAtLimitLoosened: _fire.dropAtLimitLoosened.out & true
-// 300 and 280 before, 160 now: a 43% drop from the least, not a ticket.
-_fire: smallDropQuiet: {today: 160, weeks: [300, 280]}
-smallDropQuiet: _fire.smallDropQuiet.out & false
-// A week that ran twice the usual (600) beside two normal ones (250): the least
-// is the normal week, so a normal 200 now is no drop.
-_fire: inflatedWeekQuiet: {today: 200, weeks: [600, 250]}
-inflatedWeekQuiet: _fire.inflatedWeekQuiet.out & false
-// No run now where 300 ran in each of the weeks before: a total drop opens it.
-_fire: totalDropFires: {today: 0, weeks: [300, 280]}
-totalDropFires: _fire.totalDropFires.out & true
-// The 6 Dec night, the counts the issue gave (17 runs in the 3 h to 20:00 against
-// 168 and 484), and 2026-12-07 00:42 (none against 45 and 474): each is a drop
-// while the baseline slides, and none closes because the baseline fell under 200.
-_fire: dec6Evening: {today: 17, weeks: [168, 484]}
-dec6Evening: _fire.dec6Evening.out & true
-_fire: dec7Night: {today: 0, weeks: [45, 474]}
-dec7Night: _fire.dec7Night.out & true
-// A journey with no run in either week has no drop (a zero baseline is no half).
-_fire: neverRan: {today: 0, weeks: [0, 0]}
-neverRan: _fire.neverRan.out & false
+_daily: [string]: {today: number, weeks: [number, ...number], ratio: *_journeysDrop.daily.ratio | number, floor: *_journeysDrop.daily.floor | number, out: today < ratio*list.Min(weeks) && list.Min(weeks) >= floor}
+// 6 Dec 16:00 BRT, the one opening in the data (Bonk Chess, arrivals in 24 h, the policy's own
+// `increase()` expression): 77 against 163 and 309, under half of the least (81.5). The ads
+// were paused on 4 Dec at 18:00. It stayed open through 00:00 on 7 Dec, 9 hourly evaluations.
+_daily: dec6_16: {today: 77, weeks: [163, 309]}
+dec6_16: _daily.dec6_16.out & true
+// One hour before, 15:00: 82 against 138 and 303, over half of 138 (69): not open.
+_daily: dec6_15: {today: 82, weeks: [138, 303]}
+dec6_15: _daily.dec6_15.out & false
+// 4 Dec 18:00, the pause itself: 161 against 135 and 269: arrivals are not yet down.
+_daily: dec4_18: {today: 161, weeks: [135, 269]}
+dec4_18: _daily.dec4_18.out & false
+// 5 Dec 12:00: 132 against 219 and 367: a day after the pause, still over half.
+_daily: dec5_12: {today: 132, weeks: [219, 367]}
+dec5_12: _daily.dec5_12.out & false
+// The ratio: 49 against half of 100 (50) opens, 50 does not, 50 with the ratio at 0.51 does.
+_daily: ratioInside: {today: 49, weeks: [100, 300]}
+ratioInside: _daily.ratioInside.out & true
+_daily: ratioAt: {today: 50, weeks: [100, 300]}
+ratioAt: _daily.ratioAt.out & false
+_daily: ratioLoosened: {today: 50, weeks: [100, 300], ratio: 0.51}
+ratioLoosened: _daily.ratioLoosened.out & true
+// The floor (100): a baseline of 100 is judged, 99 is a quiet spell; 99 with the floor at 50 is judged.
+_daily: floorAt: {today: 0, weeks: [100, 300]}
+floorAt: _daily.floorAt.out & true
+_daily: floorUnder: {today: 0, weeks: [99, 300]}
+floorUnder: _daily.floorUnder.out & false
+_daily: floorLoosened: {today: 0, weeks: [99, 300], floor: 50}
+floorLoosened: _daily.floorLoosened.out & true
+// The least of the weeks is the baseline: a week that ran twice the usual (600) beside a
+// normal one (250) makes 200 no drop.
+_daily: inflatedWeekQuiet: {today: 200, weeks: [600, 250]}
+inflatedWeekQuiet: _daily.inflatedWeekQuiet.out & false
+// The night of 6-7 Dec cannot close it: at 00:00 on 7 Dec, 54 against 233 and 368, still open.
+_daily: dec7_00: {today: 54, weeks: [233, 368]}
+dec7_00: _daily.dec7_00.out & true
+// Why the same 24 h test on RUNS was dropped: it opened 5 times in the 14 days to 7 Dec at any
+// floor from 0 to 300 (runs in 24 h now against the least of the weeks; open for 14, 3, 6, 21
+// and 10 hours). A day's runs are a few heavy players, so the count swings with whoever
+// played. Each of the five would open it:
+_daily: playsDec1: {today: 69, weeks: [172], floor: 100}
+playsDec1: _daily.playsDec1.out & true
+_daily: playsDec2: {today: 287, weeks: [604], floor: 100}
+playsDec2: _daily.playsDec2.out & true
+_daily: playsDec3a: {today: 212, weeks: [467], floor: 100}
+playsDec3a: _daily.playsDec3a.out & true
+_daily: playsDec3b: {today: 284, weeks: [730], floor: 100}
+playsDec3b: _daily.playsDec3b.out & true
+_daily: playsDec6: {today: 591, weeks: [1242], floor: 100}
+playsDec6: _daily.playsDec6.out & true
 // A policy's evaluation interval follows its look-back (Cloud Monitoring's tiers):
-// the traffic drop's 339 h every hour, the slow burn's 72 h every 5 minutes, the fast burn's 1 h every minute.
-dropPolicyHourly: _policy["shop-checkout-trafficdrop"].interval & "3600s"
+// the traffic ticket's 360 h every hour, the slow burn's 72 h every 5 minutes, the fast burn's 1 h every minute.
 slowPolicyFiveMinutes: _policy["shop-checkout-availabilityburnslow"].interval & "300s"
-dropLookBack: [for a in _j.alerts if a.alert == "JourneyTrafficDrop" {a.hours}][0] & 339
 // The floor is a per-journey field with a default; the page that holds it reads it.
 _floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr, dropFloor: 5}}
 dropFloorDefault: _j.spec.first.dropFloor & 200
 dropFloorSpec: strings.Contains([for a in _floored.alerts if a.alert == "JourneyDropWithArrivals" {a.expr}][0], ">= 5 and count(") & true
-// A journey that never says quiet still has the alert; every journey has one.
-dropWithoutQuiet: len([for a in _never.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 1
-// Cloud Monitoring takes it as a ticket policy that looks back past 25 hours.
-trafficDropPolicy: [for p in _j.alertPolicies if p.name == "shop-checkout-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
 
 // A journey that names its arrivals counter also pages on two things runs alone
 // cannot tell from few readers: runs fell while arrivals held, and readers arrived
