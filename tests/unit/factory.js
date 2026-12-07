@@ -280,12 +280,17 @@ export async function importAttributionFlow() {
 
     const p1 = `${projects}/p/detached.jsonl`;
     const p2 = `${projects}/p/lead.jsonl`;
+    const p3 = `${projects}/p/lead-dup-loser.jsonl`;
     Deno.mkdirSync(`${projects}/p`, { recursive: true });
     Deno.writeTextFileSync(p1, jsonl([
       { type: 'assistant', sessionId: 's-det', timestamp: tsIso, gitBranch: 'HEAD', cwd: repo, message: { id: 'm-det', model: 'claude-opus-5-5', role: 'assistant', usage: { input_tokens: 1000000, output_tokens: 0 } } },
     ]));
     Deno.writeTextFileSync(p2, jsonl([
-      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-11 and PRONTO-22' } }], usage: { input_tokens: 1000000, output_tokens: 0 } } },
+      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-11 and PRONTO-22' } }], usage: { input_tokens: 1000000, output_tokens: 50000 } } },
+    ]));
+    // Duplicate message id with lower output tokens (loses UPSERT): must NOT overwrite or delete m-lead's allocations!
+    Deno.writeTextFileSync(p3, jsonl([
+      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-99 and PRONTO-88' } }], usage: { input_tokens: 1000000, output_tokens: 10 } } },
     ]));
     await importAll(projects, dbPath, null);
     const db = open(dbPath);
@@ -293,8 +298,9 @@ export async function importAttributionFlow() {
     const byIssue = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
     const cap11 = spendForCaps(db, 'PRONTO-11', '2000-01-01', '2100-01-01').issueSpent;
     const cap22 = spendForCaps(db, 'PRONTO-22', '2000-01-01', '2100-01-01').issueSpent;
+    const cap99 = spendForCaps(db, 'PRONTO-99', '2000-01-01', '2100-01-01').issueSpent;
     db.close();
-    return { withIssue: s.withIssue, requests: s.total.requests, byIssue, cap11, cap22 };
+    return { withIssue: s.withIssue, requests: s.total.requests, byIssue, cap11, cap22, cap99 };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

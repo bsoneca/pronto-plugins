@@ -81,7 +81,7 @@ async function readGitReflog(cwd: string, cache: Map<string, string[]>): Promise
   let lines: string[] = [];
   try {
     const out = await new Deno.Command("git", {
-      args: ["-C", cwd, "reflog", "--date=unix", "--format=%gd%x09%gs"],
+      args: ["-C", cwd, "-c", "log.showSignature=false", "-c", "safe.bareRepository=explicit", "reflog", "--date=unix", "--format=%gd%x09%gs"],
       stdout: "piped",
       stderr: "null",
     }).output();
@@ -309,7 +309,8 @@ export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, to
     `SELECT COALESCE(SUM(a.list_nano), 0) AS n FROM allocations a
      JOIN requests r ON r.id = a.request_id
      WHERE a.issue = ?
-       AND NOT (r.issue = ? OR r.session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL))`,
+       AND (r.issue IS NULL OR r.issue != ?)
+       AND (r.session IS NULL OR r.session NOT IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL))`,
   ).get(key, key, key) as { n: number };
   const wk = db.prepare("SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests WHERE day >= ? AND day <= ?").get(weekFrom, today) as { n: number };
   return { issueSpent: (Number(issDirect.n) + Number(issAlloc.n)) / 1e9, weekSpent: Number(wk.n) / 1e9 };
@@ -320,10 +321,11 @@ export function undated(db: DatabaseSync): number {
   return (db.prepare("SELECT COUNT(*) AS n FROM requests WHERE day IS NULL").get() as { n: number }).n;
 }
 
-// What a row is made of: this module's rules and the prices. When either changes, every file is read again.
+// What a row is made of: this module's rules, its scanner, and the prices. When any changes, every file is read again.
 const logic = () =>
   createHash("sha256")
     .update(Deno.readTextFileSync(new URL("./ledger.js", import.meta.url)))
+    .update(Deno.readTextFileSync(new URL("./ledger.ts", import.meta.url)))
     .update(Deno.readTextFileSync(new URL("./prices.json", import.meta.url)))
     .digest("hex");
 
@@ -341,14 +343,16 @@ function keep(db: DatabaseSync, rows: Row[]) {
   const delAlloc = db.prepare("DELETE FROM allocations WHERE request_id = ?");
   const putAlloc = db.prepare("INSERT INTO allocations (request_id, issue, list_nano, rule) VALUES (?, ?, ?, ?)");
   for (const r of rows) {
-    put.run({
+    const res = put.run({
       id: r.id, session: r.session, file: r.file, agent: r.agent, ts: r.ts, day: r.day, model: r.model, input: r.input, output: r.output,
       cache_read: r.cacheRead, cache_5m: r.cache5m, cache_1h: r.cache1h, list_nano: Math.round(r.listValue * 1e9), cash_nano: Math.round((r.cash ?? 0) * 1e9), price_from: r.priceFrom,
       branch: r.branch, issue: r.issue, rule: r.rule, reason: r.reason,
-    });
-    delAlloc.run(r.id);
-    for (const s of r.shares ?? []) {
-      putAlloc.run(r.id, s.issue, Math.round(s.listValue * 1e9), s.rule);
+    }) as { changes?: number };
+    if ((res?.changes ?? 0) > 0) {
+      delAlloc.run(r.id);
+      for (const s of r.shares ?? []) {
+        putAlloc.run(r.id, s.issue, Math.round(s.listValue * 1e9), s.rule);
+      }
     }
   }
 }
