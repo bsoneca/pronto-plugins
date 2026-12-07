@@ -149,7 +149,7 @@ const remote = (args: string[]) => Deno.env.get("GH_TOKEN")
 
 // mise, as the shell finds it or sayt's own (which ./saytw installs): a shell or launchd without it on
 // the PATH still finds the app's tools through it.
-const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.8.11/mise`;
+const mise = sh("sh", ["-c", "command -v mise"]).out || `${home}/Library/Caches/sayt/mise-v2026.12.0/mise`;
 
 // pause and resume tell the repository's other drivers of the app, when it has a publisher: RELEASE_CRON_PUBLISH (set and non-empty: it must exist, and is made absolute; empty is unset), else
 // .github/cd/publish-driver.sh at the repository's root, run with the app's name (pronto's: it publishes the driver, then `paused`, then `last`, to where the cd accounts read them, so a failure may leave part

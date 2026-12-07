@@ -10,11 +10,11 @@ runs:
     - name: Install sayt
       shell: bash
       env:
-        SAYT_VERSION: v0.44.1
-        SAYT_SHA256: 384d24e9c3426eeee8fc9ddad38c4a3745cb4159feab3ffe8b8e38d3e25e765e
-        SAYT_DIST_SHA256: 3921d95138ff9ab5a1c0880a2146f2bb49a5a777e8781bf62a9edae82399a06e
-        MISE_VERSION: v2026.8.11
-        MISE_SHA256: 68d2281461d8000ccbe944493b10bcbd0aa1b75318cdad553a50a2f715524d0f
+        SAYT_VERSION: v0.49.7
+        SAYT_SHA256: 53169a1691fe6603f0390d3dac37f8af336b195697c7d85100ccdd89180bc042
+        SAYT_DIST_SHA256: a5daa16f421b117837736aa9626d06d923cab85423b1c7832228e26abc97bf81
+        MISE_VERSION: v2026.12.0
+        MISE_SHA256: 9c6b07f7619e90d8447de6b329698fa692a62bec86319cb4709f86fab6822dc3
       run: |
         cache="$HOME/.cache/sayt"
         mkdir -p "$cache/$SAYT_VERSION" "$cache/mise-$MISE_VERSION" "$RUNNER_TEMP/sayt-tool"
