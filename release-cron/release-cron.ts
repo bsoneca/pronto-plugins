@@ -856,7 +856,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // release-active.
   const bisects = outcome === outcomes.failed && !!run.commit && !Deno.env.get("RELEASE_CRON_NO_BISECT");
   // Never in the cd job's foreground, which held pronto-release, and with it every release, for the
-  // bisect's hours (2026-11-07 12:12-15:12 BRT): its own process in its own session, run from the run's
+  // bisect's hours (a bisect once held it for three): its own process in its own session, run from the run's
   // worktree (the job's checkout is the next job's), `gh` with the owner's login, not the job's token,
   // and out of the runner's reach (an empty RUNNER_TRACKING_ID: the runner ends a job's leftovers by it).
   const bisectEnv = () => {

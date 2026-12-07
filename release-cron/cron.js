@@ -1125,7 +1125,7 @@ export const previewRun = async (pv, io, probes, signal) => {
   } finally {
     if (reach) { try { await reach.stop(); } catch { /* already gone */ } }
     // `down` is idempotent (a preview already gone is removed), so a failure, most often ssh's own 255 when the connection to the node dropped
-    // ("Read from remote host: Operation timed out", the 2026-11-22 02:09 run, which had passed its kill rehearsal), is tried again after a pause:
+    // ("Read from remote host: Operation timed out", seen on a run that had passed its kill rehearsal), is tried again after a pause:
     // 15 s, 30 s, 60 s. A preview still standing after the last try fails the run, as ever.
     if (!unknown) {
       let down = await io.down();
