@@ -28,7 +28,7 @@ const nu = async (dir, args, env, cwd = here) => {
   return { code: r.code, out: dec.decode(r.stdout), err };
 };
 
-const fakeNode = (dir, mode) => {
+const fakeNode = (dir) => {
   Deno.mkdirSync(`${dir}/bin`);
   Deno.mkdirSync(`${dir}/nodebin`);
   shim(`${dir}/bin/ssh`, `d=$(dirname "$0")/..; echo x >>"$d/ssh.count"; while [ "$1" = -o ]; do shift 2; done; shift; echo "$1" >>"$d/ssh.cmds"
@@ -69,7 +69,7 @@ const seedFile = (path, f) => {
 export const run = async ({ values = LIVE_VALUES, live: liveText = null, liveMode = 0o600, key = SECRET, keyMode = 0o600, keyFiles = {}, keyLink = false, prev = null, pending = null, lock = null, lockAge = 0, oldLock = null, oldLockAge = 0, kubeletPending = null, staleNew = null, dirMode = null, mode = '', check = false, running = undefined, down = false } = {}) => {
   const dir = Deno.makeTempDirSync({ prefix: 'registries-' });
   try {
-    fakeNode(dir, mode);
+    fakeNode(dir);
     const root = `${dir}/root`;
     const livePath = root + REGISTRIES;
     Deno.mkdirSync(`${root}/etc/rancher/k3s`, { recursive: true });
@@ -137,7 +137,7 @@ export const render = async ({ values = LIVE_VALUES } = {}) => {
 export const extract = async ({ live: liveText = LIVE_TEXT(SECRET), host = 'registry.example', to = KEY, exists = null, noLive = false, folder = null } = {}) => {
   const dir = Deno.makeTempDirSync({ prefix: 'registries-' });
   try {
-    fakeNode(dir, '');
+    fakeNode(dir);
     const root = `${dir}/root`;
     Deno.mkdirSync(`${root}/etc/rancher/k3s`, { recursive: true });
     if (!noLive) seedFile(root + REGISTRIES, { text: liveText, mode: 0o644 });
