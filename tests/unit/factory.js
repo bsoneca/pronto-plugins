@@ -3,6 +3,8 @@
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
 import { importAll, linesOf, open, rowsBetween, undated } from '../../factory/ledger.ts';
 import { summarise } from '../../factory/ledger.js';
+import { config as factoryConfig } from '../../factory/vm.js';
+import { checks as spikeChecks } from '../../factory/spike/spike.js';
 
 /** The rows of the records, one per message id (the last), carrying fallback content-block hops across streamed records of the same id. */
 export function deduped(records, ctx = {}) {
@@ -35,10 +37,25 @@ export function rowOfRecord(record, ctx = {}) {
   return ledgerRow(rowsOf(record)[0], ctx);
 }
 
-/** Whether the committed prices.json is what factory/prices.cue exports (keys sorted: cue's order differs between commands). */
-export function pricesSame(exported) {
+/** Whether two JSON values are canonically equal (keys sorted: cue's order differs between commands). */
+function canonSame(a, b) {
   const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
-  return JSON.stringify(canon(exported)) === JSON.stringify(canon(prices));
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** Whether the committed prices.json is what factory/prices.cue exports. */
+export function pricesSame(exported) {
+  return canonSame(exported, prices);
+}
+
+/** Whether the committed config.json is what factory/config.cue exports. */
+export function configSame(exported) {
+  return canonSame(exported, factoryConfig);
+}
+
+/** Whether the committed spike/checks.json is what factory/spike/checks.cue exports. */
+export function spikeChecksSame(exported) {
+  return canonSame(exported, spikeChecks);
 }
 
 const jsonl = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';

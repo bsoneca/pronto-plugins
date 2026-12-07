@@ -1,10 +1,33 @@
 #!/bin/sh
 # The software factory's tools (factory/README.md):
-#   bin/pronto-factory ledger import [--since <date>]                    every Claude request of ~/.claude/projects into ~/.cache/pronto/factory/ledger.sqlite
+#   bin/pronto-factory ledger import [--since <date>]
 #   bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]...]
+#   bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]
+#   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pronto/factory"
 mkdir -p -m 700 "$cache"
-exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=gh factory/ledger.ts "$@"
+
+cmd="${1:-}"
+case "$cmd" in
+  ledger)
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=gh factory/ledger.ts "$@"
+    ;;
+  vm)
+    shift
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,$HOME/.colima" --allow-env --allow-run=colima,docker,sysctl factory/vm.ts "$@"
+    ;;
+  spike)
+    shift
+    if printf '%s\n' "$@" | grep -qx -- '--report'; then
+      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env factory/spike/spike.ts "$@"
+    fi
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory spike" -- deno run --no-config --allow-read --allow-write="$cache,$HOME/.colima,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=colima,docker,git,sysctl factory/spike/spike.ts "$@"
+    ;;
+  *)
+    echo "usage: pronto-factory ledger|vm|spike ..." >&2
+    exit 2
+    ;;
+esac
