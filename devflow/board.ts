@@ -529,13 +529,14 @@ async function file() {
   console.log(`${r.key} filed in ${r.state}${r.module ? `, module ${r.module}` : ` (no module ${f.app})`}`);
 }
 
-/** `wait`'s reads of GitHub (queue.ts wait): a pull request is of this repository when its address starts with the repository's name. */
+/** `wait`'s reads of GitHub (queue.ts wait, which checks the pull request is of the repository `gh repo view` names). */
 async function wait(k: string, url: string) {
   k = own(k);
   const gh: Gh = {
-    own: async (u) => {
+    repo: async () => {
       const mine = await cmd("gh", ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"], { cwd: repo });
-      return mine.ok && u.startsWith(`https://github.com/${mine.out.trim()}/pull/`);
+      if (!mine.ok) throw new Error(`gh repo view: ${mine.err.trim().split("\n")[0]}`);
+      return mine.out.trim();
     },
     merged: async (u) => {
       const pr = await cmd("gh", ["pr", "view", u, "--json", "state"]);

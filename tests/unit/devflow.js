@@ -271,14 +271,14 @@ export async function pulls(seed, lane, n, session = undefined) {
   return { started, error, said, writes: f.take() };
 }
 
-/** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{own, merged, open}` says whether the pull request
- * is of the repository, merged, and which linked ones are still open (`open`, a list of addresses). What it said, the error, the issue's state and
+/** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{repo, repoError, merged, open}` says the repository's name (acme/repo),
+ * the error `gh repo view` fails with, whether the pull request is merged, and which linked ones are still open (`open`, a list of addresses). What it said, the error, the issue's state and
  * labels afterwards, the addresses linked to it and every write the board logged. */
 export async function waited(seed, key, url, gh = {}) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
   const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
-  const fake = { own: () => Promise.resolve(gh.own ?? true), merged: () => Promise.resolve(gh.merged ?? true), open: (u) => Promise.resolve((gh.open ?? []).includes(u)) };
+  const fake = { repo: () => (gh.repoError ? Promise.reject(new Error(gh.repoError)) : Promise.resolve(gh.repo ?? 'acme/repo')), merged: () => Promise.resolve(gh.merged ?? true), open: (u) => Promise.resolve((gh.open ?? []).includes(u)) };
   let lines = [];
   let error = null;
   try {
@@ -289,7 +289,7 @@ export async function waited(seed, key, url, gh = {}) {
   const hit = f.issues['p-acme'].find((i) => `ACME-${i.sequence_id}` === key);
   const state = f.states['p-acme'].find((s) => s.id === hit.state).name;
   const links = (await f.board.links('p-acme', hit.id)).map((l) => l.url);
-  return { lines, error, state, labels: hit.labels, links, writes: f.take() };
+  return { lines, error, state, labels: hit.labels, links, said: (f.comments[hit.id] ?? []).map((c) => c.html), writes: f.take() };
 }
 
 /** `start` of one issue on the seed's board: what it answered and every write the board logged. */

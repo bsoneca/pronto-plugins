@@ -255,10 +255,10 @@ export async function file(board: Board, ctx: Ctx, f: { title: string; app: stri
   return { key: ctx.key(made), state: nameOf(ctx.flow.roles, place.role as Role), module: mod ? f.app : null };
 }
 
-/** What `wait` reads of GitHub, so a unit case can answer for it: whether a pull request is of the repository the board serves,
- * whether it is merged, and whether a linked one is still open. A failed read throws. */
+/** What `wait` reads of GitHub, so a unit case can answer for it: the name of the repository the board serves (owner/name), whether a
+ * pull request is merged, and whether a linked one is still open. A failed read throws, with gh's own words. */
 export interface Gh {
-  own(url: string): Promise<boolean>;
+  repo(): Promise<string>;
   merged(url: string): Promise<boolean>;
   open(url: string): Promise<boolean>;
 }
@@ -272,7 +272,7 @@ export async function wait(board: Board, ctx: Ctx, k: string, url: string, gh: G
   const { flow, project } = ctx;
   const issue = await board.issue(k);
   const role = ctx.roleAt(issue.state);
-  if (!(await gh.own(url))) throw new Error(`${url} is not a pull request of the repository this board serves`);
+  if (!url.startsWith(`https://github.com/${await gh.repo()}/pull/`)) throw new Error(`${url} is not a pull request of the repository this board serves`);
   const merged = await gh.merged(url);
   const n = `#${/\d+$/.exec(url)![0]}`;
   const links = (await board.links(project, issue.id)).map((l) => l.url).filter((u) => /\/pull\/\d+$/.test(u));

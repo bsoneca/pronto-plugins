@@ -57,10 +57,10 @@ devFlow: #DevFlow
 	// The modules an SRE builds: the cloud's configuration (infra/) and the nodes. Made beside a
 	// module per app.
 	infra: *["infra"] | [...string]
-	// The modules release-cron releases. A flagless issue in one of them is Done when its app's release holds
-	// its merge; `wait --pr` refuses a flagless issue in none of them (nor in an infra, design or plugins
-	// module, which end at their merge), since no release would finish it (flow.js waitPlan).
-	released: *["brawl-chess", "studio"] | [...string]
+	// The modules whose release calls devflow/hook.ts released, which takes their Merged issues to Done. A
+	// repository names its own: none by default. `wait --pr` refuses a flagless issue in none of them (nor in
+	// an infra, design or plugins module, which end at their merge), since no release would finish it (flow.js waitPlan).
+	released: *[] | [...string]
 	// The modules an architect designs. An issue there ends in a design doc in the repository and
 	// follow-up issues filed in build order, never in an implementation or a release.
 	design: *["design"] | [...string]
