@@ -494,7 +494,16 @@ jobs:
           test -s "$cases"
           chmod a-w "$cases"
           export UNIT_CASES_FROM="$cases"
-          for s in stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal registries graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal registries graph ads"
+          # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
+          want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
+          have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
+          if [ "$want" != "$have" ]; then
+            echo "the suites the cases name differ from this step's list plus api:" >&2
+            diff <(echo "$want") <(echo "$have") >&2 || true
+            exit 1
+          fi
+          for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)

@@ -51,6 +51,8 @@ const files = [...Deno.readDirSync(dir)].filter((f) => f.name.endsWith(".cue")).
 // The parent evaluates the cases once, vet and export side by side, and hands them to its child
 // (and to each share's child) in a scratch file: the child runs this file's top level again and
 // must not evaluate the CUE a second time (UNIT_CASES_FROM).
+// Whoever sets UNIT_CASES_FROM (ci does, once for all its suites) must run `cue vet -c` over the same files first:
+// with it set, this file reads the export as it is and vets nothing.
 const casesFrom = Deno.env.get("UNIT_CASES_FROM");
 let exportedText: string;
 if (casesFrom) exportedText = Deno.readTextFileSync(casesFrom);
