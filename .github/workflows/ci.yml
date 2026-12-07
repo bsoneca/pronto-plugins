@@ -51,6 +51,19 @@ jobs:
           rm "$dir/caddy.tar.gz"
           test -x "$dir/caddy"
           echo "$dir" >> "$GITHUB_PATH"
+      - name: No personal mailbox address in a tracked file (the repository is public)
+        run: |
+          sh .github/scripts/no-personal-mail.sh --self-test
+          sh .github/scripts/no-personal-mail.sh
+      - name: No personal mailbox as author or committer of the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$(git rev-parse --is-shallow-repository)" = true ]; then git fetch -q --no-tags --unshallow origin; fi
+          git fetch -q --no-tags origin "$HEAD_SHA"
+          sh .github/scripts/no-personal-mail.sh --commits "$BASE_SHA" "$HEAD_SHA"
       - name: Vet each host
         run: |
           sayt --script tools.nu cue vet -c ./native
