@@ -749,11 +749,65 @@ export async function cueReserved() {
     nestedAdmitted: slot.memAdmits(0, slot.cueReserves(inLine, older, true, false).reduce((n, o) => n + o.mem, 0), 40, 64),
   };
 }
-// The default cue memory budget: half the physical memory in GB, or one evaluation at a time where it cannot be read.
+// The default cue memory budget: half the physical memory in GB (minus optional VM reserve), or one evaluation at a time where it cannot be read.
 export async function cueMemDefaults() {
-  const { cueMemDefault } = await import("../../harness/files/tests/slot.ts");
+  const { cueMemBudget, cueMemDefault } = await import("../../harness/files/tests/slot.ts");
   const GiB = 2 ** 30;
-  return { g128: cueMemDefault(128 * GiB), g36: cueMemDefault(36 * GiB), g8: cueMemDefault(8 * GiB), unknown: cueMemDefault(undefined), zero: cueMemDefault(0), nan: cueMemDefault(NaN) };
+  return {
+    g128: cueMemDefault(128 * GiB),
+    g128vm12: cueMemDefault(128 * GiB, 12),
+    g128vm24: cueMemDefault(128 * GiB, 24),
+    g36: cueMemDefault(36 * GiB),
+    g8: cueMemDefault(8 * GiB),
+    unknown: cueMemDefault(undefined),
+    zero: cueMemDefault(0),
+    nan: cueMemDefault(NaN),
+    envWins: cueMemBudget("40", "52", 128 * GiB, 12),
+    fileWins: cueMemBudget(undefined, "52", 128 * GiB, 0),
+    reserveFallback: cueMemBudget(undefined, undefined, 128 * GiB, 12),
+  };
+}
+// Fractional CUE_VM_RESERVE_GB in watchdog.sh and validation of --cue-mem-gb in install.sh (PRONTO-3339).
+export async function cueMemGuards() {
+  const tmp = await sh("mktemp -d");
+  const sleeper = new Deno.Command("sleep", { args: ["60"] }).spawn();
+  try {
+    const installPath = new URL("../../machine/install.sh", import.meta.url).pathname;
+    const watchdogPath = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
+    const memFile = `${tmp}/cue-mem-gb`;
+    await Deno.writeTextFile(memFile, "52\n");
+    const badCodes = [];
+    for (const bad of ["52GB", "0", "-5", "abc", "1.2.3", ""]) {
+      const o = await new Deno.Command("sh", {
+        args: [installPath, "--cue-mem-gb", bad],
+        clearEnv: true,
+        env: { HOME: tmp, PRONTO_CUE_MEM_FILE: memFile, PATH: "/usr/bin:/bin" },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      badCodes.push(o.code);
+    }
+    const kept = (await Deno.readTextFile(memFile)).trim();
+    const log = `${tmp}/watchdog.log`;
+    const wd = await new Deno.Command("bash", {
+      args: [watchdogPath],
+      clearEnv: true,
+      env: {
+        HOME: tmp, PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        CUE_VM_RESERVE_GB: "12.5", CUE_WATCHDOG_DRY: "1",
+        CUE_WATCHDOG_LOG: log, CUE_WATCHDOG_DIR: `${tmp}/wd`,
+        CUE_WATCHDOG_ONLY_PIDS: String(sleeper.pid), CUE_WATCHDOG_NAME: "sleep",
+        CUE_WATCHDOG_LEVEL: "90", CUE_WATCHDOG_SWAP_GB_NOW: "0",
+      },
+      stdout: "piped", stderr: "piped",
+    }).output();
+    let logged = "";
+    try { logged = await Deno.readTextFile(log); } catch { /* nothing logged */ }
+    return { badCodes, kept, watchdogCode: wd.code, wouldKill: logged.includes("would kill") };
+  } finally {
+    try { sleeper.kill("SIGKILL"); } catch { /* gone */ }
+    await Deno.remove(tmp, { recursive: true });
+  }
 }
 // One pool for the machine (PRONTO-774): the warning for a STACK_POOL that is not the default, and the install's refusal of a shell file that sets one.
 export async function onePool() {

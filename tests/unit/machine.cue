@@ -914,6 +914,23 @@ cases: "the cue memory budget defaults to half the machine's memory, and to one 
 		{get: "zero", expect: 0.001},
 		{use: "r"},
 		{get: "nan", expect: 0.001},
+		{use: "r"},
+		{get: "g128vm12", expect: 52, why: "12 GiB factory VM reservation lowers 64 -> 52"},
+		{use: "r"},
+		{get: "g128vm24", expect: 40, why: "24 GiB multi-VM reservation lowers 64 -> 40"},
+		{use: "r"},
+		{get: "envWins", expect: 40, why: "explicit CUE_MEM_GB env overrides config file"},
+		{use: "r"},
+		{get: "fileWins", expect: 52, why: "machine config file lowers budget across every process"},
+		{use: "r"},
+		{get: "reserveFallback", expect: 52},
+	]
+}
+cases: "install --cue-mem-gb rejects invalid values without overwriting, and watchdog handles fractional CUE_VM_RESERVE_GB": {
+	suite: "machine"
+	steps: [
+		{call: "machine.cueMemGuards"},
+		{expect: {badCodes: [2, 2, 2, 2, 2, 2], kept: "52", watchdogCode: 0, wouldKill: false}},
 	]
 }
 cases: "the pool's lock a minute old is reclaimed only once its owner is gone": {
