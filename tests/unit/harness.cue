@@ -182,6 +182,44 @@ cases: "a step keeps its kind's optional field and is refused a field neither it
 	]
 }
 
+// A gesture's narrower type for a common field, and the steps the schema holds beside it (PRONTO-1037). The test gestures are
+// `tap: {tap: string, by: "a" | "b"}` and `note: {note: string, why?: "x"}`.
+cases: "a gesture that narrows a common field holds a step's own value to it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{tap: "x", by: "b"}], expect: null, why: "a value inside the gesture's set is kept"},
+		{call: "harness.stepRefused", args: [{tap: "x", by: "c"}], matches: "_checked\\.0\\.common\\.by", why: "a value outside it passed while the step's `by` was held only to the common string"},
+		{call: "harness.stepRefused", args: [{tap: "x"}], matches: "_checked\\.0\\.missing\\.by: .*a tap step needs by", why: "a narrowed field written required is required of the step"},
+		{call: "harness.stepRefused", args: [{together: [{tap: "x", by: "c"}]}], matches: "_checked\\.1\\.common\\.by", why: "a step inside `together` is held to it too"},
+		{call: "harness.stepRefused", args: [{note: "n", why: "y"}], expect: null, why: "the limit the comment states: a narrowed field written optional is not held"},
+		{call: "harness.stepRefused", args: [{note: "n", why: "x"}], expect: null},
+	]
+}
+cases: "steps inside together and any are held to their kind at their depth": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{together: [{play: "e2e4", bogus: 1}]}], matches: "_checked\\.1\\.shape\\.bogus: field not allowed", why: "a stray field one level down"},
+		{call: "harness.stepRefused", args: [{any: [{together: [{play: "e2e4", bogus: 1}]}]}], matches: "_checked\\.2\\.shape\\.bogus: field not allowed", why: "and two levels down"},
+		{call: "harness.stepRefused", args: [{together: [{play: "e2e4", by: "a"}]}], expect: null, why: "a clean one is kept"},
+	]
+}
+cases: "an http step keeps its poll, a repeat is refused one, and a step of common fields alone has no kind": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{http: {path: "/", expect: {status: 200}}, poll: true}], expect: null, why: "`poll` is the http kind's own"},
+		{call: "harness.stepRefused", args: [{repeat: {click: "#a"}, until: {see: "#b"}, max: 3, poll: true}], matches: "_checked\\.0\\.shape\\.poll: field not allowed", why: "and no other kind's"},
+		{call: "harness.stepRefused", args: [{open: "/", by: "a", timeout: 5, why: "w", flag: "f", unless: "u", with: "w", fresh: true, ifKept: "k", on: "local", blobs: "write"}], expect: null, why: "every common field beside a kind"},
+		{call: "harness.stepRefused", args: [{by: "a", timeout: 5, why: "w"}], matches: "_checked\\.0\\.kinds: .*exactly one kind, this one has 0", why: "common fields are no kind"},
+	]
+}
+cases: "a step the schema refuses is said as one line that names the step": {
+	suite: "harness"
+	steps: [
+		{call: "harness.stepRefused", args: [{tap: "x"}], matches: "^scenarios\\.t\\._checked[^\\n]*$", why: "the line that names the `_checked` path, with none of cue's following lines"},
+		{call: "harness.stepRefused", args: [{play: "e2e4", bogus: 1}], matches: "^scenarios\\.t\\._checked[^\\n]*$"},
+	]
+}
+
 // A scenario green at its last run, then main moves only a sibling's brief.md that Studio reads, then a by-hand run on main:
 // its diff against main is empty, so the diff path asks siblingsMoved with the digest the green run recorded (bsoneca/pronto#1555).
 cases: "a by-hand run after a sibling file the app reads moved on main runs the scenario, though no diff concerns it": {

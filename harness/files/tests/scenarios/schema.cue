@@ -110,9 +110,10 @@ scenarios: [string]~(Id,_): #Scenario & {id: Id}
 	_checked: [for l in [steps, _in1, _in2, _in3] for s in l let ks = [for K in _kindNames if s[K] != _|_ {K}] {
 		if len(ks) != 1 {kinds: "a step has exactly one kind, this one has \(len(ks))" & "one kind"}
 		if len(ks) == 1 {
-			// The step's common fields against `_common`, its others against its kind's shape, each closed: a field
+			// The step's common fields against `_common` and against the kind's own field of the same name (a gesture
+			// that narrows `by` to `"a" | "b"` refuses `"c"`), its others against its kind's shape, each closed: a field
 			// neither names is refused, and a kind's optional field (a gesture's `refused`) is kept.
-			common: {for F, v in s if list.Contains(_commonNames, F) {(F): v}} & close(_common)
+			common: {for F, v in s if list.Contains(_commonNames, F) {(F): v}} & close(_common) & {for F, v in _shapes[ks[0]] if list.Contains(_commonNames, F) {(F): v}}
 			shape: {for F, v in s if !list.Contains(_commonNames, F) {(F): v}} & close(_shapes[ks[0]])
 			missing: {for F, _ in _shapes[ks[0]] if s[F] == _|_ {(F): "a \(ks[0]) step needs \(F)" & "present"}}
 		}
@@ -366,6 +367,10 @@ _repeat: {repeat: #Action, until: #Expect, max: int & >0}
 
 // The app's own step kinds, each a field: its name the kind, its value the step's whole shape (Bonk
 // Chess's `play: {play: string, refused?: true}`, a move). tests/scenarios/app.ts says what each does.
+// A gesture may narrow a field every step takes (`by: "a" | "b"`): `_checked` holds the step's own to it, but only a
+// narrowed field written required (`by: ...`, never `by?: ...`, which a comprehension skips) is held, and a step
+// that omits a required one is refused as `missing`. A default (`by: *"a" | "b"`) is not supported: the kind's field
+// is read as required, so a step that omits it is reported missing, not given the default.
 #Gestures: [string]~(Kind,_): {(Kind): _}
 #Gesture: _gesture
 _gesture: or([for _, g in #Gestures {g}])
