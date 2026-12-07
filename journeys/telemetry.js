@@ -294,7 +294,9 @@ export default function mount(screen, { signal }) {
 			const outcome = to === "validation-error" ? "refused" : "failed";
 			const now = performance.now();
 			settledForms = settledForms.filter((g) => g.lateUntil > now);
-			const chargeable = pending.filter((g) => !formCharged || g.kind !== "form");
+			// A form still waiting is always charged (two writes in flight can both fail); only the
+			// late charge of a form that already said ok is skipped once one was charged.
+			const chargeable = pending;
 			const finished = formCharged ? [] : settledForms;
 			const names = new Set([...chargeable.map((g) => g.name), ...finished.map((g) => g.name)]);
 			for (const gestureName of names) {
@@ -318,13 +320,14 @@ export default function mount(screen, { signal }) {
 		if (e.type === "submit") {
 			const form = e.target.closest?.("form");
 			if (!form || !screen.contains(form)) return;
-			formCharged = false;
 			const gesture = begin(formName(form), "form", SETTLE_MS, "ok");
 			// The terminal checks the form's own constraints first: a reader's
 			// invalid input is no failure of the app's.
 			if (typeof form.checkValidity === "function" && !form.checkValidity()) settle(gesture, "invalid");
 			// A navigation is its own effect and its own feedback.
 			else if (form.dataset.action === "navigate") settle(gesture, "ok");
+			// Only a submit that writes can be charged again by a new error.
+			else formCharged = false;
 			return;
 		}
 		const bound = e.target.closest?.(`[data-on-${e.type}]`);

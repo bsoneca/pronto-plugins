@@ -139,7 +139,7 @@ const gestureEvents = async (steps, { hatch } = {}) => {
 	const attrs = { screen: "play", state: "idle" };
 	const screen = { dataset: attrs, contains: () => true, addEventListener: (type, fn) => { screen[type] = fn; } };
 	const forms = {};
-	const form = (id) => (forms[id] ??= { id, dataset: {}, checkValidity: () => true });
+	const form = (id) => (forms[id] ??= { id, dataset: {}, checkValidity: () => id !== "invalid" });
 	let next = 0;
 	beacons.length = 0;
 	mod.default(screen, { signal: new AbortController().signal });
@@ -179,11 +179,20 @@ const retried = await gestureEvents(["submit", "network-error", "network-error",
 check("a move that fails and whose error is written again is one failed gesture", retried.filter((e) => e.outcome === "failed").length === 1 && retried.length === 1);
 const afterSubmit = await gestureEvents(["submit", "success", "network-error", "submit", "network-error"]);
 check("a new submit charges again after an earlier charge", afterSubmit.filter((e) => e.type === "refusal").length === 1 && afterSubmit.filter((e) => e.type === "gesture" && e.outcome === "failed").length === 1);
-const afterSuccess = await gestureEvents(["submit", "success", "network-error", "submit", "success", "network-error"]);
+const afterSuccess = await gestureEvents(["submit", "success", "submit", "success", "network-error", "success", "network-error"]);
 check("a success lets the next error charge again", afterSuccess.filter((e) => e.type === "refusal").length === 2);
+// A move still waiting is charged, and that one charge is the fault's: its repeats charge no late move.
+const waitingThenRepeat = await gestureEvents(["submit", "success", "submit", "network-error", "network-error"]);
+check("a waiting move charged once: its error written again charges no late failure", waitingThenRepeat.filter((e) => e.outcome === "failed").length === 1 && waitingThenRepeat.filter((e) => e.type === "refusal").length === 0);
 // Two writes in flight, one error: the oldest fails, the other waits on its own state.
 const flight = await gestureEvents(["submit", "submit", "network-error"]);
 check("two writes in flight and one error fail one of them", flight.filter((e) => e.outcome === "failed").length === 1);
+// Two writes in flight that both fail are two failures: a waiting form is always charged.
+const bothInFlight = await gestureEvents(["submit", "submit", "network-error", "network-error"]);
+check("two writes in flight and two errors fail both", bothInFlight.filter((e) => e.outcome === "failed").length === 2);
+// An invalid or navigating submit writes nothing, so it does not let a repeat of an old fault charge again.
+const invalidBetween = await gestureEvents(["submit", "success", "submit", "success", "network-error", "submit:invalid", "network-error"]);
+check("a submit that writes nothing does not re-arm the charge", invalidBetween.filter((e) => e.type === "refusal").length === 1);
 // A click or another form beside a move does not take the move's charge (at most one gesture of each name).
 const byName = (events, gesture) => events.filter((e) => e.gesture === gesture);
 const clickThenMove = await gestureEvents(["click:lobby", "submit", "network-error"]);

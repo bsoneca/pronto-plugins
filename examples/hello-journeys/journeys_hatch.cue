@@ -26,13 +26,28 @@ code: capabilities: hatches: "journeys-collector": {
 	note: "pronto-journeys' collector: Vector assembling the terminal's telemetry into journey runs"
 }
 
-// The app the alerts and the dashboard are named for (journeys/host.cue writes it; the rest of the regenerated hatch needs a newer pronto than this example pins).
+// The app the alerts and the dashboard are named for.
 journeys: app: "hello_journeys"
 
+// The door proxies to it on a host launch too, by its peer address: the
+// port a launch hands the collector (its `http`), so stacks side by side
+// never share one. With no collector there, every page's telemetry would
+// answer 502.
+cluster: surface: targets: caddy: entrypoint: env: PRONTO_UPSTREAM_JOURNEYS_COLLECTOR: {peer: "journeys-collector", port: "http"}
 cluster: surface: targets: "journeys-collector": {
-	srcs: globs: ["observability/journeys.collector.yaml"]
+	srcs: globs: ["observability/journeys.collector.yaml", "journeys/journeys.nu"]
+	expose: {
+		http: {port: 8686, env: "JOURNEYS_HTTP_PORT"}
+		metrics: {port: 9598, env: "JOURNEYS_METRICS_PORT"}
+	}
+	"process-compose": activate: "mise x --"
+	entrypoint: {
+		do:    "exec nu -c 'use journeys/journeys.nu; journeys collect'"
+		shell: "sh"
+		dockerfile: {do: "vector --config /etc/vector/vector.yaml", shell: "exec"}
+	}
 	dockerfile: {
-		from: name: "timberio/vector:0.43.0-alpine"
+		from: name: "timberio/vector:0.59.0-alpine"
 		copy: [{srcs: ["observability/journeys.collector.yaml"], dst: "/etc/vector/vector.yaml"}]
 	}
 	compose: restart: "on-failure"

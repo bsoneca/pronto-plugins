@@ -2,6 +2,6 @@
 package prontoproject
 
 pronto: {
-	tools: {"github:prometheus/prometheus":"v3.5.0"}
-	say: say: generate: rulemap: journeys: {"priority":2,"cmds":[{"do":"use tools.nu [run-mise]; use ./journeys/journeys.nu; journeys derive hello_journeys click,dblclick,change,submit,keydown,drop; journeys route /telemetry; run-mise exec -- cue export . -e journeys.out --out json | journeys write"}]}
+	tools: {"github:prometheus/prometheus":"v3.5.0","aqua:vectordotdev/vector":"0.59.0"}
+	say: say: generate: rulemap: journeys: {"priority":2,"cmds":[{"do":"use ./journeys/journeys.nu; journeys derive hello_journeys click,dblclick,change,submit,keydown,drop; journeys route /telemetry; use ./pronto/exports.nu; exports of journeys | journeys write"}]}
 }
