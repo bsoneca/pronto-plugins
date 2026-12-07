@@ -40,9 +40,9 @@ def check [ok: bool, what: string] { if not $ok { error make {msg: $"failed: ($w
 def flat []: string -> string { $in | str replace -a -r '\s*\n\s*\|?\s*' " " }
 
 # The app's spec: up_a (the flag the cases flip), up_b (accounts), and up_c where a release adds it.
-def uspec [a: bool, c: any = null, retired: bool = false, accts: bool = true] {
+def uspec [a: bool, c: any = null, retired: any = false, accts: bool = true, fresh: bool = false] {
 	let who = if $accts { $"[\"($acct)\"]" } else { "[]" }
-	let extra = (if $c == null { "" } else { $"flags: up_c: {default: ($c), local: false}\n" }) + (if $retired { "flags: up_r: {default: false, local: false}\n" } else { "" })
+	let extra = (if $c == null { "" } else { $"flags: up_c: {default: ($c), local: false}\n" }) + (if $retired == "on" { "flags: up_r: {default: true, local: false}\n" } else if $retired { "flags: up_r: {default: false, local: false}\n" } else { "" }) + (if $fresh { $"flags: up_n: {default: false, local: false, accounts: [\"($acct)\"]}\n" } else { "" })
 	$"package up
 flags: up_a: {default: ($a), local: true}
 flags: up_b: {default: false, local: false, accounts: ($who)}
@@ -126,7 +126,7 @@ check ($rbold.exit_code == 0 and (both up_a) == "live false, upstream false" and
 # up_r is live only: a push wrote it while upstream's flags (the last release's) did not list it; a later spec retires it, and no
 # release record names it, so the live entry stays (keep-live).
 uspec true null true
-let on = (ulive [push $up --untested "x" --sync "up_a,up_r"])
+let on = (ulive [push $up --untested "x" --sync "up_a,up_r" --several "fixture"])
 check ($on.exit_code == 0 and (both up_a) == "live true, upstream true" and (live-default up_r) == "false") "up_a is on, and up_r is written to our store alone (upstream does not list it)"
 # The switch is at upstream (its owner-only row: use_store would refuse while the stores differ), a release has added up_c that live
 # lacks, up_r is live only: the stores differ in flags this push does not name.
@@ -207,6 +207,27 @@ let strip2 = (ulive [push $up --untested "x" --sync up_b])
 check ($strip2.exit_code == 0 and (q $"SELECT doc::text LIKE '%($acct)%' FROM pronto_flags.live" | first) == "false") "the same push again writes the database"
 uspec false null false true
 ulive [push $up --untested "x" --sync up_b] | ignore
+
+# ---- A flag new to the live document that is on for accounts is a turn-on, not an off: a failed check refuses the push ----
+uspec false null false true true
+let nv_n = (versions)
+let newacc = (ulive [push $up --untested "x" --sync up_n] {FAKE_PG_FAIL_CHECK: "1"})
+check ($newacc.exit_code != 0 and (err $newacc | str contains "would refuse") and (versions) == $nv_n and not ((open --raw $"($ustore)/flags.json") | str contains "up_n")) "a --sync of a new flag with accounts is not an off: the failed check refuses the push and nothing is written"
+uspec false
+
+# ---- A rollback has no restore to ask: with the switch at upstream and a flag only live that is on, a rollback that turns up_a on goes through ----
+uspec true
+ulive [push $up --untested "x" --sync up_a] | ignore
+let v_old = ((ulive [history $up --json]).stdout | from json | first | get version)
+uspec false null "on"
+let only_on = (ulive [push $up --untested "x" --sync "up_a,up_r" --several "fixture"])
+check ($only_on.exit_code == 0 and (live-default up_r) == "true" and (both up_a) == "live false, upstream false") "up_r is on in our store alone (upstream does not list it), up_a is off"
+q "UPDATE pronto_flags_switch.chosen SET store = 'upstream'" | ignore
+let rb_on = (ulive [rollback $up $v_old])
+check ($rb_on.exit_code == 0 and (both up_a) == "live true, upstream true" and (live-default up_r) == "false") "a rollback to an older version that turns up_a on goes through beside a flag only live that is on: no restore is asked of it"
+q "UPDATE pronto_flags_switch.chosen SET store = 'live'" | ignore
+uspec false
+ulive [push $up --untested "x" --sync up_a] | ignore
 
 # ---- An off of a flag only live has, which is on, with the switch at upstream: preflighted alone, so it goes through ----
 uspec true

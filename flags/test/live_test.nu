@@ -1931,7 +1931,7 @@ let pc3 = (pclive [push $pc --flip xb --untested "x"])
 check ($pc3.exit_code != 0 and ($pc3.stderr | flat | str contains "xb waits, through `after`, for itself")) "prerequisites: a three-flag cycle is refused too"
 
 # The opted-in app's push-level cases run on a real database engine: test/upstream_live_test.nu (fake_pg.ts).
-# An app that did not opt in keeps its database written as before: the DO block, no BEGIN, no confirmation asked.
-check (not (open --raw $dbsql | lines | any {|l| $l in ["BEGIN;" "COMMIT;" "ROLLBACK;"] }) and (open --raw $dbsql | str contains "ELSE PERFORM pronto_flags.put(d,")) "not opted in: the database is only ever sent the DO block, with no transaction of ours around it"
+# An app that did not opt in keeps its database written as before, but inside BEGIN ... COMMIT and confirmed by the digest, with no preflight.
+check (not (open --raw $dbsql | lines | any {|l| $l == "ROLLBACK;" }) and (open --raw $dbsql | lines | any {|l| $l == "COMMIT;" }) and (open --raw $dbsql | str contains "ELSE PERFORM pronto_flags.put(d,")) "not opted in: the DO block is written inside BEGIN ... COMMIT, never preflighted"
 rm -rf $dir
 print "flags: live commands pass"

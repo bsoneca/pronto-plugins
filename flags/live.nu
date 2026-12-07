@@ -349,9 +349,8 @@ def database [at: record, app: path, text: string] {
 	}
 	database-guard $at
 	refuse-write $"the database through ($cmd)"
-	let opted = ($at.upstream? | default false)
 	let t = (sentinel)
-	let sql = if $opted { $"BEGIN;\n(put-call $at $text)\n($t.sql)\nCOMMIT;\n" } else { $"(put-call $at $text)\n($t.sql)\n" }
+	let sql = $"BEGIN;\n(put-call $at $text)\n($t.sql)\nCOMMIT;\n"
 	let r = (do { cd $app; $sql | ^sh -c $cmd } | complete)
 	if $r.exit_code != 0 { error make {msg: $"flags: the database write through ($cmd) failed: ($r.stderr | str trim)"} }
 	if not ($r.stdout | str contains $t.digest) { error make {msg: $"flags: the database write through ($cmd) exited 0 but did not confirm it \(no confirmation in its output\), so it is taken as failed: ($r.stderr | str trim)"} }
@@ -555,11 +554,11 @@ export def journal-file [app: path]: nothing -> string {
 	$root | path join pronto-flags $"($app | path expand | path basename).jsonl"
 }
 
-# Whether a write turns anything on: a default that moved to something other than off, or a reach that changed otherwise.
-# A flag whose new entry is fully off (no one, accounts removed included) is an off, whatever its reach was.
+# Whether a write turns anything on: a flag whose reach changed (a new one included: one new to the live document that is on for
+# accounts counts) and whose new entry is not fully off. A flag the new document lacks, or one that ends fully off (no one, its
+# accounts removed included), is an off.
 def turns-on [old: record, new: record]: nothing -> bool {
-	let reached = (defs-between $old $new | where {|f| not (fully-off ($new.flags | get $f)) and (reach ($old.flags | get $f)) != (reach ($new.flags | get $f)) })
-	($reached | is-not-empty) or (changes-between $old $new | any {|c| $c.to != false and $c.to != null and not (fully-off ($new.flags | get -o $c.flag)) })
+	changed-flags $old $new | any {|f| not (fully-off ($new.flags | get $f)) }
 }
 
 # Every write of the live flags goes through here: it reads the version it replaces, writes the new text over
