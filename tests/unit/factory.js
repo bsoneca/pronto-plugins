@@ -254,3 +254,48 @@ export async function seedBundleUsesOriginMain() {
     Deno.removeSync(dir, { recursive: true });
   }
 }
+
+/** Imports a transcript whose detached HEAD row sits inside a real temp git repo with a reflog checkout,
+ * plus a multi-key tool-call session on `main`, and returns both summary and spendForCaps. */
+export async function importAttributionFlow() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attr-' });
+  const dbPath = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  const repo = `${dir}/repo`;
+  try {
+    Deno.mkdirSync(repo, { recursive: true });
+    const git = (args) => new Deno.Command('git', {
+      args: ['-C', repo, ...args],
+      env: { ...Deno.env.toObject(), GIT_AUTHOR_NAME: 'Dev', GIT_AUTHOR_EMAIL: 'dev@example.test', GIT_COMMITTER_NAME: 'Dev', GIT_COMMITTER_EMAIL: 'dev@example.test' },
+      stdout: 'piped', stderr: 'piped',
+    }).outputSync();
+    git(['init', '-b', 'main']);
+    Deno.writeTextFileSync(`${repo}/a.txt`, '1\n');
+    git(['add', 'a.txt']);
+    git(['commit', '-m', 'init']);
+    git(['checkout', '-b', 'pronto-77/work']);
+    const tsIso = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 1100));
+    git(['checkout', '--detach', 'HEAD']);
+
+    const p1 = `${projects}/p/detached.jsonl`;
+    const p2 = `${projects}/p/lead.jsonl`;
+    Deno.mkdirSync(`${projects}/p`, { recursive: true });
+    Deno.writeTextFileSync(p1, jsonl([
+      { type: 'assistant', sessionId: 's-det', timestamp: tsIso, gitBranch: 'HEAD', cwd: repo, message: { id: 'm-det', model: 'claude-opus-5-5', role: 'assistant', usage: { input_tokens: 1000000, output_tokens: 0 } } },
+    ]));
+    Deno.writeTextFileSync(p2, jsonl([
+      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-11 and PRONTO-22' } }], usage: { input_tokens: 1000000, output_tokens: 0 } } },
+    ]));
+    await importAll(projects, dbPath, null);
+    const db = open(dbPath);
+    const s = summarise(rowsBetween(db, '2000-01-01', '2100-01-01'), 'issue');
+    const byIssue = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
+    const cap11 = spendForCaps(db, 'PRONTO-11', '2000-01-01', '2100-01-01').issueSpent;
+    const cap22 = spendForCaps(db, 'PRONTO-22', '2000-01-01', '2100-01-01').issueSpent;
+    db.close();
+    return { withIssue: s.withIssue, requests: s.total.requests, byIssue, cap11, cap22 };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}

@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
-import { dayOf, fallbackHopsOf, keysIn, ledgerRow, perMergedPr, promptOf, rowsOf, summarise } from "./ledger.js";
+import { dayOf, fallbackHopsOf, keysIn, ledgerRow, perMergedPr, promptOf, reflogBranchAt, rowsOf, splitSpendByToolKeys, summarise, summariseCompute, toolCallKeysOf } from "./ledger.js";
 
 const HOME = Deno.env.get("HOME") ?? "";
 const DEFAULT_PROJECTS = join(HOME, ".claude", "projects");
@@ -73,15 +73,43 @@ export function agentOf(path: string): string {
   }
 }
 
-/** A transcript's ledger rows: one per message id (the last record of it), each with its price and issue or reason. Streams the file. */
-export async function scan(path: string, home: string, since: string | null = null, stats: { skipped: number } = { skipped: 0 }) {
+/** Reads `git reflog --date=unix --format="%gd%x09%gs"` for `cwd` (cached per import). Returns [] when `cwd` is not a git repo. */
+async function readGitReflog(cwd: string, cache: Map<string, string[]>): Promise<string[]> {
+  if (!cwd) return [];
+  const hit = cache.get(cwd);
+  if (hit) return hit;
+  let lines: string[] = [];
+  try {
+    const out = await new Deno.Command("git", {
+      args: ["-C", cwd, "reflog", "--date=unix", "--format=%gd%x09%gs"],
+      stdout: "piped",
+      stderr: "null",
+    }).output();
+    if (out.success) {
+      lines = new TextDecoder().decode(out.stdout).split(/\r?\n/).filter(Boolean);
+    }
+  } catch { /* git unavailable or not a repo */ }
+  cache.set(cwd, lines);
+  return lines;
+}
+
+/** A transcript's ledger rows: one per message id (the last record of it), each with its price, reflog/cwd/tool attribution, and optional multi-issue shares. */
+export async function scan(
+  path: string,
+  home: string,
+  since: string | null = null,
+  stats: { skipped: number } = { skipped: 0 },
+  reflogCache: Map<string, string[]> = new Map(),
+) {
   const found = new Map<string, ReturnType<typeof rowsOf>[number]>();
   const hopsById = new Map<string, { model: string | null; category: string | null }[]>();
   let promptKeys: string[] | null = null;
+  const toolKeys = new Set<string>();
   for await (const line of linesOf(path, () => stats.skipped++)) {
     const maybeUser = promptKeys === null && line.includes('"type":"user"');
     const maybeFallback = line.includes('"type":"assistant"') && line.includes('"fallback"');
-    if (!maybeUser && !maybeFallback && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
+    const maybeTool = line.includes('"type":"assistant"') && line.includes('"tool_use"');
+    if (!maybeUser && !maybeFallback && !maybeTool && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
     let rec;
     try {
       rec = JSON.parse(line);
@@ -93,6 +121,9 @@ export async function scan(path: string, home: string, since: string | null = nu
       if (text !== null) promptKeys = keysIn(text);
       continue;
     }
+    if (maybeTool) {
+      for (const k of toolCallKeysOf(rec)) toolKeys.add(k);
+    }
     const mid = typeof rec?.message?.id === "string" ? rec.message.id : null;
     const extraHops = mid ? (hopsById.get(mid) ?? []) : [];
     for (const r of rowsOf(rec, extraHops)) found.set(r.id, r);
@@ -101,8 +132,28 @@ export async function scan(path: string, home: string, since: string | null = nu
       if (hops.length) hopsById.set(mid, [...extraHops, ...hops]);
     }
   }
-  const ctx = { agent: agentOf(path), file: path, home, promptKeys: promptKeys ?? [] };
-  const rows = [...found.values()].map((r) => ledgerRow(r, ctx));
+  const agent = agentOf(path);
+  const tkList = [...toolKeys];
+  const rows = [];
+  for (const r of found.values()) {
+    let reflogBranch: string | null = null;
+    const detached = !r.branch || r.branch === "HEAD";
+    if (detached && r.cwd && r.ts) {
+      const tsMs = Date.parse(r.ts);
+      if (Number.isFinite(tsMs)) {
+        const lines = await readGitReflog(r.cwd, reflogCache);
+        reflogBranch = reflogBranchAt(lines, tsMs);
+      }
+    }
+    const row = ledgerRow(r, { agent, file: path, home, promptKeys: promptKeys ?? [], toolKeys: tkList, reflogBranch });
+    let shares: { issue: string; rule: string; listValue: number }[] = [];
+    if (!row.issue && row.rule !== "unpriced" && tkList.length >= 2) {
+      shares = splitSpendByToolKeys(row.listValue, tkList);
+      row.rule = "tool split";
+      row.reason = null;
+    }
+    rows.push({ ...row, shares });
+  }
   return since ? rows.filter((r) => r.day === null || r.day >= since) : rows;
 }
 
@@ -114,10 +165,15 @@ CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, 
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, session TEXT, file TEXT NOT NULL, agent TEXT NOT NULL, ts TEXT, day TEXT, model TEXT,
   input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_5m INTEGER NOT NULL, cache_1h INTEGER NOT NULL,
-  list_nano INTEGER NOT NULL, price_from TEXT, branch TEXT, issue TEXT, rule TEXT NOT NULL, reason TEXT
+  list_nano INTEGER NOT NULL, cash_nano INTEGER NOT NULL DEFAULT 0, price_from TEXT, branch TEXT, issue TEXT, rule TEXT NOT NULL, reason TEXT
 );
 CREATE INDEX IF NOT EXISTS requests_day ON requests (day);
 CREATE INDEX IF NOT EXISTS requests_session ON requests (session);
+CREATE TABLE IF NOT EXISTS allocations (
+  request_id TEXT NOT NULL, issue TEXT NOT NULL, list_nano INTEGER NOT NULL, rule TEXT NOT NULL,
+  PRIMARY KEY (request_id, issue)
+);
+CREATE INDEX IF NOT EXISTS allocations_issue ON allocations (issue);
 CREATE TABLE IF NOT EXISTS attempts (
   key TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL,
   started TEXT NOT NULL, ended TEXT,
@@ -149,6 +205,8 @@ export function open(path: string): DatabaseSync {
     db.exec("ALTER TABLE files ADD COLUMN since TEXT");
     db.exec("DELETE FROM files");
   }
+  const reqCols = (db.prepare("PRAGMA table_info(requests)").all() as { name: string }[]).map((c) => c.name);
+  if (!reqCols.includes("cash_nano")) db.exec("ALTER TABLE requests ADD COLUMN cash_nano INTEGER NOT NULL DEFAULT 0");
   const attCols = (db.prepare("PRAGMA table_info(attempts)").all() as { name: string }[]).map((c) => c.name);
   if (!attCols.includes("cpu_sec")) db.exec("ALTER TABLE attempts ADD COLUMN cpu_sec REAL");
   if (!attCols.includes("gib_sec")) db.exec("ALTER TABLE attempts ADD COLUMN gib_sec REAL");
@@ -240,15 +298,21 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
   });
 }
 
-/** Sums list value spent for a single issue (by issue attribution OR any attempt session recorded for that issue, without double-counting)
+/** Sums list value spent for a single issue (direct rows + attempt sessions + non-overlapping multi-issue allocations)
  * and for the rolling 7-day window ending `today` (inclusive). */
 export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, today: string): { issueSpent: number; weekSpent: number } {
-  const iss = db.prepare(
+  const issDirect = db.prepare(
     `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
      WHERE issue = ? OR session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL)`,
   ).get(key, key) as { n: number };
+  const issAlloc = db.prepare(
+    `SELECT COALESCE(SUM(a.list_nano), 0) AS n FROM allocations a
+     JOIN requests r ON r.id = a.request_id
+     WHERE a.issue = ?
+       AND NOT (r.issue = ? OR r.session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL))`,
+  ).get(key, key, key) as { n: number };
   const wk = db.prepare("SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests WHERE day >= ? AND day <= ?").get(weekFrom, today) as { n: number };
-  return { issueSpent: Number(iss.n) / 1e9, weekSpent: Number(wk.n) / 1e9 };
+  return { issueSpent: (Number(issDirect.n) + Number(issAlloc.n)) / 1e9, weekSpent: Number(wk.n) / 1e9 };
 }
 
 /** How many requests have no timestamp: they belong to no day, so no report window holds them. */
@@ -263,23 +327,29 @@ const logic = () =>
     .update(Deno.readTextFileSync(new URL("./prices.json", import.meta.url)))
     .digest("hex");
 
-const UPSERT = `INSERT INTO requests (id, session, file, agent, ts, day, model, input, output, cache_read, cache_5m, cache_1h, list_nano, price_from, branch, issue, rule, reason)
-VALUES (:id, :session, :file, :agent, :ts, :day, :model, :input, :output, :cache_read, :cache_5m, :cache_1h, :list_nano, :price_from, :branch, :issue, :rule, :reason)
+const UPSERT = `INSERT INTO requests (id, session, file, agent, ts, day, model, input, output, cache_read, cache_5m, cache_1h, list_nano, cash_nano, price_from, branch, issue, rule, reason)
+VALUES (:id, :session, :file, :agent, :ts, :day, :model, :input, :output, :cache_read, :cache_5m, :cache_1h, :list_nano, :cash_nano, :price_from, :branch, :issue, :rule, :reason)
 ON CONFLICT(id) DO UPDATE SET session = excluded.session, file = excluded.file, agent = excluded.agent, ts = excluded.ts, day = excluded.day, model = excluded.model,
   input = excluded.input, output = excluded.output, cache_read = excluded.cache_read, cache_5m = excluded.cache_5m, cache_1h = excluded.cache_1h,
-  list_nano = excluded.list_nano, price_from = excluded.price_from, branch = excluded.branch, issue = excluded.issue, rule = excluded.rule, reason = excluded.reason
+  list_nano = excluded.list_nano, cash_nano = excluded.cash_nano, price_from = excluded.price_from, branch = excluded.branch, issue = excluded.issue, rule = excluded.rule, reason = excluded.reason
 WHERE excluded.output > requests.output OR (excluded.output = requests.output AND excluded.file >= requests.file)`;
 
 type Row = Awaited<ReturnType<typeof scan>>[number];
 
 function keep(db: DatabaseSync, rows: Row[]) {
   const put = db.prepare(UPSERT);
+  const delAlloc = db.prepare("DELETE FROM allocations WHERE request_id = ?");
+  const putAlloc = db.prepare("INSERT INTO allocations (request_id, issue, list_nano, rule) VALUES (?, ?, ?, ?)");
   for (const r of rows) {
     put.run({
       id: r.id, session: r.session, file: r.file, agent: r.agent, ts: r.ts, day: r.day, model: r.model, input: r.input, output: r.output,
-      cache_read: r.cacheRead, cache_5m: r.cache5m, cache_1h: r.cache1h, list_nano: Math.round(r.listValue * 1e9), price_from: r.priceFrom,
+      cache_read: r.cacheRead, cache_5m: r.cache5m, cache_1h: r.cache1h, list_nano: Math.round(r.listValue * 1e9), cash_nano: Math.round((r.cash ?? 0) * 1e9), price_from: r.priceFrom,
       branch: r.branch, issue: r.issue, rule: r.rule, reason: r.reason,
     });
+    delAlloc.run(r.id);
+    for (const s of r.shares ?? []) {
+      putAlloc.run(r.id, s.issue, Math.round(s.listValue * 1e9), s.rule);
+    }
   }
 }
 
@@ -299,6 +369,7 @@ export async function importAll(projects: string, dbPath: string, since: string 
   const known = db.prepare("SELECT size, mtime_ms, since FROM files WHERE path = ?");
   const mark = db.prepare("INSERT INTO files (path, size, mtime_ms, since) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, since = excluded.since");
   const stats = { files: 0, read: 0, unchanged: 0, old: 0, failed: 0, skippedLines: 0, requests: 0 };
+  const reflogCache = new Map<string, string[]>();
   for await (const path of walk(projects)) {
     stats.files++;
     const st = Deno.statSync(path);
@@ -315,7 +386,7 @@ export async function importAll(projects: string, dbPath: string, since: string 
     }
     try {
       const lines = { skipped: 0 };
-      const rows = await scan(path, HOME, since, lines);
+      const rows = await scan(path, HOME, since, lines, reflogCache);
       db.exec("BEGIN IMMEDIATE");
       keep(db, rows);
       mark.run(path, st.size, mtime, since);
@@ -341,22 +412,39 @@ export async function importAll(projects: string, dbPath: string, since: string 
 
 // --- The report ---
 
-/** The ledger rows of the days `from` to `to` (inclusive), in pages: memory stays flat however many rows there are. */
+/** The ledger rows of the days `from` to `to` (inclusive), in pages: memory stays flat however many rows there are.
+ * Requests split across multiple issues via `allocations` yield one entry per share with exact nano-dollar sum and request count preserved. */
 export function* rowsBetween(db: DatabaseSync, from: string, to: string) {
   const page = db.prepare(
-    `SELECT rowid AS rid, day, agent, model, input, output, cache_read, cache_5m, cache_1h, list_nano, issue, rule, reason
+    `SELECT rowid AS rid, id, day, agent, model, input, output, cache_read, cache_5m, cache_1h, list_nano, cash_nano, issue, rule, reason
      FROM requests WHERE day >= ? AND day <= ? AND rowid > ? ORDER BY rowid LIMIT 20000`,
   );
+  const allocsFor = db.prepare("SELECT issue, list_nano, rule FROM allocations WHERE request_id = ? ORDER BY issue");
   let last = 0;
   for (;;) {
     const rows = page.all(from, to, last) as Record<string, string | number | null>[];
     if (!rows.length) return;
     for (const r of rows) {
-      yield {
-        day: r.day as string, agent: r.agent as string, model: r.model as string, input: r.input as number, output: r.output as number,
-        cacheRead: r.cache_read as number, cache5m: r.cache_5m as number, cache1h: r.cache_1h as number, listValue: (r.list_nano as number) / 1e9,
-        issue: r.issue as string | null, rule: r.rule as string, reason: r.reason as string | null,
-      };
+      const allocs = allocsFor.all(r.id as string) as { issue: string; list_nano: number; rule: string }[];
+      if (allocs.length > 0) {
+        for (let i = 0; i < allocs.length; i++) {
+          const a = allocs[i];
+          yield {
+            day: r.day as string, agent: r.agent as string, model: r.model as string,
+            input: i === 0 ? (r.input as number) : 0, output: i === 0 ? (r.output as number) : 0,
+            cacheRead: i === 0 ? (r.cache_read as number) : 0, cache5m: i === 0 ? (r.cache_5m as number) : 0, cache1h: i === 0 ? (r.cache_1h as number) : 0,
+            listValue: Number(a.list_nano) / 1e9, cash: i === 0 ? Number(r.cash_nano ?? 0) / 1e9 : 0,
+            issue: a.issue, rule: a.rule, reason: null, requestWeight: i === 0 ? 1 : 0,
+          };
+        }
+      } else {
+        yield {
+          day: r.day as string, agent: r.agent as string, model: r.model as string, input: r.input as number, output: r.output as number,
+          cacheRead: r.cache_read as number, cache5m: r.cache_5m as number, cache1h: r.cache_1h as number,
+          listValue: (r.list_nano as number) / 1e9, cash: (Number(r.cash_nano ?? 0)) / 1e9,
+          issue: r.issue as string | null, rule: r.rule as string, reason: r.reason as string | null,
+        };
+      }
     }
     last = rows[rows.length - 1].rid as number;
   }
@@ -442,7 +530,9 @@ export async function main(args: string[]): Promise<number> {
     return 2;
   }
   const dateless = undated(db);
-  const attempts = by === "issue" ? attemptsSummary(db, from, to) : [];
+  const allAttempts = attemptsSummary(db, from, to);
+  const attempts = by === "issue" ? allAttempts : [];
+  const compute = summariseCompute(allAttempts);
   db.close();
   let pr = null;
   if (rest.includes("--prs")) {
@@ -453,12 +543,14 @@ export async function main(args: string[]): Promise<number> {
     pr = { repos, ...perMergedPr(sum.total.listValue, sum.byIssue, prs) };
   }
   if (rest.includes("--json")) {
-    console.log(JSON.stringify({ from, to, ...sum, undated: dateless, attempts, prs: pr }, null, 2));
+    console.log(JSON.stringify({ from, to, ...sum, undated: dateless, attempts, compute, prs: pr }, null, 2));
     return 0;
   }
   const t = sum.total;
   console.log(`${from} to ${to} (America/Sao_Paulo), by ${by}`);
   console.log(`requests ${count(t.requests)}   list value ${money(t.listValue)}`);
+  if (t.cash > 0) console.log(`cash (metered, separate from list value): ${money(t.cash)}`);
+  if (compute.cpuSec > 0 || compute.gibSec > 0) console.log(`compute: ${compute.cpuSec.toFixed(1)} CPU-s, ${compute.gibSec.toFixed(1)} GiB-s`);
   console.log(`tokens: input ${count(t.input)}, output ${count(t.output)}, cache read ${count(t.cacheRead)}, cache write 5m ${count(t.cache5m)}, 1h ${count(t.cache1h)}`);
   console.log(`list value with an issue: ${(sum.withIssue * 100).toFixed(1)}%`);
   if (dateless) console.log(`undated: ${count(dateless)} requests have no timestamp and are in no window (unpriced, list value 0)`);
