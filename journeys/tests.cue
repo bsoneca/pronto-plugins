@@ -45,45 +45,127 @@ quietOffNoRule: len([for g in _never.rules.groups for r in g.rules if r.alert ==
 quietOffBurns: len([for a in _never.alerts if a.alert == "JourneyAvailabilityBurnFast" {a}]) & 1
 
 // A journey's run count over 3 hours below half of the least of the same window
-// 1 and 2 weeks ago pages, once that least held the floor's runs. A 50% drop
-// fires; a quiet night under the floor does not, nor does a burst against a
-// week that ran twice the usual. The rule holds the exact expression, and the
-// cases below evaluate its comparison on the counts as the operators read it.
-trafficDropPages: _alert["journey-checkout/JourneyTrafficDrop"].labels & {severity: "page", owner: "payments"}
-trafficDropExpr: _alert["journey-checkout/JourneyTrafficDrop"].expr & "(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h])) or vector(0)) < 0.5 * min(label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 7d)), \"week\", \"1\", \"\", \"\") or label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 14d)), \"week\", \"2\", \"\", \"\")) and min(label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 7d)), \"week\", \"1\", \"\", \"\") or label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 14d)), \"week\", \"2\", \"\", \"\")) >= 200 and count(label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 7d)), \"week\", \"1\", \"\", \"\") or label_replace(sum(increase(journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}[3h] offset 14d)), \"week\", \"2\", \"\", \"\")) == 2"
-_fire: [string]: {today: number, weeks: [number, ...number], floor: number, out: today < 0.5*list.Min(weeks) && list.Min(weeks) >= floor}
+// 1 and 2 weeks ago is a ticket: no page, no floor on the baseline (PRONTO-3213:
+// the floor ended an incident while no run had come back). A 50% drop opens it;
+// a burst against a week that ran twice the usual does not. The rule holds the
+// exact expression, and the cases below evaluate its comparison on the counts as
+// the operators read it.
+_runs: "journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}"
+_arr:  "perf_loads_total"
+_week: {m: string, k: string, o: string, out: "label_replace(sum(increase(\(m)[3h] offset \(o))), \"week\", \"\(k)\", \"\", \"\")"}
+_weeks: {m: string, out: "\((_week & {"m": m, k: "1", o: "7d"}).out) or \((_week & {"m": m, k: "2", o: "14d"}).out)"}
+_runWeeks: (_weeks & {m: _runs}).out
+_arrWeeks: (_weeks & {m: _arr}).out
+trafficDropTickets: _alert["journey-checkout/JourneyTrafficDrop"].labels & {severity: "ticket", owner: "payments"}
+trafficDropExpr: _alert["journey-checkout/JourneyTrafficDrop"].expr & "(sum(increase(\(_runs)[3h])) or vector(0)) < 0.5 * min(\(_runWeeks)) and count(\(_runWeeks)) == 2"
+trafficDropNoFloor: strings.Contains(_alert["journey-checkout/JourneyTrafficDrop"].expr, ">= 200") & false
+_fire: [string]: {today: number, weeks: [number, ...number], out: today < 0.5*list.Min(weeks)}
 // 300 and 280 runs in the weeks before, 120 now: under half of the least.
-_fire: halfDropFires: {today: 120, weeks: [300, 280], floor: 200}
+_fire: halfDropFires: {today: 120, weeks: [300, 280]}
 halfDropFires: _fire.halfDropFires.out & true
-// 300 and 280 before, 160 now: a 43% drop from the least, not a page.
-_fire: smallDropQuiet: {today: 160, weeks: [300, 280], floor: 200}
+// 300 and 280 before, 160 now: a 43% drop from the least, not a ticket.
+_fire: smallDropQuiet: {today: 160, weeks: [300, 280]}
 smallDropQuiet: _fire.smallDropQuiet.out & false
 // A week that ran twice the usual (600) beside two normal ones (250): the least
 // is the normal week, so a normal 200 now is no drop.
-_fire: inflatedWeekQuiet: {today: 200, weeks: [600, 250], floor: 200}
+_fire: inflatedWeekQuiet: {today: 200, weeks: [600, 250]}
 inflatedWeekQuiet: _fire.inflatedWeekQuiet.out & false
-// 8 runs a week ago, none now: a quiet night under the floor, not a page.
-_fire: quietNightQuiet: {today: 0, weeks: [8, 5], floor: 200}
-quietNightQuiet: _fire.quietNightQuiet.out & false
-// No run now where 300 ran in each of the weeks before: a total drop pages.
-_fire: totalDropFires: {today: 0, weeks: [300, 280], floor: 200}
+// No run now where 300 ran in each of the weeks before: a total drop opens it.
+_fire: totalDropFires: {today: 0, weeks: [300, 280]}
 totalDropFires: _fire.totalDropFires.out & true
-// An 80% drop pages.
-_fire: eightyDropFires: {today: 60, weeks: [300, 280], floor: 200}
+// An 80% drop opens it.
+_fire: eightyDropFires: {today: 60, weeks: [300, 280]}
 eightyDropFires: _fire.eightyDropFires.out & true
+// The 6 Dec night, the counts the issue gave (17 runs in the 3 h to 20:00 against
+// 168 and 484), and 2026-12-07 00:42 (none against 45 and 474): each is a drop
+// while the baseline slides, and none closes because the baseline fell under 200.
+_fire: dec6Evening: {today: 17, weeks: [168, 484]}
+dec6Evening: _fire.dec6Evening.out & true
+_fire: dec7Night: {today: 0, weeks: [45, 474]}
+dec7Night: _fire.dec7Night.out & true
+// A journey with no run in either week has no drop (a zero baseline is no half).
+_fire: neverRan: {today: 0, weeks: [0, 0]}
+neverRan: _fire.neverRan.out & false
 // A policy's evaluation interval follows its look-back (Cloud Monitoring's tiers):
 // the traffic drop's 339 h every hour, the slow burn's 72 h every 5 minutes, the fast burn's 1 h every minute.
 dropPolicyHourly: _policy["shop-checkout-trafficdrop"].interval & "3600s"
 slowPolicyFiveMinutes: _policy["shop-checkout-availabilityburnslow"].interval & "300s"
 dropLookBack: [for a in _j.alerts if a.alert == "JourneyTrafficDrop" {a.hours}][0] & 339
-// The floor is a per-journey field with a default, and the rule reads it.
-_floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {dropFloor: 5}}
+// The floor is a per-journey field with a default; the page that holds it reads it.
+_floored: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr, dropFloor: 5}}
 dropFloorDefault: _j.spec.first.dropFloor & 200
-dropFloorSpec: strings.Contains([for a in _floored.alerts if a.alert == "JourneyTrafficDrop" {a.expr}][0], ">= 5 and count(") & true
+dropFloorSpec: strings.Contains([for a in _floored.alerts if a.alert == "JourneyDropWithArrivals" {a.expr}][0], ">= 5 and count(") & true
 // A journey that never says quiet still has the alert; every journey has one.
 dropWithoutQuiet: len([for a in _never.alerts if a.alert == "JourneyTrafficDrop" {a}]) & 1
-// Cloud Monitoring takes it as a page policy that looks back past 25 hours.
-trafficDropPolicy: [for p in _j.alertPolicies if p.name == "shop-checkout-trafficdrop" {p}][0] & {severity: "page", duration: "0s", interval: "3600s"}
+// Cloud Monitoring takes it as a ticket policy that looks back past 25 hours.
+trafficDropPolicy: [for p in _j.alertPolicies if p.name == "shop-checkout-trafficdrop" {p}][0] & {severity: "ticket", duration: "0s", interval: "3600s"}
+
+// A journey that names its arrivals counter also pages on two things runs alone
+// cannot tell from few readers: runs fell while arrivals held, and readers arrived
+// and nobody ran it. One that names none has neither (`first` here).
+_withArrivals: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr}}
+_pages: {for a in _withArrivals.alerts {(a.alert): a}}
+noArrivalsNoPages: len([for a in _j.alerts if a.alert == "JourneyDropWithArrivals" || a.alert == "JourneyArrivedNoRun" {a}]) & 0
+dropWithArrivalsPages: _pages.JourneyDropWithArrivals & {severity: "page", owner: "growth", for: "2m", hours: 339}
+arrivedNoRunPages: _pages.JourneyArrivedNoRun & {severity: "page", owner: "growth", for: "2h", hours: 12}
+_firstRuns: "journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}"
+arrivedNoRunExpr: _pages.JourneyArrivedNoRun.expr & "(sum(increase(perf_loads_total[12h])) or vector(0)) >= 30 and (sum(increase(\(_firstRuns)[12h])) or vector(0)) < 0.5"
+dropWithArrivalsExpr: _pages.JourneyDropWithArrivals.expr & "(sum(increase(\(_firstRuns)[3h])) or vector(0)) < 0.5 * min(\((_weeks & {m: _firstRuns}).out)) and min(\((_weeks & {m: _firstRuns}).out)) >= 200 and count(\((_weeks & {m: _firstRuns}).out)) == 2 and (sum(increase(perf_loads_total[3h])) or vector(0)) >= 0.5 * min(\(_arrWeeks)) and min(\(_arrWeeks)) >= 10 and count(\(_arrWeeks)) == 2"
+// Cloud Monitoring holds a `for` on the 12 h look-back (it holds none past 25 h): the hold is 7200 s, evaluated every minute.
+arrivedNoRunPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-arrivednorun"{p}][0] & {severity: "page", duration: "7200s", interval: "60s"}
+dropWithArrivalsPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-dropwitharrivals"{p}][0] & {severity: "page", duration: "0s", interval: "3600s"}
+
+// Runs fell while arrivals held. Counts in 3 h, 23 Nov to 7 Dec 2026 (Bonk Chess,
+// every hour, backtested in PRONTO-3213): runs now and the two weeks before,
+// arrivals now and the two weeks before. One page in the fortnight.
+_held: [string]: {runs: number, runWeeks: [number, ...number], loads: number, loadWeeks: [number, ...number], floor: *200 | number, out: runs < 0.5*list.Min(runWeeks) && list.Min(runWeeks) >= floor && loads >= 0.5*list.Min(loadWeeks) && list.Min(loadWeeks) >= 10}
+// 4 Dec 21:00 BRT: 136 runs against 319, 18 loads against 29: after the 18:00 pause,
+// the ads still sent readers and they did not play. The page.
+_held: dec4Page: {runs: 136, runWeeks: [319, 621], loads: 18, loadWeeks: [29, 97]}
+dec4Page: _held.dec4Page.out & true
+// 6 Dec 13:00: 18 against 219, loads 4 against 16: the arrivals fell with the runs.
+_held: dec6Noon: {runs: 18, runWeeks: [219, 297], loads: 4, loadWeeks: [16, 71]}
+dec6Noon: _held.dec6Noon.out & false
+// 6 Dec 18:00: 3 against 258, loads 6 against 62.
+_held: dec6Evening3: {runs: 3, runWeeks: [258, 347], loads: 6, loadWeeks: [62, 63]}
+dec6Evening3: _held.dec6Evening3.out & false
+// 6 Dec 21:00 (the incident that closed on the baseline): 16 against 201, loads 3 against 46.
+_held: dec6Night: {runs: 16, runWeeks: [201, 296], loads: 3, loadWeeks: [50, 46]}
+dec6Night: _held.dec6Night.out & false
+// A baseline of arrivals under 10 judges nothing.
+_held: tinyArrivals: {runs: 0, runWeeks: [300, 300], loads: 2, loadWeeks: [4, 3]}
+tinyArrivals: _held.tinyArrivals.out & false
+
+// Readers arrived and nobody ran it: 30 loads and under half a run in 12 h, held 2 h.
+// Counts at each hourly evaluation, 9 Nov to 7 Dec 2026 (loads in 12 h, runs in 12 h).
+_none: [string]: {loads: number, runs: number, out: loads >= 30 && runs < 0.5}
+// 4 Dec 08:00-11:00 BRT: 48, 52, 63 loads and 0, 0, 0.2 runs: held for 4 evaluations, so
+// the 2 h hold passes and the page opens at 10:00.
+_none: dec4_08: {loads: 48, runs: 0}
+dec4_08: _none.dec4_08.out & true
+_none: dec4_10: {loads: 52, runs: 0}
+dec4_10: _none.dec4_10.out & true
+_none: dec4_11: {loads: 63, runs: 0.2}
+dec4_11: _none.dec4_11.out & true
+// 4 Dec 12:00: 78 loads, 0.7 runs: a run came, it closes.
+_none: dec4_12: {loads: 78, runs: 0.7}
+dec4_12: _none.dec4_12.out & false
+// 14 Nov 13:00 (55 and 0, one evaluation, a release ran 12:26-12:56) and 16 Nov 11:00-12:00
+// (65 and 71 loads, none, two evaluations, a release ran 11:18-12:00) hold under the
+// 2 h: no page. The rule holds at each of them; the hold is what keeps a release quiet.
+_none: nov14: {loads: 55, runs: 0}
+nov14: _none.nov14.out & true
+_none: nov16: {loads: 71, runs: 0}
+nov16: _none.nov16.out & true
+// 27 Nov, the outage (01:19-10:52 BRT): 116 loads and 366 runs at 01:00, 26 and 54 at 10:00:
+// runs in the 12 h, so it does not hold. Uptime and the synthetic runs page it.
+_none: nov27_01: {loads: 116, runs: 366}
+nov27_01: _none.nov27_01.out & false
+_none: nov27_10: {loads: 26, runs: 54}
+nov27_10: _none.nov27_10.out & false
+// 6 Dec 21:00-22:00: 19 loads, 40 runs in 12 h: runs in the window, no page; the plain ticket is what opens.
+_none: dec6Night: {loads: 19, runs: 40.3}
+dec6NightNoRun: _none.dec6Night.out & false
 
 // The latency SLI reads a bucket the collector exports, as either exporter
 // spells a boundary.
