@@ -595,11 +595,13 @@ export const holder = async (name: string) => {
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
 // (tests/rehearse.ts), a scenarios pass's or Premium's.
 export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
-// PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb started
-// under it (integrate, launch: any host) would run its stack with no slot, on the checkout's own ports, beside the claim that was
-// meant to bound it. Refused before the claim, unless the job already runs under a slot (STACK_SLOT: a nested claim). verify@local
-// takes its own slot and `saytw test` starts no stack: both stay allowed. `timeout ...` and `env ...` before saytw are looked through.
-// This is a guard against mistakes, not a boundary: `sh -c '...'` or a wrapper script runs a stack verb past it.
+// PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb that starts
+// the app's stack on the checkout's own ports (integrate or launch, with no host, @local or @host) started under it would run that stack
+// with no slot, beside the claim that was meant to bound it. Refused before the claim, unless the job already runs under a slot
+// (STACK_SLOT: a nested claim). Other hosts (@android, @ios, @journeys, @gcp ...) start no such stack and run, verify@local takes its
+// own slot and `saytw test` starts no stack: all stay allowed. `timeout ...` and `env ...` before saytw are looked through.
+// This is a guard against mistakes, not a boundary. It lets through `env -u NAME`, `saytw --verbose integrate`, `mise exec -- saytw ...`,
+// `nice ...`, `sh -c '...'` and any wrapper script.
 export const stackVerbRefusal = (cmd: string[], env: Record<string, string | undefined>): string | undefined => {
   let i = 0, slotted = !!env.STACK_SLOT;
   for (;;) {
@@ -613,7 +615,7 @@ export const stackVerbRefusal = (cmd: string[], env: Record<string, string | und
       while (cmd[i] !== undefined && (cmd[i].startsWith("-") || /^\w+=/.test(cmd[i]))) { if (/^STACK_SLOT=./.test(cmd[i])) slotted = true; i++; }
     } else break;
   }
-  return /(^|\/)saytw$/.test(cmd[i] ?? "") && /^(integrate|launch)(@[\w-]+)?$/.test(cmd[i + 1] ?? "") && !slotted
+  return /(^|\/)saytw$/.test(cmd[i] ?? "") && /^(integrate|launch)(@(local|host))?$/.test(cmd[i + 1] ?? "") && !slotted
     ? `slot: --weight runs ${cmd[i]} ${cmd[i + 1]} with no stack slot: run it under a slot, deno run -A tests/slot.ts ${cmd[i]} ${cmd[i + 1]}`
     : undefined;
 };

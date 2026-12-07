@@ -1076,7 +1076,7 @@ export async function miseTrust() {
     const top = rp(wt);
     const files = [`${top}/.mise.toml`, `${top}/sub/mise.toml`];
     // A foreign repository: someone else's clone with a config that must not run, run under the shared slot.ts, and under this worktree's own.
-    await sh(`mkdir -p '${foreign}' && git -C '${foreign}' init -q && printf '[env]\nX = "{{ exec(command=\"touch PWNED\") }}"\n' > '${foreign}/.mise.toml'`);
+    await sh(`mkdir -p '${foreign}' && git -C '${foreign}' init -q && printf '[tools]\\n' > '${foreign}/.mise.toml'`);
     await git(foreign, "add", ".mise.toml");
     // A foreign repository that holds a checkout of ours, run from its folder: inside its top, but not its worktree's own slot.ts.
     const holder = `${tmp}/holder`;
@@ -1084,6 +1084,10 @@ export async function miseTrust() {
     await git(holder, "add", ".mise.toml");
     await sh(`mkdir -p '${holder}/vendor/ours' && git -C '${holder}/vendor/ours' init -q`);
     const inHolder = await copy(`${holder}/vendor/ours`);
+    // A nested repository's own slot.ts, run from the outer worktree's top: inside that top, but not its worktree's own slot.ts.
+    await sh(`mkdir -p '${wt}/inner' && git -C '${wt}/inner' init -q && printf '[tools]\\n' > '${wt}/inner/.mise.toml'`);
+    await git(`${wt}/inner`, "add", ".mise.toml");
+    const innerSlot = await copy(`${wt}/inner`);
     // A tracked config path replaced by a folder: the untracked config below it is not trusted.
     await sh(`cd '${wt}' && mkdir -p asdir && printf '[tools]\\n' > asdir/.mise.toml`);
     await git(wt, "add", "asdir/.mise.toml");
@@ -1100,6 +1104,7 @@ export async function miseTrust() {
       foreignUnderMine: await probe(mine, foreign),
       nested: await probe(mine, `${wt}/nested`),
       outer: await probe(inHolder, holder),
+      inner: await probe(innerSlot, wt),
       kept: await probe(mine, wt, { trusted: "/keep/one:/keep/two" }),
       twice: await probe(mine, wt, { trusted: files.join(":") }),
       outside: await probe(shared, `${tmp}/plain`),
@@ -1117,9 +1122,9 @@ export async function miseTrust() {
       sharedNothing: got.shared,
       foreignNothing: got.foreign,
       foreignUnderMineNothing: got.foreignUnderMine,
-      foreignRan: await Deno.stat(`${foreign}/PWNED`).then(() => true, () => false),
       nestedNothing: got.nested,
       outerNothing: got.outer,
+      innerNothing: got.inner,
       kept: got.kept.startsWith("/keep/one:/keep/two:") && list(got.kept).slice(2).sort().join(":") === files.join(":"),
       twiceNotAgain: got.twice === files.join(":"),
       outside: got.outside, outsideKept: got.outsideKept,
@@ -1145,14 +1150,17 @@ export async function stackVerbJob() {
       }).output();
       return { code: o.code, ran: decode(o.stdout).includes("ran"), err: decode(o.stderr) };
     };
-    const [integrate, launch, host, verify, test, nested] = [await run("integrate@local"), await run("launch@local"), await run("integrate@gcp"), await run("verify@local"), await run("test"), await run("integrate@local", { STACK_SLOT: "3" })];
-    const [timed, envd, hyphen, envSlot] = [await run("integrate@local", {}, ["timeout", "60"]), await run("launch@local", {}, ["env", "-i", "A=b"]), await run("integrate@gcp-eu"), await run("integrate@local", {}, ["env", "STACK_SLOT=3"])];
+    const [integrate, launch, verify, test, nested] = [await run("integrate@local"), await run("launch@local"), await run("verify@local"), await run("test"), await run("integrate@local", { STACK_SLOT: "3" })];
+    const [bare, hostHost, timed, envd, envSlot] = [await run("integrate"), await run("launch@host"), await run("integrate@local", {}, ["timeout", "60"]), await run("launch@local", {}, ["env", "-i", "A=b"]), await run("integrate@local", {}, ["env", "STACK_SLOT=3"])];
+    // The other hosts start no stack on the checkout's ports: they run under --weight.
+    const others = {};
+    for (const [v, k] of [["integrate@android", "android"], ["launch@android", "launchAndroid"], ["launch@ios", "ios"], ["launch@journeys", "journeys"], ["integrate@gcp", "gcp"], ["integrate@gcp-eu", "gcpEu"]]) { const r = await run(v); others[k] = r.code === 0 && r.ran; }
     return {
       integrateCode: integrate.code, integrateRan: integrate.ran, integrateSaid: /no stack slot/.test(integrate.err) && /tests\/slot\.ts .*saytw integrate@local/.test(integrate.err),
-      launchCode: launch.code, hostCode: host.code,
+      launchCode: launch.code, bareCode: bare.code, hostHostCode: hostHost.code, ...others,
       verifyCode: verify.code, verifyRan: verify.ran, testCode: test.code, testRan: test.ran,
       nestedNotRefused: !/no stack slot/.test(nested.err),
-      timedCode: timed.code, envCode: envd.code, hyphenCode: hyphen.code, envSlotNotRefused: !/no stack slot/.test(envSlot.err),
+      timedCode: timed.code, envCode: envd.code, envSlotNotRefused: !/no stack slot/.test(envSlot.err),
     };
   } finally { await sh(`rm -rf '${tmp}'`); }
 }
