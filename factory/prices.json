@@ -1,0 +1,70 @@
+{
+    "claude-opus-5-5": [
+        {
+            "from": "2026-11-01",
+            "input": 4,
+            "output": 20,
+            "cacheRead": 0.20,
+            "cacheWrite5m": 5.00,
+            "cacheWrite1h": 8
+        }
+    ],
+    "claude-sonnet-5-5": [
+        {
+            "from": "2026-11-01",
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.10,
+            "cacheWrite5m": 2.50,
+            "cacheWrite1h": 4
+        }
+    ],
+    "claude-sonnet-5": [
+        {
+            "from": "2026-11-01",
+            "input": 2,
+            "output": 10,
+            "cacheRead": 0.20,
+            "cacheWrite5m": 2.50,
+            "cacheWrite1h": 4
+        }
+    ],
+    "claude-haiku-5-5": [
+        {
+            "from": "2026-11-01",
+            "input": 0.10,
+            "output": 0.50,
+            "cacheRead": 0.01,
+            "cacheWrite5m": 0.1250,
+            "cacheWrite1h": 0.20,
+            "over": {
+                "above": 100000,
+                "input": 0.50,
+                "output": 2.50,
+                "cacheRead": 0.05,
+                "cacheWrite5m": 0.6250,
+                "cacheWrite1h": 1.00
+            }
+        }
+    ],
+    "claude-fable-5-2": [
+        {
+            "from": "2026-11-01",
+            "input": 8,
+            "output": 40,
+            "cacheRead": 0.20,
+            "cacheWrite5m": 10.00,
+            "cacheWrite1h": 16
+        }
+    ],
+    "claude-opus-4-8": [
+        {
+            "from": "2026-11-01",
+            "input": 5,
+            "output": 25,
+            "cacheRead": 0.50,
+            "cacheWrite5m": 6.25,
+            "cacheWrite1h": 10
+        }
+    ]
+}

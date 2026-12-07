@@ -1,0 +1,70 @@
+// What the factory ledger's cases call beyond factory/ledger.js itself (tests/unit/factory_ledger.cue, namespace `factoryrun`): records to rows, the
+// committed prices against the CUE's, and factory/ledger.ts importing a folder of fixture transcripts into a temporary database.
+import { dedupe, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
+import { importAll, open, rowsBetween } from '../../factory/ledger.ts';
+import { summarise } from '../../factory/ledger.js';
+
+/** The rows of the records, one per message id (the last), as the ledger keeps them: priced, attributed. */
+export function deduped(records, ctx = {}) {
+  return dedupe(records.flatMap((r) => rowsOf(r))).map((r) => ledgerRow(r, ctx));
+}
+
+/** The rule of each row of the records. */
+export function ruleOf(records) {
+  return deduped(records).map((r) => r.rule);
+}
+
+/** The issue and the reason of each row of the records: one of the two is null. */
+export function issueOrReason(records) {
+  return deduped(records).map((r) => [r.issue, r.reason]);
+}
+
+/** The one row a record gives, as the ledger keeps it. */
+export function rowOfRecord(record, ctx = {}) {
+  return ledgerRow(rowsOf(record)[0], ctx);
+}
+
+/** Whether the committed prices.json is what factory/prices.cue exports (keys sorted: cue's order differs between commands). */
+export function pricesSame(exported) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return JSON.stringify(canon(exported)) === JSON.stringify(canon(prices));
+}
+
+const jsonl = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+
+/** Imports `files` (`{ path, records, meta? }`) under a temporary folder twice, then once more after `change` rewrites one file, and reports
+ * what each import read and what the ledger held after it. */
+export async function importRuns(files, change) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-ledger-' });
+  const db = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  const write = (f) => {
+    const p = `${projects}/${f.path}`;
+    Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+    Deno.writeTextFileSync(p, jsonl(f.records));
+    if (f.meta) Deno.writeTextFileSync(p.replace(/\.jsonl$/, '.meta.json'), JSON.stringify(f.meta));
+  };
+  const held = () => {
+    const d = open(db);
+    const s = summarise(rowsBetween(d, '2000-01-01', '2100-01-01'), 'agent');
+    const issues = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
+    d.close();
+    return { requests: s.total.requests, output: s.total.output, listValue: s.total.listValue, agents: Object.fromEntries(s.groups.map((g) => [g.key, g.requests])), issues };
+  };
+  try {
+    files.forEach(write);
+    const out = [];
+    for (const step of [null, null, change]) {
+      if (step) {
+        // a rewritten file differs in size, so it is read again
+        write(step);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const read = await importAll(projects, db, null);
+      out.push({ read: read.read, unchanged: read.unchanged, failed: read.failed, ...held() });
+    }
+    return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}

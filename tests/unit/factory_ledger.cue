@@ -1,0 +1,204 @@
+// The factory's cost ledger (factory/ledger.js, factory/ledger.ts) on invented transcripts: ids, branches, folders and numbers are made up.
+// The prices the cases expect are the ones in factory/prices.cue (Opus 5.5 $4 in, $20 out, 5-minute write $5, 1-hour write $8, read $0.20;
+// Haiku 5.5 $0.10 / $0.50, read $0.01, and over 100,000 prompt tokens $0.50 / $2.50, read $0.05), worked out by hand in each case.
+package unit
+
+import (
+	"list"
+	fy "github.com/bsoneca/pronto-plugins/factory"
+)
+
+// An assistant record as Claude Code writes it. Streamed, the same id is written again as the message grows.
+_asst: {
+	type:      "assistant"
+	sessionId: "s-1"
+	timestamp: *"2026-12-02T15:00:00.000Z" | string
+	gitBranch: *"pronto-123/slug" | string | null
+	cwd:       *"/work/app" | string
+	message: {
+		id:    *"msg_a" | string
+		model: *"claude-opus-5-5" | string
+		role:  "assistant"
+		usage: {
+			input_tokens:                *0 | int
+			output_tokens:               *0 | int
+			cache_read_input_tokens:     *0 | int
+			cache_creation_input_tokens: *0 | int
+			...
+		}
+	}
+}
+
+// The rows of a request's own tokens: 1,000,000 input, 100,000 output on Opus 5.5 is $4 + $2.
+_plain: _asst & {message: usage: {input_tokens: 1000000, output_tokens: 100000}}
+
+// The same request streamed three times, each record with more output; the last is the request.
+_streamed: [
+	_asst & {message: usage: {input_tokens: 1000000, output_tokens: 10}},
+	_asst & {message: usage: {input_tokens: 1000000, output_tokens: 60000}},
+	_asst & {message: usage: {input_tokens: 1000000, output_tokens: 100000}},
+]
+
+// A model priced twice, to check a price change: $1 / $2 until 2026-12-02, $3 / $6 from 2026-12-03.
+_table: {"m-test": [
+	{from: "2026-11-01", input: 1, output: 2, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: 2},
+	{from: "2026-12-03", input: 3, output: 6, cacheRead: 0.3, cacheWrite5m: 3.75, cacheWrite1h: 6},
+]}
+
+cases: {
+	"factory ledger: the prices committed are the ones factory/prices.cue exports": {suite: "factory", steps: [
+		{call: "factoryrun.pricesSame", args: [fy.prices], expect: true},
+	]}
+	"factory ledger: a request repeated by streaming is one row, the last record of its id": {suite: "factory", steps: [
+		{call: "factoryrun.deduped", args: [_streamed]},
+		{get: "length", expect: 1},
+		{call: "factoryrun.deduped", args: [_streamed]},
+		{get: "0", holds: {id: "msg_a", output: 100000, input: 1000000}},
+		{call: "factoryrun.deduped", args: [list.Concat([_streamed, [_asst & {message: {id: "msg_b", usage: {output_tokens: 1}}}]])]},
+		{get: "length", expect: 2, why: "another id is another request"},
+		{call: "factoryrun.deduped", args: [_streamed]},
+		{get: "0.listValue", near: {value: 6, within: 0.000001}, why: "$4 for the input, $2 for the output: the first records' output is not added"},
+	]}
+	"factory ledger: only an assistant record with an id and usage is a request": {suite: "factory", steps: [
+		{call: "factory.rowsOf", args: [{type: "user", message: {role: "user", content: "hi"}}], expect: []},
+		{call: "factory.rowsOf", args: [{type: "assistant", message: {id: "msg_x", model: "claude-opus-5-5"}}], expect: []},
+		{call: "factory.rowsOf", args: [{type: "assistant", message: {model: "claude-opus-5-5", usage: {input_tokens: 1}}}], expect: [], why: "no id, no key to count it once by"},
+	]}
+	"factory ledger: cache writes are 5-minute at 1.25x and 1-hour at 2x the input price, split by usage.cache_creation": {suite: "factory", steps: [
+		// 1,000,000 of each on Opus 5.5: $5 + $8.
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 2000000, cache_creation: {ephemeral_5m_input_tokens: 1000000, ephemeral_1h_input_tokens: 1000000}}}], holds: {cache5m: 1000000, cache1h: 1000000}},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 2000000, cache_creation: {ephemeral_5m_input_tokens: 1000000, ephemeral_1h_input_tokens: 1000000}}}]},
+		{get: "listValue", near: {value: 13, within: 0.000001}},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 1000000, cache_creation: {ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000000}}}]},
+		{get: "listValue", near: {value: 8, within: 0.000001}, why: "all 1-hour: twice the $4 input"},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 1000000}}], holds: {cache5m: 1000000, cache1h: 0}, why: "no usage.cache_creation: all of it is 5-minute"},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 1000000}}]},
+		{get: "listValue", near: {value: 5, within: 0.000001}},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_creation_input_tokens: 1000000, cache_creation: {ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 400000}}}], holds: {cache5m: 600000, cache1h: 400000}, why: "what usage.cache_creation does not place is 5-minute"},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: usage: {cache_read_input_tokens: 1000000}}]},
+		{get: "listValue", near: {value: 0.2, within: 0.000001}, why: "Opus 5.5 reads at $0.20 a million"},
+	]}
+	"factory ledger: Haiku 5.5 pays higher prices for a prompt over 100,000 tokens, counting cache reads and writes": {suite: "factory", steps: [
+		// 50,000 input + 50,000 read = 100,000: the lower prices. $0.005 + $0.0005 + $0.0005.
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "claude-haiku-5-5", usage: {input_tokens: 50000, cache_read_input_tokens: 50000, output_tokens: 1000}}}]},
+		{get: "listValue", near: {value: 0.006, within: 0.0000001}},
+		// one token more: the higher prices. $0.025 + $0.00250005 + $0.0025.
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "claude-haiku-5-5", usage: {input_tokens: 50000, cache_read_input_tokens: 50001, output_tokens: 1000}}}]},
+		{get: "listValue", near: {value: 0.03000005, within: 0.0000001}},
+		// the same prompt length made of a cache write: 40,000 + 60,000 written 5-minute + 1: over, write at 1.25 x $0.50 = $0.625.
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "claude-haiku-5-5", usage: {input_tokens: 40000, cache_creation_input_tokens: 60001, output_tokens: 0}}}]},
+		{get: "listValue", near: {value: 0.057500625, within: 0.0000001}},
+		{call: "factory.promptTokens", args: [{input: 1, output: 9, cacheRead: 2, cache5m: 3, cache1h: 4}], expect: 10, why: "output is no part of the prompt"},
+	]}
+	"factory ledger: a model with no price is kept with its tokens, list value 0 and the reason unpriced": {suite: "factory", steps: [
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "<synthetic>", usage: {input_tokens: 5, output_tokens: 7}}}], holds: {listValue: 0, input: 5, output: 7, issue: null, rule: "unpriced", reason: "unpriced"}},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "qwen3-coder-128k", usage: {input_tokens: 5}}}], holds: {listValue: 0, issue: null, rule: "unpriced"}, why: "its branch names an issue, but nothing was spent"},
+		{call: "factoryrun.rowOfRecord", args: [_asst & {message: {model: "deepseek/deepseek-v4-pro", usage: {input_tokens: 5}}}], holds: {listValue: 0, rule: "unpriced"}},
+		{call: "factory.priceFor", args: ["claude-opus-5-5", "2026-10-31"], expect: null, why: "before the model's first entry"},
+	]}
+	"factory ledger: a row on a price's change day, in America/Sao_Paulo, pays the new price; the day before, the old": {suite: "factory", steps: [
+		// 1,000,000 input + 1,000,000 output: $1 + $2 before, $3 + $6 from 2026-12-03.
+		{call: "factory.priceRow", args: [{model: "m-test", ts: "2026-12-02T12:00:00Z", input: 1000000, output: 1000000, cacheRead: 0, cache5m: 0, cache1h: 0}, _table], holds: {listValue: 3, priceFrom: "2026-11-01"}},
+		{call: "factory.priceRow", args: [{model: "m-test", ts: "2026-12-03T02:59:59Z", input: 1000000, output: 1000000, cacheRead: 0, cache5m: 0, cache1h: 0}, _table], holds: {listValue: 3, priceFrom: "2026-11-01"}, why: "23:59:59 on the 2nd in Sao Paulo (UTC-3)"},
+		{call: "factory.priceRow", args: [{model: "m-test", ts: "2026-12-03T03:00:00Z", input: 1000000, output: 1000000, cacheRead: 0, cache5m: 0, cache1h: 0}, _table], holds: {listValue: 9, priceFrom: "2026-12-03"}, why: "midnight on the 3rd in Sao Paulo"},
+		{call: "factory.priceRow", args: [{model: "m-test", ts: "2026-12-20T12:00:00Z", input: 1000000, output: 0, cacheRead: 0, cache5m: 0, cache1h: 0}, _table], holds: {listValue: 3, priceFrom: "2026-12-03"}, why: "the last entry stays in force"},
+		{call: "factory.priceRow", args: [{model: "m-test", ts: "2026-10-31T12:00:00Z", input: 1, output: 1, cacheRead: 0, cache5m: 0, cache1h: 0}, _table], holds: {listValue: 0, unpriced: true}},
+		{call: "factory.dayOf", args: ["2026-12-03T02:59:59Z"], expect: "2026-12-02"},
+		{call: "factory.dayOf", args: ["not a time"], expect: null},
+	]}
+	"factory ledger: the issue is the one key of the branch: pronto-123/slug, fix/PRONTO-123-slug, claude/pronto-123-ab12cd": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: "pronto-123/slug"}], holds: {issue: "PRONTO-123", rule: "branch", reason: null}},
+		{call: "factory.attribute", args: [{branch: "fix/PRONTO-0045-stale-wait"}], holds: {issue: "PRONTO-45", rule: "branch"}, why: "any case; the number loses its zeros"},
+		{call: "factory.attribute", args: [{branch: "claude/pronto-1171-ab12cd"}], holds: {issue: "PRONTO-1171", rule: "branch"}},
+		{call: "factory.attribute", args: [{branch: "pronto-123/slug"}, {promptKeys: ["PRONTO-9"]}], holds: {issue: "PRONTO-123", rule: "branch"}, why: "the branch comes before the prompt"},
+	]}
+	"factory ledger: a bare number in a branch is no issue key": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: "pr412"}], holds: {issue: null, rule: "no key"}, why: "a pull request's number"},
+		{call: "factory.attribute", args: [{branch: "fix/ports-4821"}], holds: {issue: null, rule: "no key"}},
+		{call: "factory.attribute", args: [{branch: "feat/shop-35"}], holds: {issue: null, rule: "no key"}},
+		{call: "factory.attribute", args: [{branch: "pronto-123x/slug"}], holds: {issue: null, rule: "no key"}, why: "a key is a whole word"},
+		{call: "factory.attribute", args: [{branch: "MYPRONTO-12/slug"}], holds: {issue: null, rule: "no key"}},
+	]}
+	"factory ledger: no key on the branch, the first prompt naming exactly one key gives the issue": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: "claude/calm-otter"}, {promptKeys: ["PRONTO-7"]}], holds: {issue: "PRONTO-7", rule: "prompt", reason: null}},
+		{call: "factory.attribute", args: [{branch: "main"}, {promptKeys: ["PRONTO-7"]}], holds: {issue: "PRONTO-7", rule: "prompt"}, why: "a session on main that was told its issue"},
+		{call: "factory.keysIn", args: ["fix PRONTO-7 and PRONTO-07, not XPRONTO-8 or PRONTO-9z, see pronto-10"], expect: ["PRONTO-7", "PRONTO-10"]},
+		{call: "factory.promptOf", args: [{type: "user", message: {role: "user", content: "work on PRONTO-7"}}], expect: "work on PRONTO-7"},
+		{call: "factory.promptOf", args: [{type: "user", message: {role: "user", content: [{type: "text", text: "see PRONTO-8"}]}}], expect: "see PRONTO-8"},
+		{call: "factory.promptOf", args: [{type: "user", message: {role: "user", content: [{type: "tool_result", content: "PRONTO-8"}]}}], expect: null, why: "a tool result is no prompt"},
+		{call: "factory.promptOf", args: [{type: "user", isMeta: true, message: {role: "user", content: "PRONTO-8"}}], expect: null},
+	]}
+	"factory ledger: several keys, in the branch or in the first prompt, is a reason, not a guess": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: "claude/calm-otter"}, {promptKeys: ["PRONTO-7", "PRONTO-8"]}], holds: {issue: null, rule: "several keys", reason: "several keys"}},
+		{call: "factory.attribute", args: [{branch: "fix/pronto-1-and-pronto-2"}, {promptKeys: ["PRONTO-7"]}], holds: {issue: null, rule: "several keys"}},
+		{call: "factory.attribute", args: [{branch: "main"}, {promptKeys: ["PRONTO-7", "PRONTO-8"]}], holds: {rule: "several keys"}, why: "before the shared checkout"},
+	]}
+	"factory ledger: no key anywhere is a named reason: home folder, shared checkout, no branch, no key": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: null, cwd: "/home/dev"}, {home: "/home/dev"}], holds: {issue: null, rule: "home folder", reason: "home folder"}},
+		{call: "factory.attribute", args: [{branch: "main", cwd: "/home/dev/"}, {home: "/home/dev"}], holds: {rule: "home folder"}, why: "the home folder itself, before main"},
+		{call: "factory.attribute", args: [{branch: "main", cwd: "/home/dev/code/app"}, {home: "/home/dev"}], holds: {rule: "shared checkout", reason: "shared checkout"}, why: "a folder under home is not the home folder"},
+		{call: "factory.attribute", args: [{branch: "master", cwd: "/work/app"}, {home: "/home/dev"}], holds: {rule: "shared checkout"}},
+		{call: "factory.attribute", args: [{branch: "HEAD", cwd: "/work/app"}], holds: {rule: "no branch", reason: "no branch"}},
+		{call: "factory.attribute", args: [{branch: null, cwd: "/work/app"}], holds: {rule: "no branch"}},
+		{call: "factory.attribute", args: [{branch: "claude/calm-otter", cwd: "/work/app"}], holds: {rule: "no key", reason: "no key"}},
+		{call: "factory.attribute", args: [{branch: "pronto-123/slug"}, {priced: false}], holds: {issue: null, rule: "unpriced"}, why: "unpriced comes first"},
+	]}
+	"factory ledger: every row has an issue or a reason, never both, never neither": {suite: "factory", steps: [
+		{call: "factoryrun.ruleOf", args: [[
+			_asst & {message: {id: "m1"}},
+			_asst & {message: {id: "m2"}, gitBranch: "main"},
+			_asst & {message: {id: "m3"}, gitBranch: null},
+			_asst & {message: {id: "m4", model: "<synthetic>"}},
+			_asst & {message: {id: "m5"}, gitBranch: "claude/x"},
+		]], expect: ["branch", "shared checkout", "no branch", "unpriced", "no key"]},
+		{call: "factoryrun.issueOrReason", args: [[
+			_asst & {message: {id: "m1"}},
+			_asst & {message: {id: "m2"}, gitBranch: "main"},
+		]], expect: [["PRONTO-123", null], [null, "shared checkout"]]},
+	]}
+	"factory ledger: the summary adds list value in whole nano-dollars and says what share has an issue": {suite: "factory", steps: [
+		{call: "factory.summarise", args: [[
+			{day: "2026-12-01", model: "a", agent: "main", issue: "PRONTO-1", rule: "branch", input: 1, output: 2, cacheRead: 3, cache5m: 4, cache1h: 5, listValue: 0.1},
+			{day: "2026-12-01", model: "a", agent: "x", issue: null, rule: "no key", reason: "no key", input: 1, output: 2, cacheRead: 3, cache5m: 4, cache1h: 5, listValue: 0.2},
+			{day: "2026-12-02", model: "b", agent: "main", issue: "PRONTO-1", rule: "prompt", input: 1, output: 2, cacheRead: 3, cache5m: 4, cache1h: 5, listValue: 0.3},
+			{day: "2026-12-02", model: "b", agent: "main", issue: "PRONTO-2", rule: "branch", input: 1, output: 2, cacheRead: 3, cache5m: 4, cache1h: 5, listValue: 0.4},
+		], "day"], holds: {total: {requests: 4, input: 4, output: 8, cacheRead: 12, cache5m: 16, cache1h: 20, listValue: 1}, withIssue: 0.8, groups: [{key: "2026-12-02", requests: 2, listValue: 0.7}, {key: "2026-12-01", requests: 2, listValue: 0.3}], byIssue: [{issue: "PRONTO-1", listValue: 0.4}, {issue: "PRONTO-2", listValue: 0.4}]}, why: "0.1 + 0.2 + 0.3 + 0.4 is exactly 1 here, whatever the order"},
+		{call: "factory.summarise", args: [[], "model"], holds: {total: {requests: 0, listValue: 0}, withIssue: 0, groups: [], byIssue: []}},
+		{call: "factory.summarise", args: [[], "week"], throws: "cannot group by week"},
+	]}
+	"factory ledger: cost per merged PR is the spend on the issues that finished over the PRs merged": {suite: "factory", steps: [
+		{call: "factory.perMergedPr", args: [
+			[{issue: "PRONTO-1", listValue: 10}, {issue: "PRONTO-2", listValue: 20}, {issue: "PRONTO-3", listValue: 5}],
+			[{number: 1, keys: ["PRONTO-1"], merged: true}, {number: 2, keys: ["PRONTO-1"], merged: true}, {number: 3, keys: ["PRONTO-2"], merged: true}, {number: 4, keys: ["PRONTO-3"], merged: false}, {number: 5, keys: [], merged: true}],
+		], holds: {finished: 2, merged: 4, spend: 30, perPr: 7.5}, why: "PRONTO-3's PR was not merged, so its spend is not on a finished issue"},
+		{call: "factory.perMergedPr", args: [[{issue: "PRONTO-1", listValue: 10}], []], holds: {merged: 0, spend: 0, perPr: null}},
+	]}
+	"factory ledger import: a repeated id counts once, an agent's type comes from its meta file, a second import changes nothing, a changed file is read again": {suite: "factory", steps: [
+		{call: "factoryrun.importRuns", args: [
+			[
+				{path: "-work-app/s-1.jsonl", records: [
+					{type: "user", message: {role: "user", content: "no key here"}},
+					_asst & {message: {id: "m1", usage: {output_tokens: 10}}},
+					_asst & {message: {id: "m1", usage: {output_tokens: 20}}},
+					_asst & {message: {id: "m2", usage: {input_tokens: 1000000}}, gitBranch: "main"},
+				]},
+				// the agent's file repeats m2, as a resumed session copies it: one request
+				{path: "-work-app/s-1/subagents/agent-a1.jsonl", meta: {agentType: "oh-my-claudecode:executor"}, records: [
+					{type: "user", isSidechain: true, message: {role: "user", content: "do PRONTO-77"}},
+					_asst & {message: {id: "m2", usage: {input_tokens: 1000000}}, gitBranch: "main"},
+					_asst & {message: {id: "m3", usage: {input_tokens: 1000000}}, gitBranch: "main"},
+				]},
+			],
+			{path: "-work-app/s-1.jsonl", records: [
+				{type: "user", message: {role: "user", content: "no key here"}},
+				_asst & {message: {id: "m1", usage: {output_tokens: 20}}},
+				_asst & {message: {id: "m2", usage: {input_tokens: 1000000}}, gitBranch: "main"},
+				_asst & {message: {id: "m4", usage: {input_tokens: 1000000}}, gitBranch: "main"},
+			]},
+		], holds: [
+			{read: 2, unchanged: 0, failed: 0, requests: 3, output: 20, listValue: 8.0004, agents: {"oh-my-claudecode:executor": 2, main: 1}, issues: {"PRONTO-123": 0.0004, "PRONTO-77": 8}},
+			{read: 0, unchanged: 2, failed: 0, requests: 3, output: 20, listValue: 8.0004, agents: {"oh-my-claudecode:executor": 2, main: 1}, issues: {"PRONTO-123": 0.0004, "PRONTO-77": 8}},
+			{read: 1, unchanged: 1, failed: 0, requests: 4, output: 20, listValue: 12.0004},
+		], why: "m1 once at its last output (20 x $20 a million = $0.0004); m2 and m3 on the agent's PRONTO-77 prompt: m2 is also in the main file (a branch main, no key), and with the same output the later path, the agent's, keeps the row, so the third import's m2 does not move back"},
+	]}
+}
