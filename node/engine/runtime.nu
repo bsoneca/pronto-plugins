@@ -12,6 +12,8 @@
 # there, at its first call, naming it; the contract test (contract_test.nu) fails on a change of what
 # one answers. That list is the whole nushell dependency on upstream.
 
+use scratch.nu
+
 # Where each export lives, from the runtime's root.
 const exports = {
 	runtime-services: "k8s/release.nu"
@@ -102,7 +104,7 @@ export def resolve-app [app_arg?: string]: nothing -> record {
 def call [fn: string, body: string, payload: any]: nothing -> any {
 	let file = ($exports | get -o $fn)
 	if $file == null { error make {msg: $"node: ($fn) is not among the upstream exports the engine imports"} }
-	let f = (mktemp -t node-upstream.XXXXXX | str trim)
+	let f = (mktemp --tmpdir-path (scratch temp-dir) node-upstream.XXXXXX | str trim)
 	$payload | to json | save -f $f
 	let script = $"use '((dir) | path join $file)' [($fn)]; let p = \(open --raw '($f)' | from json\); ($body)"
 	let r = (^$nu.current-exe --no-config-file -c $script | complete)

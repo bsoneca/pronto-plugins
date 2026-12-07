@@ -34,6 +34,7 @@
 # 0 to 4 with every write replaced by a server dry run; `--check --build` also builds and pushes under
 # the tag `check` (registry writes only, never the cluster).
 
+use scratch.nu
 use runtime.nu
 use runtime.nu [validated_pins]
 use render.nu
@@ -472,7 +473,8 @@ export def secret-digests [namespace: string, deployments: list, objects: list, 
 # again and again never resets the deadline.
 # Answers {outcome: "ready" | "timeout" | "stuck", msg}: "timeout" is the one outcome that may put the old image back,
 # "stuck" an old pod still stopping 30 s after its grace ended (not a failed image). A lease lost during the wait is not an
-# outcome: `nslease renew` throws, and the throw is not caught here or by the caller's put-back.
+# outcome: `nslease renew` throws. The first wait's throw ends the release; the put-back's wait is called inside a try, which makes
+# it {outcome: "error"} and says that it is unknown whether the database came back.
 def wait-primary [app: string, namespace: string, image: string, seconds: int, ns_lease: string = ""] {
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
@@ -840,7 +842,7 @@ def wait-forward [pid: int, port: int, log: string, --seconds: int = 30] {
 
 # The probes, each through `http://127.0.0.1:<port>` with the public Host; the first that fails ends the check.
 def run-door-probes [node: record, port: int, --address: string = "127.0.0.1"]: nothing -> int {
-	let file = (mktemp -t door.XXXXXX | str trim)
+	let file = (mktemp --tmpdir-path (scratch temp-dir) door.XXXXXX | str trim)
 	mut asked = 0
 	try {
 		for probe in (door-probes) {
@@ -899,7 +901,7 @@ export def check-door [node: record, gateway: string, --direct] {
 		return
 	}
 	let local = (tunnel free-ports 1 | first)
-	let log = (mktemp -t door-forward.XXXXXX | str trim)
+	let log = (mktemp --tmpdir-path (scratch temp-dir) door-forward.XXXXXX | str trim)
 	let started = (^sh -c $"kubectl port-forward -n envoy-gateway-system 'service/($service.metadata.name)' '($local):($remote)' >'($log)' 2>&1 & echo $!" | complete)
 	if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 	let pid = ($started.stdout | str trim | into int)
@@ -1288,7 +1290,7 @@ export def check-node-build [node: record, fwd: record] {
 	let code = (^curl -s -o /dev/null -w "%{http_code}" --max-time 10 $"http://127.0.0.1:($fwd.registry)/v2/" | complete)
 	let status = ($code.stdout | str trim)
 	if $status != "200" { error make {msg: $"the node's registry does not answer through the tunnel on 127.0.0.1:($fwd.registry)/v2/ \(HTTP $status\)"} }
-	let work = (mktemp -d -t node-preflight.XXXXXX | str trim)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-preflight.XXXXXX | str trim)
 	try {
 		let have = (push with-builder $work $fwd {|builder| push platforms $builder })
 		if $node.environment.platform not-in $have { error make {msg: $"the node's buildkitd builds for ($have | str join ', '), not ($node.environment.platform)"} }
@@ -1543,11 +1545,14 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
 			let waited = (wait-primary $app $ns $db_image $node.waits.primary $ns_lease)
+			mut after_put = ""
 			if $waited.outcome != "ready" {
 				if $waited.outcome == "stuck" {
 					# the old primary still stopping is not the new image failing: the operator is mid-restart, and patching the image back
 					# now only changes what it restarts onto (its instance manager logs "Detected drift between the bootstrap images")
 					print -e $"node: (stamp) the old database pod is still stopping: the image stays ($db_image)"
+				} else if $previous_image == $db_image {
+					print -e $"node: (stamp) the database did not come up on ($db_image), which is the image it had before: there is nothing to put back"
 				} else if $previous_image != null and (not $tenant or (tenant approved-cluster-image $previous_image $node)) {
 					# only a readiness timeout puts the image back, and only while the namespace is still this release's: another release's rollout is not ours to undo
 					# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
@@ -1556,13 +1561,25 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
 						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
 						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+						# the patch only asks: the operator restarts the primary onto the old image, and whether it came back is said with the error
+						# the Lease is renewed just before the wait, and a Lease lost there (the renew throws) is said, not thrown over the error above
+						let back = (try { if $ns_lease != "" { nslease renew $ns $ns_lease }; wait-primary $app $ns $previous_image $node.waits.primary $ns_lease } catch {|e| {outcome: "error", msg: $e.msg} })
+						$after_put = if $back.outcome == "ready" {
+							$"; the database is back on ($previous_image)"
+						} else if $back.outcome == "stuck" {
+							$"; ($previous_image) was put back in the spec, and the old database pod is still stopping: the operator has not finished restarting onto it"
+						} else if $back.outcome == "error" {
+							$"; ($previous_image) was put back in the spec, but whether the database came back on it is unknown: ($back.msg)"
+						} else {
+							$"; it did not come back on ($previous_image) either: ($back.msg)"
+						}
 					} else if $verdict == "taken" {
 						print -e $"node: (stamp) the database did not come up on the new image, and another release holds the pronto-release Lease of ($ns): the image is not put back"
 					} else {
 						print -e $"node: (stamp) the database did not come up on the new image, and the pronto-release Lease of ($ns) could not be read: the image is not put back"
 					}
 				}
-				error make {msg: $waited.msg}
+				error make {msg: $"($waited.msg)($after_put)"}
 			}
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
@@ -1670,7 +1687,7 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
-		let work = (mktemp -d -t node-preflight.XXXXXX | str trim)
+		let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-preflight.XXXXXX | str trim)
 		try {
 			let have = (push with-remote-builder $work $node.tenant.buildkit {|builder| push platforms $builder })
 			if $node.environment.platform not-in $have { error make {msg: $"the tenants' buildkitd builds for ($have | str join ', '), not ($node.environment.platform)"} }

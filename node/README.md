@@ -90,7 +90,7 @@ that sets none gets upstream's render as it is, which the contract test holds):
   a bare `database: {}` leaves CloudNativePG's defaults and restarts nothing; `haSlots: false` is written with standbys.
   A login named for one of upstream's roles (postgres, streaming_replica, electric, authenticator) is refused. A `logins` entry is a managed role with a generated password in a Secret of its own
   (`<app>-<login>-db`, which also carries the `url` a service reads). `backup` is `backups` (one emitter, `#Backups`).
-  The release waits for the primary (`waits.primary`; a failure puts the old image back), then for every instance
+  The release waits for the primary (`waits.primary`; a failure puts the old image back, unless it is the image the database already had, and then waits for the old image again, up to `waits.primary` more plus an old pod's stop, so the release can take twice `waits.primary` to fail; the error says whether the database came back), then for every instance
   ready on the image (`waits.standbys`; a failure stops the release but leaves the image: the primary is serving).
 
 The app's own services, the blob plane and the metrics export are Deployments the engine adds beside upstream's (PRONTO-740 PP3):
