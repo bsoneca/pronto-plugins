@@ -172,9 +172,15 @@ const two = await gestureEvents(["submit", "success", "submit", "success", "netw
 const twoOk = two.filter((e) => e.type === "gesture" && e.outcome === "ok");
 check("two moves ok then one error is one late failure", two.filter((e) => e.type === "refusal").length === 1);
 check("it is the later move's trace", two.find((e) => e.type === "refusal")?.trace === twoOk[1]?.trace);
-// Two errors, two moves.
+// One fault writes its error state again on each retry: after one charge the next errors charge no form until a new submit or a success.
 const both = await gestureEvents(["submit", "success", "submit", "success", "network-error", "network-error"]);
-check("two errors after two ok moves are two late failures, one each", both.filter((e) => e.type === "refusal").length === 2);
+check("two errors after two ok moves are one late failure: the second is the same fault", both.filter((e) => e.type === "refusal").length === 1);
+const retried = await gestureEvents(["submit", "network-error", "network-error", "network-error"]);
+check("a move that fails and whose error is written again is one failed gesture", retried.filter((e) => e.outcome === "failed").length === 1 && retried.length === 1);
+const afterSubmit = await gestureEvents(["submit", "success", "network-error", "submit", "network-error"]);
+check("a new submit charges again after an earlier charge", afterSubmit.filter((e) => e.type === "refusal").length === 1 && afterSubmit.filter((e) => e.type === "gesture" && e.outcome === "failed").length === 1);
+const afterSuccess = await gestureEvents(["submit", "success", "network-error", "submit", "success", "network-error"]);
+check("a success lets the next error charge again", afterSuccess.filter((e) => e.type === "refusal").length === 2);
 // Two writes in flight, one error: the oldest fails, the other waits on its own state.
 const flight = await gestureEvents(["submit", "submit", "network-error"]);
 check("two writes in flight and one error fail one of them", flight.filter((e) => e.outcome === "failed").length === 1);
@@ -182,6 +188,8 @@ check("two writes in flight and one error fail one of them", flight.filter((e) =
 const byName = (events, gesture) => events.filter((e) => e.gesture === gesture);
 const clickThenMove = await gestureEvents(["click:lobby", "submit", "network-error"]);
 check("a click, then a move that fails: the move fails too", byName(clickThenMove, "move").some((e) => e.outcome === "failed") && byName(clickThenMove, "lobby").length === 1);
+const clickAfterCharge = await gestureEvents(["submit", "success", "network-error", "click:lobby", "network-error"]);
+check("a click is still charged after a form was", byName(clickAfterCharge, "lobby").some((e) => e.outcome === "failed"));
 const moveThenClick = await gestureEvents(["submit", "success", "click:lobby", "network-error"]);
 check("a move ok, then a click, then an error: the move is charged as well as the click", byName(moveThenClick, "move").some((e) => e.type === "refusal") && byName(moveThenClick, "lobby").some((e) => e.outcome === "failed"));
 const moveThenForm = await gestureEvents(["submit", "success", "submit:update-game", "success", "validation-error"]);

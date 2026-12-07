@@ -261,6 +261,9 @@ export default function mount(screen, { signal }) {
 		}
 	};
 	let settledForms = [];
+	// The terminal writes its error state again on every retry of one failing write. After an error has charged a
+	// form, the next errors charge no form until a new submit or a success: one fault is one charge.
+	let formCharged = false;
 
 	const begin = (gestureName, kind, wait, otherwise) => {
 		const gesture = { name: gestureName, kind, start: performance.now(), trace: `00-${hex(16)}-${hex(8)}-01`, timed: kind === "form" };
@@ -280,6 +283,7 @@ export default function mount(screen, { signal }) {
 		for (const g of [...pending]) {
 			if (g.kind === "form" && to === "success") settle(g, "ok");
 		}
+		if (to === "success") formCharged = false;
 		// An error charges at most one gesture of each name: the oldest of that name still waiting, or
 		// else its most recent form that said ok (a refusal on that trace, within LATE_MS). So two moves
 		// are not charged for one error, and a click or another form cannot absorb a move's failure.
@@ -290,16 +294,20 @@ export default function mount(screen, { signal }) {
 			const outcome = to === "validation-error" ? "refused" : "failed";
 			const now = performance.now();
 			settledForms = settledForms.filter((g) => g.lateUntil > now);
-			const names = new Set([...pending.map((g) => g.name), ...settledForms.map((g) => g.name)]);
+			const chargeable = pending.filter((g) => !formCharged || g.kind !== "form");
+			const finished = formCharged ? [] : settledForms;
+			const names = new Set([...chargeable.map((g) => g.name), ...finished.map((g) => g.name)]);
 			for (const gestureName of names) {
-				const waiting = pending.find((g) => g.name === gestureName);
+				const waiting = chargeable.find((g) => g.name === gestureName);
 				if (waiting) {
+					if (waiting.kind === "form") formCharged = true;
 					settle(waiting, outcome);
 					continue;
 				}
 				let i = settledForms.length - 1;
 				while (settledForms[i].name !== gestureName) i--;
 				const [g] = settledForms.splice(i, 1);
+				formCharged = true;
 				emit({ type: "refusal", screen: name, gesture: g.name, outcome, ...offlineFlag(outcome), trace: g.trace });
 			}
 		}
@@ -310,6 +318,7 @@ export default function mount(screen, { signal }) {
 		if (e.type === "submit") {
 			const form = e.target.closest?.("form");
 			if (!form || !screen.contains(form)) return;
+			formCharged = false;
 			const gesture = begin(formName(form), "form", SETTLE_MS, "ok");
 			// The terminal checks the form's own constraints first: a reader's
 			// invalid input is no failure of the app's.

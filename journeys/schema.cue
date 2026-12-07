@@ -700,6 +700,7 @@ _journeysHours: {
 						"m = (string(.screen) ?? \"\") + \".\" + (string(.gesture) ?? \"\")",
 						"o = string(.outcome) ?? \"\"",
 						"if o == \"failed\" && .offline == true { o = \"offline\" }",
+						"if !includes([\"ok\", \"failed\", \"refused\", \"invalid\", \"offline\"], o) { abort }",
 						"base = { \"session\": .session, \"trace\": .trace, \"moment\": m, \"outcome\": o, \"late\": .type == \"refusal\" }",
 						"if is_integer(.ms) || is_float(.ms) { base.seconds = to_float!(.ms) / 1000.0 }",
 						"out = []"],
@@ -892,6 +893,13 @@ _journeysHours: {
 			name: "\(n): a failure while the browser was offline is an offline run, not a bad one"
 			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "failed", offline: true, screen: p[0], gesture: p[1]}}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"offline\""}]}]
+		}],
+		// A beacon is anyone's: an event whose outcome the reporter never sends is dropped, not read as ok.
+		[for n, j in J_spec
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name:            "\(n): an event with an outcome the reporter never sends is no moment"
+			inputs:          [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "forged", screen: p[0], gesture: p[1]}}]
+			no_outputs_from: ["moments"]
 		}],
 		[for n, j in J_spec if len(j.moments) == 1
 		let p = strings.SplitN(j.moments[0], ".", 2) {
