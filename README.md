@@ -15,7 +15,7 @@ each exposed port out itself and names the peers by `{peer, port}` in an entrypo
 0.24 does not read (it ran such services as `code.meta.hostPeers`, which these plugins no longer write). An
 app on 0.24 keeps the copy it has until it moves to 1.1; one that reinstalls (`bin/pronto-journeys <app>`,
 `-perf`, `-analytics`, `-flags`, `-billing`, `-identity`) must be on pronto 1.1 first, and `bin/pronto connect stripe`
-refuses an app that is not.
+and `bin/pronto-journeys` refuse an app that is not.
 
 - [ads](ads/README.md): rewarded ads a player chooses to watch.
 - [analytics](analytics/README.md): business numbers (users, paying users, games, funnels) and visits, read not alerted.

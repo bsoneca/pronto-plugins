@@ -8,15 +8,20 @@ def check [what: string, ok: bool] {
 	print $"ok  ($what)"
 }
 
-# The exit code of min-pronto.sh for an app whose cue.mod pins this pronto (null: names none).
-def pin-exit [min: string, pin: any] {
+# The exit code and message of min-pronto.sh for an app whose cue.mod/module.cue is this text.
+def module-exit [min: string, text: string] {
 	let app = mktemp --directory
 	mkdir ($app | path join cue.mod)
-	let deps = if $pin == null { "" } else { $"deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"($pin)\"\n\t}\n}\n" }
-	$"module: \"example.com/app@v0\"\n($deps)" | save ($app | path join cue.mod module.cue)
+	$text | save ($app | path join cue.mod module.cue)
 	let r = ^sh $min $app | complete
 	rm --recursive $app
 	{code: $r.exit_code, err: $r.stderr}
+}
+
+# ... for one pin of the pronto (null: names none), laid out as the module file does.
+def pin-exit [min: string, pin: any] {
+	let deps = if $pin == null { "" } else { $"deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"($pin)\"\n\t}\n}\n" }
+	module-exit $min $"module: \"example.com/app@v0\"\n($deps)"
 }
 
 def main [] {
@@ -98,5 +103,18 @@ def main [] {
 	let installed = ^sh ($env.FILE_PWD | path join .. bin pronto-journeys) $app | complete
 	check "the installer stops on an old pronto with the message and writes nothing" ($installed.exit_code == 2 and ($installed.stderr | str contains "update it to 1.1.0 or later") and ((ls $app | length) == 2))
 	rm --recursive $app
+	# CUE reads the file, so its layout does not matter: only the newest pin of the pronto counts.
+	let head = "module: \"example.com/app@v0\"\n"
+	check "an old @v0 pin listed before a new @v1 one passes" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.4-gcp.4\"}\n}\n").code == 0)
+	check "a new pin listed before an old one passes" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.2.0\"}\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n}\n").code == 0)
+	let twoOld = module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.0.10\"}\n}\n"
+	check "two old pins together are refused, the newer named" ($twoOld.code == 2 and ($twoOld.err | str contains "1.0.10"))
+	check "a commented-out old pin beside a new one passes" ((module-exit $min $"($head)deps: {\n\t// \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n}\n").code == 0)
+	check "a commented-out new pin beside an old one is refused" ((module-exit $min $"($head)deps: {\n\t// \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n}\n").code == 2)
+	check "every dependency on one line passes when the pronto is new" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v0.44.1\"}, \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}}\n").code == 0)
+	check "every dependency on one line is refused when the pronto is old" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v1.5.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
+	check "a quoted v key is read" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/pronto@v1\": {\"v\": \"v1.1.0\"}}\n").code == 0)
+	check "another dependency's higher version is no pronto's" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/pronto-extra@v0\": {v: \"v9.0.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
+	check "a module file CUE cannot read is refused" ((module-exit $min "deps: {{{\n").code == 2)
 	check "a pin it cannot read is refused" ((pin-exit $min "vweird").code == 2)
 }
