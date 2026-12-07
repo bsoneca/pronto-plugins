@@ -64,7 +64,6 @@ exit 44
 	r#'
 #!/bin/sh
 d="$(dirname "$0")/.."
-echo "$*" >> "$d/nc.log"
 [ -f "$d/ssh_started" ] || [ -f "$d/state/portforward.pid" ]
 '# | str trim --left | save -f ($d | path join bin nc)
 	r#'
@@ -73,6 +72,18 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
+# a -L whose local end is a socket: listen on it while this ssh lives, as ssh does
+for a in "$@"; do
+  case "$a" in
+    /*.sock:*)
+      p="${a%%:*}"
+      python3 -I -c 'import os,socket,sys;pp=os.getppid();s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(5);s.settimeout(0.3)
+while os.getppid()==pp:
+  try: s.accept()
+  except socket.timeout: pass' "$p" &
+      while [ ! -S "$p" ]; do sleep 0.05; done ;;
+  esac
+done
 if [ -f "$d/ssh_dies" ]; then
   # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives.
   # The trap is set and the markers are gone before ssh_started shows, so the test never kills it before it can answer.
@@ -326,6 +337,8 @@ def main [] {
 	test_delete_refuses_the_release_namespace
 	test_tunnel_is_opened_once_and_closed_on_a_failure
 	test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel
+	test_a_unix_socket_answers_only_while_something_listens
+	test_the_tunnel_folder_goes_when_the_tunnel_cannot_open
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
@@ -1520,7 +1533,7 @@ def test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel [] {
 	let w = (sandbox)
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
 	let seen = (with-env {PATH: $path} {
-		let one = (tunnel with-tunnel $api $build {|fwd| {sock: $fwd.buildkit, mode: (^stat -f %Lp ($fwd.buildkit | path dirname) | str trim), dir_exists: ($fwd.buildkit | path dirname | path exists)} })
+		let one = (tunnel with-tunnel $api $build {|fwd| {sock: $fwd.buildkit, mode: (^sh -c $"stat -c %a '($fwd.buildkit | path dirname)' 2>/dev/null || stat -f %Lp '($fwd.buildkit | path dirname)'" | str trim), dir_exists: ($fwd.buildkit | path dirname | path exists)} })
 		let two = (try { tunnel with-tunnel $api $build {|fwd| error make {msg: $"failed with ($fwd.buildkit)"} }; "no error" } catch {|e| $e.msg })
 		{one: $one, two: $two}
 	})
@@ -1529,10 +1542,47 @@ def test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel [] {
 	assert ($seen.one.dir_exists) "the folder is there while the tunnel is"
 	assert (not ($seen.one.sock | path dirname | path exists)) "the folder goes with the tunnel"
 	assert (not ($seen.two | str replace "failed with " "" | path dirname | path exists)) "and when the body fails"
-	# wait-open asks the socket with nc -U: a socket that never answers fails the release naming the socket
-	let ncs = (open --raw ($w.dir | path join nc.log) | lines)
-	assert ($ncs | any {|l| $l =~ '^-zU \S+/buildkit.sock$' }) ($ncs | str join "\n")
-	assert ($ncs | all {|l| not ($l =~ '^-z 127.0.0.1 1234$') }) "no TCP port is asked for the buildkitd"
+	rm -rf $w.dir
+}
+
+def test_a_unix_socket_answers_only_while_something_listens [] {
+	print "test the probe of a unix socket connects to it: a listener answers, a stale socket file and a missing path do not..."
+	let d = (mktemp -d | str trim)
+	let sock = ($d | path join probe.sock)
+	let py = 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(5);time.sleep(float(sys.argv[2]))'
+	let pid = (^sh -c $"python3 -I -c '($py)' ($sock) 30 >/dev/null 2>&1 & echo $!" | str trim | into int)
+	loop { if ($sock | path exists) { break }; sleep 50ms }
+	let up = (tunnel answers $sock)
+	^kill -9 $pid
+	loop { if not (alive $pid) { break }; sleep 50ms }
+	let stale = (tunnel answers $sock)
+	let missing = (tunnel answers ($d | path join none.sock))
+	rm -rf $d
+	assert $up "a listening socket answers"
+	assert (not $stale) "a socket file nothing listens on does not"
+	assert (not $missing) "nor does a path with no socket"
+}
+
+def test_the_tunnel_folder_goes_when_the_tunnel_cannot_open [] {
+	print "test the tunnel's folder is removed when ssh is refused, and a socket path too long for a unix socket is refused before ssh starts..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let temp = (^mktemp -d /tmp/node-tunnel-test.XXXXXX | str trim)
+	touch ($w.dir | path join ssh_denied)
+	let refused = (with-env {PATH: $path, RUNNER_TEMP: $temp} {
+		try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $refused "Permission denied") $refused
+	assert (ls $temp | is-empty) $"nothing of the tunnel is left: (ls $temp | get name | str join ' ')"
+	rm -rf $temp
+	rm -f ($w.dir | path join ssh_denied)
+	rm -f ($w.dir | path join ssh.log)
+	let long = ($w.dir | path join ("" | fill --character x --width 100))
+	mkdir $long
+	let toolong = (with-env {PATH: $path, RUNNER_TEMP: $long} { try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg } })
+	assert (has $toolong "too long for a unix socket") $toolong
+	assert (ls $long | is-empty) "the folder of the refused path is removed"
+	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
 	rm -rf $w.dir
 }
 

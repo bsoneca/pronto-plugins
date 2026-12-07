@@ -2,15 +2,17 @@
 # it through an ssh tunnel of the release's own: a free local port, to the node's 127.0.0.1:<api.remotePort>,
 # and two more forwards on the same ssh process, to the node's operator buildkitd and its registry (the build's,
 # `build` in schema/node.cue), never to local port 5000, which macOS's AirPlay receiver holds. Any process on the Mac
-# can connect to a local TCP port while a release runs, so what each forward lets it do decides its kind:
+# can connect to a local TCP port while a release runs, so what each forward lets it do decides its kind (a socket keeps out
+# the other users of the Mac and whatever speaks only TCP; a process of the release's own user, another runner's job, can still
+# dial it, which only a separate account would stop):
 #   - the buildkitd is plain gRPC with no authentication: whoever reaches it builds on the node and pushes from there into
 #     its registry. Its forward is a unix socket in a directory of the release's own (mode 0700, the socket 0600), which
 #     the buildx remote driver dials as unix://<socket>.
 #   - the API is TLS with the credentials of the release's kubeconfig: the port alone grants nothing, and kubectl's server
 #     must be https over TCP, so it stays a port.
 #   - the registry is plain HTTP with no authentication, and crane has no unix socket transport, so it stays a port. What
-#     deploys is the digests the engine's own build returned, so the worst a local process does there is delete or leave
-#     garbage: a release that fails or slows, not one that deploys something else.
+#     deploys is the digests the engine's own build returned, so a local process there cannot change what a release deploys; it
+#     can read every image, delete one (a later pull of it fails) and move tags. Closing that needs registry authentication.
 # Opened here with its pid recorded and closed on every way out, and a kubeconfig of the release's own
 # that points at it. Nothing is shared with another release running at once (a second release closing
 # a shared tunnel under the first was the failure this avoids), and a port that answers only counts
@@ -20,10 +22,11 @@
 
 use scratch.nu
 
-# Whether anything answers on the local port, or on the unix socket when `where` is a path.
+# Whether anything answers on the local port, or on the unix socket when `where` is a path (macOS's `nc -zU` exits 1 on a
+# socket that is listening, so the socket is connected to).
 export def answers [where: any]: nothing -> bool {
 	if ($where | describe) == "string" {
-		(^nc -zU $where | complete).exit_code == 0
+		(^python3 -I -c 'import socket,sys;s=socket.socket(socket.AF_UNIX);s.settimeout(2);s.connect(sys.argv[1])' $where | complete).exit_code == 0
 	} else {
 		(^nc -z 127.0.0.1 $where | complete).exit_code == 0
 	}
@@ -83,9 +86,9 @@ export def with-tunnel [api: record, build: record, body: closure]: nothing -> a
 	let dir = (mktemp --directory --tmpdir-path (scratch temp-dir) node-tunnel.XXXXXX | str trim)
 	^chmod 700 $dir
 	let ports = {api: $p.0, buildkit: ($dir | path join buildkit.sock), registry: $p.1}
-	if ($ports.buildkit | str length) > 100 {
+	if ($ports.buildkit | str length) > 103 {
 		rm -rf $dir
-		error make {msg: $"the buildkitd's socket path is too long for a unix socket \(($ports.buildkit | str length) bytes, 100 at most\): ($ports.buildkit); RUNNER_TEMP must be a shorter folder"}
+		error make {msg: $"the buildkitd's socket path is too long for a unix socket \(($ports.buildkit | str length) bytes, 103 at most\): ($ports.buildkit); RUNNER_TEMP must be a shorter folder"}
 	}
 	let t = try { open-tunnel $api $build $ports } catch {|e| rm -rf $dir; error make $e.raw }
 	try {
