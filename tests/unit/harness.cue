@@ -392,6 +392,51 @@ cases: "a production step of the flag a flip tests runs and asks nothing": {
 	]
 }
 
+// Where a run is (gate.ts's placeOf), asked by a step's `on`, the deployed-app skip and the database step (PRONTO-987). Only the names a stack on this
+// machine is reached by are local; a bare name is deployed (a Docker check-online run at `caddy` skips its `on: "local"` steps and uses the deployed lane count).
+cases: "a run is at hand only at localhost, *.localhost, 127.0.0.1 and [::1]; any other host is deployed, and a tester's run is production": {
+	suite: "harness"
+	steps: [
+		{call: "harness.placeOf", args: ["localhost", false], expect: "local"},
+		{call: "harness.placeOf", args: ["127.0.0.1", false], expect: "local"},
+		{call: "harness.placeOf", args: ["[::1]", false], expect: "local"},
+		{call: "harness.placeOf", args: ["app.localhost", false], expect: "local"},
+		{call: "harness.placeOf", args: ["caddy", false], expect: "deployed", why: "a bare name is not known to be this machine: the Docker check-online door"},
+		{call: "harness.placeOf", args: ["prod", false], expect: "deployed", why: "any bare name"},
+		{call: "harness.placeOf", args: ["[2001:db8::5]", false], expect: "deployed", why: "a public IPv6 literal"},
+		{call: "harness.placeOf", args: ["[::ffff:7f00:1]", false], expect: "deployed", why: "an IPv4-mapped IPv6 address (how a URL spells [::ffff:127.0.0.1])"},
+		{call: "harness.placeOf", args: ["localhost.", false], expect: "deployed", why: "a trailing dot is another name"},
+		{call: "harness.placeOf", args: ["localhost.example.com", false], expect: "deployed", why: "localhost is only its own last label"},
+		{call: "harness.placeOf", args: ["pr-12.preview.example.com", false], expect: "deployed"},
+		{call: "harness.placeOf", args: ["10.0.0.5", false], expect: "deployed", why: "an address that is not this machine's loopback is no stack at hand"},
+		{call: "harness.placeOf", args: ["localhost", true], expect: "production", why: "a tester's run is production whatever the host"},
+	]
+}
+cases: "the database step runs where a local step does, and refuses every other host": {
+	suite: "harness"
+	steps: [
+		{call: "harness.databaseRefusal", args: ["https://localhost:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://127.0.0.1:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://[::1]:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://app.localhost:33001/", false], expect: null},
+		{call: "harness.databaseRefusal", args: ["https://caddy:8443/", false], expect: "a database step runs at hand, not against https://caddy:8443/", why: "a bare name"},
+		{call: "harness.databaseRefusal", args: ["https://prod/", false], expect: "a database step runs at hand, not against https://prod/", why: "any bare name"},
+		{call: "harness.databaseRefusal", args: ["https://[2001:db8::5]/", false], expect: "a database step runs at hand, not against https://[2001:db8::5]/", why: "a public IPv6 literal"},
+		{call: "harness.databaseRefusal", args: ["https://[::ffff:127.0.0.1]/", false], expect: "a database step runs at hand, not against https://[::ffff:127.0.0.1]/", why: "an IPv4-mapped IPv6 address"},
+		{call: "harness.databaseRefusal", args: ["https://localhost./", false], expect: "a database step runs at hand, not against https://localhost./", why: "a trailing dot"},
+		{call: "harness.databaseRefusal", args: ["https://localhost.example.com/", false], expect: "a database step runs at hand, not against https://localhost.example.com/"},
+		{call: "harness.databaseRefusal", args: ["https://pr-12.preview.example.com/", false], expect: "a database step runs at hand, not against https://pr-12.preview.example.com/", why: "a deployed preview is no stack at hand"},
+		{call: "harness.databaseRefusal", args: ["https://app.example.com/", true], expect: "a database step runs at hand, not against https://app.example.com/", why: "never production"},
+		{call: "harness.databaseRefusal", args: ["https://localhost:33001/", true], expect: "a database step runs at hand, not against https://localhost:33001/", why: "a tester's run is production even at a loopback name"},
+	]
+}
+cases: "the database step's psql is given the stack's own connection, and PGSERVICE, PGSERVICEFILE and PGHOSTADDR of the parent are gone": {
+	suite: "harness"
+	steps: [
+		{call: "harness.psqlSeen", expect: ["PGDATABASE=app", "PGHOST=127.0.0.1", "PGPASSWORD=pw", "PGPORT=33005", "PGUSER=postgres"], why: "a stand-in psql prints its PG* environment: the parent's PGHOST, PGPORT, PGSERVICE, PGSERVICEFILE and PGHOSTADDR (each overrides or redirects PGHOST) leave no trace"},
+	]
+}
+
 // An `open` step's address: a path or a web address of the app, nothing else, and on production only the app's origin.
 cases: "an open step takes a path or a web address, never a file, and on production only the app's origin": {
 	suite: "harness"
