@@ -1517,7 +1517,7 @@ def test_tunnel_is_opened_once_and_closed_on_a_failure [] {
 	assert (has $log.0 "-N -o BatchMode=yes")
 	assert (has $log.0 "-o ExitOnForwardFailure=yes")
 	assert (has $log.0 "-o IdentitiesOnly=yes -o ConnectTimeout=10")
-	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L \S+/buildkit.sock:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example') "the buildkitd's forward is a socket, the API's and the registry's are ports"
+	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L \S+/bk.sock:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example') "the buildkitd's forward is a socket, the API's and the registry's are ports"
 	assert (has $log.0 "-o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes") "the socket is made 0600"
 	assert (not ($log.0 | str contains "-L 26444:")) "never a port another release may hold"
 	let ports = ($log.0 | parse --regex '-L (?<p>[0-9]+):' | get p)
@@ -1541,7 +1541,7 @@ def test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel [] {
 		{one: $one, two: $two}
 	})
 	assert equal $seen.one.mode "700" "the folder is the release's alone"
-	assert ($seen.one.sock | str ends-with "/buildkit.sock")
+	assert ($seen.one.sock | str ends-with "/bk.sock")
 	assert ($seen.one.dir_exists) "the folder is there while the tunnel is"
 	assert (not ($seen.one.sock | path dirname | path exists)) "the folder goes with the tunnel"
 	assert (not ($seen.two | str replace "failed with " "" | path dirname | path exists)) "and when the body fails"

@@ -90,12 +90,12 @@ def close-tunnel [t: record, dir: string] {
 # said, and the body's own error after it.
 export def with-tunnel [api: record, build: record, body: closure]: nothing -> any {
 	let p = (free-ports 2)
-	# A unix socket's path holds 103 bytes on macOS: a longer one is refused here, not by an ssh that cannot bind it.
+	# A unix socket's path holds 103 bytes on macOS (so the folder and the socket have short names): a longer one is refused here, not by an ssh that cannot bind it.
 	let base = (scratch temp-dir)
 	if ($base =~ '[:%]') { error make {msg: $"the temp folder ($base) has a ':' or a '%' in it: ssh splits a forward on the one and expands the other, so the buildkitd's socket cannot be put there; RUNNER_TEMP must be another folder"} }
-	let dir = (mktemp --directory --tmpdir-path $base node-tunnel.XXXXXX | str trim)
+	let dir = (mktemp --directory --tmpdir-path (scratch temp-dir) sock.XXXXXX | str trim)
 	^chmod 700 $dir
-	let ports = {api: $p.0, buildkit: ($dir | path join buildkit.sock), registry: $p.1}
+	let ports = {api: $p.0, buildkit: ($dir | path join bk.sock), registry: $p.1}
 	if ($ports.buildkit | str length) > 103 {
 		rm -rf $dir
 		error make {msg: $"the buildkitd's socket path is too long for a unix socket \(($ports.buildkit | str length) bytes, 103 at most\): ($ports.buildkit); RUNNER_TEMP must be a shorter folder"}
