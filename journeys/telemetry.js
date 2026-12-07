@@ -262,7 +262,8 @@ export default function mount(screen, { signal }) {
 	};
 	let settledForms = [];
 	// The terminal writes its error state again on every retry of one failing write. After an error has charged a
-	// form, the next errors charge no form until a new submit or a success: one fault is one charge.
+	// form, the next errors charge no form that already said ok until a new submit that writes or a success: one
+	// fault is one charge (a form still waiting is always charged).
 	let formCharged = false;
 
 	const begin = (gestureName, kind, wait, otherwise) => {

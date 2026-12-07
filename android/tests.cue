@@ -23,8 +23,11 @@ appId: strings.Contains(_t.files["android/app/build.gradle.kts"].text, "applicat
 noTokenLeft: [for p, f in _t.files if strings.Contains(f.text, "__APP") || strings.Contains(f.text, "__LABEL__") {p}] & []
 
 // The screen and the autofill contract are the app's once written; everything
-// else is regenerated.
-seeded: [for p, f in _t.files if f.seed {p}] & ["android/app/src/main/assets/screen.js", "android/app/src/main/assets/autofill.json"]
+// else is regenerated. Asked of the two by name, and of the whole set by its count: a struct's
+// field order is the engine's (cue 0.18 iterates it another way than 0.16), never the list's.
+_seededPaths: ["android/app/src/main/assets/screen.js", "android/app/src/main/assets/autofill.json"]
+seeded: [for p in _seededPaths if _t.files[p].seed {p}] & _seededPaths
+_seededOnly: len([for p, f in _t.files if f.seed {p}]) & len(_seededPaths)
 
 // Tests land in the id's package beside the sources they test.
 testPackage: strings.HasPrefix(_t.files["android/app/src/test/kotlin/dev/pronto/emit/FillTest.kt"].text, "package dev.pronto.emit\n") & true

@@ -4,7 +4,8 @@ Pronto's `idioms` app — a counter, a todo list, lights-out and a timer — wit
 [pronto-journeys](../../README.md#pronto-journeys) added as any app would add
 it: `bin/pronto-journeys .`, two journeys written into
 [`journeys_spec.cue`](journeys_spec.cue), and both hatches declared in
-[`ir.html`](ir.html). Pronto and omnishell are the released 0.14.0 and 0.12.1.
+[`ir.html`](ir.html). Pronto and omnishell are the released 0.14.0 and 0.12.1. The example pins pronto 0.14.0,
+so `bin/pronto-journeys` refuses it (it needs 1.1.0 or later) until the example is upgraded.
 
 | Journey | Moments | SLO |
 | --- | --- | --- |
