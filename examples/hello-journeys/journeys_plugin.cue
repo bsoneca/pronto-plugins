@@ -250,6 +250,7 @@ _journeysHours: {
 	let J_idleMs = _idleMs
 	let J_known = _known
 	let J_app = app
+	let J_arrivedFloor = arrivedFloor
 	let J_buckets = buckets
 	let J_errors = errors
 	let J_limit = limit
@@ -279,6 +280,10 @@ _journeysHours: {
 	// One budget window for the app's journeys, so the dashboard reads one
 	// series per journey.
 	window: *"28d" | =~"^[1-9][0-9]*d$"
+	// JourneyArrivedNoRun's floor: the loads in its window that no run follows, before
+	// it pages. One number for the app, the default for any that sets none: an app with
+	// more page loads than plays needs a higher floor.
+	arrivedFloor: *_journeysDrop.arrived.floor | int & >0
 	// How many events one session may post per window before the collector
 	// drops the rest. The door caps each batch's size; this caps their rate,
 	// which the door's stock Caddy cannot. A keydown gesture is an event per
@@ -493,8 +498,8 @@ _journeysHours: {
 			owner:    j.owner
 			severity: "page"
 			for:      _journeysDrop.arrived.hold
-			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(_journeysDrop.arrived.floor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
-			summary:  "\(n): \(_journeysDrop.arrived.floor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
+			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(J_arrivedFloor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
+			summary:  "\(n): \(J_arrivedFloor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
 		}],
 		// A journey whose refusals are the player's own is not burned by them; most of its
 		// attempts refused is the server saying no to everyone (see `_journeysRefused`).
