@@ -554,11 +554,36 @@ export def journal-file [app: path]: nothing -> string {
 	$root | path join pronto-flags $"($app | path expand | path basename).jsonl"
 }
 
-# Whether a write turns anything on: a flag whose reach changed (a new one included: one new to the live document that is on for
-# accounts counts) and whose new entry is not fully off. A flag the new document lacks, or one that ends fully off (no one, its
-# accounts removed included), is an off.
+# What a flag's entry answers for a subject (null: no one; else an account), read from its reach: its state, its accounts' `local`
+# value, its default. A flag absent from a document answers false.
+def answers [r: any, subject: any]: nothing -> any {
+	if $r == null or ($r.state? | default "ENABLED") != "ENABLED" { return false }
+	if $subject != null and $subject in $r.accounts { return ($r.accountValue | default $r.value) }
+	$r.value
+}
+
+# Whether a write turns anything on, decided by what the flags answer: for some subject (no one, and every account either version
+# of the flag names) the new document answers what the old did not, and not false/off. A flag the new document lacks, or a
+# disabled one, answers false; a split or a rule this cannot read counts as on unless the new entry is fully off (conservative).
+# So `--flip premium=false` on a flag with accounts (its default false, its accounts kept) is an off, and an account gained is an on.
 def turns-on [old: record, new: record]: nothing -> bool {
-	changed-flags $old $new | any {|f| not (fully-off ($new.flags | get $f)) }
+	$new.flags | transpose f def | any {|e|
+		let nr = (reach $e.def)
+		let orr = (reach ($old.flags | get -o $e.f))
+		let unreadable = {|r| $r != null and ($r.other != null or $r.split != null) }
+		if (fully-off $e.def) or $nr == $orr {
+			false
+		} else if (do $unreadable $nr) {
+			true
+		} else {
+			let subjects = ([null] | append $nr.accounts | append (if $orr == null { [] } else { $orr.accounts }) | uniq)
+			$subjects | any {|s|
+				let n = (answers $nr $s)
+				let o = if (do $unreadable $orr) { "unreadable" } else { answers $orr $s }
+				$n != $o and $n not-in [false null "off"]
+			}
+		}
+	}
 }
 
 # Every write of the live flags goes through here: it reads the version it replaces, writes the new text over

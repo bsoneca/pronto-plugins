@@ -40,12 +40,12 @@ def check [ok: bool, what: string] { if not $ok { error make {msg: $"failed: ($w
 def flat []: string -> string { $in | str replace -a -r '\s*\n\s*\|?\s*' " " }
 
 # The app's spec: up_a (the flag the cases flip), up_b (accounts), and up_c where a release adds it.
-def uspec [a: bool, c: any = null, retired: any = false, accts: bool = true, fresh: bool = false] {
+def uspec [a: bool, c: any = null, retired: any = false, accts: bool = true, fresh: bool = false, bdef: bool = false] {
 	let who = if $accts { $"[\"($acct)\"]" } else { "[]" }
-	let extra = (if $c == null { "" } else { $"flags: up_c: {default: ($c), local: false}\n" }) + (if $retired == "on" { "flags: up_r: {default: true, local: false}\n" } else if $retired { "flags: up_r: {default: false, local: false}\n" } else { "" }) + (if $fresh { $"flags: up_n: {default: false, local: false, accounts: [\"($acct)\"]}\n" } else { "" })
+	let extra = (if $c == null { "" } else { $"flags: up_c: {default: ($c), local: false}\n" }) + (if $retired == "on" { "flags: up_r: {default: true, local: false}\n" } else if $retired { "flags: up_r: {default: false, local: false}\n" } else { "" }) + (if $fresh { $"flags: up_n: {default: false, local: true, accounts: [\"($acct)\"]}\n" } else { "" })
 	$"package up
 flags: up_a: {default: ($a), local: true}
-flags: up_b: {default: false, local: false, accounts: ($who)}
+flags: up_b: {default: ($bdef), local: false, accounts: ($who)}
 ($extra)flagsLive: {dir: \"flagstore\", url: \"https://up.example\", database: \"($pgcmd)\", mirrors: [{ssh: \"ops@node.example\", namespace: \"up\", configMap: \"up-flags\"}]}
 " | save -f $"($up)/flags_spec.cue"
 }
@@ -207,6 +207,43 @@ let strip2 = (ulive [push $up --untested "x" --sync up_b])
 check ($strip2.exit_code == 0 and (q $"SELECT doc::text LIKE '%($acct)%' FROM pronto_flags.live" | first) == "false") "the same push again writes the database"
 uspec false null false true
 ulive [push $up --untested "x" --sync up_b] | ignore
+
+# ---- turns-on, by what the flags answer: the reviewer's table, run directly ----
+def entry [default: bool, accounts: list<string> = [], state: string = "ENABLED"]: nothing -> record {
+	let t = if ($accounts | is-empty) { {} } else { {targeting: {if: [{in: [{var: "targetingKey"}, $accounts]}, "local", "default"]}} }
+	{state: $state, variants: {default: $default, local: true}, defaultVariant: "default"} | merge $t
+}
+def turns [o: record, n: record]: nothing -> bool {
+	^$nu.current-exe -c $"source ($here)/../live.nu; print \(turns-on ($o | to nuon) ($n | to nuon)\)" | str trim | $in == "true"
+}
+let a1 = "u1"
+let a2 = "u2"
+check (not (turns {flags: {p: (entry true [$a1])}} {flags: {p: (entry false [$a1])}})) "turns-on: a partial off (default true to false, accounts kept) is an off"
+check (turns {flags: {}} {flags: {n: (entry false [$a1])}}) "turns-on: a new flag on for accounts is an on"
+check (not (turns {flags: {}} {flags: {n: (entry false)}})) "turns-on: a new flag fully off is an off"
+check (not (turns {flags: {p: (entry true)}} {flags: {p: (entry false)}})) "turns-on: an existing flag turned off is an off"
+check (not (turns {flags: {p: (entry true)}} {flags: {}})) "turns-on: a flag removed is an off"
+check (turns {flags: {p: (entry false [$a1])}} {flags: {p: (entry false [$a1, $a2])}}) "turns-on: an account gained is an on"
+check (turns {flags: {p: (entry true)}} {flags: {p: (entry false), n: (entry false [$a1])}}) "turns-on: an off beside a new flag on is an on"
+check (not (turns {flags: {p: (entry true)}} {flags: {p: (entry true [] "DISABLED")}})) "turns-on: a disabled flag is an off"
+check (turns {flags: {p: (entry false)}} {flags: {p: (entry true)}}) "turns-on: a default moved to on is an on"
+check (not (turns {flags: {p: (entry true [$a1])}} {flags: {p: (entry false)}})) "turns-on: accounts removed with the default off is an off"
+
+# ---- An ordinary off of a flag with accounts (--flip up_b=false: the default moves, the accounts stay) is an off ----
+uspec false null false true false true
+let nv_b = (versions)
+let b_on = (ulive [push $up --untested "x" --sync up_b])
+check ($b_on.exit_code == 0 and (bucket-default up_b) == true) "up_b is on by default, with its account"
+uspec false
+let b_off = (ulive [push $up --untested "x" --flip up_b=false] {FAKE_PG_FAIL_WRITE: "1"})
+check ($b_off.exit_code != 0 and (err $b_off | str contains "only turns flags off") and (bucket-default up_b) == false and (mirror-default up_b) == false and ((open --raw $"($ustore)/flags.json") | str contains $acct)) "a database failure after --flip up_b=false keeps the off in the bucket and the mirror, the account kept"
+let b_heal = (ulive [push $up --untested "x" --flip up_b=false])
+check ($b_heal.exit_code == 0 and (q $"SELECT doc->'flags'->'up_b'->'variants'->>'default' FROM pronto_flags.live" | first) == "false") "the same push again writes the database"
+uspec false null false true false true
+ulive [push $up --untested "x" --sync up_b] | ignore
+uspec false
+let b_warn = (ulive [push $up --untested "x" --flip up_b=false] {FAKE_PG_FAIL_CHECK: "1"})
+check ($b_warn.exit_code == 0 and (err $b_warn | str contains "the push only turns flags off, so it goes on") and (bucket-default up_b) == false) "the same off with a failed database check warns and goes on"
 
 # ---- A flag new to the live document that is on for accounts is a turn-on, not an off: a failed check refuses the push ----
 uspec false null false true true
