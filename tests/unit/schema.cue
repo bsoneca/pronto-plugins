@@ -5,6 +5,8 @@
 // step kept, "$name.path" a field of it) stand for values in a call's arguments, at any depth.
 package unit
 
+import "struct"
+
 // Which `test` check runs the case (program.cue): the app names its suites in suites.cue.
 #Suite: string
 
@@ -16,7 +18,7 @@ jobs: [#Suite]: int & >=1
 
 #Case: {
 	suite: #Suite
-	steps: [#Step, ...#Step]
+	steps: [#Step, ...#Step] & [...struct.MinFields(1)]
 	// The pronto-flags flags (the app's flags_spec.cue) the case exercises: a flip of one runs its cases.
 	flags?: [...string]
 }
@@ -38,16 +40,34 @@ jobs: [#Suite]: int & >=1
 }
 
 // The acts, as a hidden value that `#Step` embeds and `#Act` names for readers: language v0.18
-// refuses the fields a definition declares beside an embedded definition (or a disjunction of
-// definition structs), so the embedded part is a regular value, and an act's absence is written out
-// (every act key `_|_`, the rest refused as unknown) where a closed empty struct once stood.
+// refuses the fields a definition declares beside an embedded definition, so the embedded part is a
+// regular value. A step holds at most one act; with none it checks the value as it is, and an empty
+// step is refused. Each act is declared only where no earlier one is present, so a second is an
+// undeclared field: no disjunction may hold a step's payload, as cue evaluates the whole payload
+// against every arm (the nine-way one peaked at 11 GB). Two guards keep what it refused: `steps`
+// holds non-empty structs (else a scalar step passes), and a `map` is a non-empty struct (else
+// `map: "a"` passes).
 #Act: _act
-_act: {call!: string, args?: [...], throws?: string} | // ns.fn of the registry (tests/unit.ts), awaited; or throwing, its message matching
-	{get!: #Path} | // a field of the value
-	{pick!: [...#Path]} | // fields of the value, as a list
-	{filter!: #Path} | // the elements of the value whose field is set
-	{map!: #Act} | // each element of the value through the act, "$" being the element
-	{keep!: string} | // the value kept under a name, "$name" after
-	{use!: string} | // a kept value made the value
-	{value!: _} | // a literal made the value
-	{call?: _|_, get?: _|_, pick?: _|_, filter?: _|_, map?: _|_, keep?: _|_, use?: _|_, value?: _|_, throws?: _|_} // a check of the value as it is: no act
+_act: {
+	call?: string // ns.fn of the registry (tests/unit.ts), awaited; or throwing, its message matching
+	if call != _|_ {args?: [...], throws?: string}
+	if call == _|_ {
+		get?: #Path // a field of the value
+		if get == _|_ {
+			pick?: [...#Path] // fields of the value, as a list
+			if pick == _|_ {
+				filter?: #Path // the elements of the value whose field is set
+				if filter == _|_ {
+					map?: struct.MinFields(1) & #Act // each element of the value through the act, "$" being the element
+					if map == _|_ {
+						keep?: string // the value kept under a name, "$name" after
+						if keep == _|_ {
+							use?: string // a kept value made the value
+							if use == _|_ {value?: _} // a literal made the value
+						}
+					}
+				}
+			}
+		}
+	}
+}

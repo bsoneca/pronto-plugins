@@ -86,6 +86,21 @@ export async function stepRefused(step) {
   }
 }
 
+// One step of a unit case held to the unit schema (harness/files/tests/unit/schema.cue), the schema copied to a fresh
+// folder and the case evaluated by the cue on PATH (CUE, where set), concrete. The first line of what cue refused, or null.
+const unitSchema = new URL("../../harness/files/tests/unit/schema.cue", import.meta.url).pathname;
+export async function unitStepRefused(step) {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.copyFile(unitSchema, `${dir}/schema.cue`);
+    await Deno.writeTextFile(`${dir}/app.cue`, `package unit\ncases: t: {suite: "x", steps: [${JSON.stringify(step)}]}\n`);
+    const r = await new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["vet", "-c", "."], cwd: dir, stdout: "null", stderr: "piped" }).output();
+    return r.success ? null : new TextDecoder().decode(r.stderr).split("\n")[0];
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+
 // Steps of a scenario marked `production`, held to the schema the same way: the first line of what cue refused, or null.
 export async function productionRefused(steps) {
   const dir = await Deno.makeTempDir();
