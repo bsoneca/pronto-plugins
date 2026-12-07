@@ -440,6 +440,7 @@ def main [] {
 	test_the_named_release_data_and_a_preview_in_its_own_namespace
 	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
+	test_the_migrate_job_runs_as_the_released_deployment
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
 	test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar
@@ -1887,6 +1888,29 @@ def test_the_lake_passwords_never_reach_the_migrate_job [] {
 	assert (not ($r.stdout | str contains "dev-lake")) "the lake password is in the data"
 	assert (not ($r.stdout | str contains "dev-reader")) "the reader password is in the data"
 	rm -rf $w.dir
+}
+
+def test_the_migrate_job_runs_as_the_released_deployment [] {
+	print "test a migrate service that names PRONTO_DEPLOYMENT (dev, in compose) gets the released deployment, never dev, and one that names none is unchanged..."
+	let rt = (runtime-dir-1-28)
+	let data = {|w: record, menv: record|
+		hide-env -i PRONTO_DEPLOYMENT
+		in-world $w --runtime $rt -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment ($menv | to nuon)\); render release-data $app_info.dir $compose $facts (pushed-json) '' | to json --raw")
+	}
+	let w = (sandbox-1-28 --config {deployments: {live: {tier: "production", target: "k8s", identity: {providers: []}}}})
+	let with_key = (do $data $w {REQUIRED_TABLES: "a", PRONTO_DEPLOYMENT: "dev"})
+	assert equal $with_key.exit_code 0 $"($with_key.stdout)\n($with_key.stderr)"
+	assert equal ($with_key.stdout | from json | get App.migrate.env) {REQUIRED_TABLES: "a", PRONTO_DEPLOYMENT: "live"} "the released deployment stands in for dev"
+	let without = (do $data $w {REQUIRED_TABLES: "a"})
+	assert equal $without.exit_code 0 $"($without.stdout)\n($without.stderr)"
+	assert equal ($without.stdout | from json | get App.migrate.env) {REQUIRED_TABLES: "a"} "no key, no change"
+	# where no deployment can be determined the release stops, and dev is never the answer
+	let two = (sandbox-1-28 --config {deployments: {a: {tier: "production", target: "k8s", identity: {providers: []}}, b: {tier: "production", target: "k8s", identity: {providers: []}}}})
+	let refused = (do $data $two {PRONTO_DEPLOYMENT: "dev"})
+	assert ($refused.exit_code != 0)
+	assert (has $refused.stderr "config.json has 2 deployments on k8s: name one of a, b") $refused.stderr
+	assert (not ($refused.stdout | str contains "dev")) "dev reached the data"
+	rm -rf $w.dir $two.dir
 }
 
 def with-node [w: record, change: string, then: string]: nothing -> string {
