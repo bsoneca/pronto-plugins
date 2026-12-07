@@ -1,0 +1,62 @@
+[
+    {
+        "name": "unit-and-lint",
+        "label": "pronto-plugins tests; Bonk Chess generate, lint, unit",
+        "kind": "ratio",
+        "runs": 10,
+        "passMax": 1.5,
+        "rejectAbove": 2.5
+    },
+    {
+        "name": "integrate-local",
+        "label": "One integrate@local scenario (Postgres, browser)",
+        "kind": "ratio",
+        "runs": 10,
+        "passMax": 2.0,
+        "rejectAbove": 3.0
+    },
+    {
+        "name": "same-results",
+        "label": "Same results as runc",
+        "kind": "matches",
+        "runs": 10,
+        "passMin": 10,
+        "rejectBelow": 10
+    },
+    {
+        "name": "peak-memory",
+        "label": "Peak memory",
+        "kind": "memory",
+        "runs": 10,
+        "passRatioMax": 1.25,
+        "maxGiB": 8
+    },
+    {
+        "name": "soak-72h",
+        "label": "The VM stays up under load for 72 h",
+        "kind": "soak",
+        "hours": 72,
+        "maxHangs": 0,
+        "rejectsColima": true
+    },
+    {
+        "name": "privileges",
+        "label": "Privileges",
+        "kind": "privileges",
+        "runs": 1,
+        "requireNoPrivileges": true
+    },
+    {
+        "name": "network-isolation",
+        "label": "Reaching the Mac, private addresses, metadata, outside DNS",
+        "kind": "network",
+        "runs": 1,
+        "targets": [
+            "host-mac",
+            "private-rfc1918",
+            "metadata-169-254-169-254",
+            "outside-dns"
+        ],
+        "mustBlockAll": true
+    }
+]

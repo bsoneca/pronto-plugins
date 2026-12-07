@@ -1,0 +1,59 @@
+{
+    "caps": {
+        "attempt": 1,
+        "review": 1,
+        "issue": 2,
+        "week": 5
+    },
+    "vm": {
+        "factory": {
+            "profile": "factory",
+            "vmType": "vz",
+            "arch": "aarch64",
+            "cpu": 4,
+            "memoryGiB": 12,
+            "disk": 60,
+            "runtime": "docker",
+            "gvisorRuntime": "runsc",
+            "gvisorPath": "/usr/bin/runsc",
+            "gvisorPlatform": "systrap",
+            "mountDir": "empty-mount"
+        }
+    },
+    "job": {
+        "cpu": 2,
+        "memoryGiB": 8,
+        "pids": 2048,
+        "timeoutMin": 120,
+        "maxImplementAttempts": 3,
+        "maxFixAttempts": 3,
+        "containerRuntime": "runsc",
+        "image": "factory-job:local",
+        "gatewayImage": "factory-gateway:local",
+        "workdir": "/work/repo",
+        "claudeConfigDir": "/work/claude",
+        "gatewayPort": 3128,
+        "gatewaySubnet": "172.30.0.0/24",
+        "gatewayIp": "172.30.0.2"
+    },
+    "admit": {
+        "freeMemMin": 0.35,
+        "swapMaxGB": 4
+    },
+    "evict": {
+        "freeMemBelow": 0.15,
+        "swapAboveGB": 8,
+        "forSeconds": 60
+    },
+    "egress": [
+        "api.anthropic.com",
+        "registry.npmjs.org",
+        "jsr.io",
+        "deno.land",
+        "dl.deno.land",
+        "proxy.golang.org",
+        "sum.golang.org",
+        "registry.cue.works"
+    ],
+    "slotWeight": 2
+}
