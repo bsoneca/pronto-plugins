@@ -302,7 +302,9 @@ export const report = (runs) => {
 
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
-// with PATH and the variables in `env`.
+// with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
+// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish.
+const EXIT_TIMEOUT = 420;
 export const plist = ({ label, program, args, poll, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
@@ -314,6 +316,7 @@ export const plist = ({ label, program, args, poll, log, env }) => {
 	<key>ProgramArguments</key>
 	<array>${[program, ...args].map(str).join("")}</array>
 	<key>StartInterval</key><integer>${poll * 60}</integer>
+	<key>ExitTimeOut</key><integer>${EXIT_TIMEOUT}</integer>
 	<key>EnvironmentVariables</key>
 	<dict>${Object.entries(env).map(([k, v]) => `<key>${esc(k)}</key>${str(v)}`).join("")}</dict>
 	<key>StandardOutPath</key>${str(log)}
@@ -402,9 +405,10 @@ export const ranAfter = (ran, elapsedMs, tickMs) => ran + Math.max(0, Math.min(e
 // The tick's length in ms for a ceiling in minutes: 5 s, shorter for a ceiling under 50 s (only the scratch tests set one), 250 ms at the least.
 export const ceilingTick = (ceilingMin) => Math.max(250, Math.min(5000, Math.round(ceilingMin * 60_000 / 10)));
 // Which of the processes read before a stop (`was`: {pid, start} each, `start` as `ps` prints lstart) are still the same processes in `rows` (a fresh read, the
-// same fields): same pid and same start time. A pid another process has taken since is not one of them, and is never signalled.
-/** @template {{pid: number, start: string}} T @param {T[] | undefined} was @param {{pid: number, start: string}[]} rows @returns {T[]} */
-export const stillThere = (was, rows) => (was ?? []).filter((w) => (rows ?? []).some((r) => r.pid === w.pid && r.start === w.start));
+// same fields): same pid and same start time. A pid another process has taken since is not one of them, and is never signalled. `rows` null is a read that failed
+// (`ps` gave nothing): nothing is known to be gone, so every one of them is still taken as there, until the grace is over.
+/** @template {{pid: number, start: string}} T @param {T[] | undefined | null} was @param {{pid: number, start: string}[] | null} rows @returns {T[]} */
+export const stillThere = (was, rows) => rows === null ? [...(was ?? [])] : (was ?? []).filter((w) => rows.some((r) => r.pid === w.pid && r.start === w.start));
 // The last lines of the rehearsal's output kept as evidence: the newest `n`, each cut to 200 characters.
 export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.slice(0, 200));
 
