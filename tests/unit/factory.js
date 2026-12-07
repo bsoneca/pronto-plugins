@@ -241,11 +241,15 @@ export async function seedBundleUsesOriginMain() {
 
     const bundlePath = `${outTmp}/main.bundle`;
     const { baseSha } = await prepareBaseBundle(caller, bundlePath, outTmp);
-    new Deno.Command('git', { args: ['clone', bundlePath, cloned], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const heads = new TextDecoder().decode(new Deno.Command('git', { args: ['bundle', 'list-heads', bundlePath], env, stdout: 'piped', stderr: 'piped' }).outputSync().stdout);
+    const hasBundleHead = /\bHEAD\b/.test(heads) && /\brefs\/heads\/main\b/.test(heads);
+    const cloneRes = new Deno.Command('git', { args: ['clone', '-b', 'main', bundlePath, cloned], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!cloneRes.success) throw new Error(`git clone -b main failed: ${new TextDecoder().decode(cloneRes.stderr)}`);
+    git(cloned, ['checkout', '-B', 'pronto-1/test', 'main']);
     const clonedHead = git(cloned, ['rev-parse', 'HEAD']);
     let hasWip = true;
     try { Deno.statSync(`${cloned}/wip.txt`); } catch { hasWip = false; }
-    return { matchesOriginMain: baseSha === m2Sha, clonedMatchesOriginMain: clonedHead === m2Sha, hasWip };
+    return { matchesOriginMain: baseSha === m2Sha, clonedMatchesOriginMain: clonedHead === m2Sha, hasBundleHead, hasWip };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

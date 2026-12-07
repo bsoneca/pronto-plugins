@@ -103,7 +103,7 @@ cases: {
 		{call: "factoryjob.gitleaksConfigWithFactoryRules", args: [""], matches: "claude-oauth-token"},
 	]}
 	"factory run: prepareBaseBundle seeds from fetched origin/main, never a feature-branch HEAD or stale local main": {suite: "factory", steps: [
-		{call: "factoryrun.seedBundleUsesOriginMain", holds: {matchesOriginMain: true, clonedMatchesOriginMain: true, hasWip: false}},
+		{call: "factoryrun.seedBundleUsesOriginMain", holds: {matchesOriginMain: true, clonedMatchesOriginMain: true, hasBundleHead: true, hasWip: false}},
 	]}
 	"factory run: validateTranscriptEntry accepts only regular .jsonl files with safe relative paths": {suite: "factory", steps: [
 		{call: "factoryjob.validateTranscriptEntry", args: ["proj/s-1.jsonl", {isFile: true, isSymlink: false}], holds: {ok: true}},

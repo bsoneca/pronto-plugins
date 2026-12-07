@@ -243,7 +243,9 @@ export async function prepareBaseBundle(repoDir: string, outBundle: string, tmpD
   const shaRes = await runCmd("git", ["-C", seedDir, "rev-parse", "refs/heads/main"]);
   const baseSha = shaRes.stdout.trim();
   if (!/^[0-9a-f]{40}$/i.test(baseSha)) throw new Error(`unexpected main SHA: ${baseSha}`);
-  const mk = await runCmd("git", ["-C", seedDir, "bundle", "create", outBundle, "refs/heads/main"]);
+  const sym = await runCmd("git", ["-C", seedDir, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  if (!sym.ok) throw new Error(`git symbolic-ref HEAD failed: ${sym.stderr.trim()}`);
+  const mk = await runCmd("git", ["-C", seedDir, "bundle", "create", outBundle, "HEAD", "refs/heads/main"]);
   if (!mk.ok) throw new Error(`git bundle create failed: ${mk.stderr.trim()}`);
   return { baseSha, seedDir };
 }
@@ -310,8 +312,8 @@ async function publishWork(opts: {
       "detect", "--source", cloneDir, "--log-opts", `--diff-merges=first-parent ${opts.baseSha}..refs/heads/${opts.branch}`,
       "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
     ]);
-    // Also scan every outgoing commit patch + message for the literal sandbox Claude token and Claude OAuth/API patterns.
-    const logRes = await runCmd("git", ["-C", cloneDir, "log", "--diff-merges=first-parent", "-p", "--format=%B", `${opts.baseSha}..refs/heads/${opts.branch}`]);
+    // Also scan every outgoing commit patch (including binary via --text) + message for the literal sandbox Claude token and Claude OAuth/API patterns.
+    const logRes = await runCmd("git", ["-C", cloneDir, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${opts.baseSha}..refs/heads/${opts.branch}`]);
     const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [opts.claudeToken]);
     const secretFindings = gl.ok && !literalLeak ? 0 : 1;
 
@@ -588,7 +590,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
       await runCmd("docker", [
         "--context", context, "create", "--name", seedName,
         "-v", `${volName}:/work`, cfg.job.image,
-        `cd /work && rm -rf /work/repo && git clone /tmp/main.bundle /work/repo && cd /work/repo && git checkout -B ${slugBranch} main && mkdir -p /work/claude`,
+        `cd /work && rm -rf /work/repo && git clone -b main /tmp/main.bundle /work/repo && cd /work/repo && git checkout -B ${slugBranch} main && mkdir -p /work/claude`,
       ]);
       await runCmd("docker", ["--context", context, "cp", mainBundle, `${seedName}:/tmp/main.bundle`]);
       const seeded = await runCmd("docker", ["--context", context, "start", "-a", seedName]);
