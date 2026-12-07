@@ -680,6 +680,18 @@ cases: "the keeper keeps polling while its supervisor is alive, however long, an
 		{get: "unreadable", expect: "keep", why: "a read that failed says nothing"},
 	]
 }
+cases: "the keeper starts under the deno that runs the suite, whatever dashes its command has (PRONTO-3220)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.keeperStarts"},
+		{keep: "r"},
+		{get: "done", expect: "3 0", why: "the command ran and exited 3: deno 2.5.0 refused eval -A, and read the command's -c as its own --config"},
+		{use: "r"},
+		{get: "code", expect: 3, why: "the keeper ends with the command's code once released"},
+		{use: "r"},
+		{get: "stdout", expect: "--|-A|--config|", why: "the command's arguments reach it unchanged, dashes included"},
+	]
+}
 cases: "two owned runs begun at once in one process keep ledger entries of their own": {
 	suite: "machine"
 	steps: [
