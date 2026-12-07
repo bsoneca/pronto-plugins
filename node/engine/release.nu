@@ -972,7 +972,7 @@ def renew-lease [node: record, lease: string, --before-live] {
 # What the prune did, in the release's ConfigMap: `pruned` "true", "false" or "pending" (the collection was deferred, to be retried), and `prune_error` (empty on success).
 export def record-prune [node: record, failure: any, pending: string = ""] {
 	let data = if $failure != null { {pruned: "false", prune_error: ($failure | into string | str substring 0..499)} } else if ($pending | is-not-empty) { {pruned: "pending", prune_error: $"collection deferred: ($pending)" } } else { {pruned: "true", prune_error: ""} }
-	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw)
+	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw) --request-timeout=20s
 }
 
 # --- the release ---
@@ -1833,13 +1833,15 @@ def with-answering-api [node: record, body: closure]: nothing -> any {
 # outcome is recorded with it. Every step runs over an API that answers (`with-answering-api`).
 export def settle-maintenance [node: record, lease: string, holder: string, failure: any, pending: string]: nothing -> string {
 	let steps = {||
-		let lock = if $failure != null { try { registry lock-release $node.build $holder; null } catch {|e| $"the registry's collection lock ($holder) was not released: (error-text $e)" } } else { null }
+		# A lock the prune kept on purpose (its work may still run) is never freed here: it expires.
+		let lock = if $failure != null and not (registry lock-kept $failure) { try { registry lock-release $node.build $holder; null } catch {|e| $"the registry's collection lock ($holder) was not released: (error-text $e)" } } else { null }
 		let gone = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $"the registry lease ($lease) was not released: (error-text $e)" } } else { null }
-		let found = ([($failure | default "") ($lock | default "") ($gone | default "")] | where {|t| $t != "" })
+		# The recorded text is cut to 500 characters: the prune's own error is cut first so the notes after it fit.
+		let found = ([(($failure | default "") | str substring 0..249) ($lock | default "") ($gone | default "")] | where {|t| $t != "" })
 		let unrecorded = (try { if ($found | is-not-empty) { record-prune $node ($found | str join "; ") } else { record-prune $node null $pending }; null } catch {|e| $"the prune's outcome could not be recorded: ($e.msg)" })
 		($found | append $unrecorded | compact | where {|t| $t != "" })
 	}
-	let notes = (try { with-answering-api $node $steps } catch {|e| [$"the registry's bookkeeping was not done \(the collection lock, the release's lease, the prune's outcome\): ($e.msg)"] })
+	let notes = (try { with-answering-api $node $steps } catch {|e| [(($failure | default "") | str substring 0..249) $"the registry's bookkeeping was not done \(the collection lock, the release's lease, the prune's outcome\): ($e.msg)"] | where {|t| $t != "" } })
 	$notes | str join "; "
 }
 
@@ -2069,7 +2071,7 @@ def main [
 		}
 	})
 	if $maintenance_failure != null {
-		print -e $"node: (stamp) released, but the registry maintenance failed, which pronto-release records and --serving reports: ($maintenance_failure)"
+		print -e $"node: (stamp) MAINTENANCE FAILED: released, but the registry maintenance failed, which pronto-release records, when that write landed, and --serving reports: ($maintenance_failure)"
 		exit 3
 	}
 }

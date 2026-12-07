@@ -184,7 +184,7 @@ def with-lock [build: record, body: closure, --holder: string = ""]: nothing -> 
 	let outcome = (try { {ok: (do $body $holder)} } catch {|e| {err: $e.msg} })
 	# A body that could not confirm its garbage collection ended leaves the lock to expire (and the in-pod watchdog to stop it): a
 	# lock deleted under a collection that still runs admits a push the collection can sweep.
-	let keep = (($outcome | get -o err | default "") | str starts-with $keep_marker)
+	let keep = (lock-kept ($outcome | get -o err | default ""))
 	let released = if $keep { null } else { try { lock-release $build $holder; null } catch {|e| $e.msg } }
 	if ($outcome | get -o err) != null {
 		let why = ($outcome | get err)
@@ -247,13 +247,17 @@ export def kubectl-stdin [verb: string, object: record]: nothing -> record {
 	$object | to json | ^kubectl $verb -f - | complete
 }
 
-# The collector's lock, as its holder's identity (a new one each call): "" when another's fresh one is held. A stale one is
-# replaced against the resourceVersion read, so a lock renewed or taken over in between wins and this call gets "".
 # A collector's name, the lock's `spec.holderIdentity`.
 export def collector-name []: nothing -> string { $"collector-(random chars --length 8 | str lowercase)" }
 
+# Whether an error says the lock was kept on purpose: the work it guards may still be running, so only its hold ending frees it.
+export def lock-kept [why: string]: nothing -> bool { $why | str starts-with $keep_marker }
+
+# The collector's lock, as its holder's identity (`named`, else a new one each call): "" when another's fresh one is held. A stale one is
+# replaced against the resourceVersion read, so a lock renewed or taken over in between wins and this call gets "".
 def lock-take [build: record, named: string = ""]: nothing -> any {
 	let ns = $build.registry.namespace
+	if ($named | is-not-empty) and not ($named =~ '^collector-[a-z0-9]{8}$') { error make {msg: "the collector's name is not one collector-name makes"} }
 	let holder = if ($named | is-empty) { collector-name } else { $named }
 	let made = (kubectl-stdin create (lease-object $lock_name $ns $holder false $lock_hold_seconds))
 	if $made.exit_code == 0 { return $holder }
@@ -308,14 +312,15 @@ export def lock-renew [build: record, holder: string, --strict, --need: duration
 # The lock released, only when it is still this collector's, and deleted against the uid and resourceVersion just read: a
 # lock taken over between the read and the delete is another collector's now, and the delete is refused (409), not done.
 # A failed read, and any other failed delete, are errors: a lock left behind blocks the node's releases until its hold runs out.
-# Exported for a caller that frees the lock of a prune that failed: a lock that is gone or another's is left alone, so it is safe to ask twice.
+# Exported for a caller that frees the lock of a prune that failed, except one kept on purpose (`lock-kept`): a lock that is gone or
+# another's is left alone, so it is safe to ask twice.
 export def lock-release [build: record, holder: string] {
 	let ns = $build.registry.namespace
 	let held = (lease-get $ns $lock_name)
 	if $held == null or ($held | get -o spec.holderIdentity) != $holder { return }
 	let options = {kind: "DeleteOptions", apiVersion: "v1", preconditions: {uid: $held.metadata.uid, resourceVersion: $held.metadata.resourceVersion}}
 	let path = $"/apis/coordination.k8s.io/v1/namespaces/($ns)/leases/($lock_name)"
-	let r = ($options | to json | ^kubectl delete --raw $path -f - | complete)
+	let r = ($options | to json | ^kubectl delete --raw $path -f - --request-timeout=20s | complete)
 	if $r.exit_code != 0 and ($r.stderr =~ "Conflict") { print -e $"node: (stamp) warning: the collection lock changed hands before this collector deleted it: left to its new holder" }
 	if $r.exit_code != 0 and not ($r.stderr =~ "Conflict|NotFound") { error make {msg: $"deleting the registry's collection lock failed: ($r.stderr | str trim)"} }
 }
@@ -349,7 +354,7 @@ export def lease-renew [build: record, name: string] {
 
 # The release's own lease deleted, by name.
 export def lease-release [build: record, name: string] {
-	kubectl-out delete lease $name -n $build.registry.namespace --ignore-not-found | ignore
+	kubectl-out delete lease $name -n $build.registry.namespace --ignore-not-found --request-timeout=20s | ignore
 }
 
 # The registry restarted and waited for: its in-memory blob descriptor cache starts empty. A rollout that does not finish in 120 s

@@ -382,9 +382,6 @@ if verb == "port-forward":
     time.sleep(60)
     stop()
 
-# an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
-# `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,
-# keep its restart pending, or keep it on the configuration it had before. Its loaded configuration is the Cluster's parameters as last applied (cluster_params)
 # the API's readiness through a tunnel (what the prune's bookkeeping asks first): api_down (it never answers, a tunnel whose ssh lives but is hung),
 # api_down_first (a count: that many answers are lost, then it answers, as through a second tunnel)
 if verb == "get" and args[1:2] == ["--raw"] and args[2] == "/readyz":
@@ -398,6 +395,9 @@ if verb == "get" and args[1:2] == ["--raw"] and args[2] == "/readyz":
     print("ok")
     sys.exit(0)
 
+# an instance's status through the pod proxy (what `kubectl cnpg status` reads): `pending_restart` keeps a restart pending, `status_fail` fails every read,
+# `empty_hash` reports no hash; after a real apply of the Cluster, unreadable/<pod>, pending/<pod> and stale/<pod> (counts) fail that pod's next reads,
+# keep its restart pending, or keep it on the configuration it had before. Its loaded configuration is the Cluster's parameters as last applied (cluster_params)
 if verb == "get" and args[1:2] == ["--raw"] and args[2].endswith("/proxy/pg/status"):
     if exists("status_fail"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")

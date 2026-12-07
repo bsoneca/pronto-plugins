@@ -24,6 +24,8 @@ package tests
 	pruneRan: bool
 	// the collector's lock is gone at the end
 	lockGone: bool
+	// the steps after the reopen ran with a kubeconfig other than the release's
+	newKubeconfig: *false | bool
 	...
 }
 
@@ -101,6 +103,7 @@ pruneBookkeeping: "hung tunnel reopened": {
 	outcome:       "false"
 	pruneRan:      true
 	lockGone:      true
+	newKubeconfig: true
 }
 
 pruneBookkeeping: "api never answers": {
@@ -113,4 +116,70 @@ pruneBookkeeping: "api never answers": {
 	outcome:       ""
 	pruneRan:      true
 	lockGone:      true
+}
+
+// `settle-maintenance` alone, over a lock and a lease the case sets up: what it frees, what it records, what it answers. `lock` is whose
+// the collector's lock is ("" none, "mine" the holder the call names, "other" another's); `failure` is the prune's error (null: it passed).
+#Settle: {
+	why:     string
+	failure: *null | string
+	pending: *"" | string
+	lock:    *"" | "mine" | "other"
+	// a registry lease of the release exists
+	lease: *true | bool
+	// text the answer has ("" for an empty answer)
+	notes: string
+	// what is left
+	lockGone:  bool
+	leaseGone: bool
+	outcome:   "true" | "false" | "pending"
+}
+
+settle: [string]: #Settle
+
+settle: "prune passed": {
+	why:       "a prune that passed: the lease is deleted, the outcome is recorded as done, nothing to report"
+	notes:     ""
+	lockGone:  true
+	leaseGone: true
+	outcome:   "true"
+}
+
+settle: "prune deferred": {
+	why:       "a prune that deferred: recorded as pending, nothing to report"
+	pending:   "releases are in flight"
+	notes:     ""
+	lockGone:  true
+	leaseGone: true
+	outcome:   "pending"
+}
+
+settle: "failed prune frees its own lock": {
+	why:       "a prune that failed leaves its lock only when the lock is still its own: it is freed"
+	failure:   "the registry did not answer"
+	lock:      "mine"
+	notes:     "the registry did not answer"
+	lockGone:  true
+	leaseGone: true
+	outcome:   "false"
+}
+
+settle: "another collector's lock stays": {
+	why:       "a lock another collector holds is never deleted"
+	failure:   "the registry did not answer"
+	lock:      "other"
+	notes:     "the registry did not answer"
+	lockGone:  false
+	leaseGone: true
+	outcome:   "false"
+}
+
+settle: "a kept lock stays": {
+	why:       "a lock the prune kept on purpose (its work may still run) is left to expire, even though it is this collector's"
+	failure:   "[lock kept] the collection may still run, so its lock is kept until it expires"
+	lock:      "mine"
+	notes:     "[lock kept]"
+	lockGone:  false
+	leaseGone: true
+	outcome:   "false"
 }
