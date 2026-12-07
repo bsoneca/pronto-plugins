@@ -6,24 +6,27 @@
 #   journeys/min-pronto.sh <app-dir>   exits 2 with a message when the app's newest pronto pin is older
 #                                      than that, or cue.mod/module.cue cannot be read; an app that names
 #                                      no pronto passes.
-# CUE reads the module file (its deps, whatever their layout or comments), with the plugin's own cue, or
-# the one in $CUE when that is set.
+# CUE reads the module file (its deps, whatever their layout or comments), with the plugin's own cue, run
+# from the plugin's folder (never the app's: an app on a newer CUE language would stop it there).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-module="$1/cue.mod/module.cue"
+app=$(cd "$1" && pwd)
+module="$app/cue.mod/module.cue"
 [ -f "$module" ] || exit 0
+cd "$here"
 # A second file gives `deps` its default, so a module that names no dependency reads as none.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 printf 'deps: *{} | {...}\n' > "$tmp/deps.cue"
 expr='[for k, d in deps if k =~ "^github\\.com/bonisoft3/pronto@v[0-9]+$" {k + " " + d.v}]'
-if [ -n "${CUE:-}" ]; then
-	pins=$("$CUE" export "$module" "$tmp/deps.cue" -e "$expr" --out json 2>/dev/null) || pins=""
+if [ -n "${PRONTO_JOURNEYS_CUE:-}" ]; then
+	pins=$("$PRONTO_JOURNEYS_CUE" export "$module" "$tmp/deps.cue" -e "$expr" --out json 2>"$tmp/err") || pins=""
 else
-	pins=$("$here/saytw" --script tools.nu cue export "$module" "$tmp/deps.cue" -e "$expr" --out json 2>/dev/null) || pins=""
+	pins=$("$here/saytw" --script tools.nu cue export "$module" "$tmp/deps.cue" -e "$expr" --out json 2>"$tmp/err") || pins=""
 fi
 if [ -z "$pins" ]; then
-	echo "pronto-journeys: cannot read the dependencies in $module: the app's pronto needs to be 1.1.0 or later" >&2
+	echo "pronto-journeys: cannot read the dependencies in $module (the app's pronto needs to be 1.1.0 or later); cue said:" >&2
+	cat "$tmp/err" >&2
 	exit 2
 fi
 # One pin per line, `"<module> v<version>",`: the newest wins.

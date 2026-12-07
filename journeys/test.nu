@@ -113,8 +113,16 @@ def main [] {
 	check "a commented-out new pin beside an old one is refused" ((module-exit $min $"($head)deps: {\n\t// \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n}\n").code == 2)
 	check "every dependency on one line passes when the pronto is new" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v0.44.1\"}, \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}}\n").code == 0)
 	check "every dependency on one line is refused when the pronto is old" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v1.5.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
-	check "a quoted v key is read" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/pronto@v1\": {\"v\": \"v1.1.0\"}}\n").code == 0)
+	check "a quoted v key is read, with an old module after it on separate lines" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v1\": {\n\t\t\"v\": \"v1.1.0\"\n\t}\n\t\"github.com/bonisoft3/sayt@v0\": {\n\t\tv: \"v0.44.1\"\n\t}\n}\n").code == 0)
 	check "another dependency's higher version is no pronto's" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/pronto-extra@v0\": {v: \"v9.0.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
-	check "a module file CUE cannot read is refused" ((module-exit $min "deps: {{{\n").code == 2)
+	# Run as documented, as `.` from inside an app on CUE language v0.18.0 (newer than the plugin's cue): cue is run from the plugin's folder.
+	let new = mktemp --directory
+	mkdir ($new | path join cue.mod)
+	"module: \"example.com/app@v0\"\nlanguage: version: \"v0.18.0\"\ndeps: {\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n}\n" | save ($new | path join cue.mod module.cue)
+	let inside = do { cd $new; ^sh $min . | complete }
+	rm --recursive $new
+	check "run as . inside an app on CUE language v0.18.0, its pronto 1.1.0 passes" ($inside.exit_code == 0)
+	let unreadable = module-exit $min "deps: {{{\n"
+	check "a module file CUE cannot read is refused, with cue's own error" ($unreadable.code == 2 and ($unreadable.err | str contains "cue said:") and ($unreadable.err | str contains "module.cue"))
 	check "a pin it cannot read is refused" ((pin-exit $min "vweird").code == 2)
 }
