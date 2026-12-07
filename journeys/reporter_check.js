@@ -112,7 +112,7 @@ for (const phone of ["(212) 555-0123", "+1 (212) 555-0123", "212.555.0123", "212
 	const e = await thrown(withStack(`call ${phone} now`, ["f (/a.js:1:2)"]), { detail: true });
 	check(`a phone is gone: ${phone}`, e.message === "call <number> now");
 }
-const short = await thrown(withStack("level 12 at 14:32:05 move 7 of 40 on 2026-11-27", ["f (/a.js:1:2)"]), { detail: true });
+const short = await thrown(withStack("level 12 at 14:32:05 move 7 of 40 on 2030-01-02", ["f (/a.js:1:2)"]), { detail: true });
 check("levels, times and moves are kept", short.message.startsWith("level 12 at 14:32:05 move 7 of 40 on"));
 
 // URL schemes are case-insensitive; a relative url's query is private too; no lookbehind (older Safari fails to parse one).
@@ -129,6 +129,75 @@ check("a message loses its address and url", message.message === "failed for <em
 // The tag.
 userAgent = "Mozilla/5.0 (iPhone) Instagram 457.0.0.34.70 (iPhone14,5)";
 check("an Instagram user agent is tagged instagram and the agent itself is not sent", (await thrown(withStack("x", ["f (/a.js:1:2)"]), { detail: true })).browser === "instagram" && !JSON.stringify(beacons).includes("iPhone"));
+
+// A move that fails with the browser offline says so; one that fails online, or is refused, does not.
+let observerCallback;
+globalThis.MutationObserver = class { constructor(fn) { observerCallback = fn; } observe() {} disconnect() {} };
+const gestureEvents = async (steps, { hatch } = {}) => {
+	delete globalThis.__prontoJourneys;
+	const mod = await import(`${file}?page=${pages++}`);
+	const attrs = { screen: "play", state: "idle" };
+	const screen = { dataset: attrs, contains: () => true, addEventListener: (type, fn) => { screen[type] = fn; } };
+	const forms = {};
+	const form = (id) => (forms[id] ??= { id, dataset: {}, checkValidity: () => true });
+	let next = 0;
+	beacons.length = 0;
+	mod.default(screen, { signal: new AbortController().signal });
+	// "submit" sends a move (the form `move`, the same gesture each time), "submit:<id>" another form, "click:<name>" a click on a
+	// handler; any other step is the terminal moving to that state.
+	for (const step of steps) {
+		if (step === "submit") { const f = form("move"); screen.submit({ type: "submit", target: { closest: () => f } }); }
+		else if (step.startsWith("submit:")) { const f = form(step.slice(7)); screen.submit({ type: "submit", target: { closest: () => f } }); }
+		else if (step.startsWith("click:")) { const el = { getAttribute: () => step.slice(6) }; screen.click({ type: "click", target: { closest: () => el } }); }
+		else { attrs.state = step; observerCallback(); }
+	}
+	if (hatch) screen["journeys:gesture"]({ detail: hatch });
+	documentListeners.visibilitychange();
+	return beacons.filter((b) => b.type === "gesture" || b.type === "refusal");
+};
+const setOnline = (online) => Object.defineProperty(navigator, "onLine", { configurable: true, value: online });
+setOnline(false);
+check("a move that fails offline is reported offline", (await gestureEvents(["submit", "network-error"])).some((e) => e.outcome === "failed" && e.offline === true));
+check("a refusal after an ok move, offline, is reported offline", (await gestureEvents(["submit", "success", "network-error"])).some((e) => e.type === "refusal" && e.offline === true));
+check("a move refused offline is no offline move", (await gestureEvents(["submit", "validation-error"])).every((e) => e.offline === undefined));
+setOnline(true);
+check("a move that fails online is not offline", (await gestureEvents(["submit", "network-error"])).every((e) => e.offline === undefined));
+check("a refusal after an ok move, online, is not offline", (await gestureEvents(["submit", "success", "network-error"])).every((e) => e.offline === undefined));
+
+// One error is one write's. Move 1 said ok, move 2 fails on time: move 2 fails, move 1 is not charged too.
+const one = await gestureEvents(["submit", "success", "submit", "network-error"]);
+check("move 2 failing on time is one failed gesture, and no late failure of move 1", one.filter((e) => e.outcome === "failed").length === 1 && one.filter((e) => e.type === "refusal").length === 0);
+// Two moves said ok, then one error: the most recent is charged, once.
+const two = await gestureEvents(["submit", "success", "submit", "success", "network-error"]);
+const twoOk = two.filter((e) => e.type === "gesture" && e.outcome === "ok");
+check("two moves ok then one error is one late failure", two.filter((e) => e.type === "refusal").length === 1);
+check("it is the later move's trace", two.find((e) => e.type === "refusal")?.trace === twoOk[1]?.trace);
+// Two errors, two moves.
+const both = await gestureEvents(["submit", "success", "submit", "success", "network-error", "network-error"]);
+check("two errors after two ok moves are two late failures, one each", both.filter((e) => e.type === "refusal").length === 2);
+// Two writes in flight, one error: the oldest fails, the other waits on its own state.
+const flight = await gestureEvents(["submit", "submit", "network-error"]);
+check("two writes in flight and one error fail one of them", flight.filter((e) => e.outcome === "failed").length === 1);
+// A click or another form beside a move does not take the move's charge (at most one gesture of each name).
+const byName = (events, gesture) => events.filter((e) => e.gesture === gesture);
+const clickThenMove = await gestureEvents(["click:lobby", "submit", "network-error"]);
+check("a click, then a move that fails: the move fails too", byName(clickThenMove, "move").some((e) => e.outcome === "failed") && byName(clickThenMove, "lobby").length === 1);
+const moveThenClick = await gestureEvents(["submit", "success", "click:lobby", "network-error"]);
+check("a move ok, then a click, then an error: the move is charged as well as the click", byName(moveThenClick, "move").some((e) => e.type === "refusal") && byName(moveThenClick, "lobby").some((e) => e.outcome === "failed"));
+const moveThenForm = await gestureEvents(["submit", "success", "submit:update-game", "success", "validation-error"]);
+check("a move ok, another form ok, then a late refusal: the move is charged as well as the form", byName(moveThenForm, "move").some((e) => e.type === "refusal") && byName(moveThenForm, "update-game").some((e) => e.type === "refusal"));
+const moveThenWaitingForm = await gestureEvents(["submit", "success", "submit:update-game", "validation-error"]);
+check("a move ok, another form waiting, then a late refusal: the move is charged as well as the form", byName(moveThenWaitingForm, "move").some((e) => e.type === "refusal") && byName(moveThenWaitingForm, "update-game").some((e) => e.outcome === "refused"));
+// Never two moves for one error, whatever stands beside them.
+const twoMovesAndForm = await gestureEvents(["submit", "success", "submit", "success", "submit:update-game", "success", "network-error"]);
+check("two moves and a form ok, then one error: one move is charged", twoMovesAndForm.filter((e) => e.type === "refusal" && e.gesture === "move").length === 1);
+
+// A hatch's own report carries the offline mark too.
+setOnline(false);
+check("a hatch's failed gesture offline is marked offline", (await gestureEvents([], { hatch: { gesture: "saga-move", outcome: "failed" } })).some((e) => e.kind === "hatch" && e.offline === true));
+check("a hatch's refused gesture offline is not marked", (await gestureEvents([], { hatch: { gesture: "saga-move", outcome: "refused" } })).every((e) => e.offline === undefined));
+setOnline(true);
+check("a hatch's failed gesture online is not marked", (await gestureEvents([], { hatch: { gesture: "saga-move", outcome: "failed" } })).every((e) => e.offline === undefined));
 
 await Deno.remove(dir, { recursive: true });
 if (failed) Deno.exit(1);

@@ -57,7 +57,12 @@ Then:
    readers take rarely, or `false` for one too rare to say). `arrivals` names the
    counter of readers arriving (`perf_loads_total`) on the one journey that stands
    for the app's traffic; without it a regenerated app has no traffic ticket and
-   no arrivals pages. Optionally `journeys: title: "…"` names the
+   no arrivals pages. `refusals: "player"` for a journey whose server "no" is the
+   player's own (an illegal move: counted as a `refused` run outside the SLI, read by
+   JourneyRefused), the default `"fault"` counts it bad; `burnBad: n` holds the
+   availability burns until n runs failed (a journey with many runs whose failures are rare);
+   `burnHold: "3h"` keeps the Medium availability burn open that long so an
+   intermittent fault is one alert. Optionally `journeys: title: "…"` names the
    dashboard. Ask which journeys are critical and what they promise; never
    invent targets.
 3. Add both hatches to `ir.html`'s Decisions — `<p id="journeys-telemetry"
@@ -102,9 +107,11 @@ recording rules, reads them as they are.
 
 - Outcomes are read, not reported: a handler is ok unless the screen enters
   `network-error` within 1.5 s, a form is ok on `success` or when the reader
-  leaves, and a withdrawal within 5 s of a form's ok is a refusal on its trace.
-- A run is good once its last moment is ok; a refusal arriving after that is
-  counted on the moment, not the run.
+  leaves, and a withdrawal within 5 s of a form's ok is a refusal on its trace (one error
+  withdraws one form, the most recent).
+- A run is good once its last moment is ok; a failure or refusal arriving after that is
+  counted on the moment, and as a `late_failed` or `late_refused` run of a journey with a single moment
+  (a longer journey's last moment stays uncounted).
 - The collector keeps runs in memory: a restart drops runs in flight. A
   counter is born at its first run, so the rules take ratios of `increase()`,
   which VictoriaMetrics counts from a series' first sample; on Prometheus,

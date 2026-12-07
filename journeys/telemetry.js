@@ -237,6 +237,10 @@ if (!globalThis.__prontoJourneys) {
 // The outcomes a hatch may report, the reporter's own.
 const OUTCOMES = new Set(["ok", "failed", "refused", "invalid"]);
 
+// A write that failed with the browser offline is the reader's connection, not the app: the collector
+// counts it as an `offline` move, outside the SLI.
+const offlineFlag = (outcome) => (outcome === "failed" && globalThis.navigator?.onLine === false ? { offline: true } : {});
+
 const formName = (form) => form.id || form.dataset.gesture || [form.dataset.action, form.dataset.entity].filter(Boolean).join("-") || "form";
 
 export default function mount(screen, { signal }) {
@@ -250,7 +254,7 @@ export default function mount(screen, { signal }) {
 		clearTimeout(gesture.timer);
 		pending = pending.filter((g) => g !== gesture);
 		const ms = Math.round(performance.now() - gesture.start);
-		emit({ type: "gesture", screen: name, gesture: gesture.name, kind: gesture.kind, outcome, ...(gesture.timed ? { ms } : {}), trace: gesture.trace });
+		emit({ type: "gesture", screen: name, gesture: gesture.name, kind: gesture.kind, outcome, ...offlineFlag(outcome), ...(gesture.timed ? { ms } : {}), trace: gesture.trace });
 		if (outcome === "ok" && gesture.kind === "form") {
 			gesture.lateUntil = performance.now() + LATE_MS;
 			settledForms.push(gesture);
@@ -275,17 +279,28 @@ export default function mount(screen, { signal }) {
 		state = to;
 		for (const g of [...pending]) {
 			if (g.kind === "form" && to === "success") settle(g, "ok");
-			// A reader's own invalid input settled at submit, before the terminal
-			// moved: what reaches validation-error now is the server's no.
-			else if (to === "validation-error") settle(g, "refused");
-			else if (to === "network-error") settle(g, "failed");
 		}
-		// A write withdrawn after its form said ok: a refusal on that trace.
+		// An error charges at most one gesture of each name: the oldest of that name still waiting, or
+		// else its most recent form that said ok (a refusal on that trace, within LATE_MS). So two moves
+		// are not charged for one error, and a click or another form cannot absorb a move's failure.
+		// The terminal does not say which write failed, so another form's error can still charge a move,
+		// a click or form that already finished can take a charge, and with two writes in flight the
+		// error may belong to the other.
 		if (to === "validation-error" || to === "network-error") {
+			const outcome = to === "validation-error" ? "refused" : "failed";
 			const now = performance.now();
 			settledForms = settledForms.filter((g) => g.lateUntil > now);
-			for (const g of settledForms.splice(0)) {
-				emit({ type: "refusal", screen: name, gesture: g.name, outcome: to === "validation-error" ? "refused" : "failed", trace: g.trace });
+			const names = new Set([...pending.map((g) => g.name), ...settledForms.map((g) => g.name)]);
+			for (const gestureName of names) {
+				const waiting = pending.find((g) => g.name === gestureName);
+				if (waiting) {
+					settle(waiting, outcome);
+					continue;
+				}
+				let i = settledForms.length - 1;
+				while (settledForms[i].name !== gestureName) i--;
+				const [g] = settledForms.splice(i, 1);
+				emit({ type: "refusal", screen: name, gesture: g.name, outcome, ...offlineFlag(outcome), trace: g.trace });
 			}
 		}
 	});
@@ -318,7 +333,7 @@ export default function mount(screen, { signal }) {
 		const d = e.detail ?? {};
 		if (typeof d.gesture !== "string" || !OUTCOMES.has(d.outcome)) return;
 		const ms = Number.isFinite(d.ms) ? Math.round(d.ms) : undefined;
-		emit({ type: "gesture", screen: name, gesture: d.gesture, kind: "hatch", outcome: d.outcome, ...(ms === undefined ? {} : { ms }), trace: `00-${hex(16)}-${hex(8)}-01` });
+		emit({ type: "gesture", screen: name, gesture: d.gesture, kind: "hatch", outcome: d.outcome, ...offlineFlag(d.outcome), ...(ms === undefined ? {} : { ms }), trace: `00-${hex(16)}-${hex(8)}-01` });
 	}, { signal });
 	// Leaving the screen with nothing gone wrong is how many gestures end.
 	const end = () => {
