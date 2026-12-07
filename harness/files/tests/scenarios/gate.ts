@@ -3,9 +3,26 @@
 // (`unless`, `flag`, `with`), so a step for another place never asks the door anything on its behalf: a
 // production flip's run sends no OFREP request for a local step. `flagOn` is the run's own question
 // to the door. `flip` is the flag a flip tests (FLAG, with FLAGS_TESTER): its steps run, and the
-// runner checks it for the tester itself. At hand is a stack on this machine: a deployed preview is neither
+// runner checks it for the tester itself. At hand is a stack on this machine (`placeOf`): a deployed preview is neither
 // (PRONTO-873: a database step there would fail the run).
 export type Place = "production" | "local" | "deployed";
+// Where a run is, from the host it reaches the app at: production, a stack at hand (only localhost, *.localhost, 127.0.0.1 and [::1]: the
+// names a stack on this machine is reached by), or deployed, which is everything else: a dotted name, a public address, any bare name, a name
+// with a trailing dot. Asked by three callers (scenarios.ts: a step's `on`, the deployed-app skip, and the database step through `databaseRefusal`);
+// stack.ts's `stackTarget` and the Android terminal's scenarios keep rules of their own. A Docker check-online run reaches its app at a bare name
+// (`caddy`), so it is deployed here: its `on: "local"` steps and stand-in scenarios are skipped and it uses the deployed lane count.
+export const placeOf = (hostname: string, onProduction: boolean): Place =>
+  onProduction ? "production" : /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(hostname) ? "local" : "deployed";
+// Why a database step may not run against `url`, or undefined where it may: only at hand. The step writes to this machine's postgres
+// (127.0.0.1, the slot's DATABASE_PG_PORT, which the runner demands next), never to the host named here.
+export const databaseRefusal = (url: string, onProduction: boolean): string | undefined =>
+  placeOf(new URL(url).hostname, onProduction) === "local" ? undefined : `a database step runs at hand, not against ${url}`;
+// The environment of the database step's psql: the parent's, less what overrides PGHOST (a service file entry, a numeric address), plus the stack's own
+// connection, so the step reaches 127.0.0.1 and nothing else.
+export const psqlEnv = (inherited: Record<string, string>, port: string, db: string, password: string): Record<string, string> => {
+  const { PGSERVICE: _s, PGSERVICEFILE: _f, PGHOSTADDR: _a, ...rest } = inherited;
+  return { ...rest, PGHOST: "127.0.0.1", PGPORT: port, PGUSER: "postgres", PGPASSWORD: password, PGDATABASE: db };
+};
 export type Gated = { on?: "production" | "local"; blobs?: "write"; ifKept?: string; unless?: string; flag?: string; with?: string };
 export type Here = { place: Place; kept: (name: string) => string | undefined; flip?: string; blobsReadOnly?: boolean };
 export type Gate = { run: boolean; flip?: boolean; onHere?: string; off?: string; also?: string };
