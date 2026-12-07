@@ -166,12 +166,42 @@ cases: {
 		{call: "factory.summarise", args: [[], "model"], holds: {total: {requests: 0, listValue: 0}, withIssue: 0, groups: [], byIssue: []}},
 		{call: "factory.summarise", args: [[], "week"], throws: "cannot group by week"},
 	]}
-	"factory ledger: cost per merged PR is the spend on the issues that finished over the PRs merged": {suite: "factory", steps: [
+	"factory ledger: cost per merged PR is all the spend in the window over the PRs merged, failed and unattributed work included": {suite: "factory", steps: [
 		{call: "factory.perMergedPr", args: [
+			100,
 			[{issue: "PRONTO-1", listValue: 10}, {issue: "PRONTO-2", listValue: 20}, {issue: "PRONTO-3", listValue: 5}],
 			[{number: 1, keys: ["PRONTO-1"], merged: true}, {number: 2, keys: ["PRONTO-1"], merged: true}, {number: 3, keys: ["PRONTO-2"], merged: true}, {number: 4, keys: ["PRONTO-3"], merged: false}, {number: 5, keys: [], merged: true}],
-		], holds: {finished: 2, merged: 4, spend: 30, perPr: 7.5}, why: "PRONTO-3's PR was not merged, so its spend is not on a finished issue"},
-		{call: "factory.perMergedPr", args: [[{issue: "PRONTO-1", listValue: 10}], []], holds: {merged: 0, spend: 0, perPr: null}},
+		], holds: {merged: 4, total: 100, perPr: 25, finished: 2, onFinished: 30, perPrFinished: 7.5}, why: "$100 over 4 merged PRs; the narrower figure counts only PRONTO-1 and PRONTO-2, whose PRs merged ($30), PRONTO-3's PR was not"},
+		{call: "factory.perMergedPr", args: [10, [{issue: "PRONTO-1", listValue: 10}], []], holds: {merged: 0, total: 10, perPr: null, onFinished: 0, perPrFinished: null}},
+	]}
+	"factory ledger: a request with no timestamp has no day": {suite: "factory", steps: [
+		{call: "factory.dayOf", args: [null], expect: null, why: "not the epoch's day"},
+		{call: "factory.dayOf", args: [""], expect: null},
+		{call: "factory.rowsOf", args: [{type: "assistant", message: {id: "msg_u", model: "claude-opus-5-5", usage: {input_tokens: 1000000}}}]},
+		{get: "0.ts", expect: null},
+		{call: "factoryrun.deduped", args: [[{type: "assistant", message: {id: "msg_u", model: "claude-opus-5-5", usage: {input_tokens: 1000000}}}]]},
+		{get: "0", holds: {day: null, listValue: 0, rule: "unpriced", issue: null}, why: "no day, no price in force: kept with its tokens, list value 0"},
+	]}
+	"factory ledger: an iteration of another type is its own row on its model; one of type message is not added again": {suite: "factory", steps: [
+		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
+			{type: "message", input_tokens: 1000000, output_tokens: 0},
+			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
+		]}}]]},
+		{get: "length", expect: 2},
+		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
+			{type: "message", input_tokens: 1000000, output_tokens: 0},
+			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
+		]}}]]},
+		{get: "0", holds: {id: "msg_a", model: "claude-opus-5-5", input: 1000000}},
+		{call: "factoryrun.deduped", args: [[_asst & {message: usage: {input_tokens: 1000000, iterations: [
+			{type: "message", input_tokens: 1000000, output_tokens: 0},
+			{type: "advisor_message", model: "claude-haiku-5-5", input_tokens: 1000000, output_tokens: 0},
+		]}}]]},
+		{get: "1", holds: {id: "msg_a#advisor_message1", model: "claude-haiku-5-5", input: 1000000, listValue: 0.5, rule: "branch", issue: "PRONTO-123"}, why: "Haiku 5.5's $0.50 a million at over 100,000 prompt tokens; the row keeps the request's issue"},
+	]}
+	"factory ledger: a line of a file longer than the cap is skipped and counted, the lines around it are read": {suite: "factory", steps: [
+		{call: "factoryrun.linesCapped", args: ["one\n" + "x"*50 + "\ntwo\n" + "y"*50, 10], holds: {lines: ["one", "two"], skipped: 2}, why: "a long line in the middle and a long last line without a newline"},
+		{call: "factoryrun.linesCapped", args: ["ten chars!\neleven char\n", 10], holds: {lines: ["ten chars!"], skipped: 1}, why: "the cap itself is allowed"},
 	]}
 	"factory ledger import: a repeated id counts once, an agent's type comes from its meta file, a second import changes nothing, a changed file is read again": {suite: "factory", steps: [
 		{call: "factoryrun.importRuns", args: [
@@ -200,5 +230,50 @@ cases: {
 			{read: 0, unchanged: 2, failed: 0, requests: 3, output: 20, listValue: 8.0004, agents: {"oh-my-claudecode:executor": 2, main: 1}, issues: {"PRONTO-123": 0.0004, "PRONTO-77": 8}},
 			{read: 1, unchanged: 1, failed: 0, requests: 4, output: 20, listValue: 12.0004},
 		], why: "m1 once at its last output (20 x $20 a million = $0.0004); m2 and m3 on the agent's PRONTO-77 prompt: m2 is also in the main file (a branch main, no key), and with the same output the later path, the agent's, keeps the row, so the third import's m2 does not move back"},
+	]}
+	"factory ledger import: a --since import is not a full one: a later import without it, or with an earlier one, reads the file again": {suite: "factory", steps: [
+		{call: "factoryrun.importSeq", args: [[
+			{files: [{path: "-work-app/s-1.jsonl", records: [
+				_asst & {timestamp: "2026-12-01T15:00:00.000Z", message: {id: "m1", usage: {output_tokens: 1}}},
+				_asst & {timestamp: "2026-12-05T15:00:00.000Z", message: {id: "m2", usage: {output_tokens: 1}}},
+			]}], since: "2026-12-03"},
+			{since: "2026-12-03"},
+			{since: "2026-12-04"},
+			{since: null},
+			{since: null},
+			{since: "2026-12-03"},
+		]], holds: [
+			{read: 1, unchanged: 0, requests: 1},
+			{read: 0, unchanged: 1, requests: 1},
+			{read: 0, unchanged: 1, requests: 1},
+			{read: 1, unchanged: 0, requests: 2},
+			{read: 0, unchanged: 1, requests: 2},
+			{read: 0, unchanged: 1, requests: 2},
+		], why: "the same since reads nothing new; a later one wants fewer rows than were read; no since wants the earlier row, so the file is read again and both rows are held; a full read holds every row any since wants"},
+		{call: "factoryrun.importSeq", args: [[
+			{files: [{path: "-work-app/s-1.jsonl", records: [
+				_asst & {timestamp: "2026-12-01T15:00:00.000Z", message: {id: "m1", usage: {output_tokens: 1}}},
+				_asst & {timestamp: "2026-12-03T15:00:00.000Z", message: {id: "m2", usage: {output_tokens: 1}}},
+				_asst & {timestamp: "2026-12-05T15:00:00.000Z", message: {id: "m3", usage: {output_tokens: 1}}},
+			]}], since: "2026-12-04"},
+			{since: "2026-12-02"},
+		]], holds: [{read: 1, requests: 1}, {read: 1, requests: 2}], why: "an earlier since reads the file again"},
+	]}
+	"factory ledger import: an assistant record that holds \"type\":\"user\" before the first prompt is still a request, and the prompt after it still gives the issue": {suite: "factory", steps: [
+		{call: "factoryrun.importSeq", args: [[
+			{files: [{path: "-work-app/s-1.jsonl", records: [
+				_asst & {gitBranch: "claude/x", message: {id: "m1", content: [{type: "tool_use", name: "t", input: {type: "user"}}], usage: {output_tokens: 1}}},
+				{type: "user", message: {role: "user", content: "work on PRONTO-5"}},
+				_asst & {gitBranch: "claude/x", message: {id: "m2", usage: {output_tokens: 1}}},
+			]}], since: null},
+		]], holds: [{read: 1, requests: 2, issues: {"PRONTO-5": 0.00004}}], why: "m1 is kept; m1 and m2 both take the prompt's issue (1 token each at $20 a million)"},
+	]}
+	"factory ledger import: a request with no timestamp is counted as undated, not dropped, also under --since": {suite: "factory", steps: [
+		{call: "factoryrun.importSeq", args: [[
+			{files: [{path: "-work-app/s-1.jsonl", records: [
+				{type: "assistant", sessionId: "s-1", gitBranch: "main", cwd: "/work/app", message: {id: "m1", model: "claude-opus-5-5", usage: {input_tokens: 5, output_tokens: 7}}},
+				_asst & {message: {id: "m2", usage: {output_tokens: 1}}},
+			]}], since: "2026-12-03"},
+		]], holds: [{requests: 1, undated: 1}], why: "m2 is on 2026-12-02, before the since; m1 has no day and is kept"},
 	]}
 }

@@ -13,20 +13,36 @@ const DEFAULT_DB = join(Deno.env.get("XDG_CACHE_HOME") ?? join(HOME, ".cache"), 
 
 // --- Reading transcripts ---
 
-/** The lines of a file, one at a time, however long: a transcript line may hold a whole tool result. */
-export async function* linesOf(path: string): AsyncGenerator<string> {
+/** The longest line read, in characters: a longer one is skipped, not held in memory. */
+export const MAX_LINE = 64 * 1024 * 1024;
+
+/** The lines of a file, one at a time, however long up to `max`: a transcript line may hold a whole tool result. A longer line is skipped
+ * (its rest is read and dropped) and `onSkip` is called for it. */
+export async function* linesOf(path: string, onSkip: () => void = () => {}, max = MAX_LINE): AsyncGenerator<string> {
   const file = await Deno.open(path, { read: true });
   let rest = "";
+  let skipping = false;
   for await (const chunk of file.readable.pipeThrough(new TextDecoderStream())) {
     let from = 0;
     for (let at = chunk.indexOf("\n", from); at >= 0; at = chunk.indexOf("\n", from)) {
-      yield rest + chunk.slice(from, at);
+      if (skipping) {
+        skipping = false;
+        onSkip();
+      } else if (rest.length + at - from > max) onSkip();
+      else yield rest + chunk.slice(from, at);
       rest = "";
       from = at + 1;
     }
-    rest += chunk.slice(from);
+    if (!skipping) {
+      rest += chunk.slice(from);
+      if (rest.length > max) {
+        rest = "";
+        skipping = true;
+      }
+    }
   }
-  if (rest) yield rest;
+  if (skipping) onSkip();
+  else if (rest) yield rest;
 }
 
 /** Every `*.jsonl` under a folder, subagents' included. */
@@ -58,20 +74,20 @@ export function agentOf(path: string): string {
 }
 
 /** A transcript's ledger rows: one per message id (the last record of it), each with its price and issue or reason. Streams the file. */
-export async function scan(path: string, home: string, since: string | null = null) {
+export async function scan(path: string, home: string, since: string | null = null, stats: { skipped: number } = { skipped: 0 }) {
   const found = new Map<string, ReturnType<typeof rowsOf>[number]>();
   let promptKeys: string[] | null = null;
-  for await (const line of linesOf(path)) {
-    const isUser = promptKeys === null && line.includes('"type":"user"');
-    if (!isUser && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
+  for await (const line of linesOf(path, () => stats.skipped++)) {
+    const maybeUser = promptKeys === null && line.includes('"type":"user"');
+    if (!maybeUser && !(line.includes('"type":"assistant"') && line.includes('"usage"'))) continue;
     let rec;
     try {
       rec = JSON.parse(line);
     } catch {
       continue;
     }
-    if (isUser) {
-      const text = promptOf(rec);
+    if (rec?.type === "user") {
+      const text = promptKeys === null ? promptOf(rec) : null;
       if (text !== null) promptKeys = keysIn(text);
       continue;
     }
@@ -79,14 +95,14 @@ export async function scan(path: string, home: string, since: string | null = nu
   }
   const ctx = { agent: agentOf(path), file: path, home, promptKeys: promptKeys ?? [] };
   const rows = [...found.values()].map((r) => ledgerRow(r, ctx));
-  return since ? rows.filter((r) => r.day !== null && r.day >= since) : rows;
+  return since ? rows.filter((r) => r.day === null || r.day >= since) : rows;
 }
 
 // --- The database ---
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ms INTEGER NOT NULL, since TEXT);
 CREATE TABLE IF NOT EXISTS requests (
   id TEXT PRIMARY KEY, session TEXT, file TEXT NOT NULL, agent TEXT NOT NULL, ts TEXT, day TEXT, model TEXT,
   input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_5m INTEGER NOT NULL, cache_1h INTEGER NOT NULL,
@@ -95,12 +111,33 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE INDEX IF NOT EXISTS requests_day ON requests (day);
 `;
 
+/** The database file and the two files WAL mode keeps beside it, readable by the owner alone (they hold branch names and working folders). */
+export function lock(path: string) {
+  for (const p of [path, path + "-wal", path + "-shm"]) {
+    try {
+      Deno.chmodSync(p, 0o600);
+    } catch { /* not there (yet) */ }
+  }
+}
+
 export function open(path: string): DatabaseSync {
-  Deno.mkdirSync(dirname(path), { recursive: true });
+  Deno.mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
+  db.exec("PRAGMA busy_timeout = 30000");
   db.exec("PRAGMA journal_mode = WAL");
   db.exec(SCHEMA);
+  // a database made before `since` was kept per file: its files are read again
+  if (!(db.prepare("PRAGMA table_info(files)").all() as { name: string }[]).some((c) => c.name === "since")) {
+    db.exec("ALTER TABLE files ADD COLUMN since TEXT");
+    db.exec("DELETE FROM files");
+  }
+  lock(path);
   return db;
+}
+
+/** How many requests have no timestamp: they belong to no day, so no report window holds them. */
+export function undated(db: DatabaseSync): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM requests WHERE day IS NULL").get() as { n: number }).n;
 }
 
 // What a row is made of: this module's rules and the prices. When either changes, every file is read again.
@@ -132,7 +169,8 @@ function keep(db: DatabaseSync, rows: Row[]) {
 
 /** Reads the transcripts under `projects` into the database at `dbPath`: a file whose size and mtime are as at its last import is skipped, and a
  * second import of the same files gives the same rows (the primary key is the message id). `since` (`YYYY-MM-DD`) leaves out files last written
- * before it and requests of earlier days. */
+ * before it and requests of earlier days; the `since` a file was read with is kept, and a later import with an earlier or no `since` reads it
+ * again. */
 export async function importAll(projects: string, dbPath: string, since: string | null, log: (s: string) => void = () => {}) {
   const db = open(dbPath);
   const sha = logic();
@@ -142,9 +180,9 @@ export async function importAll(projects: string, dbPath: string, since: string 
     log("the ledger's rules or prices changed: every file is read again");
   }
   db.prepare("INSERT INTO meta (k, v) VALUES ('logic', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(sha);
-  const known = db.prepare("SELECT size, mtime_ms FROM files WHERE path = ?");
-  const mark = db.prepare("INSERT INTO files (path, size, mtime_ms) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms");
-  const stats = { files: 0, read: 0, unchanged: 0, old: 0, failed: 0, requests: 0 };
+  const known = db.prepare("SELECT size, mtime_ms, since FROM files WHERE path = ?");
+  const mark = db.prepare("INSERT INTO files (path, size, mtime_ms, since) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET size = excluded.size, mtime_ms = excluded.mtime_ms, since = excluded.since");
+  const stats = { files: 0, read: 0, unchanged: 0, old: 0, failed: 0, skippedLines: 0, requests: 0 };
   for await (const path of walk(projects)) {
     stats.files++;
     const st = Deno.statSync(path);
@@ -153,18 +191,21 @@ export async function importAll(projects: string, dbPath: string, since: string 
       stats.old++;
       continue;
     }
-    const was = known.get(path) as { size: number; mtime_ms: number } | undefined;
-    if (was && was.size === st.size && was.mtime_ms === mtime) {
+    const was = known.get(path) as { size: number; mtime_ms: number; since: string | null } | undefined;
+    // read before, unchanged, and with every row this import wants: with no `since`, or one no later than this one's
+    if (was && was.size === st.size && was.mtime_ms === mtime && (was.since === null || (since !== null && was.since <= since))) {
       stats.unchanged++;
       continue;
     }
     try {
-      const rows = await scan(path, HOME, since);
-      db.exec("BEGIN");
+      const lines = { skipped: 0 };
+      const rows = await scan(path, HOME, since, lines);
+      db.exec("BEGIN IMMEDIATE");
       keep(db, rows);
-      mark.run(path, st.size, mtime);
+      mark.run(path, st.size, mtime, since);
       db.exec("COMMIT");
       stats.read++;
+      stats.skippedLines += lines.skipped;
       stats.requests += rows.length;
     } catch (e) {
       try {
@@ -176,8 +217,10 @@ export async function importAll(projects: string, dbPath: string, since: string 
     if (stats.read % 500 === 0 && stats.read) log(`${stats.read} files read`);
   }
   const total = db.prepare("SELECT COUNT(*) AS n FROM requests").get() as { n: number };
+  const dateless = undated(db);
+  lock(dbPath);
   db.close();
-  return { ...stats, totalRequests: total.n };
+  return { ...stats, totalRequests: total.n, undated: dateless };
 }
 
 // --- The report ---
@@ -212,9 +255,12 @@ async function gh(args: string[]): Promise<string> {
   return new TextDecoder().decode(o.stdout);
 }
 
-/** The pull requests merged from `from` to `to` in `repos`, with the issue keys their title or branch name (cached for an hour per question). */
-export async function mergedPrs(repos: string[], from: string, to: string, refresh: boolean) {
-  const cache = join(dirname(DEFAULT_DB), `prs-${createHash("sha256").update([...repos, from, to].join("|")).digest("hex").slice(0, 16)}.json`);
+const PR_LIMIT = 1000;
+
+/** The pull requests merged from `from` to `to` in `repos`, with the issue keys their title or branch name (cached for an hour per question,
+ * in a file beside the database at `dbPath`). */
+export async function mergedPrs(repos: string[], from: string, to: string, refresh: boolean, dbPath: string = DEFAULT_DB) {
+  const cache = join(dirname(dbPath), `prs-${createHash("sha256").update([...repos, from, to].join("|")).digest("hex").slice(0, 16)}.json`);
   try {
     const c = JSON.parse(Deno.readTextFileSync(cache));
     if (!refresh && Date.now() - c.at < 3600_000) return c.prs as { repo: string; number: number; keys: string[]; merged: boolean }[];
@@ -223,15 +269,17 @@ export async function mergedPrs(repos: string[], from: string, to: string, refre
   const hi = new Date(Date.parse(to + "T00:00:00Z") + 86400_000).toISOString().slice(0, 10);
   const prs = [];
   for (const repo of repos) {
-    const list = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "merged", "--search", `merged:${lo}..${hi}`, "--json", "number,title,headRefName,mergedAt", "--limit", "1000"]));
+    const list = JSON.parse(await gh(["pr", "list", "-R", repo, "--state", "merged", "--search", `merged:${lo}..${hi}`, "--json", "number,title,headRefName,mergedAt", "--limit", String(PR_LIMIT)]));
+    if (list.length >= PR_LIMIT) console.error(`gh returned ${PR_LIMIT} pull requests for ${repo}, its limit: some merged in the window may be missing`);
     for (const p of list) {
       const day = dayOf(p.mergedAt);
       if (!day || day < from || day > to) continue;
       prs.push({ repo, number: p.number, keys: [...new Set([...keysIn(p.title), ...keysIn(p.headRefName)])], merged: true });
     }
   }
-  Deno.mkdirSync(dirname(cache), { recursive: true });
-  Deno.writeTextFileSync(cache, JSON.stringify({ at: Date.now(), prs }));
+  Deno.mkdirSync(dirname(cache), { recursive: true, mode: 0o700 });
+  Deno.writeTextFileSync(cache, JSON.stringify({ at: Date.now(), prs }), { mode: 0o600 });
+  Deno.chmodSync(cache, 0o600);
   return prs;
 }
 
@@ -259,7 +307,7 @@ export async function main(args: string[]): Promise<number> {
     }
     const t0 = Date.now();
     const s = await importAll(flag(rest, "--projects") ?? DEFAULT_PROJECTS, dbPath, since, (m) => console.error(m));
-    console.log(`files ${count(s.files)}: read ${count(s.read)}, unchanged ${count(s.unchanged)}, before --since ${count(s.old)}, failed ${count(s.failed)}; requests written ${count(s.requests)}; in the ledger ${count(s.totalRequests)}; ${Math.round((Date.now() - t0) / 1000)} s`);
+    console.log(`files ${count(s.files)}: read ${count(s.read)}, unchanged ${count(s.unchanged)}, before --since ${count(s.old)}, failed ${count(s.failed)}; lines over 64 MiB skipped ${count(s.skippedLines)}; requests written ${count(s.requests)}; in the ledger ${count(s.totalRequests)}, ${count(s.undated)} undated; ${Math.round((Date.now() - t0) / 1000)} s`);
     return s.failed ? 1 : 0;
   }
   const from = flag(rest, "--from");
@@ -277,17 +325,18 @@ export async function main(args: string[]): Promise<number> {
     console.error((e as Error).message);
     return 2;
   }
+  const dateless = undated(db);
   db.close();
   let pr = null;
   if (rest.includes("--prs")) {
     let repos = flags(rest, "--repo");
     if (!repos.length) repos = (Deno.env.get("PRONTO_FACTORY_REPOS") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
     if (!repos.length) repos = [(JSON.parse(await gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner as string)];
-    const prs = await mergedPrs(repos, from, to, rest.includes("--refresh"));
-    pr = { repos, ...perMergedPr(sum.byIssue, prs) };
+    const prs = await mergedPrs(repos, from, to, rest.includes("--refresh"), dbPath);
+    pr = { repos, ...perMergedPr(sum.total.listValue, sum.byIssue, prs) };
   }
   if (rest.includes("--json")) {
-    console.log(JSON.stringify({ from, to, ...sum, prs: pr }, null, 2));
+    console.log(JSON.stringify({ from, to, ...sum, undated: dateless, prs: pr }, null, 2));
     return 0;
   }
   const t = sum.total;
@@ -295,6 +344,7 @@ export async function main(args: string[]): Promise<number> {
   console.log(`requests ${count(t.requests)}   list value ${money(t.listValue)}`);
   console.log(`tokens: input ${count(t.input)}, output ${count(t.output)}, cache read ${count(t.cacheRead)}, cache write 5m ${count(t.cache5m)}, 1h ${count(t.cache1h)}`);
   console.log(`list value with an issue: ${(sum.withIssue * 100).toFixed(1)}%`);
+  if (dateless) console.log(`undated: ${count(dateless)} requests have no timestamp and are in no window (unpriced, list value 0)`);
   console.log("");
   for (const g of sum.groups) console.log(`${g.key.padEnd(44)} ${count(g.requests).padStart(10)} requests ${money(g.listValue).padStart(13)}`);
   const issues = by === "issue" ? [] : sum.byIssue.slice(0, 10);
@@ -303,7 +353,8 @@ export async function main(args: string[]): Promise<number> {
     for (const i of issues) console.log(`${i.issue.padEnd(44)} ${money(i.listValue).padStart(13)}`);
   }
   if (pr) {
-    console.log(`\ncost per merged PR (${pr.repos.join(", ")}): ${pr.merged} merged, ${pr.finished} finished issues with spend in the window, ${money(pr.spend)} on them` + (pr.perPr === null ? ", no merged PR" : `, ${money(pr.perPr)} each`));
+    console.log(`\ncost per merged PR (${pr.repos.join(", ")}): all ${money(pr.total)} in the window over ${pr.merged} merged` + (pr.perPr === null ? ", no merged PR" : `, ${money(pr.perPr)} each`));
+    console.log(`  on merged issues only: ${money(pr.onFinished)} on ${pr.finished} issues` + (pr.perPrFinished === null ? "" : `, ${money(pr.perPrFinished)} per merged PR`));
   }
   return 0;
 }

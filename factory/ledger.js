@@ -12,6 +12,7 @@ const SAO_PAULO = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paul
 
 /** The day, `YYYY-MM-DD` in America/Sao_Paulo, of an instant (ISO text or ms); null when it is none. */
 export function dayOf(ts) {
+  if (ts === null || ts === undefined || ts === "") return null;
   const d = new Date(ts);
   return Number.isNaN(d.getTime()) ? null : SAO_PAULO.format(d);
 }
@@ -54,11 +55,6 @@ export function dedupe(rows) {
     byId.set(r.id, r);
   }
   return [...byId.values()];
-}
-
-/** Whether `a` replaces `b`, two rows of one id from different files: the one that saw more output, then the later file. */
-export function replaces(a, b) {
-  return a.output !== b.output ? a.output > b.output : a.file >= b.file;
 }
 
 /** The entry of `table` (default the emitted prices) in force for `model` on `day`: the last whose `from` is not after it; null when none. */
@@ -104,7 +100,7 @@ export function promptOf(rec) {
   return text.trim() ? text : null;
 }
 
-/** The reasons a row has no issue, and the two rules that give it one, in the order they apply (`attribute`). */
+/** The reasons a row has no issue, and the two rules that give it one. `unpriced` applies first; the rest apply in this order (`attribute`). */
 export const RULES = ["branch", "prompt", "unpriced", "several keys", "home folder", "shared checkout", "no branch", "no key"];
 
 /** Where a row belongs: `{ issue, rule, reason }`, the rule's name always kept, the issue set exactly when the rule is `branch` or `prompt`
@@ -192,11 +188,15 @@ export function summarise(rows, by = "day") {
   };
 }
 
-/** The cost per merged pull request: the list value of every issue that has a merged pull request in `prs` (`{ number, keys, merged }`) over the
- * number of merged ones. `byIssue` is `summarise`'s. `{ finished, merged, spend, perPr }`; `perPr` is null when none merged. */
-export function perMergedPr(byIssue, prs) {
+/** The cost per merged pull request: every list value in the window (`total`, failed, cancelled and unattributed work included) over the number of
+ * merged pull requests in `prs` (`{ number, keys, merged }`). Also the narrower figure: the list value of the issues (`byIssue` is `summarise`'s)
+ * that have a merged pull request, over the same count. `{ merged, total, perPr, finished, onFinished, perPrFinished }`; the `per` figures are
+ * null when none merged. */
+export function perMergedPr(total, byIssue, prs) {
   const merged = prs.filter((p) => p.merged);
   const done = new Set(merged.flatMap((p) => p.keys));
-  const spend = byIssue.filter((i) => done.has(i.issue)).reduce((s, i) => s + Math.round(i.listValue * 1e9), 0) / 1e9;
-  return { finished: byIssue.filter((i) => done.has(i.issue)).length, merged: merged.length, spend, perPr: merged.length ? spend / merged.length : null };
+  const finished = byIssue.filter((i) => done.has(i.issue));
+  const onFinished = finished.reduce((s, i) => s + Math.round(i.listValue * 1e9), 0) / 1e9;
+  const per = (v) => (merged.length ? v / merged.length : null);
+  return { merged: merged.length, total, perPr: per(total), finished: finished.length, onFinished, perPrFinished: per(onFinished) };
 }
