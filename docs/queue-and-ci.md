@@ -288,7 +288,7 @@ while a step drives it.
 
 - In a by-hand gate (`INTEGRATE_LOCAL_DRIVERS=all`, `SLOW` unset), only scenarios marked
   `slow: true` in their CUE are throttled. The rest run fast. `SLOW=0` turns it off.
-  A local gate's pass with `SLOW` set to `0` or to nothing is not recorded as a pass of the tree (a release would skip its own slowed gate on it), and the output says so; `SCENARIOS_ALL=1` is unslowed by design and is recorded. A release runs its local pre-gate without the caller's `SLOW`.
+  A local gate's pass is recorded for the tree (a release then skips its own slowed gate on it) only when the slowed scenarios were slowed as the release slows them: `SLOW` unset or `1` or a pair of at least `4,300`, not `0`, empty or `1,0`, and not with `SCENARIOS_ALL=1` and `SLOW` unset (every scenario unslowed), and not with `ONLY` set; the output says why it is not. A release runs its local pre-gate without the caller's `SLOW`, `SCENARIOS_ALL` and `ONLY`.
 - The release rehearsal throttles every scenario, in two serial passes. `SCENARIOS_ALL=1` runs
   every scenario unthrottled.
 - Layout and speed checks stay throttled: the visual lint, the menu budget, Premium.

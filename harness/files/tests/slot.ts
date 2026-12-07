@@ -635,14 +635,19 @@ export const commandWeight = (args: string[], env: Record<string, string | undef
   if (asked === undefined) return env.INTEGRATE_LOCAL_DRIVERS === "all" && !env.SCENARIOS_ALL ? weights.gate : weights.stack;
   return asked !== "" && asked !== "0" ? weights.pass : weights.stack;
 };
-// Why a passing local gate's tree is not stamped as passed, or "" when it is (PRONTO-1092). The stamp lets a release skip its own
-// slowed gate for that tree, so a pass with SLOW set to 0 or to nothing (slowing off by hand: slow.ts's `gate` does not apply to a set
-// SLOW) is no such pass. SCENARIOS_ALL=1 is unslowed by design (the final gate runs every scenario as fast as it can, docs/queue-and-ci.md),
-// so its pass counts whatever SLOW says.
-export const unstampedWhy = (env: Record<string, string | undefined>) =>
-  (env.SLOW === "0" || env.SLOW === "") && !env.SCENARIOS_ALL
-    ? `SLOW is ${env.SLOW === "" ? "empty" : "0"}, so no scenario was slowed (as the release's own gate slows them): the pass is not recorded; unset SLOW to record it`
-    : "";
+// What becomes of a passing local gate's tree: stamped as passed, or not, and what is said (PRONTO-1092). The stamp lets a release skip its own slowed gate for that tree, so it must mean that the scenarios the
+// release slows were slowed, as hard, and that every one ran: not with SLOW off (`0`, empty) or below the release's own (4,300: `1,0`), not with SCENARIOS_ALL and SLOW unset (every scenario unslowed, by design), not
+// with ONLY set (one scenario is not a full pass), not for a tree that moved during the run or has no key. `before` and `after` are the tree's key before and after the run ("" when it has none).
+export const gateStamp = (env: Record<string, string | undefined>, before: string, after: string): { stamp: boolean; say: string } => {
+  const pair = (env.SLOW ?? "").split(",").map(Number);
+  const slowed = env.SLOW === undefined ? !env.SCENARIOS_ALL
+    : env.SLOW === "1" || (pair.length === 2 && pair.every(Number.isFinite) && pair[0] >= 4 && pair[1] >= 300);
+  if (env.ONLY) return { stamp: false, say: `ONLY is set (${env.ONLY}): one scenario is not a full pass, so the pass is not recorded` };
+  if (!slowed) return { stamp: false, say: `${env.SLOW === undefined ? "SCENARIOS_ALL runs every scenario unslowed" : `SLOW is ${env.SLOW === "" ? "empty" : env.SLOW}, below the release's 4,300`}, so the slowed scenarios were not slowed as a release slows them: the pass is not recorded; unset SLOW (and SCENARIOS_ALL) to record it` };
+  if (!before) return { stamp: false, say: "the tree has no key (the runtime keeps no ledger, or it cannot be read): the pass is not recorded" };
+  if (before !== after) return { stamp: false, say: "the tree changed during the run: the pass is not recorded" };
+  return { stamp: true, say: "" };
+};
 // A holder's record, "<pid> <weight>[ cue mem=<GB> cores=<n>][ in=<holder>]", its holder's only while the
 // pid is the holder's: a holder that wrote none weighs a stack. A cue holder's mem is what it claims (and,
 // as it runs, what it holds when that is more). A record "<pid> <weight> mem=<GB>" (no `cue`) is a cue
@@ -3326,10 +3331,9 @@ if (import.meta.main) {
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {
       const after = await gateSteps.key();
-      const unslowed = unstampedWhy(Deno.env.toObject());
-      if (unslowed) say(unslowed);
-      else if (!before || before !== after) say(`${before ? "the tree changed during the run" : "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}: the pass is not recorded`);
-      else if (!await gateSteps.stamp(before)) { say("the pass could not be stamped"); code = 1; }
+      const choice = gateStamp(Deno.env.toObject(), before, after);
+      if (choice.say) say(choice.say);
+      if (choice.stamp && !await gateSteps.stamp(before)) { say("the pass could not be stamped"); code = 1; }
     }
   }
   slot.release();

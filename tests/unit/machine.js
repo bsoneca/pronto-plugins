@@ -1226,16 +1226,11 @@ export async function plainKeepsNoCancel() {
   const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped" }).output();
   return { code: o.code, said: decode(o.stdout).trim() };
 }
-// PRONTO-1092: the stamp decision of a passing local gate: unslowed by hand (SLOW=0 or empty) is no pass to stamp, unless SCENARIOS_ALL (unslowed by design).
-export async function stampDecision() {
+// PRONTO-1092: what becomes of a passing local gate's tree (slot.ts gateStamp, the one function the stamp line asks): [stamp, said].
+export async function stampChoice(env, before = "k1", after = "k1") {
   const slot = await import("../../harness/files/tests/slot.ts");
-  const said = (env) => slot.unstampedWhy(env);
-  return {
-    unset: said({}), one: said({ SLOW: "1" }), pair: said({ SLOW: "2,50" }),
-    zero: /SLOW is 0, so no scenario was slowed.*not recorded/.test(said({ SLOW: "0" })),
-    empty: /SLOW is empty/.test(said({ SLOW: "" })),
-    allUnset: said({ SCENARIOS_ALL: "1" }), allZero: said({ SLOW: "0", SCENARIOS_ALL: "1" }), allEmpty: said({ SLOW: "", SCENARIOS_ALL: "1" }),
-  };
+  const c = slot.gateStamp(env, before, after);
+  return { stamp: c.stamp, said: c.say.split(/, so|: /)[0] };
 }
 // PRONTO-1092: the release's local pre-gate runs the gate's own command (gcp/engine/release.nu) with INTEGRATE_LOCAL_DRIVERS=all and never the caller's SLOW:
 // that line run against a ./saytw that says what it saw, with SLOW=0 exported.
@@ -1245,9 +1240,9 @@ export async function releaseGateEnv() {
   if (!m) return { found: false };
   const dir = await Deno.makeTempDir();
   try {
-    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
+    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} all=${SCENARIOS_ALL-unset} only=${ONLY-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
     await Deno.chmod(`${dir}/saytw`, 0o755);
-    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "0", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
+    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "1", SCENARIOS_ALL: "1", ONLY: "x", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
     return { found: true, said: new TextDecoder().decode(o.stdout).trim().split("\n") };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }

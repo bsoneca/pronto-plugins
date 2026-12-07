@@ -410,6 +410,7 @@ cases: {
 		{call: "cron.rehearsalEnv", args: [{A: "1"}, null, true], expect: {A: "1"}, why: "the serving commit did not resolve"},
 		{call: "cron.rehearsalEnv", args: [{A: "1"}, "abc123", false], expect: {A: "1"}, why: "Cloud Run: the release record serves"},
 		{call: "cron.rehearsalEnv", args: [{A: "1", REHEARSE_LIVE: "stale"}, null, true], expect: {A: "1"}, why: "an inherited value is dropped"},
+		{call: "cron.rehearsalEnv", args: [{A: "1", SLOW: "0", SCENARIOS_ALL: "1", ONLY: "menu"}, null, true], expect: {A: "1"}, why: "what the shell that started the run slows or narrows is not the rehearsal's (PRONTO-1092): the app's rehearse command sets them where it wants them"},
 		{call: "cron.rehearsalEnv", args: [{REHEARSE_LIVE: "stale"}, "abc123", true], expect: {REHEARSE_LIVE: "abc123"}, why: "and replaced"},
 	]}
 	"the rehearsal's env carries the commit it rehearses, and a baseline read as it starts": {suite: "cron", steps: [
