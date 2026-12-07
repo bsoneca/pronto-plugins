@@ -5,7 +5,7 @@ import type { cmd } from "../intents/shell.ts";
 import type { Board } from "./board/board.ts";
 import { ageOf } from "./flow.js";
 import { prHistory, type PrEvent } from "./events.ts";
-import { brt, type ghOr, historyLines, lastCommitIn, prRefs, prStateOf, safe, stuckCause, whyPrData, whyPrLines } from "./now.ts";
+import { brt, flowRepo, type ghOr, historyLines, lastCommitIn, prRefs, prStateOf, safe, stuckCause, whyPrData, whyPrLines } from "./now.ts";
 import { prFacts } from "./prs.ts";
 import { contextOf, waits } from "./queue.ts";
 import { issueReplay } from "./replay.js";
@@ -38,7 +38,7 @@ export async function whyPr(repo: string, n: number, flow: DevFlow, at: Date, io
 }
 
 /** An issue's `why`: `data` is what `--json` prints (its state and age, when it entered the state, the cause `stuckCause` names, its moves, its history as `issueReplay` says it and the data of each linked pull request of the flow's repositories that is
- * open, or that could not be read: `{pr, unavailable}`), `notes` what the history could not tell, `prs` those pull requests' data and lines, and `failed` whether anything was not read (a pull request, a history, or a cause that is unknown). A board error throws. */
+ * open, or that could not be read or lies outside the flow's repositories: `{pr, unavailable}`), `notes` what the history could not tell, `prs` those pull requests' data and lines, and `failed` whether anything was not read (a flow pull request, a history, or a cause that is unknown; a pull request outside the flow's repositories alone fails nothing but an issue that holds a slot, whose cause it makes unknown). A board error throws. */
 export async function whyIssue(board: Board, project: string, flow: DevFlow, key: string, at: Date, io: WhyIo) {
   const ctx = await contextOf(board, flow, project);
   const issue = await board.issue(key);
@@ -51,9 +51,12 @@ export async function whyIssue(board: Board, project: string, flow: DevFlow, key
   const entered = (moves ?? []).filter((m) => m.to === state && Number.isFinite(Date.parse(m.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]?.at ?? null;
   const since = issue.updated_at ?? "";
   const urls = (await board.links(project, issue.id)).map((l) => l.url);
-  // Each linked pull request of the flow's repositories is read once, all together; one of another repository is not read at all.
-  const refs = [...new Map(prRefs(urls).filter((r) => flow.prs.repos.includes(r.repo)).map((r) => [`https://github.com/${r.repo}/pull/${r.n}`, r])).entries()];
-  const reads = new Map(await Promise.all(refs.map(async ([url]) => [url, await prStateOf(url, io.gh)] as const)));
+  // Each linked pull request of the flow's repositories is read once, all together; one of another repository is named and not read at all.
+  const all = [...new Map(prRefs(urls).map((r) => {
+    const repo = flowRepo(flow.prs.repos, r.repo);
+    return [`https://github.com/${repo ?? r.repo}/pull/${r.n}`, { repo: repo ?? r.repo, n: r.n, outside: !repo }] as const;
+  })).entries()];
+  const reads = new Map<string, Awaited<ReturnType<typeof prStateOf>>>(await Promise.all(all.filter(([, r]) => !r.outside).map(async ([url]) => [url, await prStateOf(url, io.gh)] as const)));
   const holds = ["implementing", "review"].includes(role ?? "") && !waits(ctx, issue);
   let cause = `stuckOf does not apply: ${safe(state)} holds no slot`;
   let stuck = "n/a" as string | null;
@@ -65,9 +68,13 @@ export async function whyIssue(board: Board, project: string, flow: DevFlow, key
     stuck = c.known ? c.stuck?.why ?? null : "n/a";
   }
   const prs: { data: Record<string, unknown>; lines: string[]; error: string | null }[] = [];
-  for (const [url, ref] of refs) {
-    const r = reads.get(url)!;
+  for (const [url, ref] of all) {
     const name = `${ref.repo}#${ref.n}`;
+    if (ref.outside) {
+      prs.push({ data: { pr: name, unavailable: "outside the flow's repositories" }, lines: [`${name} outside the flow's repositories: not read`], error: null });
+      continue;
+    }
+    const r = reads.get(url)!;
     if (!r.read) prs.push({ data: { pr: name, unavailable: "not read" }, lines: [`${name} unavailable (not read)`], error: "not read" });
     else if (r.pr) {
       try {
@@ -79,7 +86,7 @@ export async function whyIssue(board: Board, project: string, flow: DevFlow, key
     }
   }
   const data = { key, state, age: ageOf(since, at), since: since || null, entered, stuck, cause, moves, history: replay ? replay.events : null, prs: prs.map((p) => p.data) };
-  return { data, notes: (replay?.notes ?? []) as string[], prs, linked: refs.length > 0, failed: !known || prs.some((p) => p.error) };
+  return { data, notes: (replay?.notes ?? []) as string[], prs, linked: all.length > 0, failed: !known || prs.some((p) => p.error) };
 }
 
 /** The lines `board.ts why` prints for an issue: its state and age, the cause, its history (BRT), then each pull request's `why`. */
@@ -90,7 +97,7 @@ export function whyIssueLines(r: Awaited<ReturnType<typeof whyIssue>>, at: Date 
     out.push(...historyLines(d.history, at));
     for (const n of r.notes) out.push(`  history: ${safe(n)}`);
   } else out.push("  history (BRT): unavailable (this board gives no state moves)");
-  if (!r.prs.length) out.push(r.linked ? "  open pull requests: none in the flow's repositories" : "  open pull requests: none linked");
+  if (!r.prs.length) out.push(r.linked ? "  open pull requests: none open" : "  open pull requests: none linked");
   for (const p of r.prs) for (const l of p.lines) out.push(`  ${l}`);
   return out;
 }

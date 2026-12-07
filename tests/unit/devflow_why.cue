@@ -7,7 +7,8 @@ _acme: "acme/app"
 _out:  "other/zzz"
 
 // What each case says: its links in order, the newest commit of a branch naming the key, and what each surface says for them.
-_whyCase: {name: string, links: [...], commit: *null | string, cause: string, line: *null | string, failures: *0 | int}
+_whyLink: {repo: string, n: int, kind: string, as?: string, suffix?: string}
+_whyCase: {name: string, links: [..._whyLink], commit: *null | string, cause: string, line: *null | string, failures: *0 | int}
 _whyTable: [..._whyCase] & [
 	{name: "no pull request and no commit", links: [], cause: "no PR, no commits", line: "stuck: ACME-1 Implementing 1d, no PR, no commits"},
 	{name: "no pull request and a commit 30 hours old", links: [], commit: "2026-11-16T09:00:00+00:00", cause: "no PR, last commit 1d ago", line: "stuck: ACME-1 Implementing 1d, no PR, last commit 1d ago"},
@@ -20,6 +21,13 @@ _whyTable: [..._whyCase] & [
 	{name: "only a pull request of another repository", links: [{repo: _out, n: 6, kind: "green"}], cause: "unknown (PR other/zzz#6 is outside the flow's repositories: not read)", line: "stuck: unknown for ACME-1 (PR other/zzz#6 is outside the flow's repositories: not read)", failures: 1},
 	{name: "a green pull request of another repository before a red one of the flow's", links: [{repo: _out, n: 6, kind: "green"}, {repo: _acme, n: 5, kind: "red"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
 	{name: "a red pull request of another repository before a green one of the flow's", links: [{repo: _out, n: 6, kind: "red"}, {repo: _acme, n: 5, kind: "green"}], cause: "not stuck", line: null},
+	{name: "a merged pull request before a red one", links: [{repo: _acme, n: 4, kind: "closed"}, {repo: _acme, n: 5, kind: "red"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
+	{name: "a merged pull request before one of another repository", links: [{repo: _acme, n: 4, kind: "closed"}, {repo: _out, n: 6, kind: "green"}], cause: "unknown (PR other/zzz#6 is outside the flow's repositories: not read)", line: "stuck: unknown for ACME-1 (PR other/zzz#6 is outside the flow's repositories: not read)", failures: 1},
+	{name: "a pull request of another repository before one gh cannot read", links: [{repo: _out, n: 6, kind: "green"}, {repo: _acme, n: 7, kind: "unread"}], cause: "unknown (PR acme/app#7 not read)", line: "stuck: unknown for ACME-1 (PR acme/app#7 not read)", failures: 1},
+	{name: "a red pull request linked as its files", links: [{repo: _acme, n: 5, kind: "red", suffix: "/files"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
+	{name: "a red pull request linked as one of its comments", links: [{repo: _acme, n: 5, kind: "red", suffix: "#issuecomment-1"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
+	{name: "a red pull request linked with a query", links: [{repo: _acme, n: 5, kind: "red", suffix: "?diff=split"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
+	{name: "a red pull request of the flow's repository spelled in capitals", links: [{repo: _acme, as: "Acme/app", n: 5, kind: "red"}], cause: "PR ci failed", line: "stuck: ACME-1 Implementing 1d, PR ci failed"},
 ]
 
 cases: {
@@ -66,5 +74,33 @@ cases: {
 			{key: "ACME-1", cause: "unknown (PR acme/app#7 not read)"},
 			{key: "ACME-2", cause: "unknown (PR other/zzz#6 is outside the flow's repositories: not read)"},
 		], ["https://github.com/acme/app/pull/7", "https://github.com/acme/app/pull/5"]], why: "ACME-3's open pull request decides it: not stuck; ACME-2's outside pull request was never asked"},
+	]}
+}
+
+cases: {
+	"why: every linked pull request is named: one of another repository is said outside the flow's repositories, never asked of gh, whether or not the issue holds a slot": {suite: "devflow", steps: [
+		{call: "queue.whyIssueRun", args: [{links: ["https://github.com/other/zzz/pull/6"], kinds: {"other/zzz#6": "green"}}]},
+		{pick: ["lines", "prs", "ghCalls", "failed"], expect: [
+			["ACME-1 Implementing, 1d (entered 2026-11-16 07:00 BRT)", "  stuck: unknown (PR other/zzz#6 is outside the flow's repositories: not read)", "  history (BRT):", "    2026-11-16 07:00 BRT  implementing 1d 5h (now)  move", "  other/zzz#6 outside the flow's repositories: not read"],
+			[{pr: "other/zzz#6", unavailable: "outside the flow's repositories"}], [], true,
+		]},
+		{call: "queue.whyIssueRun", args: [{state: "Merged", links: ["https://github.com/other/zzz/pull/6"], kinds: {"other/zzz#6": "green"}}]},
+		{pick: ["lines.1", "last", "prs", "ghCalls", "failed"], expect: ["  stuck: stuckOf does not apply: Merged holds no slot", "  other/zzz#6 outside the flow's repositories: not read", [{pr: "other/zzz#6", unavailable: "outside the flow's repositories"}], [], false], why: "an outside pull request alone does not fail an issue that holds no slot: it is by design not read, while a flow pull request gh cannot read fails whatever the state"},
+	]}
+	"why: none linked, none open and the rest are told apart": {suite: "devflow", steps: [
+		{call: "queue.whyIssueRun", args: [{links: []}]},
+		{pick: ["last"], expect: ["  open pull requests: none linked"]},
+		{call: "queue.whyIssueRun", args: [{links: ["https://github.com/acme/app/pull/5"], kinds: {"acme/app#5": "closed"}}]},
+		{pick: ["last"], expect: ["  open pull requests: none open"]},
+	]}
+	"why: a pull request gh cannot read fails the run whether it comes before or after the open one, and is a block of its own": {suite: "devflow", steps: [
+		{call: "queue.whyIssueRun", args: [{links: ["https://github.com/acme/app/pull/5", "https://github.com/acme/app/pull/7"], kinds: {"acme/app#5": "green", "acme/app#7": "unread"}, timeline: _mTimeline}]},
+		{pick: ["cause", "failed", "last"], expect: ["not stuck", true, "  acme/app#7 unavailable (not read)"]},
+		{call: "queue.whyIssueRun", args: [{links: ["https://github.com/acme/app/pull/5"], kinds: {"acme/app#5": "green"}, timeline: _mTimeline}]},
+		{pick: ["failed"], expect: [false], why: "the same issue with the unread one gone: the history is read, so nothing failed"},
+	]}
+	"why: why <KEY> ends with exactly the next: line prstate prints for the open pull request (FLOW-4)": {suite: "devflow", steps: [
+		{call: "queue.whyIssueRun", args: [{links: ["https://github.com/acme/app/pull/5"], kinds: {"acme/app#5": "green"}, timeline: _mTimeline}]},
+		{pick: ["sameNext", "last"], expect: [true, "    next: wait | retitle"]},
 	]}
 }

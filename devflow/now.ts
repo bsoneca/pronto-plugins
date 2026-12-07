@@ -212,13 +212,16 @@ export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknow
   };
 }
 
-/** `owner/repo#n` of each pull request address in `urls`. */
+/** `owner/repo#n` of each pull request address in `urls`: `https://github.com/owner/repo/pull/n`, with a path, query or fragment after the number (`/files`, `#issuecomment-1`) as a link to it may have. */
 export function prRefs(urls: string[]): { repo: string; n: number }[] {
   return urls.flatMap((u) => {
-    const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/.exec(u);
+    const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec(u);
     return m ? [{ repo: m[1], n: Number(m[2]) }] : [];
   });
 }
+
+/** The spelling `repos` gives a repository, whatever the case of the address that names it (GitHub's names are not case sensitive), or undefined when it is none of them. */
+export const flowRepo = (repos: string[], repo: string) => repos.find((r) => r.toLowerCase() === repo.toLowerCase());
 
 /** An issue's moves as lines: each with its BRT time and how long it stayed, the last up to `now`. */
 export function moveLines(moves: { to: string; at: string }[], at: Date | string | number): string[] {
@@ -272,12 +275,13 @@ export async function stuckCause(
   let outside: { repo: string; n: number } | undefined;
   let open: { ci: "pass" | "fail" | "pending"; auto: boolean } | null = null;
   for (const ref of prRefs(issue.urls)) {
-    if (!io.repos.includes(ref.repo)) {
+    const repo = flowRepo(io.repos, ref.repo);
+    if (!repo) {
       outside ??= ref;
       continue;
     }
-    const r = await io.pr(`https://github.com/${ref.repo}/pull/${ref.n}`);
-    if (!r.read) return unknown(`PR ${ref.repo}#${ref.n} not read`);
+    const r = await io.pr(`https://github.com/${repo}/pull/${ref.n}`);
+    if (!r.read) return unknown(`PR ${repo}#${ref.n} not read`);
     if (r.pr) {
       open = r.pr;
       break;

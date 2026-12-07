@@ -1834,19 +1834,41 @@ globalThis.fetch = (url) => {
  * the terminal (`board.ts why`, as a process, on bsoneca/pronto-plugins, which it prints as acme/app and PRONTO as ACME), the MCP server's `why` and `status`' stuck lines, all on the same clock. For each: its cause (status: its stuck line, or null), the exit code or failures,
  * and what gh (status: its probe) was asked of other/zzz, a repository outside the flow's. */
 export async function whySurfaces(spec) {
-  const urlOf = (l, repo = l.repo) => `https://github.com/${repo}/pull/${l.n}`;
+  // A link as the board holds it: `as` the spelling of its repository, `suffix` what follows the number (`/files`, `#issuecomment-1`).
+  const asTerm = (repo) => (repo === 'acme/app' ? 'bsoneca/pronto-plugins' : repo === 'Acme/app' ? 'Bsoneca/pronto-plugins' : repo);
+  const urlOf = (l, repo = l.as ?? l.repo) => `https://github.com/${repo}/pull/${l.n}${l.suffix ?? ''}`;
+  const bare = (l, repo = l.repo) => `https://github.com/${repo}/pull/${l.n}`;
   const kinds = Object.fromEntries(spec.links.map((l) => [`${l.repo}#${l.n}`, l.kind]));
   const outside = (u) => u.includes('other/zzz');
-  const term = whyIssueCli('PRONTO-1', { links: spec.links.map((l) => urlOf(l, l.repo === 'acme/app' ? 'bsoneca/pronto-plugins' : l.repo)), kinds: Object.fromEntries(spec.links.map((l) => [`${l.repo === 'acme/app' ? 'bsoneca/pronto-plugins' : l.repo}#${l.n}`, l.kind])), commit: spec.commit });
-  const normal = (t) => t.replaceAll('bsoneca/pronto-plugins', 'acme/app').replaceAll('PRONTO-', 'ACME-');
+  const term = whyIssueCli('PRONTO-1', { links: spec.links.map((l) => urlOf(l, asTerm(l.as ?? l.repo))), kinds: Object.fromEntries(spec.links.map((l) => [`${asTerm(l.repo)}#${l.n}`, l.kind])), commit: spec.commit });
+  const normal = (t) => t.replaceAll('bsoneca/pronto-plugins', 'acme/app').replaceAll('Bsoneca/pronto-plugins', 'Acme/app').replaceAll('PRONTO-', 'ACME-');
   const mcp = await mcpRun({ issues: [{ seq: 1, state: 'Implementing', name: 'one', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state: 'Implementing', at: '2026-11-16T10:00:00Z' }] }] }, [{ tool: 'why', args: { target: 'ACME-1' } }], { links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, kinds, git: spec.commit ? `refs/heads/feat/acme-1-work\t${spec.commit}\n` : undefined });
-  const prRead = Object.fromEntries(spec.links.map((l) => [urlOf(l), l.kind === 'unread' ? { read: false } : l.kind === 'closed' ? { read: true, pr: null } : { read: true, pr: { ci: l.kind === 'red' ? 'fail' : 'pass', auto: l.kind !== 'unarmed' } }]));
+  const prRead = Object.fromEntries(spec.links.map((l) => [bare(l), l.kind === 'unread' ? { read: false } : l.kind === 'closed' ? { read: true, pr: null } : { read: true, pr: { ci: l.kind === 'red' ? 'fail' : 'pass', auto: l.kind !== 'unarmed' } }]));
   const [status] = await statusRuns({ issues: [{ seq: 1, state: 'Implementing', name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z' }], links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, prRead, commit: spec.commit ?? null });
   return {
     terminal: { cause: /^ {2}stuck: (.*)$/m.exec(normal(term.stdout))?.[1] ?? null, code: term.code, outside: term.asked.filter(outside) },
     mcp: { cause: mcp.results[0].data?.cause ?? mcp.results[0].text, outside: mcp.ghCalls.filter(outside) },
     status: { line: status.lines.find((l) => l.startsWith('stuck:')) ?? null, failures: status.failures, outside: status.asked.filter(outside) },
   };
+}
+
+/** `why` of an issue (why.ts `whyIssue` and `whyIssueLines`) in process on a fake board and gh: the issue in `spec.state` (Implementing), linked to `spec.links` (urls) that read as `spec.kinds` `{owner/repo#n: kind}` say, `spec.timeline` the pull request timeline gh answers
+ * (so a history can be read). Returns whether it failed (the terminal's exit 1), its lines, the cause, `prs` of its data, the last line, and whether it is, trimmed, the same as the `next:` line `prstate` prints for acme/app#5 (`sameNext`), and each gh call. */
+export async function whyIssueRun(spec) {
+  const { whyIssue, whyIssueLines } = await import('../../devflow/why.ts');
+  const { prFacts, prLines } = await import('../../devflow/prs.ts');
+  const state = spec.state ?? 'Implementing';
+  const seed = { now: DEFAULT_NOW, issues: [{ seq: 1, state, name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state, at: '2026-11-16T10:00:00Z' }] }], links: { 'i-acme-1': spec.links } };
+  const f = boardOf(seed);
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
+  const calls = [];
+  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline }, calls);
+  const at = new Date(DEFAULT_NOW);
+  const r = await whyIssue(f.board, 'p-acme', flow, 'ACME-1', at, { gh, repo: '/work/acme', git: () => Promise.resolve({ ok: false, out: '', err: '' }), say: (e) => String(e.message ?? e) });
+  const lines = whyIssueLines(r, at);
+  let sameNext = null;
+  if (spec.timeline) sameNext = lines.at(-1).trim() === prLines('acme/app', 5, await prFacts('acme/app', 5, flow, at, gh)).find((l) => l.startsWith('  next:')).trim();
+  return { failed: r.failed, lines, cause: r.data.cause, prs: r.data.prs, last: lines.at(-1), sameNext, ghCalls: calls.map((c) => c.join(' ')) };
 }
 
 /** `srcOf` on the sources a pull request's or an issue's history can have (the flow's checks are ci, gate and the two Codex reviews). */

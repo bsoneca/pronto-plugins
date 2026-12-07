@@ -307,10 +307,10 @@ cases: {
 		{use: "d"},
 		{get: "verdict", matches: "^[0-9]+ merging by themselves, [0-9]+ need someone; none idle$"},
 	]}
-	"mcp: why of an issue gives its state, its cause and its history and reads a linked pull request of the flow's repositories only: another repository's link is not asked of gh": {suite: "devflow", steps: [
+	"mcp: why of an issue gives its state, its cause and its history and reads a linked pull request of the flow's repositories only: another repository's link is named and not asked of gh": {suite: "devflow", steps: [
 		{call: "queue.mcpRun", args: [_mSeed, [{tool: "why", args: {target: "ACME-1"}}], {links: {"i-acme-1": ["https://github.com/acme/app/pull/5", "https://github.com/other/zzz/pull/6"]}}]},
 		{keep: "r"},
-		{get: "results.0.data", holds: {key: "ACME-1", state: "Implementing", cause: "not stuck", prs: [{pr: "acme/app#5"}]}},
+		{get: "results.0.data", holds: {key: "ACME-1", state: "Implementing", cause: "not stuck", prs: [{pr: "acme/app#5"}, {pr: "other/zzz#6", unavailable: "outside the flow's repositories"}]}},
 		{use: "r"},
 		{get: "ghCalls"},
 		{call: "queue.jsonHas", args: ["$", "other/zzz"], expect: false},
