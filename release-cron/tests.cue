@@ -1,6 +1,9 @@
 package releasecron
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 _t: #Host & {package: "myapp"}
 
@@ -39,7 +42,12 @@ _session: #Cron & {watch: ["x"], probes: {}, notify: {kind: "claude-session", le
 session: _session.notify & {kind: "claude-session", lead: "L", notes: "Library/Application Support/Claude/side-session-notes"}
 _comment: #Cron & {watch: ["x"], probes: {}, notify: kind: "github-comment"}
 comment: _comment.notify & {kind: "github-comment"}
-noLead: [if (#Cron & {watch: ["x"], probes: {}, notify: kind: "claude-session"}).notify.lead == _|_ {"refused"}, "accepted"][0] & "refused"
+// The notify is bound first: cue 0.18 does not finish evaluating `(#Cron & {...}).notify.lead` in the comprehension's own condition (it never ends, in gigabytes).
+_noLead: (#Cron & {watch: ["x"], probes: {}, notify: kind: "claude-session"}).notify
+// `json.Marshal` fails on a required field that is not set and succeeds if it is only optional or a string, so noLead stops being a refusal when `lead!` is loosened (as devflow/workflow_notify.cue's noDedup).
+noLead: (json.Marshal(_noLead) == _|_) & true
+_okLead: (#Cron & {watch: ["x"], probes: {}, notify: {kind: "claude-session", lead: "L"}}).notify
+okLead: (json.Marshal(_okLead) == _|_) & false
 
 // With no target the release is Cloud Run's; a target that names no kind is a command's (Bonk Chess's, Book a time's), and
 // one that names `kind: "command"` is the same.
