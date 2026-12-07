@@ -180,6 +180,12 @@ noRenamedStep: [if (#Cron & {watch: ["x"], probes: {}, steps: beside: "both"}) =
 
 // The phrases a run's `why` carries are written once, here, and never change under an app: runs.jsonl and its readers carry them.
 causeNames: _defaults.causes & {noVerdict: "the rehearsal gave no verdict", rehearsalFailed: "the rehearsal failed", rehearsalStopped: "the rehearsal was stopped", previewFailed: "the release preview failed", previewStopped: "the preview was stopped", endedBeforeSlot: "ended before its slot", signal: "stopped by a signal", treeMoved: "the run's tree moved", androidFailed: "the android step failed", preReleaseRefused: "the pre-release check refused", hung: "the rehearsal outran its ceiling"}
+// The rehearsal's ceiling is optional (unset: none) and is 10 minutes at the least.
+noCeiling: (#Cron & {watch: ["x"], probes: {}}).rehearsal.ceiling == _|_
+ceilingTen: (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 10}).rehearsal.ceiling & 10
+ceilingBig: (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 160.5}).rehearsal.ceiling & 160.5
+noCeilingUnderTen: [if (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 9.9}) == _|_ {"refused"}, "accepted"][0] & "refused"
+noCeilingZero: [if (#Cron & {watch: ["x"], probes: {}, rehearsal: ceiling: 0}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noRenamedCause: [if (#Cron & {watch: ["x"], probes: {}, causes: noVerdict: "no verdict"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 noNewCause: [if (#Cron & {watch: ["x"], probes: {}, causes: other: "x"}) == _|_ {"refused"}, "accepted"][0] & "refused"
 // causes.js, which cron.js and release-cron.ts import, is releaseCron.causes emitted from the schema: the committed file is that text, and an app's copy too.

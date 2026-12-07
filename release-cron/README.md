@@ -109,13 +109,17 @@ existed, so an app that names none of them runs as it did.
    record then carries the job's minutes and its cost (vCPU- and GiB-seconds at Cloud Run's
    prices), shown in the log line and by `report`, which prices it per run and per month at 16
    releases a day.
-   **Ceiling** (PRONTO-990, optional): an app may set `releaseCron.rehearsal.ceiling`, in minutes (fractions allowed), the most the rehearsal runs after it holds its slot. Unset (the
+   **Ceiling** (PRONTO-990, optional): an app may set `releaseCron.rehearsal.ceiling`, in minutes (10 at the least), the most the rehearsal runs after it holds its slot. Unset (the
    default, and Studio) there is no ceiling. The running time is added up every few seconds, each tick counting at most twice its length, so a sleeping machine or a clock that jumped
    does not count; the wait for the slot does not count either (an app whose `rehearsal.slot` is false counts from the start). Past it the driver ends the rehearsal's own process tree
-   (the child it started and what that started, no other process) as a signal does, with the rehearsal's teardown grace (5 minutes) before KILL, and the run fails with the cause `hung`:
-   `the rehearsal outran its ceiling (it ran N min after its slot, the ceiling is M min) and was ended: nothing released`. The tree is read before TERM, so a child that ignored it and
-   outlived its parent is still killed (by pid and start time), and the output pipes are waited for no longer than the grace and 10 s: the run and its lock end. `hung` follows the
-   no-verdict path (never bisected), is told to `notify`, and the record carries `hung: {ranMin, ceilingMin, exit, lastLines}`, the rehearsal's last 40 lines, since the log is rotated.
+   (the child it started and what that started, no other process) as a signal does, with the rehearsal's teardown grace (5 minutes), and the run fails with the cause `hung`:
+   `the rehearsal outran its ceiling (it ran N min after its slot, the ceiling is M min) and was ended: nothing released`. `hung` follows the no-verdict path (never bisected), is told to
+   `notify`, and the record carries `hung: {ranMin, ceilingMin, exit, lastLines}`, the rehearsal's last 40 lines, since the log is rotated.
+   **How a stop ends** (the ceiling's, a failed preview beside the rehearsal, and a signal to the driver alike): the child's tree is read, with each process's start time, before TERM and
+   every 250 ms while the grace runs. The run then waits until the processes read are gone or the grace is over, and KILLs the ones left (by pid and start time, and the child's own group
+   while it is still the child's), whether or not they hold the output, before the run goes on and before its lock is given back. A pid is signalled only while its start time is the one read
+   (the child's own is recorded when it is spawned), so a pid another process has taken since is never touched. The output pipes are waited for no longer than the grace and 10 s, so a
+   process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
    scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing

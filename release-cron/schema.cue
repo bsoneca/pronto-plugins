@@ -41,9 +41,9 @@ releaseCron: #Cron
 		command: *["./saytw", "verify@local"] | [...string] | null
 		slot:    *true | bool
 		holder:  *_holder | string
-		// A ceiling on the rehearsal's running time, in minutes (fractions allowed), counted from the moment it holds its slot (PRONTO-990; README, step 3).
-		// Past it the driver ends the rehearsal's process tree and the run fails as `hung`: no verdict, never released, never bisected. Unset: no ceiling.
-		ceiling?: number & >0
+		// A ceiling on the rehearsal's running time, in minutes (10 at the least: a ceiling is a guard against a hang, never a pace), counted from the moment it holds its slot
+		// (PRONTO-990; README, step 3). Past it the driver ends the rehearsal's process tree and the run fails as `hung`: no verdict, never released, never bisected. Unset: no ceiling.
+		ceiling?: number & >=10
 	}
 	// A Mac-side step run after the rehearsal passes and before the preview and the release: the app's phone scenarios on an
 	// emulator. Run in the app's folder; its exit says pass or fail. Skipped, and said in the run's log, where release-cron

@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -995,8 +995,7 @@ const children = new Map<number, string>();
 const wrappedLive = new Map<string, number>();
 const stopWrapped = () => { if (keyless) sh("/usr/bin/sudo", wrapStop(keyless.n, app, Deno.pid), undefined, {}, 60); };
 // The ms a stopped child gets before KILL, and a preview's `down` after them (it is tagged "down", never stopped by a signal).
-// RELEASE_CRON_TEARDOWN_GRACE_MS shortens the rehearsal's teardown grace for the scratch tests, which cannot wait five minutes.
-const STOP_GRACE = 60_000, TEARDOWN_GRACE = Number(Deno.env.get("RELEASE_CRON_TEARDOWN_GRACE_MS")) || 300_000;
+const STOP_GRACE = 60_000, TEARDOWN_GRACE = 300_000;
 // Stopped: every child's group stopped and gone (killed after a minute) before the run ends and its
 // lock goes, so the next run never starts beside what this one started.
 // The lock goes last (signalStep): after the children are gone (bounded) and a preview has finished its `up` and its `down` (not bounded: its remote
@@ -1013,12 +1012,12 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     if ([...wrappedLive.values()].some((n) => n > 0)) stopWrapped();
     for (const pgid of groups) stop(pgid, STOP_GRACE);
     for (const t = Date.now();;) {
-      const s = signalStep(groups.some(alive), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
+      const s = signalStep(groups.some(reachable), previews, Date.now() - t, STOP_GRACE, TEARDOWN_GRACE);
       if (s === "done") break;
-      if (s === "kill") for (const pgid of groups) if (alive(pgid)) send(pgid, "KILL");
+      if (s === "kill") for (const pgid of groups) if (reachable(pgid)) killAll(pgid);
       await new Promise((r) => setTimeout(r, 1000));
     }
-    for (const [pgid, tag] of children) if (tag !== "preview" && alive(pgid)) send(pgid, "KILL");
+    for (const [pgid, tag] of children) if (tag !== "preview" && reachable(pgid)) killAll(pgid);
     end(outcomes.stopped, signal, 130);
   });
 }
@@ -1026,48 +1025,72 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // A child and everything it started, stopped by a signal: sayt makes a process group of
 // its own, so the tree is read from ps (every descendant of the child) and each process and group
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
-const table = () => sh("ps", ["-axo", "pid=,ppid=,pgid="], undefined, {}, 30).out.split("\n").map((l) => l.trim().split(/\s+/).map(Number));
-const tree = (root: number) => {
-  const rows = table(), pids = new Set([root]);
-  for (let grew = true; grew;) { grew = false; for (const [pid, ppid] of rows) if (pids.has(ppid) && !pids.has(pid)) { pids.add(pid); grew = true; } }
-  const groups = new Set(rows.filter(([pid]) => pids.has(pid)).map(([, , pgid]) => pgid));
-  return { pids: [...pids].filter((p) => rows.some(([q]) => q === p)), groups: [...groups] };
+type Proc = { pid: number; ppid: number; pgid: number; start: string };
+// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is.
+const procs = (): Proc[] => sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30).out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+// The start time each child had when it was spawned (child()): once it has ended, its pid may be another process's, whose tree must never be read as the child's.
+const rootStart = new Map<number, string>();
+const treeOf = (root: number, rows: Proc[]) => {
+  const was = rootStart.get(root);
+  if (was !== undefined && stillThere([{ pid: root, start: was }], rows).length === 0) return [] as Proc[];
+  const pids = new Set([root]);
+  for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
+  return rows.filter((r) => pids.has(r.pid));
 };
+const tree = (root: number) => { const mine = treeOf(root, procs()); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
 const send = (root: number, sig: string) => {
   const t = tree(root);
   for (const g of t.groups) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
   for (const p of t.pids) sh("kill", [`-${sig}`, String(p)], undefined, {}, 10);
 };
 const alive = (root: number) => tree(root).pids.length > 0;
-// The processes of root's tree with the start time each had, as `ps` reads it: a pid taken again by another process since is never taken for the one that ended.
-const identities = (root: number) => {
-  const rows = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30).out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
-  const pids = new Set([root]);
-  for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
-  return { all: rows, mine: rows.filter((r) => pids.has(r.pid)) };
-};
 const HEARTBEAT = 5 * 60_000;
-const killers = new Map<number, ReturnType<typeof setTimeout>>();
-// `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure gets more, so its own teardown
+// `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure or its ceiling gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
-// The tree is read before TERM: a child that ignores it and outlives its parent is re-parented, so the tree read after would no longer reach it. After the grace
-// the ones of that reading still alive with the same start time are killed, and the group the child made (its own pgid), and nothing else: a process that left
-// the tree and the group after the reading is out of reach, which the wait for the pipes (PIPES_WAIT) is bounded for.
-const stoppedAt = new Map<number, { at: number; grace: number }>();
+// The tree is read before TERM and again every 250 ms while the grace runs: a child that ignores TERM and outlives its parent is re-parented, so the tree read
+// after would no longer reach it. A child that is gone is one whose pid and start time are no longer there (`stillThere`): a pid taken again is never signalled.
+const reaches = new Map<number, { before: Proc[]; at: number; grace: number }>();
+const samplers = new Map<number, ReturnType<typeof setInterval>>();
+const remember = (pgid: number) => {
+  const r = reaches.get(pgid);
+  if (!r) return;
+  for (const q of treeOf(pgid, procs())) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
+};
+// The processes of the child read before its stop that are still there.
+const survivors = (pgid: number) => stillThere(reaches.get(pgid)?.before, procs());
+const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0;
+// KILL: what the child's root still shows, then its group while it is the child's (the root is still the child or one of the processes read is in it: the kernel gives
+// no pid to another process while a group holds it, but a process that took the pid after the group ended could make a group of its own), then the processes read, by pid and start time.
+const killAll = (pgid: number) => {
+  if (alive(pgid)) send(pgid, "KILL");
+  const rows = procs(), left = stillThere(reaches.get(pgid)?.before, rows);
+  const was = rootStart.get(pgid);
+  if (rows.some((r) => r.pgid === pgid) && (was === undefined || stillThere([{ pid: pgid, start: was }], rows).length > 0 || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+  for (const r of left) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
+};
+const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
-  const before = identities(pgid).mine;
+  // A second stop (a signal while the ceiling's is under way) replaces the first's timers, and keeps what it read.
+  clearTimeout(killers.get(pgid));
+  clearInterval(samplers.get(pgid));
+  const old = reaches.get(pgid);
+  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace });
+  remember(pgid);
   send(pgid, "TERM");
-  stoppedAt.set(pgid, { at: Date.now(), grace });
-  killers.set(pgid, setTimeout(() => {
-    // What the root started since, while the root still shows it; then the child's own group, as long as anything of it lives (its pgid is then still the child's:
-    // the kernel gives no pid to another process while a group holds it); then the ones read before TERM, by pid and start time.
-    if (alive(pgid)) send(pgid, "KILL");
-    const now = identities(pgid).all;
-    if (now.some((r) => r.pgid === pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
-    const started = new Map(now.map((r) => [r.pid, r.start]));
-    for (const r of before) if (started.get(r.pid) === r.start) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
-  }, grace));
+  samplers.set(pgid, setInterval(() => remember(pgid), 250));
+  killers.set(pgid, setTimeout(() => { clearInterval(samplers.get(pgid)); killAll(pgid); }, grace));
 }
+// After a child's root has ended and its pipes closed: what was read before its stop is waited for until it is gone or the grace is over, and KILLed then, so no process
+// of it is left when the run goes on (the lock goes after this).
+const settle = async (pgid: number) => {
+  const r = reaches.get(pgid);
+  if (!r) return;
+  for (let killed = false;;) {
+    if (!survivors(pgid).length) return;
+    if (Date.now() >= r.at + r.grace + (killed ? 3000 : 0)) { if (killed) return; killAll(pgid); killed = true; }
+    await new Promise((x) => setTimeout(x, 250));
+  }
+};
 // The rehearsal's newest output lines, kept as evidence when the run ends as hung.
 const outputTail: string[] = [];
 // How long the pipes of a stopped child are waited for after its grace: what outlived its KILL's reach must not hold the run, and so its lock, for ever.
@@ -1081,6 +1104,7 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   // A file given as stdin (the wrapper's git bundle) is piped in and closed.
   if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
+  { const st = procs().find((r) => r.pid === p.pid)?.start; if (st) rootStart.set(p.pid, st); }
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${wrapLabel(cmd, args)}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
   const relay = async (from: ReadableStream<Uint8Array>) => {
@@ -1095,7 +1119,8 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
     }
   };
   const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
-  const { code } = await p.status;
+  // A relay that throws (the log cannot be written) ends child() at once, with that error, as it did before the pipes were waited for after the status.
+  const { code } = await Promise.race([p.status, pipes.then(() => p.status)]);
   // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
   // only until its grace and PIPES_WAIT have passed, which is after its KILL.
   for (;;) {
@@ -1103,13 +1128,17 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
     const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
     clearTimeout(t);
     if (closed) break;
-    const s = stoppedAt.get(p.pid);
+    const s = reaches.get(p.pid);
     if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
   }
+  await settle(p.pid);
   clearInterval(beat);
   clearTimeout(killers.get(p.pid));
+  clearInterval(samplers.get(p.pid));
   killers.delete(p.pid);
-  stoppedAt.delete(p.pid);
+  samplers.delete(p.pid);
+  reaches.delete(p.pid);
+  rootStart.delete(p.pid);
   children.delete(p.pid);
   return { code };
 }

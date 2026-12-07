@@ -401,6 +401,10 @@ export const noVerdictExit = (code) => code === 3 || code === 124 || code >= 128
 export const ranAfter = (ran, elapsedMs, tickMs) => ran + Math.max(0, Math.min(elapsedMs, 2 * tickMs));
 // The tick's length in ms for a ceiling in minutes: 5 s, shorter for a ceiling under 50 s (only the scratch tests set one), 250 ms at the least.
 export const ceilingTick = (ceilingMin) => Math.max(250, Math.min(5000, Math.round(ceilingMin * 60_000 / 10)));
+// Which of the processes read before a stop (`was`: {pid, start} each, `start` as `ps` prints lstart) are still the same processes in `rows` (a fresh read, the
+// same fields): same pid and same start time. A pid another process has taken since is not one of them, and is never signalled.
+/** @template {{pid: number, start: string}} T @param {T[] | undefined} was @param {{pid: number, start: string}[]} rows @returns {T[]} */
+export const stillThere = (was, rows) => (was ?? []).filter((w) => (rows ?? []).some((r) => r.pid === w.pid && r.start === w.start));
 // The last lines of the rehearsal's output kept as evidence: the newest `n`, each cut to 200 characters.
 export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.slice(0, 200));
 
