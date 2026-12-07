@@ -2044,15 +2044,15 @@
                 "short": "the lead records the weekly usage at each status check and starts nothing above the cap",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             },
             {
                 "says": "from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap",
-                "short": "at usage.stages' percent of the weekly limit, or ahead of the week's pace, at most that many engineers Implementing; at 0 no SRE or architect starts either; a P0 still starts; running work never stops",
+                "short": "at a usage cap, at most that many engineers; at 0 only a P0 starts; running work never stops",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             },
             {
@@ -2060,7 +2060,7 @@
                 "short": "at a cap of 0: finish what runs, merge what is ready, keep production watch and releases going",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             },
             {
@@ -2080,7 +2080,7 @@
                 }
             },
             {
-                "says": "when an engineer's pull request opens, its session pulls the next issue",
+                "says": "when an engineer's pull request opens, a fresh agent pulls the next issue",
                 "src": {
                     "file": "devflow/dev-flow.md",
                     "quote": "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,"
@@ -2245,7 +2245,7 @@
                 "short": "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap (narrows the fresh branch rule)",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             },
             {
@@ -2253,7 +2253,7 @@
                 "short": "past usage.contextTokens an agent commits, hands over and ends",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             },
             {
@@ -2261,7 +2261,7 @@
                 "short": "wait for a check with one background command, never by polling",
                 "src": {
                     "owner": "2026-12-07",
-                    "says": "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             }
         ],

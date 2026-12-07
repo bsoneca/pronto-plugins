@@ -145,7 +145,7 @@ export function mayStart(busy, slots, priority, lane, urgent = "urgent", split =
     const open = limit - Math.min(reserved, limit);
     if (reserved > 0 && busy - split.featureBusy >= open) return { ok: false, reserved: true, why: `the ${open} ${lane} slots open to any issue are busy; ${limit - open} are kept for feature issues` };
   }
-  return { ok: true, why: `${lane} slot ${busy + 1} of ${slots}` };
+  return { ok: true, why: limit < slots ? `${lane} slot ${busy + 1} of ${limit} (usage cap)` : `${lane} slot ${busy + 1} of ${slots}` };
 }
 
 const WEEK_MS = 7 * 24 * 3600 * 1000;

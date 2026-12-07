@@ -163,16 +163,17 @@ if (verb === "now") {
   const at = new Date();
   const json = rest.includes("--json");
   const { prs, unavailable } = await nowPrs(flow.prs.repos, flow, at);
+  const usage = usageNow();
   // The idle sessions need the board: with no token or no answer the verdict says so, never "none idle".
   let idle: { session: string; key: string; next: string | null }[] | null = null;
   try {
     const b = await boardOf(flow);
     if (!b) unavailable.push("no board token: PLANE_TOKEN, or Secret Manager's (bin/pronto connect plane says how): idle sessions unknown");
-    else idle = (await idleNow(b.board, flow, b.project, at, readCache(), usageNow())).map((s) => ({ session: s.session, key: s.key, next: s.next, ...((s as { held?: boolean }).held ? { held: true } : {}) }));
+    else idle = (await idleNow(b.board, flow, b.project, at, readCache(), usage)).map((s) => ({ session: s.session, key: s.key, next: s.next, ...((s as { held?: boolean }).held ? { held: true } : {}) }));
   } catch (e) {
     unavailable.push(`board: ${safe((e as Error).message)}: idle sessions unknown`);
   }
-  const d = nowData(prs, idle, unavailable, at, usageLine(usageNow(), flow.usage, at));
+  const d = nowData(prs, idle, unavailable, at, usageLine(usage, flow.usage, at));
   if (json) console.log(JSON.stringify(d, null, 2));
   else for (const l of nowLines(d, at)) console.log(l);
   for (const u of unavailable) console.error(`now: ${u}`);

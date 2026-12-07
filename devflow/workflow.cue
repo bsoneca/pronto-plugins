@@ -33,7 +33,7 @@ _owner: {
 	freshBranch: {owner: "2026-11-16", says: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."}
 	flagsFifo: {owner: "2026-11-15", says: "I want to keep a FIFO policy for flags: oldest first, one at a time."}
 	stages: {owner: "2026-12-04", says: "measure each stage; never idle engineers"}
-	usage: {owner: "2026-12-07", says: "the dev flow's lanes follow the agents' weekly usage limit: the week's usage is spent evenly, and no new work starts before the limit stops everyone"}
+	usage: {owner: "2026-12-07", says: "About token consumption. Fix the pronto-plugins workflow to support what we said here."}
 	onHold: {owner: "2026-12-04", says: "the queue skips an issue labelled on-hold; lifting the label returns it to its place"}
 }
 
@@ -180,7 +180,7 @@ workflow: {
 			},
 			{
 				says:  "from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap"
-				short: "at usage.stages' percent of the weekly limit, or ahead of the week's pace, at most that many engineers Implementing; at 0 no SRE or architect starts either; a P0 still starts; running work never stops"
+				short: "at a usage cap, at most that many engineers; at 0 only a P0 starts; running work never stops"
 				src:   _owner.usage
 			},
 			{
@@ -199,7 +199,7 @@ workflow: {
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
 			},
 			{
-				says: "when an engineer's pull request opens, its session pulls the next issue"
+				says: "when an engineer's pull request opens, a fresh agent pulls the next issue"
 				src: {file: "devflow/dev-flow.md", quote: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,"}
 			},
 			{
