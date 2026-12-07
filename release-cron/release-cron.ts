@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { bisectUnit, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -277,7 +277,7 @@ const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
 // `install` and `uninstall` stop the scheduler's job, and what launchd or systemd gives a run to stop is bounded (cron.js EXIT_TIMEOUT) where a preview's `up` and `down` are not: while a run holds the lock they refuse.
 const refuseWhileRunning = (what: string) => {
   const pid = liveRun(lockIo, lockPath);
-  if (pid) throw new Error(`${label}: a run is under way (pid ${pid}, its lock ${lockPath}): ${what} would stop it. Try again when it has ended`);
+  if (pid) throw new Error(`${label}: a run is under way (pid ${pid}, its lock ${lockPath}): ${what} would stop it. Try again when it has ended, or stop that run with: kill ${pid} (pause first, so none starts after it: release-cron.ts ${app} pause)`);
 };
 if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`, "runs"))); Deno.exit(0); }
 if (verb === "uninstall") {
@@ -875,7 +875,17 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   const script = exists(`${wt}/${appRel}/release-cron/release-cron.ts`) ? `${wt}/${appRel}/release-cron/release-cron.ts` : `${here}release-cron.ts`;
   if (bisects && (keyless || badAs)) say("PRONTO_REHEARSE_AS is set: the bisect is not started (it would run old commits' code as the release account)");
   else if (bisects) {
-    try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os)], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
+    const argv = lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os);
+    // On Linux in a unit of its own, so the run's unit ending (KillMode=mixed) does not kill it; where systemd-run is absent or has no user manager to ask, or on a Mac, detached as before.
+    let unit = false;
+    if (Deno.build.os === "linux") {
+      try {
+        const o = new Deno.Command("systemd-run", { args: bisectUnit(label, argv, bisectEnv(), home), stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
+        unit = o.success;
+        if (!unit) say(`bisect: systemd-run could not start its unit (${decode(o.stderr).trim().split("\n")[0] || `exit ${o.code}`}): started detached instead`);
+      } catch { /* no systemd-run */ }
+    }
+    if (!unit) try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...argv], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
   }
   // The last 50 runs' output kept.
   const logs = [...Deno.readDirSync(`${state}/runs`)].map((e) => e.name).sort();
@@ -1039,16 +1049,29 @@ type Proc = { pid: number; ppid: number; pgid: number; start: string };
 // `ps` prints is local time in the locale's words, and a change of the machine's zone or language between two readings must not make a process look like another.
 // A read that hangs is given PS_LIMIT seconds (not tried again: a `ps` that did not answer in that time is not asked three times over), so a stop's loop, which reads several times, is
 // never held for minutes by one.
-const PS_LIMIT = 5, SIGALRM_EXIT = 142;
-const procs = (tries = 3): Proc[] | null => {
+// The reads that decide a stop (what is left, what is reachable) are given one more try of PS_RETRY seconds when the first one hung: a machine under load answers late, and a stop that reads nothing
+// is blind. The sampler (`record`) is not: it reads again in a second.
+const PS_LIMIT = 5, PS_RETRY = 15, SIGALRM_EXIT = 142;
+const psRows = (out: string): Proc[] | null => {
+  const rows = out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+  return rows.some((r) => r.pid === Deno.pid) ? rows : null;
+};
+const procs = (tries = 3, limit = PS_LIMIT, retry = PS_RETRY): Proc[] | null => {
   for (let i = 0; i < tries; i++) {
-    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, PS_LIMIT);
-    if (o.code === SIGALRM_EXIT) return null;
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, limit);
+    if (o.code === SIGALRM_EXIT) return retry ? procs(1, retry, 0) : null;
     if (!o.ok) continue;
-    const rows = o.out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
-    if (rows.some((r) => r.pid === Deno.pid)) return rows;
+    const rows = psRows(o.out);
+    if (rows) return rows;
   }
   return null;
+};
+// The same read for the sampler, without blocking the event loop (the child's output is being relayed meanwhile): once, PS_LIMIT seconds, null when it failed or hung.
+const procsAsync = async (): Promise<Proc[] | null> => {
+  try {
+    const o = await new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", String(PS_LIMIT), "ps", "-axo", "pid=,ppid=,pgid=,lstart="], env: { TZ: "UTC", LC_ALL: "C" }, stdout: "piped", stderr: "null" }).output();
+    return o.success ? psRows(decode(o.stdout).trim()) : null;
+  } catch { return null; }
 };
 // The children that have ended (waited for), until the next child spawned with that pid: from then on a pid is free for any process, whose tree must never be read as the child's nor be
 // signalled. A child that has not ended holds its pid, whatever its start time looks like.
@@ -1087,7 +1110,7 @@ const seen = new Map<number, Proc[]>();
 const RECORD_EVERY = 1000;
 const record = async (root: number) => {
   while (children.has(root)) {
-    const rows = procs(1);
+    const rows = await procsAsync();
     if (rows !== null) seen.set(root, descendants([...stillThere(seen.get(root), rows).map((q) => q.pid), ...(rootIs(root) ? [root] : [])], rows));
     await new Promise((r) => setTimeout(r, RECORD_EVERY));
   }

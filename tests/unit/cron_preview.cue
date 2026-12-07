@@ -39,6 +39,7 @@ cases: "install and uninstall see a live run in the lock's pid file, and only a 
 	steps: [
 		{call: "cronlock.liveRunOf", args: [{text: "4242\n", alive: [4242]}], expect: 4242, why: "a live holder is a run under way"},
 		{call: "cronlock.liveRunOf", args: [{text: "4242\n", alive: []}], expect: 0, why: "a holder that is gone is no run"},
+		{call: "cronlock.liveRunOf", args: [{text: "4242 x", alive: [4242]}], expect: 0, why: "what slot.ts would not have written is no pid (holderPid's rule)"},
 		{call: "cronlock.liveRunOf", args: [{text: "", alive: [1]}], expect: 0, why: "an empty pid file names nobody"},
 		{call: "cronlock.liveRunOf", args: [{code: "ENOENT", alive: []}], expect: 0, why: "no lock, no run"},
 		{call: "cronlock.liveRunOf", args: [{code: "EACCES", alive: []}], expect: "threw EACCES: read", why: "an unreadable lock is not read as no run"},

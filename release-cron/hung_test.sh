@@ -36,12 +36,13 @@ EOS
 # (nothing on stdout, exit 1). REUSE: a file with a pid: once no process has that pid, `ps` shows another process in its place (a pid taken again), and a signal to it is written to STALE,
 # whatever it is sent to, since it was never the run's. Every signal is also appended to KILLLOG. ZONEFILE: a file with a time zone: once it is not empty, a `ps` that was given no TZ prints its
 # start times in that zone (the machine's zone changed); one that was given TZ keeps it. PSHANG: a file that is not empty: `ps` never answers (it sleeps). PSDOWN: a file with a time (epoch seconds):
-# until then `ps` fails.
+# until then `ps` fails. PSLATE: a file that is not empty: `ps` answers, but 7 s late (past the sampler's 5 s, within the stop's retry).
 realps=$(type -P ps); realkill=$(type -P kill || echo /bin/kill)
 cat > "$T/bin/ps" <<EOS
 #!/bin/sh
 if [ -n "\${PSFAIL:-}" ] && [ -s "\$PSFAIL" ]; then c=\$(cat "\$PSFAIL"); if [ "\$c" -gt 0 ]; then echo \$((c - 1)) > "\$PSFAIL"; echo "ps: failed (stub)" >&2; exit 1; fi; fi
 if [ -n "\${PSHANG:-}" ] && [ -s "\$PSHANG" ]; then exec sleep 120; fi
+if [ -n "\${PSLATE:-}" ] && [ -s "\$PSLATE" ]; then sleep 7; fi
 if [ -s "\${PSDOWN:-}" ] && [ "\$(date +%s)" -lt "\$(cat "\$PSDOWN")" ]; then echo "ps: failed (stub)" >&2; exit 1; fi
 if [ -z "\${TZ:-}" ] && [ -s "\${ZONEFILE:-}" ]; then export TZ=\$(cat "\$ZONEFILE"); fi
 $realps "\$@"; rc=\$?
@@ -69,7 +70,7 @@ runcase() {
   n=$((n + 1)); local name=$1 ceiling=$2 hold=$3 want=$4 most=$5
   export HOME=$T/home$n RELEASE_ACTIVE=$T/active$n CALLS=$T/calls$n SERVED=$T/served$n CONFIG=$T/config$n HEAD_SHA=$head PIDFILE=$T/pids$n STACK_POOL=$T/pool$n HOLD_AFTER=$hold
   export ESCAPED=$T/escaped$n CLEAN=$T/clean$n
-  export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n PSHANG=$T/pshang$n PSDOWN=$T/psdown$n
+  export KILLLOG=$T/killlog$n STALE=$T/stale$n REUSE=$T/reuse$n PSFAIL=$T/psfail$n ZONEFILE=$T/zone$n PSHANG=$T/pshang$n PSDOWN=$T/psdown$n PSLATE=$T/pslate$n
   mkdir -p "$HOME" "$STACK_POOL"; : > "$CALLS"
   local state=$HOME/.cache/pronto/release-cron/demo; mkdir -p "$state"
   local c="" pv=""; [ -z "$ceiling" ] || c=", \"ceiling\": $ceiling"; [ -z "${PV:-}" ] || pv=", \"preview\": $PV"
@@ -248,6 +249,10 @@ runcase "a log that cannot be written after the root has exited does not leave i
 # 13. A `ps` that does not answer for 8 s (the root's TERM handler starts that) holds each read for PS_LIMIT seconds only, not three times the old thirty: the run ends hung in a bounded time.
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 1 > "$PSHANG"; perl -e "setpgrp(0,0); sleep 8; open F, q(>), \$ENV{PSHANG}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "a ps that does not answer for 8 s holds the stop for seconds, not minutes" 0.1 0 hung 35
+# 13b. A `ps` that answers 7 s late (past PS_LIMIT) is read again for the stop, with 15 s: the child that ignores TERM is found and ended, and the log does not say ps could not be read.
+fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo 1 > "$PSLATE"; perl -e "setpgrp(0,0); sleep 12; open F, q(>), \$ENV{PSLATE}; close F" >/dev/null 2>&1 & exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
+runcase "a ps that answers late is read again for the stop" 0.1 0 hung 90
+! grep -q "ps could not be read" "$T/out$n" || { cat "$T/out$n" >&2; fail "a late ps was read as unreadable"; }
 # 14. `ps` fails from the stop until 3 s after it: the KILL at the end of the grace misses, and is sent again within the 3 s after, when `ps` is back, so the child that ignores TERM does not survive.
 fake 'perl -e '"'"'setpgrp(0,0); $SIG{TERM}="IGNORE"; sleep 100'"'"' >/dev/null 2>&1 & echo $! >> "$PIDFILE"; trap '"'"'echo $(( $(date +%s) + 3 )) > "$PSDOWN"; exit 0'"'"' TERM; echo start; while :; do sleep 0.1; done'
 runcase "a KILL that misses because ps fails is sent again" 0.1 0 hung 60
@@ -266,6 +271,7 @@ mkdir -p "$HOME/.cache/pronto/release-cron/demo/lock"; sleep 30 & busy=$!; echo 
 for verb in install uninstall; do
   rc=0; (cd apps/demo && env PATH="$T/bin:$PATH" perl -e 'alarm shift; exec @ARGV' 60 deno run -A release-cron/release-cron.ts demo $verb > "$T/$verb.out" 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "$verb: a run is under way and it was done"
+  grep -q "kill $busy" "$T/$verb.out" && grep -q " pause)" "$T/$verb.out" || { cat "$T/$verb.out" >&2; fail "$verb: the refusal does not say how to stop the run"; }
   grep -q "a run is under way" "$T/$verb.out" || { cat "$T/$verb.out" >&2; fail "$verb: not refused for the run under way"; }
 done
 [ ! -s "$LAUNCHLOG" ] || fail "launchctl was called while a run was under way"

@@ -678,6 +678,11 @@ export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
 // A bisect's check in the background: `nice -n 19`, under macOS's background QoS (`taskpolicy -b`: the
 // lowest CPU, disk and network priority) where there is one, so a gate or a release always outranks it.
 // Every process the check starts inherits both. `os` is Deno.build.os: Linux has no taskpolicy.
+// A Linux bisect's own systemd user unit (`systemd-run --user`): the run's unit is KillMode=mixed and ends with its main process, which would SIGKILL a bisect left in the run's cgroup however it was
+// detached. The unit is named after the job's (`<label>-bisect`, --collect frees the name when it ends), takes the environment as --setenv (a unit starts with none of its own), runs from `cwd`, and its
+// output goes nowhere, as the detached bisect's did.
+export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--collect", `--unit=${label}-bisect`, `--working-directory=${cwd}`, "--property=StandardOutput=null", "--property=StandardError=null",
+  ...Object.entries(env).map(([k, v]) => `--setenv=${k}=${v}`), "--", ...argv];
 export const lowPriority = (argv, os = "darwin") => [...(os === "darwin" ? ["taskpolicy", "-b"] : []), "nice", "-n", "19", ...argv];
 
 // The environment a scheduled run starts with, beside its PATH and HOME: gcloud's Python and config,
@@ -946,7 +951,8 @@ const lockRemoveStale = (io, path, look) => {
 export const liveRun = (io, path) => {
   let text;
   try { text = io.readFile(`${path}/pid`); } catch (e) { if (e?.code === "ENOENT" || e instanceof Deno.errors.NotFound) return 0; throw e; }
-  const pid = Number.parseInt(String(text).trim(), 10);
+  const t = String(text).trim();
+  const pid = holderPid(t) ? Number(t) : 0;
   return pid > 0 && io.alive(pid) ? pid : 0;
 };
 export const lockAcquire = (io, path, { tries = 5, graceMs = 10000, pollMs = 250 } = {}) => {
