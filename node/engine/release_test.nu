@@ -375,6 +375,7 @@ def main [] {
 	test_a_service_secret_must_be_in_the_sops_file_or_the_namespace
 	test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file
 	test_a_failed_read_is_never_taken_for_absent
+	test_the_lease_is_renewed_before_the_database_image_is_put_back
 	test_serving_prints_the_recorded_commit
 	test_a_failed_deployment_read_is_neither_unchanged_nor_changed
 	test_a_namespace_the_release_did_not_label_is_not_its_to_touch
@@ -2576,6 +2577,34 @@ def test_the_database_put_back_is_waited_for_and_said [] {
 	assert (not (has $again.stderr "came back")) $again.stderr
 	assert equal (calls $same | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0
 	rm -rf $same.dir
+}
+
+def test_the_lease_is_renewed_before_the_database_image_is_put_back [] {
+	print "test the pronto-release Lease is renewed before the database image is put back, and a Lease that is no longer this release's puts nothing back..."
+	let old = "reg/aprende-database:17@sha256:old"
+	let run = {|w, from, switch|
+		for n in [crud electric auth caddy] { "3" | save -f ($w.state | path join revision $"aprende-($n)") }
+		$old | save -f ($w.state | path join previous_image)
+		"" | save -f ($w.state | path join noprimary)
+		$from | into string | save -f ($w.state | path join $switch)
+		in-world $w -c (script $w (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	}
+	# how many Lease renewals are made before the image is put back
+	let base = (sandbox)
+	let first = (do $run $base 100000 lease_patch_fail_from)
+	assert ($first.exit_code != 0)
+	let log = (calls $base)
+	let cut = ($log | enumerate | where {|e| $e.item | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | get index | first)
+	let before = ($log | first $cut | where {|c| $c | str starts-with "patch lease" } | length)
+	assert ($before > 0) "no Lease renewal at all before the image is put back"
+	rm -rf $base.dir
+	# the last of them (the one just before the patch) finds the Lease taken (a conflict): nothing is put back, and the error says why
+	let w = (sandbox)
+	let r = (do $run $w $before lease_patch_conflict_from)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "could not be renewed, so reg/aprende-database:17@sha256:old was not put back: this release no longer holds the pronto-release Lease") $r.stderr
+	assert equal (calls $w | where {|c| $c | str starts-with "patch cluster.postgresql.cnpg.io/aprende-db" } | length) 0 "the image was put back though the Lease could not be renewed"
+	rm -rf $w.dir
 }
 
 def test_serving_prints_the_recorded_commit [] {

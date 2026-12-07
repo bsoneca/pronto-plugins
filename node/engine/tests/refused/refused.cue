@@ -85,7 +85,9 @@ hostTooLong: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat
 hostMaxLength: schema.#Release & _base & {preview: "rc", hosts: rc: strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 63) + "." + strings.Repeat("a", 57) + ".com"}
 
 // A preview with no host of its own is served at <namespace>.<domainSuffix>: that is never production's host either, nor is its origin.
-previewDefaultHostIsProduction: schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", preview: "rc", environment: domainSuffix: "example.com", hosts: production: "app-rc.example.com"}
+// Each of the host and the origin rule has its own case: the host cases name another origin, so only the host rule can refuse them.
+previewDefaultHostIsProduction: schema.#Release & {name: "app", context: "contabo2", api: ssh: "deploy@node.example", preview: "rc", environment: domainSuffix: "example.com", hosts: production: "app-rc.example.com", origin: "https://elsewhere.example.com"}
+previewOwnHostIsProductionApartFromOrigin: schema.#Release & _base & {preview: "rc", hosts: rc: "app.example.com", origin: "https://elsewhere.example.com"}
 previewOriginIsProduction:      schema.#Release & _base & {preview: "rc", hosts: rc: "rc.app.example.com", origin: "https://app.example.com"}
 
 // A service is only what #Service says: no field it does not know, no reserved variable, no seed out of the app.

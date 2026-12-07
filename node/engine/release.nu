@@ -1628,6 +1628,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 					# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
 					let verdict = if $ns_lease == "" { "ours" } else { nslease verdict $ns $ns_lease }
 					if $verdict == "ours" {
+						# the Lease is renewed before the patch, not after it: a release that stalled past its Lease may have lost the namespace in the
+						# meantime, and a patch made then would be another release's Cluster put back to this one's image
+						if $ns_lease != "" {
+							let renewed = (try { nslease renew $ns $ns_lease; null } catch {|e| $e.msg })
+							if $renewed != null { error make {msg: $"($waited.msg); the pronto-release Lease of ($ns) could not be renewed, so ($previous_image) was not put back: ($renewed)"} }
+						}
 						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
 						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
 						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
