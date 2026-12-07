@@ -57,6 +57,38 @@ export const memoHit = (text, failed, head) => {
   return { verdict: verdict === "-" ? null : verdict };
 };
 
+// The owner's pause latch (PRONTO-2544), `dir` its folder: whether it pauses `app`. `look(path)` is lstat's answer for a path: `{isDirectory, uid, mode}`, "notfound", or "error" (any other
+// failure to look). Nothing exists at `dir` or its parent: not paused (the owner has made no latch folder yet). Otherwise every doubt is a pause: a parent or folder that cannot be looked at, a folder that is
+// not a real directory (a link included) of uid 0 with the group's and others' bits exactly r-x---, any entry at the app's name (a link included), a name that is no app name.
+export const latched = (look, dir, app) => {
+  if (!/^[a-z0-9-]+$/.test(app ?? "")) return true;
+  const parent = dir.replace(/\/[^/]*$/, "") || "/";
+  let seen = false;
+  for (const p of [parent, dir]) { const r = look(p); if (r === "error") return true; if (r !== "notfound") seen = true; }
+  if (!seen) return false;
+  const d = look(dir);
+  if (d === "notfound" || d === "error" || !d.isDirectory || d.uid !== 0 || ((d.mode ?? 0) & 0o077) !== 0o050) return true;
+  return look(`${dir}/${app}`) !== "notfound";
+};
+// `latched` over a table of paths to lstat answers (the cases' data); a path the table lacks is "notfound".
+export const latchedIn = (table, dir, app) => latched((p) => table[p] ?? "notfound", dir, app);
+// What stops a run at the owner's latch, as the line that says why, else null. `named` is whether the app's own name is known (it has a cd.cue): the latch is found by that name, so where it is not
+// known and the latch folder or its parent exists (or cannot be looked at) that is a doubt, and a pause; with neither, nothing is held. Known: `latched`.
+export const latchStop = (look, dir, app, named) => {
+  if (named) return latched(look, dir, app) ? `the owner's latch holds this app (${dir}/${app}, or a doubt about the folder)` : null;
+  const parent = dir.replace(/\/[^/]*$/, "") || "/";
+  return [parent, dir].some((p) => look(p) !== "notfound") ? `the owner's latch folder exists (${dir} or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch` : null;
+};
+export const latchStopIn = (table, dir, app, named) => latchStop((p) => table[p] ?? "notfound", dir, app, named);
+
+// The refusal of an app name that is not the one its cd.cue names (`releaseCron: "<name>"`), else null: a name that is another's would take that app's state, lock and pause for this app's
+// release (PRONTO-2544). `text` is the cd.cue's text, null where the app has none (nothing to name it: not checked).
+export const ownRefusal = (text, app) => {
+  if (text === null || text === undefined) return null;
+  const own = /^\s*releaseCron:\s*"([a-z0-9-]+)"/m.exec(text)?.[1];
+  return own === app ? null : `this is ${own ?? "an app whose cd.cue has no releaseCron name"}'s release-cron.ts, not ${app}'s: name its own app`;
+};
+
 // The reason of a git call that failed and is no answer (release-cron.ts GitFailed): its name, exit code and the first `fatal:` or `error:` line of its
 // stderr (else its first line), with anything from `//` to the last `@` of a word cut out, so a credential in a URL (even one holding a `/` or an
 // `@`) is never printed (PRONTO-905).
@@ -344,7 +376,10 @@ export const androidEnv = (env) => Object.fromEntries(Object.entries(env).filter
   (ANDROID_ENV.has(k) || ANDROID_ENV_PREFIXES.some((p) => k.startsWith(p))) && !SECRET_NAME.test(k) && !SECRET_VALUE.test(v)));
 
 // How the android step is spawned: the allowlisted env (plus the slot wait) and no inheritance of the parent's.
-export const androidSpawn = (env) => ({ env: { ...androidEnv(env), STACK_WAIT_MINUTES: "525600" }, clearEnv: true });
+// mise trusts a checkout by a trust file each mise version writes in its own form and a newer one rewrites (a 12.0 `mise trust` replaced the entry
+// an 11.8 reads: PRONTO-3063), so a spawn names the checkout's app folder to mise by env, the caller's value kept first.
+export const trustedPaths = (env, dir) => [env.MISE_TRUSTED_CONFIG_PATHS, dir].filter(Boolean).join(":");
+export const androidSpawn = (env, trusted) => ({ env: { ...androidEnv(env), ...(trusted ? { MISE_TRUSTED_CONFIG_PATHS: trustedPaths(env, trusted) } : {}), STACK_WAIT_MINUTES: "525600" }, clearEnv: true });
 
 // The scenarios the step's output marks failed: scenarios.ts prints `FAIL  <name>  <seconds> s  <why>`.
 export const androidFailed = (text) => [...new Set([...(text ?? "").matchAll(/^FAIL {2}(\S+) {2}/gm)].map((m) => m[1]))];
@@ -424,10 +459,12 @@ export const signature = (why, text, cause) => (cause ? cause === "androidFailed
   };
 
 // The merges of `git log --first-parent --format='%H %s'` lines, oldest first, each with its pull
-// request and branch when the subject is a GitHub merge ("Merge pull request #1 from o/b"), or its pull request
-// alone (branch null) when it is a squash's trailing "(#1)"; other commits (direct pushes) have pr null.
+// request alone (branch null) when the subject ends in a squash's "(#1)", else its pull request and branch
+// when the subject is a GitHub merge ("Merge pull request #1 from o/b"); other commits (direct pushes) have
+// pr null. The squash's suffix is read first: a squash of a branch whose title began "Merge pull request #12
+// from o/b" is its own pull request's, not #12's.
 export const merges = (lines) => lines.filter(Boolean).map((l) => {
-  const [sha, ...s] = l.split(" "), subject = s.join(" "), m = subject.match(/^Merge pull request #(\d+) from [^/\s]+\/(\S+)/), q = m ? null : subject.match(/\(#(\d+)\)\s*$/);
+  const [sha, ...s] = l.split(" "), subject = s.join(" "), q = subject.match(/\(#(\d+)\)\s*$/), m = q ? null : subject.match(/^Merge pull request #(\d+) from [^/\s]+\/(\S+)/);
   return { sha, subject, pr: m ? Number(m[1]) : q ? Number(q[1]) : null, branch: m ? m[2] : null };
 }).reverse();
 
@@ -452,8 +489,8 @@ export const rehearsalEnv = (env, live, isCommandTarget, rehearsed) => {
 };
 // The rehearsal child as started: the whole environment is supplied (rehearsalEnv removed the stale keys from it), so nothing the parent has is inherited
 // in its place.
-export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed) => ({
-  env: { ...rehearsalEnv(env, live, isCommandTarget, rehearsed), STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release" },
+export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed, trusted) => ({
+  env: { ...rehearsalEnv(env, live, isCommandTarget, rehearsed), ...(trusted ? { MISE_TRUSTED_CONFIG_PATHS: trustedPaths(env, trusted) } : {}), STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release" },
   clearEnv: true,
 });
 // --- Keyless rehearsal (PRONTO-2544 part B): the rehearsal and android spawns run as a root-run wrapper's keyless account. ---
@@ -1025,6 +1062,10 @@ export const signalStep = (childrenAlive, previews, elapsed, grace, teardown) =>
 export const lockedRef = (err) => /cannot lock ref|unable to create '[^']*\.lock': file exists/i.test(err ?? "");
 // Seconds to wait before fetch attempt n+1 after attempt n (1-based) lost a ref lock, or null when it is over: 3 tries.
 export const fetchWait = (n, err) => lockedRef(err) && n < 3 ? [2, 5][n - 1] : null;
+// A git that reached github.com through the system's osxkeychain helper in a session that cannot unlock the
+// login Keychain (a cd run's bisect, with no GH_TOKEN of the dead job and a locked screen): "failed to get: -25308"
+// (errKCInteractionNotAllowed), PRONTO-888. Nothing a retry or another helper in that session can mend.
+export const keychainLocked = (err) => /failed to get: -25308|-25308\b.*keychain|interaction with the security server is not allowed/i.test(err ?? "");
 
 // Only an ssh transport failure (exit 255) is worth reading the serving command again: any other failure says what is wrong.
 export const servingRetryable = (code) => sshDropped(code);

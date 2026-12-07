@@ -337,6 +337,53 @@ cases: {
 			{sha: "ccc", subject: "PRONTO-2693: release claims (#2209)", pr: 2209, branch: null},
 		]},
 	]}
+	"a squash of a branch whose title began as a GitHub merge is its own pull request's, not the merge's": {suite: "cron", steps: [
+		{call: "cron.merges", args: [["ccc Merge pull request #12 from o/b (#2210)", "bbb Merge pull request #12 from o/b"]], expect: [
+			{sha: "bbb", subject: "Merge pull request #12 from o/b", pr: 12, branch: "b"},
+			{sha: "ccc", subject: "Merge pull request #12 from o/b (#2210)", pr: 2210, branch: null},
+		], why: "a squash keeps its branch's title as the subject: reading the merge form first named #12, a pull request long closed, as the culprit's"},
+	]}
+	"a spawn names the checkout's app folder to mise by env, the caller's value first, and none when no folder is given": {suite: "cron", steps: [
+		{call: "cron.trustedPaths", args: [{}, "/wt/apps/x"], expect: "/wt/apps/x", why: "PRONTO-3063: a mise version's trust file is rewritten by a newer mise, so the checkout is trusted by env, not by `mise trust`"},
+		{call: "cron.trustedPaths", args: [{MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "/wt/apps/x"], expect: "/caller:/wt/apps/x"},
+		{call: "cron.androidSpawn", args: [{PATH: "/p", MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "/wt/apps/x"], expect: {env: {PATH: "/p", MISE_TRUSTED_CONFIG_PATHS: "/caller:/wt/apps/x", STACK_WAIT_MINUTES: "525600"}, clearEnv: true}},
+		{call: "cron.rehearsalSpawn", args: [{A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller"}, "abc123", true, "def456", "/wt/apps/x"], expect: {env: {A: "1", MISE_TRUSTED_CONFIG_PATHS: "/caller:/wt/apps/x", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}},
+		{call: "cron.rehearsalSpawn", args: [{A: "1"}, "abc123", true, "def456"], expect: {env: {A: "1", REHEARSE_LIVE: "abc123", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}, why: "no folder given: the env is as it was"},
+	]}
+	"the owner's latch pauses an app, and every doubt about it is a pause": {suite: "cron", steps: [
+		{call: "cron.latchedIn", args: [{}, "/L/pause", "app"], expect: false, why: "nothing at the folder or its parent: the owner has made no latch yet, so not paused"},
+		{call: "cron.latchedIn", args: [{"/L/pause/x": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: false, why: "only a path that is not the folder or its parent exists: nothing there to read"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app"], expect: false, why: "a root folder of mode 750 with no entry for the app: not paused"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/other": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: false, why: "another app's latch is not this app's"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app"], expect: true, why: "a latch at the app's name"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 501, mode: 41471}}, "/L/pause", "app"], expect: true, why: "anything at the app's name, a link or another account's included, reads as a latch"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": "error"}, "/L/pause", "app"], expect: true, why: "an entry that cannot be looked at"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app"], expect: true, why: "the parent there and the folder not (yet): a pause"},
+		{call: "cron.latchedIn", args: [{"/L": "error"}, "/L/pause", "app"], expect: true, why: "a parent that cannot be searched"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": "error"}, "/L/pause", "app"], expect: true, why: "a folder that cannot be looked at"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: false, uid: 0, mode: 41471}}, "/L/pause", "app"], expect: true, why: "a folder that is a link (lstat: not a directory)"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 501, mode: 16872}}, "/L/pause", "app"], expect: true, why: "a folder that is not root's"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16888}}, "/L/pause", "app"], expect: true, why: "a folder its group can write: an account of the group could remove a latch"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16877}}, "/L/pause", "app"], expect: true, why: "a folder others can read"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16832}}, "/L/pause", "app"], expect: true, why: "a folder the group cannot read (mode 700)"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "a b"], expect: true, why: "a name that is no app name is a pause"},
+		{call: "cron.latchedIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "../x"], expect: true, why: "a name that climbs out of the folder is a pause"},
+	]}
+	"what stops a run at the owner's latch is a line saying why, and with no cd.cue (no trusted name) a folder or parent that exists is a doubt": {suite: "cron", steps: [
+		{call: "cron.latchStopIn", args: [{}, "/L/pause", "app", true], expect: null, why: "nothing there, the name known: the latch holds nothing"},
+		{call: "cron.latchStopIn", args: [{}, "/L/pause", "app", false], expect: null, why: "nothing there, no cd.cue: go on as before"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause/app": {isDirectory: false, uid: 0, mode: 33188}}, "/L/pause", "app", true], expect: "the owner's latch holds this app (/L/pause/app, or a doubt about the folder)"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", true], expect: null, why: "a root folder with no entry for the app"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}, "/L/pause": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "no cd.cue: the app's latch cannot be looked up by a name that is trusted, and the folder is there"},
+		{call: "cron.latchStopIn", args: [{"/L": {isDirectory: true, uid: 0, mode: 16872}}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "only the parent is there"},
+		{call: "cron.latchStopIn", args: [{"/L": "error"}, "/L/pause", "app", false], expect: "the owner's latch folder exists (/L/pause or its parent) and the app has no cd.cue: its name cannot be trusted to find its latch", why: "a parent that cannot be looked at is a doubt"},
+	]}
+	"an app name other than the one its cd.cue names is refused, and an app with no cd.cue is not checked": {suite: "cron", steps: [
+		{call: "cron.ownRefusal", args: [null, "demo"], expect: null, why: "no cd.cue: nothing names the app, so nothing is checked"},
+		{call: "cron.ownRefusal", args: ["package x\nreleaseCron: \"demo\"\n", "demo"], expect: null},
+		{call: "cron.ownRefusal", args: ["releaseCron: \"studio\"\n", "brawl-chess"], expect: "this is studio's release-cron.ts, not brawl-chess's: name its own app", why: "a session could pass studio to Bonk Chess's script: it would take studio's state, lock and pause"},
+		{call: "cron.ownRefusal", args: ["name: \"demo\"\n", "demo"], expect: "this is an app whose cd.cue has no releaseCron name's release-cron.ts, not demo's: name its own app", why: "a cd.cue that names no app fails closed"},
+	]}
 	"the records say whether a commit is good or bad for the failure's kind, the newest evidence counting, a dirty tree none": {suite: "cron", steps: [
 		{call: "cron.verdict", args: ["c1", {kind: "release", names: []}, {releases: [{commit: "c1", dirty: false, outcome: "live", started: "1"}]}], expect: "good"},
 		{call: "cron.verdict", args: ["c1", {kind: "rehearsal", names: []}, {rehearsals: [{commit: "c1", dirty: false, outcome: "passed", queued: "1"}]}], expect: "good", why: "an app whose records say no mode keeps every clean record"},
@@ -535,6 +582,9 @@ cases: {
 		{call: "cron.servingRetryable", args: [142], expect: false, why: "killed by the alarm"},
 	]}
 	"a fetch is tried again only after it lost a ref's lock": {suite: "cron", steps: [
+		{call: "cron.keychainLocked", args: ["fatal: failed to get: -25308"], expect: true, why: "PRONTO-888, ported from the copies: the cd runner's bisect, 2026-11-12 14:41 BRT"},
+		{call: "cron.keychainLocked", args: ["fatal: could not read Username for 'https://github.com': terminal prompts disabled"], expect: false},
+		{call: "cron.keychainLocked", args: ["fatal: unable to access: Could not resolve host: github.com"], expect: false},
 		{call: "cron.lockedRef", args: ["error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"], expect: true, why: "the race PRONTO-704 saw"},
 		{call: "cron.lockedRef", args: ["fatal: Unable to create '/r/refs/remotes/origin/main.lock': File exists."], expect: true},
 		{call: "cron.lockedRef", args: ["fatal: could not read Username for 'https://github.com'"], expect: false, why: "auth: said at once"},

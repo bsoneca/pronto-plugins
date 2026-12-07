@@ -4,10 +4,14 @@
 # in a scratch repository whose origin is a bare clone, with a fresh mktemp HOME and RELEASE_ACTIVE, a stub `mise` that answers the app's config and stub release and serving commands, and
 # RELEASE_CRON_NO_BISECT=1: it never reads or writes the real state directory (~/.cache/pronto/release-cron), and nothing is released.
 set -euo pipefail
+unset RELEASE_CRON_PUBLISH RELEASE_CRON_REF RELEASE_CRON_AGAIN PRONTO_REHEARSE_AS GH_TOKEN GITHUB_TOKEN   # nothing ambient: a real publisher, ref, account or token must never reach a case
 here=$(cd "$(dirname "$0")" && pwd)
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 cd "$T"; git init -q -b main repo; cd repo; mkdir -p apps/demo/release-cron apps/demo/tests/scenarios
-cp "$here/release-cron.ts" "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
+cp "$here/causes.js" "$here/cron.js" apps/demo/release-cron/
+# The script runs as a scratch copy whose latch folder is a path in $T (never /Library/pronto-cd/pause: the result must not depend on whether this machine has it, and nothing in the environment moves the real one).
+sed "s|^const latchDir = \"/Library/pronto-cd/pause\";|const latchDir = \"$T/latch/pause\";|" "$here/release-cron.ts" > apps/demo/release-cron/release-cron.ts
+grep -q "^const latchDir = \"$T/latch/pause\";" apps/demo/release-cron/release-cron.ts || { echo "FAIL the scratch copy's latch folder was not replaced" >&2; exit 1; }
 printf 'export const hotSql=()=>[];export const touched=()=>[];\n' > apps/demo/tests/scenarios/select.ts
 printf 'export const readVerdict=()=>null;\n' > apps/demo/tests/scenarios/verdict.ts
 printf '[env]\nX = "1"\n' > apps/demo/.mise.toml

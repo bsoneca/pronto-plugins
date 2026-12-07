@@ -233,6 +233,10 @@ starts `release-cron.ts <app> bisect` as a process of its own, one at a time (`b
 own checkout (`bisect/wt`, never the run's `wt`); `bisect [--dry] [<run's start>]` does it by hand,
 `--dry` runs nothing, tells nobody and writes nothing, and `--no-notify` runs the checks and records them but tells nobody. `gh` (and the push) use the run's own login. Under launchd that is the machine owner's gh login, and bisect is detached. Under CD (`GITHUB_ACTIONS`) it is the release job's `GH_TOKEN`: a runner started with `SessionCreate` cannot reach the owner's login in the keychain, and the token dies with the job. So there bisect runs in the foreground once the run's lock is let go, and the job lasts until bisect ends.
 
+A bisect started by a cd run reads no GitHub login: the job's token is not handed on (it ends with the job) and the login Keychain is locked with the screen, so git's osxkeychain helper fails with -25308
+(PRONTO-888). Its opening fetch then says so and goes on with the commits the failed run fetched into the same repository (`keychainLocked` in `cron.js`); any other fetch failure still stops it.
+A squash's trailing `(#N)` is read before the merge form: a squash of a branch titled `Merge pull request #12 …` is its own pull request's, not #12's.
+
 1. The range is the first-parent merges of `main` between the newest run that released and the
    failed run's commit. The failure's signature is its kind (`release`: release@gcp or its confirm;
    else `rehearsal`) and the scenarios its output marks `✗ <name> (…s) at step`.
@@ -326,6 +330,15 @@ deno run -A release-cron/release-cron.ts brawl-chess uninstall  # the launchd jo
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.
+The owner can also pause with a latch: a folder only root writes, `/Library/pronto-cd/pause`, in which any entry named for the app pauses it. The path is a constant of `release-cron.ts` (the framework's, not an app's:
+no config value, no environment variable moves it), and where neither the folder nor its parent exists the latch holds nothing, so a machine without it sees no change. A run reads it at its start, beside the private
+`paused` file and before the lock, the fetch and any config, whatever ref it is asked for (`RELEASE_CRON_REF`, `RELEASE_CRON_NOW`). It stops the run as the private file does: a skipped run whose reason is exactly
+`paused` (the cd job, the session driver and the board match it), the detail on a line of its own, no `last` written (so no gap), no `failed` record, no bisect. The two pauses are independent, each enough alone, and
+`pause`, `resume` and the run never write or remove the latch (its maker and remover are the owner's, outside this script). Every doubt is a pause (`cron.js` `latched`): a folder or its parent that cannot be looked at;
+a folder that is not a real directory (a link is not) of uid 0 with mode 750 (the group may read, nobody else anything); anything at the app's name, a link included; a name that is no app name. Where the app has a
+`cd.cue`, every verb refuses an app name other than the one its `releaseCron: "<name>"` names (a CLI name that is another's would take that app's state, lock and pause), before anything reads or writes state. Where it
+has none the name cannot be trusted to find the latch, so the folder or its parent existing is a pause (the detail says the app has no cd.cue); with neither, the run goes on. `release-cron/latch_test.sh` and the other
+shell tests run a scratch copy of the script whose constant names a folder of their own, so they never read the real one.
 `launchctl bootout gui/$(id -u)/dev.pronto.release-cron.brawl-chess` stops the job until the
 next `install`. A run whose script changed on the main it just fetched hands over to main's, so a
 merged change to the plugin's files applies from the next run.
@@ -368,6 +381,7 @@ bash release-cron/pause_test.sh   # pause and resume against a publisher (PRONTO
 bash release-cron/origin_test.sh  # a failed ls-remote, fetch or diff in the wake ends it with exit 0, the state as it was (PRONTO-905)
 bash release-cron/prerelease_test.sh  # a target's preRelease check: refused is no verdict and nothing released, passing is followed by the release (PRONTO-933)
 bash release-cron/fetchref_test.sh  # a run fetches main into refs/release-cron/<app>/main, so a lock on origin/main does not stop it (PRONTO-962)
+bash release-cron/latch_test.sh  # the owner's latch and the private pause each stop a run, neither clearing the other; the app's own name (PRONTO-2544)
 ```
 
 `deno run -A tests/unit.ts cron` runs the same cases (the runner starts the `deno test` itself); a suite with no cases fails with "no cases ran".
