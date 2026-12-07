@@ -43,13 +43,4 @@ cases: {
 		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], null], expect: [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], why: "ps failed: the processes are not gone, they are unknown, and the run waits for them until the grace is over"},
 		{call: "cron.stillThere", args: [null, null], expect: [], why: "nothing was read and nothing can be read: still nothing to wait for"},
 	]}
-	"a child's root is the child's to signal only while it runs, and while it has the start time it was spawned with": {suite: "cron", steps: [
-		{call: "cron.rootOurs", args: [{ended: false, was: "Mon Jan  1 00:00:01 2001", pid: 10}, [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}]], expect: true, why: "running, same start time"},
-		{call: "cron.rootOurs", args: [{ended: false, pid: 10}, [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}]], expect: true, why: "running, the start time could not be read at spawn: a child not yet waited for still holds its pid"},
-		{call: "cron.rootOurs", args: [{ended: false, was: "Mon Jan  1 00:00:01 2001", pid: 10}, null], expect: true, why: "running, ps failed: the pid cannot be another's while the child has not been waited for"},
-		{call: "cron.rootOurs", args: [{ended: false, was: "Mon Jan  1 00:00:01 2001", pid: 10}, [{pid: 10, start: "Mon Jan  1 00:07:45 2001"}]], expect: false, why: "another start time: another process"},
-		{call: "cron.rootOurs", args: [{ended: true, was: "Mon Jan  1 00:00:01 2001", pid: 10}, [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}]], expect: false, why: "ended: the pid is free for any process, whatever it shows"},
-		{call: "cron.rootOurs", args: [{ended: true, pid: 10}, [{pid: 10, start: "Mon Jan  1 00:07:45 2001"}]], expect: false, why: "ended, no start time kept: never signalled"},
-		{call: "cron.rootOurs", args: [{ended: true, pid: 10}, null], expect: false, why: "ended, ps failed: never signalled"},
-	]}
 }

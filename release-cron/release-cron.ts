@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, rootOurs, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -1027,28 +1027,28 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
 type Proc = { pid: number; ppid: number; pgid: number; start: string };
 // Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is. A read that fails (`ps` exits nonzero, or lists nothing, not even this
-// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on.
+// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on. Run in UTC and the C locale: the start time
+// `ps` prints is local time in the locale's words, and a change of the machine's zone or language between two readings must not make a process look like another.
 const procs = (): Proc[] | null => {
   for (let i = 0; i < 3; i++) {
-    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30);
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, 30);
     if (!o.ok) continue;
     const rows = o.out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
     if (rows.some((r) => r.pid === Deno.pid)) return rows;
   }
   return null;
 };
-// The start time each child had when it was spawned (child()), kept after it ends until the next child spawned with that pid, and the children that have ended (waited for): from then
-// on its pid is free for any process, whose tree must never be read as the child's nor be signalled (cron.js rootOurs).
-const rootStart = new Map<number, string>();
+// The children that have ended (waited for), until the next child spawned with that pid: from then on a pid is free for any process, whose tree must never be read as the child's nor be
+// signalled. A child that has not ended holds its pid, whatever its start time looks like.
 const rootEnded = new Set<number>();
-const rootIs = (root: number, rows: Proc[] | null) => rootOurs({ ended: rootEnded.has(root), was: rootStart.get(root), pid: root }, rows);
+const rootIs = (root: number) => !rootEnded.has(root);
 // The processes of `rows` that are one of `roots` or descend from one.
 const descendants = (roots: number[], rows: Proc[]) => {
   const pids = new Set(roots);
   for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
   return rows.filter((r) => pids.has(r.pid));
 };
-const treeOf = (root: number, rows: Proc[]) => rootIs(root, rows) ? descendants([root], rows) : [] as Proc[];
+const treeOf = (root: number, rows: Proc[]) => rootIs(root) ? descendants([root], rows) : [] as Proc[];
 // The pids and groups of a child's tree now; empty when ps cannot be read.
 const tree = (root: number) => { const rows = procs(); const mine = rows === null ? [] : treeOf(root, rows); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
 const signalTree = (mine: Proc[], sig: string) => {
@@ -1078,7 +1078,7 @@ const remember = (pgid: number) => {
   const rows = procs();
   if (rows === null) { r.blind = true; return; }
   const roots = stillThere(r.before, rows).map((q) => q.pid);
-  if (rootIs(pgid, rows)) roots.push(pgid);
+  if (rootIs(pgid)) roots.push(pgid);
   for (const q of descendants(roots, rows)) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
 };
 // The processes of the child read before its stop that are still there (every one when ps cannot be read).
@@ -1093,13 +1093,14 @@ const killAll = (pgid: number) => {
   if (rows === null) { if (!rootEnded.has(pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10); return; }
   signalTree(treeOf(pgid, rows), "KILL");
   const left = stillThere(reaches.get(pgid)?.before, rows);
-  if (rows.some((r) => r.pgid === pgid) && (rootIs(pgid, rows) || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+  if (rows.some((r) => r.pgid === pgid) && (rootIs(pgid) || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
   for (const r of left) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
 };
 const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
-  // A child that has ended and is not being waited for has nothing to stop, and its pid may be another process's.
-  if (rootEnded.has(pgid) && !reaches.has(pgid)) return;
+  // A child that child() has finished with has nothing to stop, and its pid may be another process's. One whose root has ended but whose output is still waited for is still in `children`:
+  // its stop is recorded, since that bounds the wait (settle, the pipes).
+  if (!children.has(pgid)) return;
   // A second stop (a signal while the ceiling's is under way) replaces the first's timers, and keeps what it read.
   clearTimeout(killers.get(pgid));
   clearInterval(samplers.get(pgid));
@@ -1135,15 +1136,20 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
   rootEnded.delete(p.pid);
-  rootStart.delete(p.pid);
-  { const st = procs()?.find((r) => r.pid === p.pid)?.start; if (st) rootStart.set(p.pid, st); }
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${wrapLabel(cmd, args)}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
+  // The preview's `up` and `down` are never stopped by this driver (a signal's own rule): a log that cannot be written leaves them to finish, their output still read and dropped, and the
+  // error goes up once they have exited. Any other child is stopped when its log fails (below).
+  const undisturbed = tag === "preview" || tag === "down";
+  let logFailed: unknown;
   const relay = async (from: ReadableStream<Uint8Array>) => {
     const dec = new TextDecoder();
     let partial = "";
     for await (const chunk of from) {
-      log(chunk);
+      if (logFailed === undefined) {
+        try { log(chunk); } catch (e) { if (!undisturbed) throw e; logFailed = e; }
+      }
+      if (logFailed !== undefined) continue;
       const lines = (partial + dec.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop()!;
       if (tag === "rehearsal") { outputTail.push(...lines); outputTail.splice(0, Math.max(0, outputTail.length - 200)); }
@@ -1151,17 +1157,31 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
     }
   };
   const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
-  // A relay that throws (the log cannot be written) ends child() at once, with that error, as it did before the pipes were waited for after the status.
-  // A log that cannot be written ends child() with that error, but the child is not left running: it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first.
-  let code: number;
+  let code = 0, failure: unknown;
   try {
-    ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
-  } catch (e) {
-    if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
-    stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
-    await p.status.catch(() => {});
+    try {
+      // A relay that throws (the log cannot be written) ends the wait at once, with that error, as it did before the pipes were waited for after the status; the child is not left running:
+      // it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first.
+      ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
+    } catch (e) {
+      failure = e;
+      if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
+      stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
+      await p.status.catch(() => {});
+    }
     rootEnded.add(p.pid);
+    // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
+    // only until its grace and PIPES_WAIT have passed, which is after its KILL.
+    if (failure === undefined) for (;;) {
+      let t: ReturnType<typeof setTimeout> | undefined;
+      const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
+      clearTimeout(t);
+      if (closed) break;
+      const s = reaches.get(p.pid);
+      if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+    }
     await settle(p.pid);
+  } finally {
     clearInterval(beat);
     clearTimeout(killers.get(p.pid));
     clearInterval(samplers.get(p.pid));
@@ -1169,27 +1189,9 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
     samplers.delete(p.pid);
     reaches.delete(p.pid);
     children.delete(p.pid);
-    throw e;
   }
-  rootEnded.add(p.pid);
-  // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
-  // only until its grace and PIPES_WAIT have passed, which is after its KILL.
-  for (;;) {
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
-    clearTimeout(t);
-    if (closed) break;
-    const s = reaches.get(p.pid);
-    if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
-  }
-  await settle(p.pid);
-  clearInterval(beat);
-  clearTimeout(killers.get(p.pid));
-  clearInterval(samplers.get(p.pid));
-  killers.delete(p.pid);
-  samplers.delete(p.pid);
-  reaches.delete(p.pid);
-  children.delete(p.pid);
+  if (failure !== undefined) throw failure;
+  if (logFailed !== undefined) throw logFailed;
   return { code };
 }
 
@@ -1215,6 +1217,9 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
   previews++;
   const reachOf = (cmd: string[]) => {
     const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
+    // Marked ended when its status resolves, the mark cleared at spawn: a stop that comes after it has gone never signals what holds its pid.
+    rootEnded.delete(proc.pid);
+    proc.status.then(() => rootEnded.add(proc.pid), () => rootEnded.add(proc.pid));
     return { status: proc.status, stop: async () => { send(proc.pid, "TERM"); await proc.stdin.close().catch(() => {}); } };
   };
   try {

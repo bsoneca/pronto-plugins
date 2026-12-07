@@ -118,13 +118,14 @@ existed, so an app that names none of them runs as it did.
    **How a stop ends** (the ceiling's, a failed preview beside the rehearsal, and a signal to the driver alike): the child's tree is read, with each process's start time, before TERM and
    every 250 ms while the grace runs, from the child's root and from each process already read that is still there (one that outlived its parent and started more). The run then waits until
    the processes read are gone or the grace is over, and KILLs the ones left (by pid and start time, and the child's own group while it is still the child's), whether or not they hold the
-   output, before the run goes on and before its lock is given back. A pid is signalled only while its start time is the one read, so a pid another process has taken since is never
-   touched: the child's own start time is recorded when it is spawned and kept until the next child spawned with that pid, and a child that has ended (been waited for) is never signalled,
-   whatever a process of that pid shows, so a stop that comes late (a signal's, after the ceiling's) does not reach it. A reading of the processes that fails (`ps` exits nonzero or lists
+   output, before the run goes on and before its lock is given back. A process read is signalled only while its start time is the one read (`ps` runs in UTC and the C locale, so a change of the machine's zone or language is not a change of start time), so a pid
+   another process has taken since is never touched. The child's own pid is its to signal until it ends; a child that has ended (been waited for) is never signalled, whatever a process of that pid
+   shows, so a stop that comes late (a signal's, after the ceiling's) does not reach it, while a root that has ended but whose output is still held is still stopped (its grace and the pipes' wait bound the run). A reading of the processes that fails (`ps` exits nonzero or lists
    nothing) is not "nothing is left": it is tried 3 times, then taken as every process read still being there until the grace is over (the lock waits), and a child that has not ended is
    KILLed by its own group then. The output pipes are waited for no longer than the grace and 10 s, so a
    process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either. A log that cannot be written
-   while no preview runs ends the run's step with that error, after the child it was running is stopped (its teardown grace, for the rehearsal) and settled.
+   ends the step with that error, after the child it was running is stopped (its teardown grace, for the rehearsal) and settled; the preview's `up` and `down` are never stopped for it: their
+   output is read and dropped, and the error goes up when they have exited.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
    scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing

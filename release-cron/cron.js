@@ -409,11 +409,6 @@ export const ceilingTick = (ceilingMin) => Math.max(250, Math.min(5000, Math.rou
 // (`ps` gave nothing): nothing is known to be gone, so every one of them is still taken as there, until the grace is over.
 /** @template {{pid: number, start: string}} T @param {T[] | undefined | null} was @param {{pid: number, start: string}[] | null} rows @returns {T[]} */
 export const stillThere = (was, rows) => rows === null ? [...(was ?? [])] : (was ?? []).filter((w) => rows.some((r) => r.pid === w.pid && r.start === w.start));
-// Whether a child's root pid is still the child's to signal: only while the child has not ended (once it was waited for, the pid is free for any process, whatever `ps` shows
-// there, and a start time that was never read must not read as "no start to compare") and, when its start time at spawn is known and `rows` was read, while that is the one shown.
-// `rows` null (a failed read) cannot show another process: a child not yet waited for still holds its pid.
-/** @param {{ended: boolean, was?: string, pid: number}} root @param {{pid: number, start: string}[] | null} rows */
-export const rootOurs = (root, rows) => !root.ended && (root.was === undefined || rows === null || stillThere([{ pid: root.pid, start: root.was }], rows).length > 0);
 // The last lines of the rehearsal's output kept as evidence: the newest `n`, each cut to 200 characters.
 export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.slice(0, 200));
 
