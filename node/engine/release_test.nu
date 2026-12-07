@@ -493,6 +493,7 @@ def main [] {
 	test_a_tenant_release_is_refused_before_anything_is_written
 	test_a_tenant_namespace_and_push_rights_are_asked_before_anything_is_built
 	test_a_tenant_check_writes_nothing
+	test_a_tenant_check_whose_lease_cannot_be_deleted_says_it_released_nothing
 	test_a_lost_tenant_image_fails_without_a_restart
 	test_the_tenant_door_check_runs_as_the_pusher
 	test_a_tenants_own_nodemanifests_cannot_write_what_its_publisher_may_not
@@ -5504,6 +5505,25 @@ def test_a_tenant_check_writes_nothing [] {
 	assert equal (writes $w) []
 	assert ((open --raw ($w.dir | path join crane.log)) =~ $"/($tenant_ns)/game-crud:check") "the images were pushed under the tag check"
 	rm -rf $w.dir
+}
+
+def test_a_tenant_check_whose_lease_cannot_be_deleted_says_it_released_nothing [] {
+	print "test a tenant's --check --build whose registry lease cannot be deleted fails saying the check released nothing, not that the release completed..."
+	let w = (tenant-world)
+	"" | save -f ($w.state | path join lease_delete_fail)
+	let r = (tenant-release $w --check --build)
+	assert ($r.exit_code != 0) $"($r.stdout)\n($r.stderr)"
+	# what nushell says of the error, before the source line it prints (which holds both texts)
+	let said = ($r.stderr | split row ",-[" | first)
+	assert (has $said "the check completed and released nothing, but the registry lease") $r.stderr
+	assert (not (has $said "the release completed")) $r.stderr
+	# a release that does go through says it as before
+	let v = (tenant-world)
+	"" | save -f ($v.state | path join lease_delete_fail)
+	let rel = (tenant-release $v)
+	assert ($rel.exit_code != 0) $"($rel.stdout)\n($rel.stderr)"
+	assert (has ($rel.stderr | split row ",-[" | first) "the release completed, but the registry lease") $rel.stderr
+	rm -rf $w.dir $v.dir
 }
 
 def test_a_lost_tenant_image_fails_without_a_restart [] {
