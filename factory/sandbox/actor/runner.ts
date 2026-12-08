@@ -4,7 +4,8 @@ import { dirname, posix } from "node:path";
 
 const PORT = Number(Deno.env.get("PORT") ?? "8080");
 const HOST = Deno.env.get("HOST") ?? "0.0.0.0";
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const MAX_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 512 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_TIMEOUT_MS = 120 * 60 * 1000;
@@ -93,7 +94,7 @@ async function assertNoSymlinksInChain(absPath: string, allowMissingLeaf: boolea
   return absPath;
 }
 
-async function validateDownloadPath(rawPath: string): Promise<string> {
+async function validateDownloadPath(rawPath: string): Promise<{ path: string; size: number }> {
   const norm = normalizeCandidatePath(rawPath);
   await assertNoSymlinksInChain(norm, false);
   const st = Deno.lstatSync(norm);
@@ -104,10 +105,10 @@ async function validateDownloadPath(rawPath: string): Promise<string> {
   if (!ALLOWED_ROOTS.some((root) => real.startsWith(root + "/"))) {
     throw new Error("resolved path escapes /work/ or /tmp/");
   }
-  if (st.size > MAX_UPLOAD_BYTES) {
-    throw new Error("file exceeds 100 MiB limit");
+  if (st.size > MAX_TOTAL_FILE_BYTES) {
+    throw new Error("file exceeds 512 MiB limit");
   }
-  return real;
+  return { path: real, size: st.size };
 }
 
 async function validateUploadPath(rawPath: string): Promise<string> {
@@ -385,6 +386,8 @@ async function handleRequest(req: Request): Promise<Response> {
 
   if (req.method === "POST" && path === "/upload") {
     const targetParam = url.searchParams.get("path") ?? "";
+    const appendParam = url.searchParams.get("append");
+    const append = appendParam === "1" || appendParam === "true";
     let destPath: string;
     try {
       destPath = await validateUploadPath(targetParam);
@@ -393,32 +396,59 @@ async function handleRequest(req: Request): Promise<Response> {
     }
     let bytes: Uint8Array;
     try {
-      bytes = await readBoundedBody(req, MAX_UPLOAD_BYTES);
+      bytes = await readBoundedBody(req, MAX_UPLOAD_CHUNK_BYTES);
     } catch (err) {
       const msg = (err as Error).message;
       return jsonResp({ error: msg }, msg === "PAYLOAD_TOO_LARGE" ? 413 : 400);
     }
+    let existingSize = 0;
+    if (append) {
+      try {
+        existingSize = Deno.statSync(destPath).size;
+      } catch (err) {
+        if (!(err instanceof Deno.errors.NotFound)) {
+          return jsonResp({ error: (err as Error).message }, 500);
+        }
+      }
+    }
+    const totalBytes = existingSize + bytes.byteLength;
+    if (totalBytes > MAX_TOTAL_FILE_BYTES) {
+      return jsonResp({ error: "PAYLOAD_TOO_LARGE" }, 413);
+    }
     Deno.mkdirSync(dirname(destPath), { recursive: true, mode: 0o755 });
-    Deno.writeFileSync(destPath, bytes, { mode: 0o644 });
-    return jsonResp({ ok: true, path: destPath, bytes: bytes.byteLength }, 200);
+    const file = Deno.openSync(
+      destPath,
+      append
+        ? { write: true, create: true, append: true, mode: 0o644 }
+        : { write: true, create: true, truncate: true, mode: 0o644 },
+    );
+    try {
+      let written = 0;
+      while (written < bytes.byteLength) {
+        written += file.writeSync(bytes.subarray(written));
+      }
+    } finally {
+      file.close();
+    }
+    return jsonResp({ ok: true, path: destPath, bytes: bytes.byteLength, totalBytes, append }, 200);
   }
 
   if (req.method === "GET" && path === "/download") {
     const targetParam = url.searchParams.get("path") ?? "";
-    let realPath: string;
+    let resolved: { path: string; size: number };
     try {
-      realPath = await validateDownloadPath(targetParam);
+      resolved = await validateDownloadPath(targetParam);
     } catch (err) {
       const msg = (err as Error).message;
-      const code = msg.includes("100 MiB") ? 413 : msg.includes("No such file") ? 404 : 403;
+      const code = msg.includes("512 MiB") ? 413 : msg.includes("No such file") ? 404 : 403;
       return jsonResp({ error: msg }, code);
     }
-    const bytes = Deno.readFileSync(realPath);
-    return new Response(bytes, {
+    const file = await Deno.open(resolved.path, { read: true });
+    return new Response(file.readable, {
       status: 200,
       headers: {
         "content-type": "application/octet-stream",
-        "content-length": String(bytes.byteLength),
+        "content-length": String(resolved.size),
       },
     });
   }

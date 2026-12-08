@@ -362,18 +362,47 @@ async function startActorProxy(
   throw new Error(`timed out waiting for actor ${actorName} /readyz on ${url}`);
 }
 
+const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
+const MAX_TRANSFER_BYTES = 512 * 1024 * 1024;
+const SHALLOW_THRESHOLD_BYTES = 64 * 1024 * 1024;
+
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string) {
-  const data = Deno.readFileSync(localPath);
-  const resp = await fetch(`${proxyUrl}/upload?path=${encodeURIComponent(remotePath)}`, {
-    method: "POST",
-    headers: { "content-type": "application/octet-stream" },
-    body: data,
-  });
-  const text = await resp.text();
-  if (!resp.ok) {
-    throw new Error(`actor upload ${remotePath} failed (${resp.status}): ${text}`);
+  const st = Deno.lstatSync(localPath);
+  if (!st.isFile || st.isSymlink || st.size > MAX_TRANSFER_BYTES) {
+    throw new Error(`refused upload of non-regular or oversized file (${st.size} bytes): ${localPath}`);
   }
-  return JSON.parse(text);
+  const file = await Deno.open(localPath, { read: true });
+  try {
+    let chunkIndex = 0;
+    let lastResult: unknown = null;
+    const buf = new Uint8Array(UPLOAD_CHUNK_BYTES);
+    for (;;) {
+      let filled = 0;
+      while (filled < buf.byteLength) {
+        const n = await file.read(buf.subarray(filled));
+        if (n === null) break;
+        filled += n;
+      }
+      if (filled === 0 && chunkIndex > 0) break;
+      const appendQs = chunkIndex > 0 ? "&append=1" : "";
+      const body = buf.subarray(0, filled);
+      const resp = await fetch(`${proxyUrl}/upload?path=${encodeURIComponent(remotePath)}${appendQs}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body,
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        throw new Error(`actor upload ${remotePath} chunk ${chunkIndex} failed (${resp.status}): ${text}`);
+      }
+      lastResult = JSON.parse(text);
+      chunkIndex++;
+      if (filled < buf.byteLength) break;
+    }
+    return lastResult;
+  } finally {
+    file.close();
+  }
 }
 
 async function actorDownloadFile(proxyUrl: string, remotePath: string, localPath: string) {
@@ -382,10 +411,36 @@ async function actorDownloadFile(proxyUrl: string, remotePath: string, localPath
     const errText = await resp.text().catch(() => "");
     throw new Error(`actor download ${remotePath} failed (${resp.status}): ${errText}`);
   }
-  const buf = new Uint8Array(await resp.arrayBuffer());
+  const cl = Number(resp.headers.get("content-length") ?? 0);
+  if (Number.isFinite(cl) && cl > MAX_TRANSFER_BYTES) {
+    await resp.body?.cancel();
+    throw new Error(`actor download ${remotePath} exceeds ${MAX_TRANSFER_BYTES} bytes`);
+  }
   Deno.mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
-  Deno.writeFileSync(localPath, buf, { mode: 0o600 });
-  return buf.byteLength;
+  const file = await Deno.open(localPath, { write: true, create: true, truncate: true, mode: 0o600 });
+  let total = 0;
+  try {
+    if (resp.body) {
+      const reader = resp.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > MAX_TRANSFER_BYTES) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`actor download ${remotePath} exceeded ${MAX_TRANSFER_BYTES} bytes`);
+        }
+        let written = 0;
+        while (written < value.byteLength) {
+          written += await file.write(value.subarray(written));
+        }
+      }
+    }
+  } finally {
+    file.close();
+  }
+  return total;
 }
 
 interface ActorProcessResult {
@@ -654,7 +709,9 @@ async function detectRepoKind(repoDir: string): Promise<"pronto-plugins" | "pron
   throw new Error(`cannot determine repoKind for ${repoDir}`);
 }
 
-/** Creates a base git bundle from `origin/main` (or current HEAD with `--from-head`) with hooks disabled. */
+/** Creates a base git bundle from `origin/main` (or current HEAD with `--from-head`) with hooks disabled.
+ * Shrinks large repos (>64 MiB) into a shallow `--depth=1` bare repo archive (`main.tar`) preserving `.git/shallow`
+ * so actor uploads stay fast and bounded while delta `main..branch` bundles remain exact against `baseSha`. */
 async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: string, fromHead = false) {
   const seedDir = join(tmpDir, "seed.git");
   const init = await runCmd("git", ["init", "--bare", seedDir]);
@@ -678,7 +735,22 @@ async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: str
   if (!sym.ok) throw new Error(`git symbolic-ref HEAD failed: ${sym.stderr.trim()}`);
   const mk = await runCmd("git", ["-C", seedDir, "bundle", "create", outBundle, "HEAD", "refs/heads/main"]);
   if (!mk.ok) throw new Error(`git bundle create failed: ${mk.stderr.trim()}`);
-  return { baseSha, seedDir };
+
+  const bundleSize = Deno.lstatSync(outBundle).size;
+  if (bundleSize > SHALLOW_THRESHOLD_BYTES) {
+    const shallowDir = join(tmpDir, "shallow.git");
+    const cl = await runCmd("git", [
+      "clone", "--bare", "--depth=1", "--no-local", "-b", "main",
+      "-c", "core.hooksPath=/dev/null",
+      `file://${seedDir}`, shallowDir,
+    ]);
+    if (!cl.ok) throw new Error(`shallow clone failed: ${cl.stderr.trim()}`);
+    const outTar = join(tmpDir, "main.tar");
+    const mkTar = await runCmd("tar", ["-cf", outTar, "-C", shallowDir, "."]);
+    if (!mkTar.ok) throw new Error(`shallow tar archive failed: ${mkTar.stderr.trim()}`);
+    return { baseSha, seedDir, baseArchivePath: outTar, isShallowTar: true };
+  }
+  return { baseSha, seedDir, baseArchivePath: outBundle, isShallowTar: false };
 }
 
 async function loadIssueDetails(key: string, repoDir: string, cliTitle: string | null, cliDesc: string | null) {
@@ -1071,13 +1143,17 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
 
     const mainBundle = join(tmpDir, "main.bundle");
     const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead);
-    await actorUploadFile(proxyA.url, mainBundle, "/work/main.bundle");
+    const remoteBasePath = base.isShallowTar ? "/work/main.tar" : "/work/main.bundle";
+    const baseCloneStep = base.isShallowTar
+      ? "rm -rf /work/base.git /work/repo && mkdir -p /work/base.git && tar -xf /work/main.tar -C /work/base.git && rm -f /work/main.tar && git -c core.hooksPath=/dev/null clone -b main file:///work/base.git /work/repo && rm -rf /work/base.git"
+      : "rm -rf /work/repo && git -c core.hooksPath=/dev/null clone -b main /work/main.bundle /work/repo && rm -f /work/main.bundle";
+
+    await actorUploadFile(proxyA.url, base.baseArchivePath, remoteBasePath);
 
     const initGit = await actorRunProcess(proxyA.url, {
       command: [
         "set -eu",
-        "rm -rf /work/repo",
-        `git -c core.hooksPath=/dev/null clone -b main /work/main.bundle /work/repo`,
+        baseCloneStep,
         `cd /work/repo`,
         `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(slugBranch)} main`,
         "mkdir -p /work/claude",
@@ -1107,79 +1183,110 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
     await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir).catch(() => {});
 
     if (exitCode !== 0) {
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason: reason ?? "claude failed" }), [claudeToken]));
       return exitCode;
     }
 
-    // Export Actor 1 bundle and sanitize on controller before forwarding to Actor 2
-    const packProc = await actorRunProcess(proxyA.url, {
-      command: `git -c safe.directory=/work/repo -C /work/repo bundle create /work/out.bundle ${shellQuote(slugBranch)}`,
+    // Export Actor 1 delta bundle (`main..slugBranch`) and sanitize on controller before forwarding to Actor 2
+    const countProc = await actorRunProcess(proxyA.url, {
+      command: `git -c safe.directory=/work/repo -C /work/repo rev-list --count main..${shellQuote(slugBranch)}`,
       cwd: "/work",
-      timeoutMs: 120_000,
+      timeoutMs: 60_000,
     });
-    if (packProc.code !== 0) {
+    if (countProc.code !== 0) {
       exitCode = 8;
-      reason = `Actor 1 bundle export failed: ${packProc.stderr}`;
+      reason = `Actor 1 commit count failed: ${countProc.stderr}`;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
       return exitCode;
     }
+    const commitCount = Number(countProc.stdout.trim());
+    let changedFiles: string[] = [];
+    let verifiedBundle: string | null = null;
 
-    const outBundle = join(tmpDir, "out.bundle");
-    await actorDownloadFile(proxyA.url, "/work/out.bundle", outBundle);
-    const outStat = Deno.lstatSync(outBundle);
-    if (!outStat.isFile || outStat.isSymlink || outStat.size > 100 * 1024 * 1024) {
-      exitCode = 8;
-      reason = "refused non-regular or oversized bundle from Actor 1";
-      return exitCode;
-    }
+    if (commitCount === 0) {
+      if (!args.includes("--allow-empty-diff")) {
+        exitCode = 8;
+        reason = "no changed files to publish";
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
+      headSha = base.baseSha;
+    } else {
+      const packProc = await actorRunProcess(proxyA.url, {
+        command: `git -c safe.directory=/work/repo -C /work/repo bundle create /work/out.bundle main..${shellQuote(slugBranch)}`,
+        cwd: "/work",
+        timeoutMs: 120_000,
+      });
+      if (packProc.code !== 0) {
+        exitCode = 8;
+        reason = `Actor 1 delta bundle export failed: ${packProc.stderr}`;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
 
-    const verifyClone = join(tmpDir, "verify-clone");
-    const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone]);
-    if (!cl.ok) {
-      exitCode = 8;
-      reason = `controller clone failed: ${cl.stderr.trim()}`;
-      return exitCode;
-    }
-    const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`]);
-    if (!fe.ok) {
-      exitCode = 8;
-      reason = `bundle fetch failed: ${fe.stderr.trim()}`;
-      return exitCode;
-    }
-    const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`]);
-    headSha = headRes.stdout.trim();
+      const outBundle = join(tmpDir, "out.bundle");
+      await actorDownloadFile(proxyA.url, "/work/out.bundle", outBundle);
+      const outStat = Deno.lstatSync(outBundle);
+      if (!outStat.isFile || outStat.isSymlink || outStat.size > MAX_TRANSFER_BYTES) {
+        exitCode = 8;
+        reason = "refused non-regular or oversized bundle from Actor 1";
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
 
-    const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`]);
-    const changedFiles = parseNulPaths(diffRes.stdout);
+      const verifyClone = join(tmpDir, "verify-clone");
+      const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone]);
+      if (!cl.ok) {
+        exitCode = 8;
+        reason = `controller clone failed: ${cl.stderr.trim()}`;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
+      const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`]);
+      if (!fe.ok) {
+        exitCode = 8;
+        reason = `bundle fetch failed: ${fe.stderr.trim()}`;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
+      const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`]);
+      headSha = headRes.stdout.trim();
 
-    // Run gitleaks + literal secret check before forwarding to Actor 2
-    let secretFindings = 0;
-    const trustedCfg = join(tmpDir, "gitleaks.toml");
-    const baseCfgRes = await runCmd("git", ["-C", verifyClone, "show", `${base.baseSha}:.gitleaks.toml`]);
-    Deno.writeTextFileSync(trustedCfg, gitleaksConfigWithFactoryRules(baseCfgRes.ok ? baseCfgRes.stdout : ""));
-    const gl = await runCmd("gitleaks", [
-      "detect", "--source", verifyClone, "--log-opts", `--diff-merges=first-parent ${base.baseSha}..refs/heads/${slugBranch}`,
-      "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
-    ]);
-    const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`]);
-    const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
-    if (!gl.ok || literalLeak) secretFindings = 1;
+      const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`]);
+      changedFiles = parseNulPaths(diffRes.stdout);
 
-    // Allow zero-file diff only if explicit `--allow-empty-diff` (e.g., smoke check)
-    const effectiveChanged = changedFiles.length === 0 && args.includes("--allow-empty-diff")
-      ? ["__smoke_no_diff__"]
-      : changedFiles;
-    const gate = checkPublish({ changedFiles: effectiveChanged, secretFindings, existingPr: null });
-    if (!gate.ok) {
-      exitCode = 8;
-      reason = gate.reason ?? "publish sanitization gate refused bundle";
-      return exitCode;
-    }
+      // Run gitleaks + literal secret check before forwarding to Actor 2
+      let secretFindings = 0;
+      const trustedCfg = join(tmpDir, "gitleaks.toml");
+      const baseCfgRes = await runCmd("git", ["-C", verifyClone, "show", `${base.baseSha}:.gitleaks.toml`]);
+      Deno.writeTextFileSync(trustedCfg, gitleaksConfigWithFactoryRules(baseCfgRes.ok ? baseCfgRes.stdout : ""));
+      const gl = await runCmd("gitleaks", [
+        "detect", "--source", verifyClone, "--log-opts", `--diff-merges=first-parent ${base.baseSha}..refs/heads/${slugBranch}`,
+        "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
+      ]);
+      const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`]);
+      const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
+      if (!gl.ok || literalLeak) secretFindings = 1;
 
-    const verifiedBundle = join(tmpDir, "verified.bundle");
-    const mkVer = await runCmd("git", ["-C", verifyClone, "bundle", "create", verifiedBundle, `refs/heads/${slugBranch}`, "refs/heads/main"]);
-    if (!mkVer.ok) {
-      exitCode = 8;
-      reason = `verified bundle create failed: ${mkVer.stderr.trim()}`;
-      return exitCode;
+      const effectiveChanged = changedFiles.length === 0 && args.includes("--allow-empty-diff")
+        ? ["__smoke_no_diff__"]
+        : changedFiles;
+      const gate = checkPublish({ changedFiles: effectiveChanged, secretFindings, existingPr: null });
+      if (!gate.ok) {
+        exitCode = 8;
+        reason = gate.reason ?? "publish sanitization gate refused bundle";
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
+
+      verifiedBundle = join(tmpDir, "verified.bundle");
+      const mkVer = await runCmd("git", ["-C", verifyClone, "bundle", "create", verifiedBundle, `main..refs/heads/${slugBranch}`]);
+      if (!mkVer.ok) {
+        exitCode = 8;
+        reason = `verified delta bundle create failed: ${mkVer.stderr.trim()}`;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
     }
 
     // Actor 1 is no longer needed; close its proxy & delete Actor 1 + Secret before Actor 2 runs
@@ -1201,19 +1308,29 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
     });
     proxyB = await startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies);
 
-    await actorUploadFile(proxyB.url, verifiedBundle, "/work/verified.bundle");
+    await actorUploadFile(proxyB.url, base.baseArchivePath, remoteBasePath);
+    let setupCmd = [
+      "set -eu",
+      baseCloneStep,
+    ].join(" && ");
+    if (verifiedBundle) {
+      await actorUploadFile(proxyB.url, verifiedBundle, "/work/verified.bundle");
+      setupCmd += [
+        "",
+        "cd /work/repo",
+        `git -c core.hooksPath=/dev/null fetch /work/verified.bundle ${shellQuote(slugBranch)}:refs/heads/${shellQuote(slugBranch)}`,
+        `git -c core.hooksPath=/dev/null checkout ${shellQuote(slugBranch)}`,
+      ].join(" && ");
+    }
     const setupB = await actorRunProcess(proxyB.url, {
-      command: [
-        "set -eu",
-        "rm -rf /work/repo",
-        `git -c core.hooksPath=/dev/null clone -b ${shellQuote(slugBranch)} /work/verified.bundle /work/repo`,
-      ].join(" && "),
+      command: setupCmd,
       cwd: "/work",
       timeoutMs: 120_000,
     }, { abortSignal: evictionAbort.signal });
     if (setupB.code !== 0) {
       exitCode = 6;
       reason = `Actor 2 git clone failed: ${setupB.stderr}`;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
       return exitCode;
     }
 
@@ -1237,6 +1354,13 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       if (!wfSummary.ok) failParts.push(`workflow failed: ${wfSummary.failedSteps.map((s) => `${s.name}(${s.code})`).join(", ")}`);
       if (!isoSummary.passed) failParts.push(`isolation failed: ${isoSummary.failures.map((f) => f.name).join(", ")}`);
       reason = failParts.join("; ");
+      console.error(redactSecrets(JSON.stringify({
+        key,
+        exit: exitCode,
+        reason,
+        failedSteps: wfSummary.failedSteps,
+        isolationFailures: isoSummary.failures,
+      }), [claudeToken]));
       return exitCode;
     }
 
