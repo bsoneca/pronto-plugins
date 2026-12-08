@@ -583,16 +583,16 @@ export function childEnvFrom(get, extra = {}) {
   return { ...env, ...extra };
 }
 
-const UDP_NETWORK_ERRORS = [
-  "ConnectionRefused", "ConnectionReset", "ConnectionAborted", "NotConnected",
-  "BrokenPipe", "AddrNotAvailable", "NetworkUnreachable", "HostUnreachable",
-];
-
 /** Classifies one UDP DNS probe: only a network error from send, or no reply within the wait, is blocked.
  * Any other error (missing --unstable-net, PermissionDenied) fails the probe.
  * @param {{ sendError?: string|null, replyBytes?: number, waitMs?: number }} r
  */
 export function classifyUdpResult(r) {
+  // Defined inside: the function is injected into the actor as source text (.toString()) and must be self-contained.
+  const UDP_NETWORK_ERRORS = [
+    "ConnectionRefused", "ConnectionReset", "ConnectionAborted", "NotConnected",
+    "BrokenPipe", "AddrNotAvailable", "NetworkUnreachable", "HostUnreachable",
+  ];
   const ms = Number(r?.waitMs ?? 0);
   if (r?.sendError) {
     return UDP_NETWORK_ERRORS.includes(r.sendError)

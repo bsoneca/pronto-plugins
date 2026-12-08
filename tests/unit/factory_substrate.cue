@@ -410,6 +410,8 @@ cases: {
 		{call: "factoryrun.childEnvFromObject", args: [{CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], expect: {}},
 		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin"}, {GIT_TERMINAL_PROMPT: "0"}], expect: {PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "0"}},
 	]}
+		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "NetworkUnreachable", waitMs: 2}], holds: {blocked: true}, why: "the source injected into the actor must not lean on module-level names (a ReferenceError there)"},
+		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false}},
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},

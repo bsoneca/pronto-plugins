@@ -351,3 +351,15 @@ export async function importAttributionFlow() {
 export function childEnvFromObject(env, extra) {
   return childEnvFrom((name) => env[name], extra);
 }
+
+/** classifyTcpReply over a text reply, as the bytes the actor would read. */
+export function classifyTcpText(target, text) {
+  return classifyTcpReply(target, { kind: 'data', bytes: [...new TextEncoder().encode(text)] });
+}
+
+/** Runs a function the way the actor does: only its own source text (fn.toString()), in a scope with no module bindings. */
+export function runInjected(fnName, ...args) {
+  const fns = { classifyTcpReply, classifyUdpResult };
+  const fn = new Function(`${fns[fnName].toString()}\nreturn ${fnName};`)();
+  return fn(...args);
+}
