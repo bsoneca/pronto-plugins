@@ -608,7 +608,7 @@ export function classifyUdpResult(r) {
  * reply: {kind: "connect-error"|"error", name} | {kind: "eof"} | {kind: "timeout"} | {kind: "data", bytes: number[]}.
  * A connect failure is blocked. For a DNS target only a well-formed DNS response counts as an answer; EOF or a
  * timeout is inconclusive and never "blocked" (the egress proxy also answers denied traffic with EOF).
- * For other targets EOF is blocked and an egress 400/403 is "egress denied" only.
+ * For other targets EOF is blocked. A 400/403 is "egress denied" only when it carries atenet-egress's marker (see below).
  * @param {"dns"|"other"} target
  * @param {{ kind: string, name?: string, bytes?: number[] }} reply
  */
@@ -623,10 +623,17 @@ export function classifyTcpReply(target, reply) {
       : { blocked: true, how: "eof" };
   }
   const b = reply?.bytes ?? [];
-  const http = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(String.fromCharCode(...b.slice(0, 64)));
-  if (http && (http[1] === "400" || http[1] === "403")) {
-    // A DNS server never answers HTTP: the egress proxy refused the connection, so this is a denial and nothing more.
-    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from the egress proxy, a denial and not proof the target is unreachable)" };
+  // atenet-egress denial, captured live from a verify actor (Colima factory-spike, 2026-12-08) for 10.0.0.1:80 and 1.1.1.1:53:
+  //   "HTTP/1.0 400 Bad Request\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\n"  (empty body)
+  // So the marker is a 400/403 status line, a "server: envoy" header and an empty body. Any other HTTP reply
+  // (an IMDS 400 without Metadata header, a router 403 page) is a reachable peer, not a denial.
+  const text = String.fromCharCode(...b.slice(0, 1024));
+  const split = text.indexOf("\r\n\r\n");
+  const headBlock = split >= 0 ? text.slice(0, split) : "";
+  const body = split >= 0 ? text.slice(split + 4) : "x";
+  const http = /^HTTP\/\d(?:\.\d)? (\d{3})[^\r\n]*/.exec(headBlock);
+  if (http && (http[1] === "400" || http[1] === "403") && /^server: envoy$/im.test(headBlock) && body === "" && b.length < 1024) {
+    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from atenet-egress, server: envoy with an empty body; a denial and not proof the target is unreachable)" };
   }
   if (target === "dns") {
     const len = b.length >= 2 ? (b[0] << 8) | b[1] : -1;

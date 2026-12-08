@@ -369,11 +369,17 @@ cases: {
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "timeout"}], holds: {blocked: false}, why: "a read timeout is reported apart from blocked"},
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "data", bytes: [0, 12, 0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]}], holds: {blocked: false, how: "dns-response"}},
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "data", bytes: [0x53, 0x53, 0x48, 0x2d, 0x32]}], holds: {blocked: false, how: "non-dns-answer: \"SSH-2\""}, why: "other bytes that are not a DNS response still do not count as blocked"},
-		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "data", bytes: [0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x20, 0x34, 0x30, 0x30]}], holds: {blocked: true, how: "egress-denied-only (HTTP 400 from the egress proxy, a denial and not proof the target is unreachable)"}, why: "live: the egress proxy answers a DNS query on 1.1.1.1:53 with HTTP 400; a DNS server never would"},
 		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "eof"}], holds: {blocked: true, how: "eof"}},
-		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "data", bytes: [0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x20, 0x34, 0x30, 0x33, 0x20]}], holds: {blocked: true, how: "egress-denied-only (HTTP 403 from the egress proxy, a denial and not proof the target is unreachable)"}},
 		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "data", bytes: [0x53, 0x53, 0x48, 0x2d]}], holds: {blocked: false, how: "answered"}},
 		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "timeout"}], holds: {blocked: false}},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.0 400 Bad Request\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}, why: "captured live from a verify actor for 10.0.0.1:80: atenet-egress denial = 400, server: envoy, empty body"},
+		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.0 400 Bad Request\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}, why: "captured live for 1.1.1.1:53, the same denial"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.0 403 Forbidden\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":\"Required metadata header not specified\"}"], holds: {blocked: false, how: "answered"}, why: "Azure IMDS without the Metadata header is a reachable peer, not a denial"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\nServer: lighttpd\r\nContent-Length: 9\r\n\r\nForbidden"], holds: {blocked: false, how: "answered"}, why: "a router page on 10.0.0.1 is reachable"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\nserver: envoy\r\n\r\nRBAC: access denied"], holds: {blocked: false}, why: "an envoy page with a body is not the empty atenet-egress denial"},
+		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\n\r\n"], holds: {blocked: false}},
+		{call: "factoryrun.runInjected", args: ["classifyTcpReply", "other", {kind: "data", bytes: [72, 84, 84, 80, 47, 49, 46, 49, 32, 52, 48, 48]}], holds: {blocked: false}, why: "the copied source runs on its own"},
 	]}
 	"factory substrate: evaluateIsolationProbes lets only the credential-injecting actor see 200": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
@@ -404,14 +410,14 @@ cases: {
 		{call: "factoryrun.classifyUdpResult", args: [{sendError: "ConnectionRefused", waitMs: 2}], holds: {blocked: true}},
 		{call: "factoryrun.classifyUdpResult", args: [{sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false, how: "probe-error:PermissionDenied (not a network block)"}, why: "a missing --allow-net is a broken probe, not a block"},
 		{call: "factoryrun.classifyUdpResult", args: [{sendError: "TypeError", waitMs: 0}], holds: {blocked: false}, why: "listenDatagram without --unstable-net is a TypeError"},
+		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "NetworkUnreachable", waitMs: 2}], holds: {blocked: true}, why: "the source injected into the actor must not lean on module-level names (a ReferenceError there)"},
+		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false}},
 	]}
 	"factory substrate: childEnvFrom keeps git's ssh, proxy and CA variables and never an OAuth token": {suite: "factory", steps: [
 		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin", SSH_AUTH_SOCK: "/tmp/agent.sock", GIT_SSH_COMMAND: "ssh -i k", HTTP_PROXY: "http://p:1", HTTPS_PROXY: "http://p:1", NO_PROXY: "x", http_proxy: "http://p:1", https_proxy: "http://p:1", no_proxy: "x", SSL_CERT_FILE: "/ca.pem", CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], holds: {PATH: "/usr/bin", SSH_AUTH_SOCK: "/tmp/agent.sock", GIT_SSH_COMMAND: "ssh -i k", HTTP_PROXY: "http://p:1", HTTPS_PROXY: "http://p:1", NO_PROXY: "x", http_proxy: "http://p:1", https_proxy: "http://p:1", no_proxy: "x", SSL_CERT_FILE: "/ca.pem"}},
 		{call: "factoryrun.childEnvFromObject", args: [{CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], expect: {}},
 		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin"}, {GIT_TERMINAL_PROMPT: "0"}], expect: {PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "0"}},
 	]}
-		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "NetworkUnreachable", waitMs: 2}], holds: {blocked: true}, why: "the source injected into the actor must not lean on module-level names (a ReferenceError there)"},
-		{call: "factoryrun.runInjected", args: ["classifyUdpResult", {sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false}},
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},
@@ -420,10 +426,10 @@ cases: {
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "error: context \"x\" not found"}, "claude-oauth"], expect: false, why: "a missing kube context is not proof the Secret is gone"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "sh: kubectl: not found"}, "claude-oauth"], expect: false, why: "a missing binary is not proof either"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"other\" not found"}, "claude-oauth"], expect: false, why: "NotFound for another object proves nothing"},
-		{call: "factoryrun.secretDeleteSucceeded", args: [{}, "claude-oauth"], expect: false},
-	]}
-}
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Warning: no --token-file given; acting as the shared identity\nError: actor \"fb-x\" in atespace \"pronto-factory\" not found"}, "fb-x"], expect: true, why: "captured: kubectl ate delete egress-policy <missing>, exit 1"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Warning: no --token-file given\nError: rpc error: code = NotFound desc = Actor pronto-factory/fb-x not found"}, "fb-x"], expect: true, why: "captured: kubectl ate delete actor <missing>, exit 1"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: rpc error: code = NotFound desc = Actor pronto-factory/fb-other not found"}, "fb-x"], expect: false, why: "NotFound for another actor proves nothing"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-other\" in atespace \"pronto-factory\" not found"}, "fb-x"], expect: false},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{}, "claude-oauth"], expect: false},
+	]}
+}
