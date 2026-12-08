@@ -151,7 +151,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: "localhost:5001/pronto-factory-actor@sha256:b247b2251c9723636fc868d90effb1ffcd9697173590f50a20b0d23c7db79509"
+				image: "localhost:5001/pronto-factory-actor@sha256:7c451928d17f5132ecf36563112855bec3f6b0504812fb5272c1bb20a7384c0b"
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
@@ -349,6 +349,8 @@ cases: {
 		}},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"]}]},
 		{get: "commands.0", matches: "cue-0\\.18"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess", "tools/machine"]}]},
+		{get: "commands.length", expect: 3},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/aprende"]}], throws: "unsupported or excluded pronto target"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
