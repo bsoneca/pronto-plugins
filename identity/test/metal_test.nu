@@ -155,4 +155,11 @@ assert equal ($fbc.env | where name == FACEBOOK_APP_SECRET | first).valueFrom.se
 assert equal ($fbc.env | where name == FACEBOOK_APP_ID | first).value "1848912399584947"
 assert equal ($c.env | where name == FACEBOOK_APP_SECRET | length) 0 "a broker with no Facebook holds no Facebook secret"
 print "identity metal: facebook"
+
+# GitHub: the client id is plain env, the secret is the Secret's, and a broker with no GitHub names none.
+let gh = (metal manifests --domain id.example.com --sources (metal sources) --settings [{name: "GITHUB_CLIENT_ID", value: "Ov23liexample"}] --github | split row "---\n" | each { from yaml })
+let ghc = ($gh | where kind == Deployment | first).spec.template.spec.containers.0
+assert equal ($ghc.env | where name == GITHUB_CLIENT_SECRET | first).valueFrom.secretKeyRef {name: "identity-broker", key: GITHUB_CLIENT_SECRET}
+assert equal ($c.env | where name == GITHUB_CLIENT_SECRET | length) 0 "a broker with no GitHub holds no GitHub secret"
+print "identity metal: github"
 print "identity metal: --secrets"
