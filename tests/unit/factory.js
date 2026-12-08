@@ -14,6 +14,8 @@ import {
   secretDeleteSucceeded,
   childEnvFrom,
   classifyTcpReply,
+  classifyHttpsResult,
+  capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
   kindClusterConfigYaml,
@@ -33,6 +35,8 @@ export {
   secretDeleteSucceeded,
   childEnvFrom,
   classifyTcpReply,
+  classifyHttpsResult,
+  capTranscriptEntries,
   classifyUdpResult,
   evaluateWorkflowRun,
   kindClusterConfigYaml,
@@ -359,7 +363,8 @@ export function classifyTcpText(target, text) {
 
 /** Runs a function the way the actor does: only its own source text (fn.toString()), in a scope with no module bindings. */
 export function runInjected(fnName, ...args) {
-  const fns = { classifyTcpReply, classifyUdpResult };
-  const fn = new Function(`${fns[fnName].toString()}\nreturn ${fnName};`)();
+  const fns = { classifyTcpReply, classifyHttpsResult, classifyUdpResult };
+  // Every injected function is in scope together, as in the actor's script, so one may call another.
+  const fn = new Function(`${Object.values(fns).map((f) => f.toString()).join('\n')}\nreturn ${fnName};`)();
   return fn(...args);
 }

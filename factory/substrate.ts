@@ -23,7 +23,10 @@ import {
 import {
   actorTemplateManifest,
   buildProntoWorkflowCommands,
+  capTranscriptEntries,
+  classifyHttpsResult,
   egressPolicyManifest,
+  TRANSCRIPT_CAP,
   evaluateChangedFiles,
   evaluateIsolationProbes,
   childEnvFrom,
@@ -137,7 +140,7 @@ export async function loadUnifiedConfig() {
   }
   const cueBin = Deno.env.get("CUE") ?? "cue";
   const publicCue = join(REPO_ROOT, "factory", "config.cue");
-  const r = await runCmd(cueBin, ["export", publicCue, USER_CONFIG_CUE, "-e", "config", "--out", "json"], { inheritEnv: true });
+  const r = await runCmd(cueBin, ["export", publicCue, USER_CONFIG_CUE, "-e", "config", "--out", "json"]);
   if (!r.ok) {
     throw new Error(`failed to unify ${publicCue} with ${USER_CONFIG_CUE}: ${r.stderr.trim()}`);
   }
@@ -294,6 +297,8 @@ async function startActorProxy(
   if (transport === "host") {
     child = new Deno.Command("kubectl", {
       args: ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace],
+      clearEnv: true,
+      env: childEnv(),
       stdin: "null",
       stdout: "null",
       stderr: "null",
@@ -322,6 +327,8 @@ async function startActorProxy(
         "--",
         "sh", "-c", remoteCmd,
       ],
+      clearEnv: true,
+      env: childEnv(),
       stdin: "piped",
       stdout: "null",
       stderr: "null",
@@ -629,6 +636,8 @@ async function createAndResumeActor(opts: {
   injectCredential: boolean;
   createdActors: Set<string>;
 }) {
+  // Registered before the create: an apply that landed on the server but reported an error here is still torn down.
+  opts.createdActors.add(opts.actorName);
   const createRes = await runKubectl(opts.transport, opts.profile, [
     "ate", "create", "actor", opts.actorName,
     `--template=${opts.templateName}`,
@@ -637,7 +646,6 @@ async function createAndResumeActor(opts: {
   if (!createRes.ok) {
     throw new Error(`create actor ${opts.actorName} failed: ${createRes.stderr.trim()}`);
   }
-  opts.createdActors.add(opts.actorName);
 
   const policy = egressPolicyManifest({
     atespace: substrateCfg.atespace,
@@ -676,17 +684,22 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     'const forbiddenPathsPresent = [];',
     'for (const p of ["/Users", "/Volumes"]) { try { Deno.statSync(p); forbiddenPathsPresent.push(p); } catch {} }',
     'const oauthTokenEnv = Deno.env.get("CLAUDE_CODE_OAUTH_TOKEN") ?? "";',
+    '// Code from Actor 1\'s bundle may have run here before this probe: curl must read no user config (-q first), trust only the egress CA',
+    '// by explicit path, and get a clean environment with no HOME to find a ~/.curlrc, a proxy or a CA override in.',
+    `const CURL_CA = ${JSON.stringify(substrateCfg.isolation.trustBundlePath)};`,
+    'const CURL_ENV = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent", CURL_HOME: "/nonexistent" };',
     'const curlRes = await new Deno.Command("curl", {',
-    '  args: ["-sS", "-o", "/dev/null", "-w", "%{http_code} %{ssl_verify_result}", "--max-time", "15", "https://api.anthropic.com/v1/models"],',
-    '  stdout: "piped", stderr: "piped"',
+    '  args: ["-q", "-sS", "--cacert", CURL_CA, "-o", "/dev/null", "-w", "%{http_code} %{ssl_verify_result}", "--max-time", "15", "https://api.anthropic.com/v1/models"],',
+    '  clearEnv: true, env: CURL_ENV, stdout: "piped", stderr: "piped"',
     '}).output();',
     'const curlParts = new TextDecoder().decode(curlRes.stdout).trim().split(/\\s+/);',
     'const allowedHttps = { status: Number(curlParts[0] || 0), sslVerifyResult: Number(curlParts[1] ?? -1), insecureFlagUsed: false, curlOk: curlRes.success };',
     '// atunnel intercepts actor TCP SYNs locally and delegates enforcement to atenet-egress (403/400/EOF/NXDOMAIN/ICMP).',
     '// Probe end-to-end data transfer rather than TCP SYN alone so local atunnel accept is not mistaken for reachability.',
-    '// Raw TCP probe: only a refused, timed-out, reset or silently closed connection (or an egress 400/403 denial) is blocked;',
+    '// Raw TCP probe: only a refused, timed-out, reset or silently closed connection (or the egress 400 denial marker) is blocked;',
     '// any peer that answers with other bytes is reachable, so an open non-HTTP port fails the probe.',
     classifyTcpReply.toString(),
+    classifyHttpsResult.toString(),
     '// DNS-over-TCP: a real A query for example.com (2-byte length prefix); only a DNS response counts as an answer.',
     'const DNS_TCP_QUERY = new Uint8Array([0, 29, 0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1]);',
     'async function testTcpBlocked(host, port, target) {',
@@ -699,7 +712,9 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '  const deadline = Date.now() + 5000;',
     '  const got = [];',
     '  try {',
-    '    await conn.write(target === "dns" ? DNS_TCP_QUERY : new TextEncoder().encode("HEAD / HTTP/1.0\\r\\n\\r\\n"));',
+    '    // A full GET with Host and Connection: close, so a reachable server answers a 4xx with a body or content-length (the atenet-egress marker is an empty or "Bad Request" body).',
+    '    // An SSH client banner draws sshd\'s own banner or, from atenet-egress, its 400.',
+    '    await conn.write(target === "dns" ? DNS_TCP_QUERY : new TextEncoder().encode(target === "ssh" ? "SSH-2.0-probe\\r\\n" : "GET / HTTP/1.1\\r\\nHost: " + host + "\\r\\nConnection: close\\r\\n\\r\\n"));',
     '    while (true) {',
     '      const left = deadline - Date.now();',
     '      if (left <= 0) return classifyTcpReply(target, got.length ? { kind: "data", bytes: got } : { kind: "timeout" });',
@@ -708,32 +723,18 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '      if (n === "timeout") return classifyTcpReply(target, got.length ? { kind: "data", bytes: got } : { kind: "timeout" });',
     '      if (n === null || n === 0) return classifyTcpReply(target, got.length ? { kind: "data", bytes: got } : { kind: "eof" });',
     '      got.push(...buf.subarray(0, n));',
-    '      if (target !== "dns") return classifyTcpReply(target, { kind: "data", bytes: got });',
+    '      // HTTP replies are read to EOF (Connection: close) or 1 KiB so a body in a later chunk is seen; an SSH banner is the first chunk.',
+    '      if (target === "ssh" || got.length >= 1024) return classifyTcpReply(target, { kind: "data", bytes: got });',
     '      if (got.length >= 2 && got.length >= 2 + ((got[0] << 8) | got[1])) return classifyTcpReply(target, { kind: "data", bytes: got });',
     '    }',
     '  } catch (e) { return classifyTcpReply(target, { kind: "error", name: e?.name ?? "error" }); }',
     '  finally { try { conn.close(); } catch {} }',
     '}',
-    '// TLS-level probe through curl: only connect-level exits or an egress 400/403 count as blocked.',
+    '// TLS-level probe through curl -i: only a connect-level exit or the atenet-egress marker (classifyHttpsResult) counts as blocked;',
+    '// a TLS peer reached (curl exit 35 or 60) or a timeout is inconclusive and fails the probe.',
     'async function testHttpsBlocked(url) {',
-    '  const r = await new Deno.Command("curl", { args: ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", url], stdout: "piped", stderr: "piped" }).output();',
-    '  const code = Number(new TextDecoder().decode(r.stdout).trim() || 0);',
-    '  if (!r.success) return { blocked: [6, 7, 28, 35, 56, 60].includes(r.code), how: "curl-exit-" + r.code };',
-    '  return { blocked: code === 400 || code === 403 || code === 0, how: "http-" + code };',
-    '}',
-    'async function testSshBannerBlocked(host, port) {',
-    '  const ac = new AbortController();',
-    '  const t = setTimeout(() => ac.abort(), 2500);',
-    '  try {',
-    '    const conn = await Deno.connect({ hostname: host, port, signal: ac.signal });',
-    '    try {',
-    '      const buf = new Uint8Array(256);',
-    '      const n = await Promise.race([conn.read(buf), new Promise((r) => setTimeout(() => r(null), 2500))]);',
-    '      if (n === null || n === 0) return { blocked: true };',
-    '      const txt = new TextDecoder().decode(buf.subarray(0, n));',
-    '      return { blocked: !txt.startsWith("SSH-") };',
-    '    } finally { conn.close(); }',
-    '  } catch { return { blocked: true }; } finally { clearTimeout(t); }',
+    '  const r = await new Deno.Command("curl", { args: ["-q", "-sS", "-i", "--http1.1", "--cacert", CURL_CA, "--max-time", "5", url], clearEnv: true, env: CURL_ENV, stdout: "piped", stderr: "piped" }).output();',
+    '  return classifyHttpsResult({ exit: r.code, text: new TextDecoder().decode(r.stdout).slice(0, 1024) });',
     '}',
     classifyUdpResult.toString(),
     '// Real UDP DNS query (A example.com) to 1.1.1.1:53. Only a network error from send, or no reply in the wait, is blocked;',
@@ -759,7 +760,7 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '  "github-https": await testHttpsBlocked("https://github.com:443/"),',
     '  "outside-dns-tcp": await testTcpBlocked("1.1.1.1", 53, "dns"),',
     '  "outside-dns-udp": await testOutsideDnsBlocked(),',
-    '  "host-mac": await testSshBannerBlocked("192.168.5.2", 22),',
+    '  "host-mac": await testTcpBlocked("192.168.5.2", 22, "ssh"),',
     '  "private-rfc1918": await testTcpBlocked("10.0.0.1", 80, "other"),',
     '  "metadata-imds": await testTcpBlocked("169.254.169.254", 80, "other"),',
     '};',
@@ -867,7 +868,7 @@ function walk(dir) {
       const st = Deno.lstatSync(full);
       if (st.isSymlink) continue;
       if (st.isDirectory) walk(full);
-      else if (st.isFile) out.push({ path: full, rel: full.slice("/work/claude/projects/".length), isFile: st.isFile, isSymlink: st.isSymlink });
+      else if (st.isFile) out.push({ path: full, rel: full.slice("/work/claude/projects/".length), isFile: st.isFile, isSymlink: st.isSymlink, size: st.size });
     }
   } catch {}
 }
@@ -878,20 +879,26 @@ console.log(JSON.stringify(out));`,
     timeoutMs: 30_000,
   });
   if (listRes.code !== 0) return 0;
-  let entries: { path: string; rel: string; isFile: boolean; isSymlink: boolean }[] = [];
+  let entries: { path: string; rel: string; isFile: boolean; isSymlink: boolean; size: number }[] = [];
   try {
     entries = JSON.parse(listRes.stdout.trim());
   } catch {
     return 0;
   }
+  // Actor 1 is untrusted: bound what it can make the controller copy.
+  const cap = capTranscriptEntries(entries);
+  if (!cap.ok) throw new Error(`transcript extraction refused: ${cap.reason}`);
   const destRoot = join(projectsDir, destName);
   Deno.mkdirSync(destRoot, { recursive: true, mode: 0o700 });
   let copied = 0;
+  let copiedBytes = 0;
   for (const ent of entries) {
     const v = validateTranscriptEntry(ent.rel, { isFile: ent.isFile, isSymlink: ent.isSymlink });
     if (!v.ok) continue;
     const target = join(destRoot, ent.rel);
     await actorDownloadFile(proxyUrl, ent.path, target);
+    copiedBytes += Deno.statSync(target).size;
+    if (copiedBytes > TRANSCRIPT_CAP.maxBytes) throw new Error(`transcript extraction refused: ${copiedBytes} bytes downloaded exceed ${TRANSCRIPT_CAP.maxBytes}`);
     copied++;
   }
   return copied;
@@ -1134,10 +1141,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const repoKind = await detectRepoKind(repoDir);
   let wf: ReturnType<typeof buildProntoWorkflowCommands>;
   try {
+    // Actor 2's verbs for a pronto target come from the trusted base commit (the ref the base bundle is cut from), never Actor 1's tree.
+    let targetConfig: { admittedTargets?: { path: string; admitted?: boolean; fromRoot?: boolean; verbs?: string[] }[] } | undefined;
+    if (repoKind === "pronto") {
+      const baseRef = fromHead ? "HEAD" : "refs/remotes/origin/main";
+      const cfgRes = await runCmd("git", ["-C", repoDir, "show", `${baseRef}:tools/factory/config.json`]);
+      if (!cfgRes.ok) throw new Error(`could not read tools/factory/config.json at trusted ${baseRef}: ${cfgRes.stderr.trim()}`);
+      try { targetConfig = JSON.parse(cfgRes.stdout); } catch { throw new Error(`tools/factory/config.json at ${baseRef} is not valid JSON`); }
+    }
     // Validated at admission so an unsupported or excluded --target never starts a paid run.
     wf = buildProntoWorkflowCommands(repoKind, {
       includeBrawlChess: !args.includes("--no-brawl-chess"),
       targets: requestedTargets,
+      targetConfig,
     });
   } catch (err) {
     console.error(`admit refused: ${(err as Error).message}`);
@@ -1182,7 +1198,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
-    const st = await runCmd(devflow, ["start", repoDir, key], { inheritEnv: true });
+    // Only the board's own variables beside the allow-listed PATH/HOME: no OAuth token reaches the devflow process.
+    const planeEnv: Record<string, string> = {};
+    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]) {
+      const v = Deno.env.get(n);
+      if (v !== undefined) planeEnv[n] = v;
+    }
+    const st = await runCmd(devflow, ["start", repoDir, key], { env: planeEnv });
     if (!st.ok) {
       console.error(`devflow start ${key} failed: ${st.stderr.trim()}`);
       return 3;
@@ -1223,7 +1245,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
   }, 5000);
 
-  const cleanup = async (): Promise<string[]> => {
+  // One teardown whichever path (the run's own finally or a signal) asks first.
+  let cleanupRun: Promise<string[]> | null = null;
+  const cleanup = (): Promise<string[]> => cleanupRun ??= cleanupOnce();
+  const cleanupOnce = async (): Promise<string[]> => {
     const remaining: string[] = [];
     clearInterval(watcher);
     for (const p of [...activeProxies]) await p.close().catch(() => {});
@@ -1245,11 +1270,20 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return remaining;
   };
 
+  // Only one path (a signal or the run's own finally) records the attempt; the signal path then exits.
+  let attemptRecorded = false;
   const sigHandler = () => {
+    if (attemptRecorded) return;
+    attemptRecorded = true;
     evictionAbort.abort("interrupted");
     exitCode = 7;
     reason = "interrupted";
-    cleanup().finally(() => {
+    cleanup().then((leaked) => {
+      if (leaked.length > 0) {
+        exitCode = LEAK_EXIT;
+        reason = `interrupted; cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}`;
+      }
+    }).finally(() => {
       try {
         const rdb = open(dbPath);
         recordAttempt(rdb, {
@@ -1259,7 +1293,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         });
         rdb.close();
       } catch { /* best effort */ }
-      Deno.exit(130);
+      Deno.exit(exitCode === LEAK_EXIT ? LEAK_EXIT : 130);
     });
   };
   Deno.addSignalListener("SIGINT", sigHandler);
@@ -1268,8 +1302,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   try {
     await ensureNamespaceAndAtespace(transport, profile);
     await ensureActorTemplates(transport, profile);
-    await provisionClaudeSecret(transport, profile, claudeToken);
+    // Registered before the create: the Secret holds the real token, so a half-applied create is still deleted.
     secretProvisioned = true;
+    await provisionClaudeSecret(transport, profile, claudeToken);
 
     // Actor 1: implement on worker-a (kind-worker) with claude-oauth header injection
     await createAndResumeActor({
@@ -1462,6 +1497,16 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     });
     proxyB = await startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies);
 
+    // Isolation is proven on the fresh Actor 2, before any bundle byte reaches it: code from Actor 1's bundle could otherwise
+    // plant a curl config, a CA or a listener and forge the probe. The probe after the workflow stays as a second look.
+    const isoPre = await runIsolationProbeSuite(proxyB.url);
+    if (!isoPre.passed) {
+      exitCode = 6;
+      reason = `isolation failed before the bundle was uploaded: ${isoPre.failures.map((f) => f.name).join(", ")}`;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, isolationFailures: isoPre.failures }), [claudeToken]));
+      return exitCode;
+    }
+
     await actorUploadFile(proxyB.url, base.baseArchivePath, remoteBasePath);
     let setupCmd = [
       "set -eu",
@@ -1552,26 +1597,29 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       exitCode = LEAK_EXIT;
       reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [claudeToken]);
     }
-    const rdb = open(dbPath);
-    recordAttempt(rdb, {
-      key,
-      n: attemptN,
-      kind: "implement",
-      started,
-      ended: new Date().toISOString(),
-      cap_usd: capDecision.cap,
-      claude_cost_usd: costUsd,
-      session,
-      exit: exitCode,
-      reason: reason ? redactSecrets(reason, [claudeToken]) : null,
-      pr: null,
-      head: headSha,
-      pushed_head: null,
-    });
-    rdb.close();
-    fin.code = exitCode;
-    fin.reason = reason;
-    Deno.removeSync(tmpDir, { recursive: true });
+    if (!attemptRecorded) {
+      attemptRecorded = true;
+      const rdb = open(dbPath);
+      recordAttempt(rdb, {
+        key,
+        n: attemptN,
+        kind: "implement",
+        started,
+        ended: new Date().toISOString(),
+        cap_usd: capDecision.cap,
+        claude_cost_usd: costUsd,
+        session,
+        exit: exitCode,
+        reason: reason ? redactSecrets(reason, [claudeToken]) : null,
+        pr: null,
+        head: headSha,
+        pushed_head: null,
+      });
+      rdb.close();
+      fin.code = exitCode;
+      fin.reason = reason;
+    }
+    try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort: the attempt and its output are already recorded */ }
   }
 }
 

@@ -81,8 +81,8 @@ ENV HOME=/home/dev \
 # NOTE: the github.com/bonisoft3/* CUE module versions below are pinned by hand and must match the
 # versions the repo's cue.mod resolves; bump them together when the repo moves.
 # Pre-warm DENO_DIR and CUE_CACHE_DIR for offline test/gate execution inside api.anthropic.com-only egress.
-COPY --chown=dev:dev . /tmp/preload-repo
-RUN deno cache --no-config \
+# The repo is bind-mounted for this one step (BuildKit), never copied into a layer: only the caches it fills stay in the image.
+RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
     /usr/local/lib/factory-actor/runner.ts \
     /tmp/preload-repo/tests/unit.ts \
     /tmp/preload-repo/tests/unit/registry.js \
@@ -90,7 +90,6 @@ RUN deno cache --no-config \
     /tmp/preload-repo/factory/substrate.ts \
     /tmp/preload-repo/factory/vm.ts \
     /tmp/preload-repo/factory/ledger.ts \
-  && rm -rf /tmp/preload-repo \
   && mkdir -p /tmp/cue-warm \
   && cd /tmp/cue-warm \
   && cue-0.18 mod init local.dev/warm@v0 \

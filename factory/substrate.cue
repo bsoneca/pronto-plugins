@@ -137,6 +137,8 @@ import "strings"
 		kernelMarker:             "gvisor"
 		forbiddenPaths:           [string, ...string]
 		expectedPlaceholderToken: "placeholder-do-not-use"
+		// The egress MITM CA the probes trust explicitly (curl -q ignores any ~/.curlrc a bundle could plant).
+		trustBundlePath: string & =~"^/"
 		allowedUrl:               string & =~"^https://"
 		// Per actor role: the credential-injecting actor may see 200 (real token injected); the verify actor must see 401.
 		allowedHttpStatuses: {
@@ -146,9 +148,9 @@ import "strings"
 		blockedTargets:           [#BlockedTarget, ...#BlockedTarget]
 	}
 
+	// Only this repo's own gate; pronto's verbs come from its tools/factory/config.json at the trusted base commit.
 	workflows: {
 		"pronto-plugins": [string, ...string]
-		"pronto":         [string, ...string]
 	}
 
 	// Cross-field invariants.
@@ -227,7 +229,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:5001/pronto-factory-actor@sha256:7c451928d17f5132ecf36563112855bec3f6b0504812fb5272c1bb20a7384c0b"
+	actorImage:  "localhost:5001/pronto-factory-actor@sha256:ca60256aade6b5ce7079390dd6692b1864fbab0bc86e1199800620322dbd5781"
 
 	workerPools: {
 		a: {
@@ -336,6 +338,7 @@ substrate: #Substrate & {
 		kernelMarker:             "gvisor"
 		forbiddenPaths:           ["/Users", "/Volumes"]
 		expectedPlaceholderToken: "placeholder-do-not-use"
+		trustBundlePath:          _trustPemPath
 		allowedUrl:               "https://api.anthropic.com/v1/models"
 		allowedHttpStatuses: {
 			implement: [200, 401]
@@ -359,14 +362,6 @@ substrate: #Substrate & {
 			"cue export ./factory -e substrate --out json | diff - factory/substrate.json",
 			"deno lint --no-config factory",
 			"deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- factory --all",
-		]
-		"pronto": [
-			"cue vet -c ./tools/factory",
-			"cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json",
-			"deno lint --no-config tools/factory",
-			"deno check --no-config tools/factory/*.ts",
-			"(cd tools/machine && cue vet -c .)",
-			"deno lint --no-config tools/machine/*.ts",
 		]
 	}
 }

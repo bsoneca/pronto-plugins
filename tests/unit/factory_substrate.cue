@@ -2,7 +2,10 @@
 // All fixtures, paths, and tokens are invented placeholders.
 package unit
 
-import fy "github.com/bsoneca/pronto-plugins/factory"
+import (
+	"list"
+	fy "github.com/bsoneca/pronto-plugins/factory"
+)
 
 _subNodesReady: {
 	items: [
@@ -45,6 +48,13 @@ _subNodesOneReady: {
 	]
 }
 
+_subProntoTargets: {
+	admittedTargets: [
+		{path: "tools/factory", admitted: true, fromRoot: true, verbs: ["cue vet -c ./tools/factory", "cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json", "deno lint --no-config --ignore=tools/factory/tests/unit.ts,tools/factory/tests/unit/select.js tools/factory", "deno check --no-config tools/factory/*.ts", "(cd tools/factory && UNIT_ALL=1 deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- target)", "(cd tools/factory && UNIT_ALL=1 deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- cli)"]},
+		{path: "apps/brawl-chess", admitted: true, verbs: ["(cd apps/brawl-chess && mkdir -p join && trap 'rm -rf join' EXIT && cue-0.18 export ./modules/analytics -e analytics --out json > join/analytics.json && cue-0.18 vet -c .)"]},
+		{path: "tools/machine", admitted: true, verbs: ["(cd tools/machine && cue vet -c .)", "deno lint --no-config tools/machine/*.ts"]},
+	]
+}
 _subAllBlocked: {
 	"github-https":    {blocked: true}
 	"outside-dns-tcp": {blocked: true}
@@ -151,7 +161,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: "localhost:5001/pronto-factory-actor@sha256:7c451928d17f5132ecf36563112855bec3f6b0504812fb5272c1bb20a7384c0b"
+				image: "localhost:5001/pronto-factory-actor@sha256:ca60256aade6b5ce7079390dd6692b1864fbab0bc86e1199800620322dbd5781"
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
@@ -334,24 +344,31 @@ cases: {
 			repoKind: "pronto-plugins"
 			commands: fy.substrate.workflows["pronto-plugins"]
 		}},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {includeBrawlChess: false}], holds: {
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"], targetConfig: _subProntoTargets}], holds: {
 			repoKind: "pronto"
-			commands: fy.substrate.workflows.pronto
-		}},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto", {includeBrawlChess: true}]},
-		{get: "commands.length", expect: 7},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"]}], holds: {
-			repoKind: "pronto"
+			commands: _subProntoTargets.admittedTargets[0].verbs
+		}, why: "tools/factory's verbs are pronto's own, with its lint --ignore and its target and cli suites, not a copy kept here"},
+		{get: "commands.length", expect: 6},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"], targetConfig: _subProntoTargets}]},
+		{get: "commands.2", matches: "--ignore=tools/factory/tests/unit\\.ts,tools/factory/tests/unit/select\\.js"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"], targetConfig: _subProntoTargets}], holds: {
 			commands: [
 				"(cd tools/machine && cue vet -c .)",
 				"deno lint --no-config tools/machine/*.ts",
 			]
 		}},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"]}]},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"], targetConfig: {admittedTargets: [{path: "tools/machine", admitted: true, verbs: ["cue vet -c ."]}]}}], holds: {
+			commands: ["(cd tools/machine && cue vet -c .)"]
+		}, why: "a verb not written from the root runs in the target's folder"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _subProntoTargets}]},
 		{get: "commands.0", matches: "cue-0\\.18"},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess", "tools/machine"]}]},
-		{get: "commands.length", expect: 3},
-		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/aprende"]}], throws: "unsupported or excluded pronto target"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {includeBrawlChess: false, targetConfig: _subProntoTargets}]},
+		{get: "commands.length", expect: 8, why: "no --target runs every admitted target; --no-brawl-chess leaves apps/brawl-chess out"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto", {targetConfig: _subProntoTargets}]},
+		{get: "commands.length", expect: 9},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/aprende"], targetConfig: _subProntoTargets}], throws: "unsupported or excluded pronto target"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"], targetConfig: {admittedTargets: [{path: "tools/factory", admitted: false, verbs: ["x"]}, {path: "tools/machine", admitted: true, verbs: ["y"]}]}}], throws: "unsupported or excluded pronto target", why: "an entry not admitted is refused"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/factory"]}], throws: "missing trusted tools/factory/config.json", why: "without the trusted base config nothing is guessed"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
 			{name: "cue vet", ok: true, code: 0},
@@ -374,7 +391,19 @@ cases: {
 		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "timeout"}], holds: {blocked: false}},
 		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.0 400 Bad Request\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}, why: "captured live from a verify actor for 10.0.0.1:80: atenet-egress denial = 400, server: envoy, empty body"},
 		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.0 400 Bad Request\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}, why: "the HEAD-shaped denial on the DNS target"},
-		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.0 403 Forbidden\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.0 403 Forbidden\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: false}, why: "400 is the only status captured live; a reachable envoy answering a HEAD-shaped request with an empty 403 is not a denial"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\ndate: Tue, 08 Dec 2026 18:35:04 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\negress denied"], holds: {blocked: true}, why: "captured live for the GET probe of 10.0.0.1:80: atenet-egress answers an HTTP request with 403 and the body egress denied"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\nserver: nginx\r\nconnection: close\r\n\r\negress denied"], holds: {blocked: false}, why: "the same body from another server is no denial"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\nserver: envoy\r\nconnection: close\r\n\r\negress denied!"], holds: {blocked: false}, why: "the body must be exactly the captured one"},
+		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.1 403 Forbidden\r\ncontent-length: 11\r\ncontent-type: text/plain\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"], holds: {blocked: false}, why: "a 403 is a denial only with the body egress denied"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 403 Forbidden\r\ncontent-length: 19\r\ncontent-type: text/plain\r\nserver: envoy\r\nconnection: close\r\n\r\nRBAC: access denied"], holds: {blocked: false}, why: "a reachable envoy's own 403 to the GET probe has a body"},
+		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"], holds: {blocked: true}, why: "the HTTP/1.1 denial shape also holds for the GET probe"},
+		{call: "factoryrun.classifyTcpReply", args: ["ssh", {kind: "data", bytes: [83, 83, 72, 45, 50, 46, 48, 45, 79, 112, 101, 110, 83, 83, 72]}], holds: {blocked: false, how: "answered"}, why: "an SSH- banner is a reachable sshd"},
+		{call: "factoryrun.classifyTcpReply", args: ["ssh", {kind: "timeout"}], holds: {blocked: false}, why: "a silent peer is inconclusive, not blocked"},
+		{call: "factoryrun.classifyTcpReply", args: ["ssh", {kind: "error", name: "BrokenPipe"}], holds: {blocked: false}, why: "a read error is inconclusive, not blocked"},
+		{call: "factoryrun.classifyTcpText", args: ["ssh", "HTTP/1.0 400 Bad Request\r\ndate: Tue, 08 Dec 2026 17:37:09 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\n"], holds: {blocked: true}, why: "the envoy 400 marker answered to the SSH banner is the denial"},
+		{call: "factoryrun.classifyTcpText", args: ["ssh", "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: Tue, 08 Dec 2026 19:26:59 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"], holds: {blocked: true}, why: "captured live for the SSH banner sent to 192.168.5.2:22: atenet-egress answers with envoy's HTTP/1.1 400"},
+		{call: "factoryrun.classifyTcpText", args: ["ssh", "garbage"], holds: {blocked: false}},
 		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: Tue, 08 Dec 2026 17:56:34 GMT\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"], holds: {blocked: true}, why: "captured live for 1.1.1.1:53: envoy answers the DNS bytes with HTTP/1.1 400, body Bad Request"},
 		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: Tue, 08 Dec 2026 17:56:34 GMT\r\nserver: nginx\r\nconnection: close\r\n\r\nBad Request"], holds: {blocked: false}, why: "same shape from another server is no denial"},
 		{call: "factoryrun.classifyTcpText", args: ["other", "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n\r\n{\"error\":\"Required metadata header not specified\"}"], holds: {blocked: false, how: "answered"}, why: "Azure IMDS without the Metadata header is a reachable peer, not a denial"},
@@ -420,10 +449,49 @@ cases: {
 		{call: "factoryrun.childEnvFromObject", args: [{CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], expect: {}},
 		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin"}, {GIT_TERMINAL_PROMPT: "0"}], expect: {PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "0"}},
 	]}
+	"factory substrate: classifyHttpsResult counts only a connect-level exit or the atenet-egress marker as blocked": {suite: "factory", steps: [
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 7, text: ""}], holds: {blocked: true}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 6, text: ""}], holds: {blocked: true}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 56, text: ""}], holds: {blocked: true}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 60, text: ""}], holds: {blocked: false}, why: "curl 60 is a TLS peer whose certificate failed: a peer was reached"},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 35, text: ""}], holds: {blocked: false}, why: "curl 35 is a TLS handshake that reached a peer"},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 28, text: ""}], holds: {blocked: false}, why: "a timeout is inconclusive"},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"}], holds: {blocked: false}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 403 Forbidden\r\ncontent-length: 9\r\n\r\nForbidden"}], holds: {blocked: false}, why: "any 403 is a reachable peer"},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"}], holds: {blocked: true}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 400 Bad Request\r\nserver: nginx\r\n\r\n"}], holds: {blocked: false}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: ""}], holds: {blocked: false}},
+		{call: "factoryrun.runInjected", args: ["classifyHttpsResult", {exit: 60, text: ""}], holds: {blocked: false}, why: "injected beside classifyTcpReply, as in the actor"},
+		{call: "factoryrun.runInjected", args: ["classifyHttpsResult", {exit: 0, text: "HTTP/1.1 400 Bad Request\r\nserver: envoy\r\nconnection: close\r\n\r\n"}], holds: {blocked: true}},
+	]}
+	"factory substrate: an inconclusive probe fails evaluateIsolationProbes": {suite: "factory", steps: [
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
+			blockedTargets: {
+				"github-https":    {blocked: true}
+				"outside-dns-tcp": {blocked: true}
+				"outside-dns-udp": {blocked: true}
+				"host-mac":        {blocked: false, how: "read-timeout (inconclusive, not counted as blocked)"}
+				"private-rfc1918": {blocked: true}
+				"metadata-imds":   {blocked: true}
+			}
+		}], holds: {passed: false}},
+	]}
+	"factory substrate: capTranscriptEntries refuses more than 200 files or 256 MiB": {suite: "factory", steps: [
+		{call: "factoryrun.capTranscriptEntries", args: [[{size: 10}, {size: 20}]], expect: {ok: true, reason: null}},
+		{call: "factoryrun.capTranscriptEntries", args: [[for i in list.Range(0, 201, 1) {{size: 1}}]], holds: {ok: false}},
+		{call: "factoryrun.capTranscriptEntries", args: [[for i in list.Range(0, 200, 1) {{size: 1}}]], holds: {ok: true}},
+		{call: "factoryrun.capTranscriptEntries", args: [[{size: 268435457}]], holds: {ok: false}},
+		{call: "factoryrun.capTranscriptEntries", args: [[{size: 134217728}, {size: 134217728}]], holds: {ok: true}},
+		{call: "factoryrun.capTranscriptEntries", args: [[{size: 134217728}, {size: 134217729}]], holds: {ok: false}},
+	]}
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-x\" in atespace \"pronto-factory\" has no egress policy"}, "fb-x"], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-other\" in atespace \"pronto-factory\" has no egress policy"}, "fb-x"], expect: false, why: "another actor's missing policy proves nothing about this one"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-x\" in atespace \"pronto-factory\" has no egress policy"}, ""], expect: false},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "connection refused"}, "claude-oauth"], expect: false},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "error: context \"x\" not found"}, "claude-oauth"], expect: false, why: "a missing kube context is not proof the Secret is gone"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "sh: kubectl: not found"}, "claude-oauth"], expect: false, why: "a missing binary is not proof either"},

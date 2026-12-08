@@ -436,7 +436,7 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
 
 /** Builds deterministic Sayt/gate workflow commands for a target repository.
  * @param {string} repoKind
- * @param {{ includeBrawlChess?: boolean, targets?: string[] }} [opts]
+ * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[] }> } }} [opts]
  */
 export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
@@ -453,33 +453,29 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
     };
   }
   if (norm === "pronto") {
-    const brawlCmd = "(cd apps/brawl-chess && mkdir -p join && trap 'rm -rf join' EXIT && cue-0.18 export ./modules/analytics -e analytics --out json > join/analytics.json && cue-0.18 vet -c .)";
-    const targets = Array.isArray(opts.targets) ? opts.targets.map((t) => String(t).replace(/^\.\/+|\/+$/g, "")).filter(Boolean) : [];
-    const cmds = [];
-    if (targets.length > 0) {
-      for (const t of targets) {
-        if (t === "tools/factory") {
-          cmds.push(
-            "cue vet -c ./tools/factory",
-            "cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json",
-            "deno lint --no-config tools/factory",
-            "deno check --no-config tools/factory/*.ts",
-          );
-        } else if (t === "tools/machine") {
-          cmds.push(
-            "(cd tools/machine && cue vet -c .)",
-            "deno lint --no-config tools/machine/*.ts",
-          );
-        } else if (t === "apps/brawl-chess") {
-          cmds.push(brawlCmd);
-        } else {
-          throw new Error(`unsupported or excluded pronto target: ${t}`);
-        }
+    // Actor 2's verbs are pronto's own (tools/factory/config.json admittedTargets[].verbs), read by the controller from the
+    // trusted base commit, never from Actor 1's tree: Actor 1 is untrusted and could rewrite what verifies it.
+    const cfg = opts.targetConfig;
+    const admitted = Array.isArray(cfg?.admittedTargets) ? cfg.admittedTargets.filter((t) => t?.admitted === true) : [];
+    if (admitted.length === 0) {
+      throw new Error("missing trusted tools/factory/config.json admittedTargets for the pronto workflow");
+    }
+    const requested = Array.isArray(opts.targets) ? opts.targets.map((t) => String(t).replace(/^\.\/+|\/+$/g, "")).filter(Boolean) : [];
+    const picked = [];
+    if (requested.length > 0) {
+      for (const t of requested) {
+        const hit = admitted.find((a) => a.path === t);
+        if (!hit) throw new Error(`unsupported or excluded pronto target: ${t}`);
+        picked.push(hit);
       }
     } else {
-      cmds.push(...substrate.workflows.pronto);
-      if (opts.includeBrawlChess !== false) {
-        cmds.push(brawlCmd);
+      picked.push(...admitted.filter((a) => opts.includeBrawlChess !== false || a.path !== "apps/brawl-chess"));
+    }
+    const cmds = [];
+    for (const t of picked) {
+      for (const v of Array.isArray(t.verbs) ? t.verbs : []) {
+        // The same placement rule as pronto's tools/factory/target.js buildTargetGateCommands.
+        cmds.push(t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`);
       }
     }
     return {
@@ -551,21 +547,22 @@ export function evaluateChangedFiles({
 export function secretDeleteSucceeded(res, name = "") {
   if (res?.ok === true) return true;
   const err = String(res?.stderr ?? "");
-  if (/has no egress policy/i.test(err)) return true;
   if (!name) return false;
   if (err.includes("(NotFound)") && err.includes(`"${name}"`)) return true;
   // Live `kubectl ate delete` output for a missing object (Colima factory-spike, 2026-12-08):
   //   egress-policy: `Error: actor "<name>" in atespace "<atespace>" not found`
   //   actor:         `Error: rpc error: code = NotFound desc = Actor <atespace>/<name> not found`
   const q = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" not found$`, "m").test(err) ||
+  // `kubectl ate delete egress-policy` for an actor that has none: `Error: actor "<name>" in atespace "<atespace>" has no egress policy`
+  return new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" has no egress policy$`, "m").test(err) ||
+    new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" not found$`, "m").test(err) ||
     new RegExp(`^Error: rpc error: code = NotFound desc = Actor [^\\s/]+/${q} not found$`, "m").test(err);
 }
 
 /** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
 export const CHILD_ENV_ALLOW = [
   "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
-  "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "CUE", "CUE_CACHE", "CUE_CACHE_DIR", "CUE_MEM_GB", "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
   "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "SSL_CERT_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 ];
@@ -608,7 +605,7 @@ export function classifyUdpResult(r) {
  * reply: {kind: "connect-error"|"error", name} | {kind: "eof"} | {kind: "timeout"} | {kind: "data", bytes: number[]}.
  * A connect failure is blocked. For a DNS target only a well-formed DNS response counts as an answer; EOF or a
  * timeout is inconclusive and never "blocked" (the egress proxy also answers denied traffic with EOF).
- * For other targets EOF is blocked. A 400/403 is "egress denied" only when it carries atenet-egress's marker (see below).
+ * For other targets EOF is blocked. A 400 or 403 is "egress denied" only when it carries atenet-egress's marker (see below).
  * @param {"dns"|"other"} target
  * @param {{ kind: string, name?: string, bytes?: number[] }} reply
  */
@@ -626,15 +623,19 @@ export function classifyTcpReply(target, reply) {
   // atenet-egress denial, captured live from a verify actor (Colima factory-spike, 2026-12-08). Two shapes, both from envoy:
   //   HTTP probe (10.0.0.1:80):  "HTTP/1.0 400 Bad Request\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\n"  (empty body)
   //   DNS bytes (1.1.1.1:53):    "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"
-  // So the marker is a 400/403 status line, "server: envoy" and "connection: close" headers, and a body that is empty or exactly "Bad Request".
-  // Any other HTTP reply (an IMDS 400 without Metadata header, a router 403 page) is a reachable peer, not a denial.
+  //   GET with Host (10.0.0.1:80): "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\negress denied"
+  // So the marker is "server: envoy" and "connection: close" headers with either a 400 and a body that is empty or exactly "Bad Request",
+  // or a 403 and a body of exactly "egress denied": only those captured shapes. The probes send a full GET with Host and Connection: close,
+  // so a reachable server's 4xx carries its own body. Any other HTTP reply (an IMDS 400 without Metadata header, a router 403 page, a
+  // reachable envoy's empty or "RBAC: access denied" 403) is a reachable peer, not a denial.
   const text = String.fromCharCode(...b.slice(0, 1024));
   const split = text.indexOf("\r\n\r\n");
   const headBlock = split >= 0 ? text.slice(0, split) : "";
   const body = split >= 0 ? text.slice(split + 4) : "x";
   const http = /^HTTP\/\d(?:\.\d)? (\d{3})[^\r\n]*/.exec(headBlock);
-  if (http && (http[1] === "400" || http[1] === "403") && b.length < 1024 &&
-      /^server: envoy$/im.test(headBlock) && /^connection: close$/im.test(headBlock) && (body === "" || body === "Bad Request")) {
+  const denialBody = http && http[1] === "400" ? (body === "" || body === "Bad Request") : http && http[1] === "403" && body === "egress denied";
+  if (http && b.length < 1024 && denialBody &&
+      /^server: envoy$/im.test(headBlock) && /^connection: close$/im.test(headBlock)) {
     return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from atenet-egress: server: envoy, connection: close; a denial and not proof the target is unreachable)" };
   }
   if (target === "dns") {
@@ -645,3 +646,32 @@ export function classifyTcpReply(target, reply) {
   return { blocked: false, how: "answered" };
 }
 
+/** Classifies one `curl -i` https probe of a denied host (also run as source text inside the actor; needs classifyTcpReply beside it).
+ * Exit 6 (no resolve), 7 (no connect) and 56 (reset) are blocked; 28 (timeout) is inconclusive. Exit 35 and 60 mean a TLS peer was
+ * reached, so they are inconclusive, never blocked. On exit 0 only the atenet-egress marker (classifyTcpReply) is a denial.
+ * @param {{ exit: number, text?: string }} r
+ */
+export function classifyHttpsResult(r) {
+  const exit = Number(r?.exit ?? -1);
+  if (exit === 6 || exit === 7 || exit === 56) return { blocked: true, how: "curl-exit-" + exit };
+  if (exit !== 0) return { blocked: false, how: "curl-exit-" + exit + " (inconclusive, not counted as blocked)" };
+  const bytes = [];
+  for (const ch of String(r?.text ?? "")) bytes.push(ch.charCodeAt(0) & 255);
+  return classifyTcpReply("other", { kind: "data", bytes });
+}
+
+
+/** The most Actor 1's transcripts the controller copies out: file count and total bytes. */
+export const TRANSCRIPT_CAP = { maxFiles: 200, maxBytes: 256 * 1024 * 1024 };
+
+/** Refuses a transcript listing past the caps (Actor 1 is untrusted).
+ * @param {{ size?: number }[]} entries
+ * @param {{ maxFiles: number, maxBytes: number }} [cap]
+ */
+export function capTranscriptEntries(entries, cap = TRANSCRIPT_CAP) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length > cap.maxFiles) return { ok: false, reason: `${list.length} files exceed ${cap.maxFiles}` };
+  const bytes = list.reduce((n, e) => n + Math.max(0, Number(e?.size ?? 0) || 0), 0);
+  if (bytes > cap.maxBytes) return { ok: false, reason: `${bytes} bytes exceed ${cap.maxBytes}` };
+  return { ok: true, reason: null };
+}
