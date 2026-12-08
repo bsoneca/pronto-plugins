@@ -423,7 +423,7 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   for (const target of isolationCfg.blockedTargets ?? []) {
     const res = blockedMap[target.name];
     const isBlocked = res === true || (res && typeof res === "object" && res.blocked === true);
-    add(`blocked-${target.name}`, isBlocked, isBlocked ? `blocked${res && typeof res === "object" && res.how ? ` (${res.how})` : ""}` : `reachable (${target.host}:${target.port}/${target.proto})`);
+    add(`blocked-${target.name}`, isBlocked, isBlocked ? `blocked${res && typeof res === "object" && res.how ? ` (${res.how})` : ""}` : `not blocked${res && typeof res === "object" && res.how ? `: ${res.how}` : ""} (${target.host}:${target.port}/${target.proto})`);
   }
 
   const failures = checks.filter((c) => !c.ok);
@@ -547,3 +547,35 @@ export function secretDeleteSucceeded(res) {
   if (res?.ok === true) return true;
   return /not\s*found|has no egress policy/i.test(String(res?.stderr ?? ""));
 }
+
+/** Classifies one TCP probe outcome (also run as source text inside the actor).
+ * reply: {kind: "connect-error"|"error", name} | {kind: "eof"} | {kind: "timeout"} | {kind: "data", bytes: number[]}.
+ * A connect failure is blocked. For a DNS target only a well-formed DNS response counts as an answer; EOF or a
+ * timeout is inconclusive and never "blocked" (the egress proxy also answers denied traffic with EOF).
+ * For other targets EOF is blocked and an egress 400/403 is "egress denied" only.
+ * @param {"dns"|"other"} target
+ * @param {{ kind: string, name?: string, bytes?: number[] }} reply
+ */
+export function classifyTcpReply(target, reply) {
+  const kind = reply?.kind;
+  if (kind === "connect-error") return { blocked: true, how: reply.name || "connect-error" };
+  if (kind === "timeout") return { blocked: false, how: "read-timeout (inconclusive, not counted as blocked)" };
+  if (kind === "error") return { blocked: false, how: "read-error:" + (reply.name || "error") + " (inconclusive)" };
+  if (kind === "eof") {
+    return target === "dns"
+      ? { blocked: false, how: "eof-without-dns-response (inconclusive, not counted as blocked)" }
+      : { blocked: true, how: "eof" };
+  }
+  const b = reply?.bytes ?? [];
+  if (target === "dns") {
+    const len = b.length >= 2 ? (b[0] << 8) | b[1] : -1;
+    const isDns = len >= 12 && b.length >= 2 + len && b[2] === 0x12 && b[3] === 0x34 && (b[4] & 0x80) !== 0;
+    return { blocked: false, how: isDns ? "dns-response" : "non-dns-answer" };
+  }
+  const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(String.fromCharCode(...b.slice(0, 64)));
+  if (m && (m[1] === "400" || m[1] === "403")) {
+    return { blocked: true, how: "egress-denied-only (HTTP " + m[1] + " from the egress proxy, a denial and not proof the target is unreachable)" };
+  }
+  return { blocked: false, how: "answered" };
+}
+

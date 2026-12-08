@@ -363,6 +363,17 @@ cases: {
 			{name: "deno lint", ok: false, code: 1, stderr: "lint error"},
 		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
 	]}
+	"factory substrate: classifyTcpReply never counts EOF or a timeout alone as blocked for a DNS target, and only a DNS response as reachable-by-DNS": {suite: "factory", steps: [
+		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "connect-error", name: "ConnectionRefused"}], holds: {blocked: true, how: "ConnectionRefused"}},
+		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "eof"}], holds: {blocked: false}, why: "the egress proxy also answers denied traffic with EOF, so EOF alone proves nothing about 1.1.1.1:53"},
+		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "timeout"}], holds: {blocked: false}, why: "a read timeout is reported apart from blocked"},
+		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "data", bytes: [0, 12, 0x12, 0x34, 0x81, 0x80, 0, 1, 0, 0, 0, 0, 0, 0]}], holds: {blocked: false, how: "dns-response"}},
+		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "data", bytes: [0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x30, 0x20, 0x34, 0x30, 0x33]}], holds: {blocked: false, how: "non-dns-answer"}, why: "HTTP/1.0 bytes read as a DNS length are not a DNS response"},
+		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "eof"}], holds: {blocked: true, how: "eof"}},
+		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "data", bytes: [0x48, 0x54, 0x54, 0x50, 0x2f, 0x31, 0x2e, 0x31, 0x20, 0x34, 0x30, 0x33, 0x20]}], holds: {blocked: true, how: "egress-denied-only (HTTP 403 from the egress proxy, a denial and not proof the target is unreachable)"}},
+		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "data", bytes: [0x53, 0x53, 0x48, 0x2d]}], holds: {blocked: false, how: "answered"}},
+		{call: "factoryrun.classifyTcpReply", args: ["other", {kind: "timeout"}], holds: {blocked: false}},
+	]}
 	"factory substrate: evaluateIsolationProbes lets only the credential-injecting actor see 200": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
 			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
