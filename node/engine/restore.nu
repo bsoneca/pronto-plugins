@@ -137,14 +137,16 @@ export def lake-refusal [app: string, runs_events: bool, drop_lake: bool]: nothi
 # the recovery Cluster is ready.
 export def restore-to [app: string, from: string, to: string, --target-time: string = "", --drop-lake] {
 	if $to == $from { error make {msg: $"--to is the namespace the database lives in (($from)): restore into another"} }
-	let runs_events = (k -n $from get deployment $"($app)-lake" --ignore-not-found -o name | str trim | is-not-empty)
-	let refusal = (lake-refusal $app $runs_events $drop_lake)
-	if $refusal != null { error make {msg: $refusal} }
 	let cluster = $"($app)-db"
 	let store = $"($app)-backup"
+	let source = (kj -n $from get cluster $cluster)
+	# An app runs events when its lake writer's Deployment is there, or when the Cluster still manages the role `lake` (a first release that failed and was rolled back leaves no Deployment,
+	# but the backups hold the lake database all the same).
+	let runs_events = ((k -n $from get deployment $"($app)-lake" --ignore-not-found -o name | str trim | is-not-empty) or ($source.spec.managed?.roles? | default [] | any {|r| $r.name == "lake" }))
+	let refusal = (lake-refusal $app $runs_events $drop_lake)
+	if $refusal != null { error make {msg: $refusal} }
 	k get namespace $to | ignore
 	copy-store $from $to $store
-	let source = (kj -n $from get cluster $cluster)
 	recovery-cluster $source $"($app)-restore" $cluster $store --target-time $target_time | to json | k -n $to apply -f - | ignore
 	if $runs_events {
 		let t = (date now)
@@ -154,7 +156,7 @@ export def restore-to [app: string, from: string, to: string, --target-time: str
 			sleep 5sec
 		}
 		k -n $to exec $"($app)-restore-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
-		print $"the restored lake database of ($app) is dropped: the next release makes it again, empty"
+		print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
 	}
 	print $"cluster/($app)-restore in ($to) is recovering from ($store)(if ($target_time | is-not-empty) { $' up to ($target_time)' }); switching ($app) to it is a human step"
 }

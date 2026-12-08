@@ -12,9 +12,9 @@ _preview: *"" | =~"^[a-z0-9-]+$" @tag(preview)
 Node: node.#Release & {
 	name:    "events"
 	preview: _preview
-	context: "contabo2"
+	context: "node-a"
 	api: ssh: "deploy@node.example"
-	hosts: {production: "events.bsoneca.com", rc: "rc.events.bsoneca.com"}
+	hosts: {production: "events.example.com", rc: "rc.events.example.com"}
 }
 
 _appFields: {
@@ -36,10 +36,10 @@ nodeManifests: (node.#Manifests & {
 
 // Upstream's own: `main -e gke`.
 GKE: k8s.#GKE & {
-	context: "contabo2"
+	context: "node-a"
 	environment: {
 		registry:     Node.environment.registry
-		domainSuffix: "bsoneca.com"
+		domainSuffix: "example.com"
 		storageClass: "local-path"
 	}
 }

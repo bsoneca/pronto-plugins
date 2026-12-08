@@ -206,16 +206,30 @@ def image-version [image: string]: nothing -> string {
 	$image | split row "@" | first | split row ":" | last | str replace -r "^v" ""
 }
 
+# A storage quantity in bytes (`10Gi`, `10240Mi`, `10G`, a plain number), or null where it is not one this reads: two spellings of one size compare equal.
+export def quantity-bytes [q: string]: nothing -> any {
+	let m = ($q | parse --regex '^(?<n>[0-9]+(?:\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$')
+	if ($m | is-empty) { return null }
+	let unit = {Ki: (2 ** 10), Mi: (2 ** 20), Gi: (2 ** 30), Ti: (2 ** 40), Pi: (2 ** 50), Ei: (2 ** 60), k: 1000, M: 1000000, G: 1000000000, T: 1000000000000, P: 1000000000000000, E: 1000000000000000000}
+	let u = ($m.0.u | default "")
+	(($m.0.n | into float) * (if $u == "" { 1 } else { $unit | get $u })) | math round | into int
+}
+
 # A render's volume claim whose live one asks for another size: refused, naming both, with nothing written (a claim is bound for good, and the node's local-path storage cannot resize it).
-# One the namespace lacks is created at its size. Reads only.
+# One the namespace lacks is created at its size. The sizes are compared as quantities, so `10240Mi` is `10Gi`. Reads only.
 export def check-volume-sizes [objects: list, namespace: string] {
 	let wrong = (of-kind $objects PersistentVolumeClaim | each {|o|
-		let live = (^kubectl get $"persistentvolumeclaim/($o.metadata.name)" -n $namespace --ignore-not-found -o json | complete)
+		let at = ($o.metadata.namespace? | default $namespace)
+		let live = (^kubectl get $"persistentvolumeclaim/($o.metadata.name)" -n $at --ignore-not-found -o json | complete)
 		if $live.exit_code != 0 { error make {msg: $"reading the volume claim ($o.metadata.name) failed, so its size is unknown: ($live.stderr | str trim)"} }
 		if ($live.stdout | str trim | is-not-empty) {
 			let have = ($live.stdout | from json | get -o spec.resources.requests.storage | default "")
 			let want = ($o.spec.resources.requests.storage? | default "")
-			if $have != $want { $"($o.metadata.name): the node holds ($have), the render asks for ($want)" }
+			let same = if $have == $want { true } else {
+				let hb = (quantity-bytes $have)
+				$hb != null and $hb == (quantity-bytes $want)
+			}
+			if not $same { $"($o.metadata.name): the node holds ($have), the render asks for ($want)" }
 		}
 	} | compact)
 	if ($wrong | is-not-empty) { error make {msg: $"a volume claim cannot be resized by a release: ($wrong | str join '; '). Keep its size, or move the data and delete the claim first"} }

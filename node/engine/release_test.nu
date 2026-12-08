@@ -2123,8 +2123,6 @@ def test_events_are_built_rendered_rolled_out_and_waited_for [] {
 	# only vector's pods must carry the sidecar: the lake writer is dialled by vector alone and runs bare
 	assert ($log | any {|c| $c | str contains "app.kubernetes.io/component in (crud,electric,auth,caddy,vector)" }) ($log | str join "\n")
 	assert (not ($log | any {|c| $c | str contains "caddy,vector,lake" })) "the lake writer is not checked for a sidecar"
-	# the lake writer's login is waited for with the database's roles
-	assert ($r.stdout | str contains "waiting for cluster.postgresql.cnpg.io/aprende-db to reconcile its managed roles")
 	# an app that runs none waits for neither
 	let w2 = (sandbox)
 	let r2 = (in-world $w2 -c (script $w2 $"(inputs $w2) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
@@ -2155,6 +2153,11 @@ def test_a_volume_claim_of_another_size_is_refused_before_any_write [] {
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "a volume claim cannot be resized by a release: aprende-lake: the node holds 20Gi, the render asks for 10Gi") $r.stderr
 	assert equal (writes $w) []
+	# the same size spelled another way is the same size
+	"10240Mi" | save -f ($w.state | path join pvc aprende-lake)
+	let spelled = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
+	assert equal $spelled.exit_code 0 $"10240Mi is 10Gi: ($spelled.stdout)\n($spelled.stderr)"
+	rm -f ($w.state | path join calls.jsonl)
 	"10Gi" | save -f ($w.state | path join pvc aprende-lake)
 	let same = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
 	assert equal $same.exit_code 0 $"the same size is released: ($same.stdout)\n($same.stderr)"

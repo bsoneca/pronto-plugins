@@ -192,7 +192,7 @@ Not done yet, refused with a message: the airlock, `TRUSTED_JWKS`. A tenant's re
 **Events.** An app whose compose project runs `vector` (pronto's `meta.events`) is released with its Vector and the lake writer, from
 pronto 1.20 (a pin below it has neither in its render, and the app is refused). The release data carries `events: {}` as upstream's own does, the
 images of both are built, and upstream's objects pass as they are: Vector's Deployment (in the mesh), the lake's Service, NetworkPolicies and
-the writer's volume claim `<app>-lake` (`PersistentVolumeClaim` is among the kinds `#Served` allows, and not among a tenant publisher's: a tenant's
+the writer's volume claim `<app>-lake` (`<app>-lake` is the one volume claim the node serves, and only for an app that runs events; any other claim upstream renders is still refused, and a tenant publisher writes none, so a tenant's
 release that runs events is refused). Step 12 waits as upstream's `rollouts` says (the engine calls it): Vector beside its Dapr sidecar, the lake writer
 without one. Step 11 also waits for the managed role `lake` the writer logs in as. A claim that exists is never resized (the node's
 local-path storage cannot): the preflight refuses a render that asks a live claim for another size, with nothing written.
@@ -262,7 +262,8 @@ backup now, restores it into the namespace `restore-drill` and compares every ta
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
 The lake's Parquet files are on the writer's volume, which no backup holds, while its catalog (the database `lake`) is in the database. So for an app that runs
 events a restore is refused unless given `--drop-lake`: it waits for the recovery Cluster and drops the restored `lake` database, which the next release makes
-again, empty.
+again, empty. A restore is also refused when the Cluster still manages the role `lake` (a first release that failed leaves the database in the backups with no Deployment). `--drop-lake` touches the database only: the old Parquet
+files stay on the volume `<app>-lake`. Once the app runs on the recovered database and the new `lake` is made, clear them by hand (`kubectl exec deploy/<app>-lake -- sh -c 'rm -rf /lake/data/*'`, with the writer idle) so a fresh catalog does not sit beside orphan files.
 
 #### Two engine steps the server-side apply needs
 
