@@ -539,9 +539,9 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
       "-n", substrateCfg.secret.namespace,
       `--from-file=${substrateCfg.secret.key}=/dev/stdin`,
       "--dry-run=client", "-o", "json",
-    ], { stdinText: token });
+    ], { stdinText: token, timeoutMs: 20_000 });
     if (!dry.ok) throw new Error(`kubectl create secret dry-run failed: ${dry.stderr.trim()}`);
-    const apply = await runCmd("kubectl", ["apply", "-f", "-"], { stdinText: dry.stdout });
+    const apply = await runCmd("kubectl", ["apply", "-f", "-"], { stdinText: dry.stdout, timeoutMs: 20_000 });
     if (!apply.ok) throw new Error(`kubectl apply secret failed: ${apply.stderr.trim()}`);
     return;
   }
@@ -552,6 +552,7 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
   ].join("; ");
   const res = await runCmd("colima", ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], {
     stdinText: token,
+    timeoutMs: 20_000,
   });
   if (!res.ok) throw new Error(`failed to provision Secret ${substrateCfg.secret.name}: ${res.stderr.trim()}`);
 }
@@ -569,6 +570,34 @@ async function deleteClaudeSecret(transport: "host" | "colima", profile: string,
     await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
   }
   throw new Error(`could not delete Secret ${substrateCfg.secret.name}: ${last}`);
+}
+
+/** Waits for an in-flight create to settle, at most `ms`; returns whether it settled (the creates' own 20 s timeouts keep it under 30 s): a settled create only proves the local child exited (a killed
+ * `colima ssh` can leave the remote `kubectl apply` still landing), so the teardown that follows deletes by name regardless. */
+async function settlePending(pending: Promise<unknown> | null, ms = 30_000): Promise<boolean> {
+  if (!pending) return true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settled = await Promise.race([pending.then(() => true, () => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), ms); })]);
+  clearTimeout(timer);
+  return settled;
+}
+
+/** After a delete, gives a still-landing remote apply time to land, deletes again, then requires `get secret` to say NotFound
+ * (retrying for ~10 s); throws when the Secret is still present, which the caller counts as a leak. */
+async function confirmSecretGone(transport: "host" | "colima", profile: string) {
+  await new Promise((r) => setTimeout(r, 3000));
+  await deleteClaudeSecret(transport, profile);
+  let last = "";
+  for (let i = 0; i < 4; i++) {
+    const res = await runKubectl(transport, profile, [
+      "get", "secret", substrateCfg.secret.name, "-n", substrateCfg.secret.namespace, "--ignore-not-found", "-o", "name",
+    ], { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    if (res.ok && String(res.stdout ?? "").trim() === "") return;
+    last = res.ok ? "still present" : String(res.stderr ?? "").trim();
+    if (res.ok) await deleteClaudeSecret(transport, profile).catch(() => {});
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+  throw new Error(`Secret ${substrateCfg.secret.name} not confirmed gone: ${last}`);
 }
 
 /** Deletes an actor's egress policy then the actor; returns what leaked (empty when both are confirmed gone). */
@@ -1014,8 +1043,25 @@ async function cmdVerifyIsolation(): Promise<number> {
   const createdActors = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
 
-  const cleanup = async (): Promise<string[]> => {
+  // The create in flight: a teardown waits for it to land (or fail) so the actor it made is deleted too.
+  let pending: Promise<unknown> | null = null;
+  // A thunk, so a create is never started once teardown has begun (it would land after the teardown walked its sets).
+  const track = <T>(start: () => Promise<T>): Promise<T> => {
+    if (cleanupRun) throw new Error("teardown started; refusing a new create");
+    const op = start();
+    pending = op;
+    return op;
+  };
+  // One teardown whichever path (the finally or a signal) asks first.
+  let cleanupRun: Promise<string[]> | null = null;
+  const cleanup = (): Promise<string[]> => cleanupRun ??= cleanupOnce();
+  const cleanupOnce = async (): Promise<string[]> => {
     const remaining: string[] = [];
+    if (!await settlePending(pending)) {
+      const msg = "create still in flight at teardown";
+      console.error(`LEAK: ${msg}`);
+      remaining.push(msg);
+    }
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
       const leaks = await teardownActor(transport, profile, a);
@@ -1025,29 +1071,36 @@ async function cmdVerifyIsolation(): Promise<number> {
     leakedCount += remaining.length;
     return remaining;
   };
+  // Set first thing in the finally: from then on a signal is absorbed (never the default action) while the main path tears down.
+  let finalizing = false;
   const sigHandler = () => {
-    cleanup().finally(() => Deno.exit(130));
+    if (finalizing || cleanupRun) return;
+    cleanup().then((leaked) => Deno.exit(leaked.length > 0 ? LEAK_EXIT : 130), () => Deno.exit(130));
   };
   Deno.addSignalListener("SIGINT", sigHandler);
   Deno.addSignalListener("SIGTERM", sigHandler);
 
   try {
-    await createAndResumeActor({
+    await track(() => createAndResumeActor({
       transport,
       profile,
       actorName,
       templateName: substrateCfg.actors.verify.templateName,
       injectCredential: false,
       createdActors,
-    });
-    const proxy = await startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies);
+    }));
+    const proxy = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies));
     const probeResult = await runIsolationProbeSuite(proxy.url);
     console.log(JSON.stringify({ actor: actorName, ...probeResult }, null, 2));
     return probeResult.passed ? 0 : 1;
   } finally {
-    Deno.removeSignalListener("SIGINT", sigHandler);
-    Deno.removeSignalListener("SIGTERM", sigHandler);
-    await cleanup();
+    finalizing = true;
+    try {
+      await cleanup();
+    } finally {
+      Deno.removeSignalListener("SIGINT", sigHandler);
+      Deno.removeSignalListener("SIGTERM", sigHandler);
+    }
   }
 }
 
@@ -1245,12 +1298,26 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
   }, 5000);
 
+  // The create in flight (the token Secret or an actor): a teardown waits for it to land or fail, so what it made is deleted too.
+  let pending: Promise<unknown> | null = null;
+  // A thunk, so a create is never started once teardown has begun (it would land after the teardown walked its sets).
+  const track = <T>(start: () => Promise<T>): Promise<T> => {
+    if (cleanupRun) throw new Error("teardown started; refusing a new create");
+    const op = start();
+    pending = op;
+    return op;
+  };
   // One teardown whichever path (the run's own finally or a signal) asks first.
   let cleanupRun: Promise<string[]> | null = null;
   const cleanup = (): Promise<string[]> => cleanupRun ??= cleanupOnce();
   const cleanupOnce = async (): Promise<string[]> => {
     const remaining: string[] = [];
     clearInterval(watcher);
+    if (!await settlePending(pending)) {
+      const msg = "create still in flight at teardown";
+      console.error(`LEAK: ${msg}`);
+      remaining.push(msg);
+    }
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
       const leaks = await teardownActor(transport, profile, a);
@@ -1260,6 +1327,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (secretProvisioned) {
       try {
         await deleteClaudeSecret(transport, profile);
+        await confirmSecretGone(transport, profile);
         secretProvisioned = false;
       } catch (e) {
         console.error(`LEAK: ${(e as Error).message}`);
@@ -1272,28 +1340,32 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
   // Only one path (a signal or the run's own finally) records the attempt; the signal path then exits.
   let attemptRecorded = false;
+  // Set first thing in the finally: from then on a signal is absorbed (never the default action) while the main path tears down and records.
+  let finalizing = false;
   const sigHandler = () => {
-    if (attemptRecorded) return;
+    if (finalizing || attemptRecorded) return;
     attemptRecorded = true;
     evictionAbort.abort("interrupted");
-    exitCode = 7;
-    reason = "interrupted";
+    // Its own outcome: the main path may set exitCode (even 0) while the teardown waits, and must not change what the signal records.
+    let sigExit = 7;
+    let sigReason = "interrupted";
     cleanup().then((leaked) => {
       if (leaked.length > 0) {
-        exitCode = LEAK_EXIT;
-        reason = `interrupted; cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}`;
+        sigExit = LEAK_EXIT;
+        sigReason = `interrupted; cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}`;
       }
     }).finally(() => {
       try {
         const rdb = open(dbPath);
         recordAttempt(rdb, {
           key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
-          cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: exitCode,
-          reason: redactSecrets(reason ?? "interrupted", [claudeToken]), pr: null, head: headSha, pushed_head: null,
+          cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
+          reason: redactSecrets(sigReason, [claudeToken]), pr: null, head: headSha, pushed_head: null,
         });
         rdb.close();
       } catch { /* best effort */ }
-      Deno.exit(exitCode === LEAK_EXIT ? LEAK_EXIT : 130);
+      try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort */ }
+      Deno.exit(sigExit === LEAK_EXIT ? LEAK_EXIT : 130);
     });
   };
   Deno.addSignalListener("SIGINT", sigHandler);
@@ -1304,18 +1376,18 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     await ensureActorTemplates(transport, profile);
     // Registered before the create: the Secret holds the real token, so a half-applied create is still deleted.
     secretProvisioned = true;
-    await provisionClaudeSecret(transport, profile, claudeToken);
+    await track(() => provisionClaudeSecret(transport, profile, claudeToken));
 
     // Actor 1: implement on worker-a (kind-worker) with claude-oauth header injection
-    await createAndResumeActor({
+    await track(() => createAndResumeActor({
       transport,
       profile,
       actorName: actorA,
       templateName: placement.implement.templateName,
       injectCredential: true,
       createdActors,
-    });
-    proxyA = await startActorProxy(transport, profile, substrateCfg.atespace, actorA, activeProxies);
+    }));
+    proxyA = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorA, activeProxies));
 
     const mainBundle = join(tmpDir, "main.bundle");
     const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead);
@@ -1487,15 +1559,15 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     secretProvisioned = false;
 
     // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
-    await createAndResumeActor({
+    await track(() => createAndResumeActor({
       transport,
       profile,
       actorName: actorB,
       templateName: placement.verify.templateName,
       injectCredential: false,
       createdActors,
-    });
-    proxyB = await startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies);
+    }));
+    proxyB = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies));
 
     // Isolation is proven on the fresh Actor 2, before any bundle byte reaches it: code from Actor 1's bundle could otherwise
     // plant a curl config, a CA or a listener and forge the probe. The probe after the workflow stays as a second look.
@@ -1589,43 +1661,53 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     console.error(redactSecrets(reason, [claudeToken]));
     return exitCode;
   } finally {
-    Deno.removeSignalListener("SIGINT", sigHandler);
-    Deno.removeSignalListener("SIGTERM", sigHandler);
-    const leaked = await cleanup();
-    if (leaked.length > 0) {
-      // A leaked actor or token Secret fails the run whatever the work did; the attempt records it.
-      exitCode = LEAK_EXIT;
-      reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [claudeToken]);
+    finalizing = true;
+    try {
+      const leaked = await cleanup();
+      // A signal owns the record and the exit: wait here for it (it calls Deno.exit) rather than return and let the process end first.
+      if (attemptRecorded) await new Promise(() => {});
+      if (leaked.length > 0) {
+        // A leaked actor or token Secret fails the run whatever the work did; the attempt records it.
+        exitCode = LEAK_EXIT;
+        reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [claudeToken]);
+      }
+      if (!attemptRecorded) {
+        attemptRecorded = true;
+        fin.code = exitCode;
+        fin.reason = reason;
+        try {
+          const rdb = open(dbPath);
+          recordAttempt(rdb, {
+            key,
+            n: attemptN,
+            kind: "implement",
+            started,
+            ended: new Date().toISOString(),
+            cap_usd: capDecision.cap,
+            claude_cost_usd: costUsd,
+            session,
+            exit: exitCode,
+            reason: reason ? redactSecrets(reason, [claudeToken]) : null,
+            pr: null,
+            head: headSha,
+            pushed_head: null,
+          });
+          rdb.close();
+        } catch (e) {
+          console.error(redactSecrets(`could not record the attempt: ${(e as Error).message}`, [claudeToken]));
+        }
+      }
+      try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort: the attempt and its output are already recorded */ }
+    } finally {
+      Deno.removeSignalListener("SIGINT", sigHandler);
+      Deno.removeSignalListener("SIGTERM", sigHandler);
     }
-    if (!attemptRecorded) {
-      attemptRecorded = true;
-      const rdb = open(dbPath);
-      recordAttempt(rdb, {
-        key,
-        n: attemptN,
-        kind: "implement",
-        started,
-        ended: new Date().toISOString(),
-        cap_usd: capDecision.cap,
-        claude_cost_usd: costUsd,
-        session,
-        exit: exitCode,
-        reason: reason ? redactSecrets(reason, [claudeToken]) : null,
-        pr: null,
-        head: headSha,
-        pushed_head: null,
-      });
-      rdb.close();
-      fin.code = exitCode;
-      fin.reason = reason;
-    }
-    try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort: the attempt and its output are already recorded */ }
   }
 }
 
-/** A clean exit is not clean while a teardown left something behind. */
+/** Whatever the work or the probe said, a teardown that left something behind is LEAK_EXIT. */
 function failOnLeaks(code: number): number {
-  return code === 0 && leakedCount > 0 ? LEAK_EXIT : code;
+  return leakedCount > 0 ? LEAK_EXIT : code;
 }
 
 export async function main(args: string[]): Promise<number> {

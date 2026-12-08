@@ -1,6 +1,7 @@
 # BuildKit reads <Dockerfile>.dockerignore for `docker build -f factory/sandbox/actor/Dockerfile .`.
-# The build context is the repository root and `COPY . /tmp/preload-repo` would otherwise
-# bake history, local settings and secrets into an image layer.
+# The build context is the repository root. The Dockerfile bind-mounts it (RUN --mount=type=bind) for the one
+# `deno cache` step and copies only runner.ts, so nothing here is baked into a layer; this filter still keeps
+# history, local settings and secrets out of the context sent to the builder and out of that mount.
 **/.git
 **/.git/**
 .gitmodules
