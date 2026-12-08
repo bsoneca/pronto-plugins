@@ -96,6 +96,22 @@ RUN deno cache --no-config \
     github.com/bonisoft3/mecha@v0.44.0 \
     github.com/bonisoft3/omnishell@v0.45.0 \
     github.com/bonisoft3/sayt@v0.49.7 \
+  && printf '%s\n' \
+    'package warm' \
+    'import (' \
+    '  baytcore "github.com/bonisoft3/bayt/core:bayt"' \
+    '  "github.com/bonisoft3/pronto"' \
+    '  "github.com/bonisoft3/pronto/bootstrap"' \
+    '  prontobuilders "github.com/bonisoft3/pronto/builders:bayt"' \
+    '  prontoclusters "github.com/bonisoft3/pronto/clusters:mecha"' \
+    '  "github.com/bonisoft3/pronto/distribution"' \
+    '  "github.com/bonisoft3/pronto/k8s/schema"' \
+    '  prontoloops "github.com/bonisoft3/pronto/loops:sayt"' \
+    '  prontoterminals "github.com/bonisoft3/pronto/terminals:omnishell"' \
+    ')' \
+    '_refs: [baytcore, pronto, bootstrap, prontobuilders, prontoclusters, distribution, schema, prontoloops, prontoterminals]' \
+    > /tmp/cue-warm/warm.cue \
+  && cue-0.18 mod tidy \
   && cd /work \
   && rm -rf /tmp/cue-warm
 
