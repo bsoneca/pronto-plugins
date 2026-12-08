@@ -143,7 +143,7 @@ async function readClaudeToken(): Promise<string> {
 }
 
 /** Copies verified regular `*.jsonl` transcripts from a container or volume path into `~/.claude/projects/<destName>/`. */
-async function copyVerifiedTranscriptsFromContainer(context: string, container: string, srcPath: string, destName: string, projectsDir = DEFAULT_PROJECTS) {
+async function copyVerifiedTranscriptsFromContainer(context: string, container: string, srcPath: string, destName: string, projectsDir = DEFAULT_PROJECTS, sinceMs = 0) {
   const tmpDir = Deno.makeTempDirSync({ prefix: "factory-transcripts-" });
   try {
     const cp = await runCmd("docker", ["--context", context, "cp", `${container}:${srcPath}/.`, tmpDir]);
@@ -161,6 +161,8 @@ async function copyVerifiedTranscriptsFromContainer(context: string, container: 
           walkCopy(full);
           continue;
         }
+        // The job volume keeps earlier attempts' sessions: copy only files written since this attempt began.
+        if ((lstat.mtime?.getTime() ?? Infinity) < sinceMs) continue;
         const v = validateTranscriptEntry(rel, { isFile: lstat.isFile, isSymlink: lstat.isSymlink });
         if (!v.ok) continue;
         const target = join(destRoot, rel);
@@ -177,14 +179,14 @@ async function copyVerifiedTranscriptsFromContainer(context: string, container: 
   }
 }
 
-/** Copies verified regular `*.jsonl` transcripts from a Docker volume path into `~/.claude/projects/<destName>/`.
+/** Copies verified regular `*.jsonl` transcripts from a Docker volume path into `~/.claude/projects/<destName>/` (only files modified at or after `sinceMs`).
  * Reading from a volume (not rootfs `/tmp`) works under gVisor's default `--overlay2=root:self`. */
-async function extractTranscriptsFromVolume(context: string, volume: string, subPath: string, destName: string, projectsDir = DEFAULT_PROJECTS) {
+async function extractTranscriptsFromVolume(context: string, volume: string, subPath: string, destName: string, projectsDir = DEFAULT_PROJECTS, sinceMs = 0) {
   const helper = `factory-tx-${crypto.randomUUID().slice(0, 8)}`;
   try {
     const cr = await runCmd("docker", ["--context", context, "create", "--name", helper, "-v", `${volume}:/work:ro`, "alpine:3.21", "true"]);
     if (!cr.ok) return 0;
-    return await copyVerifiedTranscriptsFromContainer(context, helper, `/work/${subPath}`, destName, projectsDir);
+    return await copyVerifiedTranscriptsFromContainer(context, helper, `/work/${subPath}`, destName, projectsDir, sinceMs);
   } finally {
     await runCmd("docker", ["--context", context, "rm", "-f", helper]);
   }
@@ -369,6 +371,7 @@ async function runOpusReview(opts: {
   reviewCap: number;
   key: string;
   reviewN: number;
+  leftAfterAttempt: number;
   ghRepo: string;
   prNumber: number;
   headSha: string;
@@ -377,11 +380,13 @@ async function runOpusReview(opts: {
   claudeToken: string;
 }) {
   if (!opts.diffText.trim()) {
-    return { passed: false, passes: [] as { role: "code" | "security"; n: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] };
+    return { passed: false, passes: [] as { role: "code" | "security"; n: number; capUsd: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] };
   }
   const securityRequired = needsSecurityReview(opts.changedFiles);
 
-  const runPass = async (role: "code" | "security", passN: number) => {
+  // Each pass is capped at `reviewCap`, and at what is left of the issue and week caps after the passes before it.
+  let reviewSpent = 0;
+  const runPass = async (role: "code" | "security", passN: number, cap: number) => {
     const name = `factory-rev-${role}-${crypto.randomUUID().slice(0, 8)}`;
     const revVol = `factory-rev-vol-${opts.key.toLowerCase()}-${passN}-${role}`;
     const prompt = role === "code"
@@ -404,7 +409,7 @@ async function runOpusReview(opts: {
         "-e", `HTTPS_PROXY=${opts.gatewayUrl}`,
         "-e", "NO_PROXY=localhost,127.0.0.1",
         opts.image,
-        `mkdir -p /work/claude && claude -p --model opus --max-budget-usd ${opts.reviewCap} --output-format json --permission-mode bypassPermissions`,
+        `mkdir -p /work/claude && claude -p --model opus --max-budget-usd ${cap} --output-format json --permission-mode bypassPermissions`,
       ], {
         env: { ...Deno.env.toObject(), CLAUDE_CODE_OAUTH_TOKEN: opts.claudeToken },
         stdinText: prompt,
@@ -417,19 +422,23 @@ async function runOpusReview(opts: {
     }
   };
 
-  const passes: { role: "code" | "security"; n: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] = [];
-  const codeRes = await runPass("code", opts.reviewN);
+  const passes: { role: "code" | "security"; n: number; capUsd: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] = [];
+  const passCap = () => Math.min(opts.reviewCap, opts.leftAfterAttempt - reviewSpent);
+  const codeCap = passCap();
+  const codeRes = await runPass("code", opts.reviewN, codeCap);
+  reviewSpent += codeRes.costUsd ?? codeCap;
   const codeVerdict = parseReviewVerdict(codeRes.text, opts.headSha);
-  passes.push({ role: "code", n: opts.reviewN, costUsd: codeRes.costUsd, session: codeRes.session, passed: codeVerdict.passed, reason: codeVerdict.reason });
+  passes.push({ role: "code", n: opts.reviewN, capUsd: codeCap, costUsd: codeRes.costUsd, session: codeRes.session, passed: codeVerdict.passed, reason: codeVerdict.reason });
 
   let secPassed = false;
   let body = `### Factory Opus Code Review (${opts.headSha.slice(0, 8)})\n\n${redactSecrets(sanitizeReviewBody(codeRes.text), [opts.claudeToken])}`;
-  if (securityRequired) {
+  const secCap = passCap();
+  if (securityRequired && secCap > 0) {
     const secN = opts.reviewN + 1;
-    const secRes = await runPass("security", secN);
+    const secRes = await runPass("security", secN, secCap);
     const secVerdict = parseReviewVerdict(secRes.text, opts.headSha);
     secPassed = secVerdict.passed;
-    passes.push({ role: "security", n: secN, costUsd: secRes.costUsd, session: secRes.session, passed: secPassed, reason: secVerdict.reason });
+    passes.push({ role: "security", n: secN, capUsd: secCap, costUsd: secRes.costUsd, session: secRes.session, passed: secPassed, reason: secVerdict.reason });
     body += `\n\n### Factory Opus Security Review\n\n${redactSecrets(sanitizeReviewBody(secRes.text), [opts.claudeToken])}`;
   }
   const verdict = parseReviewVerdict(codeRes.text, opts.headSha, { securityRequired, securityPassed: secPassed });
@@ -467,7 +476,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     return 3;
   }
   if (!loaded.exists || !loaded.config) {
-    console.error(`admit refused: missing ${USER_CONFIG_CUE} (public placeholders never run a job)`);
+    console.error(`admit refused: missing ${USER_CONFIG_CUE} (no local config, no job runs)`);
     return 3;
   }
   const cfg = loaded.config;
@@ -569,6 +578,8 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
   let gibSec: number | null = null;
 
   const tmpDir = Deno.makeTempDirSync({ prefix: "factory-job-" });
+  const attemptStartMs = Date.now();
+  let claudeStarted = false;
   const t0 = performance.now();
 
   try {
@@ -615,6 +626,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     // Capture cgroup CPU & peak memory onto the mounted volume (/work/.factory-compute.txt) before exit so gVisor overlay2 never hides it.
     const wrappedCmd = `rc=0; ${claudeCmd} || rc=$?; { cat /sys/fs/cgroup/cpu.stat 2>/dev/null || true; echo "memory_peak=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0)"; } > /work/.factory-compute.txt; exit $rc`;
 
+    claudeStarted = true;
     const child = new Deno.Command("docker", {
       args: [
         "--context", context, "run", "-i", "--name", jobName,
@@ -712,7 +724,8 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
         // Step 6: Opus review in a fresh container per pass (FAIL is not an error: `fix` handles it)
         // A review pass is capped at what is left of the issue and week caps once this attempt's spend is counted.
         const spentNow = costUsd ?? capDecision.cap;
-        const reviewCap = Math.min(cfg.caps.review, cfg.caps.issue - issueSpent - spentNow, cfg.caps.week - weekSpent - spentNow);
+        const leftAfterAttempt = Math.min(cfg.caps.issue - issueSpent - spentNow, cfg.caps.week - weekSpent - spentNow);
+        const reviewCap = Math.min(cfg.caps.review, leftAfterAttempt);
         const rev = reviewCap > 0 ? await runOpusReview({
           context,
           network: netName,
@@ -720,6 +733,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
           runtime: cfg.job.containerRuntime,
           image: cfg.job.image,
           reviewCap,
+          leftAfterAttempt,
           key,
           reviewN,
           ghRepo,
@@ -728,13 +742,13 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
           changedFiles: pub.changedFiles,
           diffText: pub.diffText,
           claudeToken,
-        }) : { passed: false, passes: [] as { role: "code" | "security"; n: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] };
+        }) : { passed: false, passes: [] as { role: "code" | "security"; n: number; capUsd: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] };
         if (reviewCap <= 0) console.error("review skipped: no issue or week cap left after this attempt");
         const rdb = open(dbPath);
         for (const p of rev.passes) {
           recordAttempt(rdb, {
             key, n: p.n, kind: "review", started: new Date().toISOString(), ended: new Date().toISOString(),
-            cap_usd: reviewCap, claude_cost_usd: p.costUsd, session: p.session,
+            cap_usd: p.capUsd, claude_cost_usd: p.costUsd, session: p.session,
             exit: p.passed ? 0 : 1, reason: p.passed ? null : redactSecrets(p.reason ?? `${p.role} review failed`, [claudeToken]),
             pr: prNumber, head: headSha,
           });
@@ -744,7 +758,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     }
   } finally {
     // Step 7: Clean (never skipped)
-    await extractTranscriptsFromVolume(context, volName, "claude/projects", `factory-${key}-${attemptN}`).catch(() => {});
+    await extractTranscriptsFromVolume(context, volName, "claude/projects", `factory-${key}-${mode === "fix" ? "fix-" : ""}${attemptN}`, DEFAULT_PROJECTS, attemptStartMs - 5000).catch(() => {});
     await runCmd("docker", ["--context", context, "rm", "-f", jobName, gwName]).catch(() => {});
     await runCmd("docker", ["--context", context, "network", "rm", netName]).catch(() => {});
     if (!remoteContext) {
@@ -755,7 +769,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
       key, n: attemptN, kind: mode, started, ended: new Date().toISOString(),
       cap_usd: capDecision.cap, claude_cost_usd: costUsd, session,
       exit: exitCode, reason: reason ? redactSecrets(reason, [claudeToken]) : null, pr: prNumber, head: headSha, pushed_head: pushedHead,
-      cpu_sec: cpuSec, gib_sec: gibSec,
+      cpu_sec: cpuSec, gib_sec: gibSec, claude_started: claudeStarted ? 1 : 0,
     });
     rdb.close();
     Deno.removeSync(tmpDir, { recursive: true });

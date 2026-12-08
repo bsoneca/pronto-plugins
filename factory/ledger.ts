@@ -211,6 +211,7 @@ export function open(path: string): DatabaseSync {
   if (!attCols.includes("cpu_sec")) db.exec("ALTER TABLE attempts ADD COLUMN cpu_sec REAL");
   if (!attCols.includes("gib_sec")) db.exec("ALTER TABLE attempts ADD COLUMN gib_sec REAL");
   if (!attCols.includes("pushed_head")) db.exec("ALTER TABLE attempts ADD COLUMN pushed_head TEXT");
+  if (!attCols.includes("claude_started")) db.exec("ALTER TABLE attempts ADD COLUMN claude_started INTEGER");
   lock(path);
   return db;
 }
@@ -231,30 +232,32 @@ export interface AttemptRecord {
   pushed_head?: string | null;
   cpu_sec?: number | null;
   gib_sec?: number | null;
+  /** 1 once the job's `claude` was about to start, 0 when the attempt failed before that; null when not known (older rows, reviews), which counts as started. */
+  claude_started?: number | null;
 }
 
 /** Inserts or updates one factory job attempt in the ledger database. */
 export function recordAttempt(db: DatabaseSync, a: AttemptRecord) {
   db.prepare(
-    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec)
-     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec)
+    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started)
+     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec, :claude_started)
      ON CONFLICT(key, n, kind) DO UPDATE SET
        started = excluded.started, ended = excluded.ended, cap_usd = excluded.cap_usd,
        claude_cost_usd = excluded.claude_cost_usd, session = excluded.session, exit = excluded.exit,
        reason = excluded.reason, pr = excluded.pr, head = excluded.head, pushed_head = excluded.pushed_head,
-       cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec`,
+       cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec, claude_started = excluded.claude_started`,
   ).run({
     key: a.key, n: a.n, kind: a.kind, started: a.started, ended: a.ended,
     cap_usd: a.cap_usd, claude_cost_usd: a.claude_cost_usd, session: a.session,
     exit: a.exit, reason: a.reason, pr: a.pr, head: a.head, pushed_head: a.pushed_head ?? null,
-    cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null,
+    cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null, claude_started: a.claude_started ?? null,
   });
 }
 
 /** Returns all recorded attempts for `key`, ordered by start time then attempt number. */
 export function attemptsForKey(db: DatabaseSync, key: string): AttemptRecord[] {
   return db.prepare(
-    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec
+    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started
      FROM attempts WHERE key = ? ORDER BY started, n`,
   ).all(key) as unknown as AttemptRecord[];
 }
@@ -301,40 +304,40 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
 // A factory attempt's transcripts are copied by the host into `<projects>/factory-<KEY>-<n>/` (an implement or fix attempt) or
 // `<projects>/factory-<KEY>-review-<n>-<role>/` (a review pass). Where the host put a file is what ties it to an attempt: the
 // `sessionId` inside a transcript is written by the sandboxed agent and proves nothing.
-const FACTORY_FOLDER = /\/factory-([A-Za-z]+-\d+)-(review-)?(\d+)(?:-(?:code|security))?\//;
+const FACTORY_FOLDER = /\/factory-([A-Za-z]+-\d+)-(review-|fix-)?(\d+)(?:-(?:code|security))?\//;
 
 /** What the factory spent, at list price, from the attempts table and the transcripts the host placed in factory folders.
  * Interactive transcripts (any other folder) are the owner's own work and never count.
  * Each attempt is charged the largest of: its ledger total by folder, its recorded `claude_cost_usd`, and, when it ended
- * abnormally (no session, or a non-zero exit with no cost: timeout, eviction, OOM, unreadable output), its `cap_usd`.
+ * abnormally (claude was started, and there is no session or a non-zero exit with no cost: timeout, eviction, OOM, unreadable output), its `cap_usd`.
  * A transcript folder with no attempt row is charged its ledger total.
  * `issueSpent` covers the attempts and folders of `key`; `weekSpent` covers every factory attempt that started, and every
  * orphan folder request dated, within `weekFrom`..`today` (inclusive). */
 export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, today: string): { issueSpent: number; weekSpent: number } {
-  const unit = (k: string, review: boolean, n: number) => `${k.toUpperCase()}|${review ? "review" : "run"}|${n}`;
+  const unit = (k: string, kind: string, n: number) => `${k.toUpperCase()}|${kind}|${n}`;
   type Folder = { key: string; all: number; inWindow: number };
   const folders = new Map<string, Folder>();
   const files = db.prepare("SELECT file, day, SUM(list_nano) AS n FROM requests WHERE file LIKE '%/factory-%' GROUP BY file, day").all() as { file: string; day: string | null; n: number }[];
   for (const f of files) {
     const m = FACTORY_FOLDER.exec(f.file);
     if (!m) continue;
-    const u = unit(m[1], m[2] !== undefined, Number(m[3]));
+    const u = unit(m[1], m[2] === "review-" ? "review" : m[2] === "fix-" ? "fix" : "implement", Number(m[3]));
     const e = folders.get(u) ?? { key: m[1].toUpperCase(), all: 0, inWindow: 0 };
     e.all += Number(f.n);
     if (f.day !== null && f.day >= weekFrom && f.day <= today) e.inWindow += Number(f.n);
     folders.set(u, e);
   }
-  const rows = db.prepare("SELECT key, n, kind, started, cap_usd, claude_cost_usd, session, exit FROM attempts").all() as {
-    key: string; n: number; kind: string; started: string; cap_usd: number; claude_cost_usd: number | null; session: string | null; exit: number | null;
+  const rows = db.prepare("SELECT key, n, kind, started, cap_usd, claude_cost_usd, session, exit, claude_started FROM attempts").all() as {
+    key: string; n: number; kind: string; started: string; cap_usd: number; claude_cost_usd: number | null; session: string | null; exit: number | null; claude_started: number | null;
   }[];
   let issue = 0;
   let week = 0;
   const seen = new Set<string>();
   const K = key.toUpperCase();
   for (const a of rows) {
-    const u = unit(a.key, a.kind === "review", a.n);
+    const u = unit(a.key, a.kind, a.n);
     seen.add(u);
-    const abnormal = a.session === null || (a.exit !== null && a.exit !== 0 && a.claude_cost_usd === null);
+    const abnormal = a.claude_started !== 0 && (a.session === null || (a.exit !== null && a.exit !== 0 && a.claude_cost_usd === null));
     const nano = Math.max(folders.get(u)?.all ?? 0, Math.round((a.claude_cost_usd ?? 0) * 1e9), abnormal ? Math.round(a.cap_usd * 1e9) : 0);
     if (a.key.toUpperCase() === K) issue += nano;
     const day = dayOf(a.started);

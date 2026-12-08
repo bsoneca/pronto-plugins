@@ -196,6 +196,72 @@ cases: {
 		]},
 		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
 	]}
+	"factory run: implement 1 and fix 1 are charged by their own folders, not twice": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "s-m1", mid: "m1", ts: "2026-12-05T15:00:00Z"},
+				_capsFile & {path: "factory-PRONTO-900-fix-1/p/y.jsonl", sid: "s-m2", mid: "m2", ts: "2026-12-05T15:00:00Z"},
+			],
+			[
+				_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "s-m1", exit: 0},
+				_capsAttempt & {key: "PRONTO-900", n: 1, kind: "fix", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "s-m2", exit: 0},
+			],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 12, weekSpent: 12}},
+	]}
+	"factory run: an attempt that failed before claude started is not charged its cap": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[],
+			[
+				_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: null, session: null, exit: 6, claude_started: 0},
+			],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 0, weekSpent: 0}},
+	]}
+	"factory run: an attempt whose claude started and ended with no cost is charged its cap": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[],
+			[
+				_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: null, session: null, exit: 6, claude_started: 1},
+			],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 10, weekSpent: 10}},
+	]}
+	"factory run: PRONTO-9 does not take PRONTO-90's folder or attempts": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				_capsFile & {path: "factory-PRONTO-90-1/p/x.jsonl", sid: "s-m1", mid: "m1", ts: "2026-12-05T15:00:00Z"},
+			],
+			[
+				_capsAttempt & {key: "PRONTO-90", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "s-m1", exit: 0},
+			],
+			"PRONTO-9", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 0, weekSpent: 6}},
+	]}
+	"factory run: an orphan factory folder in the window counts toward the issue and week": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				_capsFile & {path: "factory-PRONTO-900-3/p/x.jsonl", sid: "s-m1", mid: "m1", ts: "2026-12-05T15:00:00Z"},
+			],
+			[],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
+	]}
+	"factory run: an orphan factory folder outside the window counts toward the issue only": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				_capsFile & {path: "factory-PRONTO-900-3/p/x.jsonl", sid: "s-m1", mid: "m1", ts: "2026-11-01T15:00:00Z"},
+			],
+			[],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 0}},
+	]}
 }
 
 // One opus request worth $6 at list price, in a file `path` of the temporary projects folder.
@@ -204,6 +270,6 @@ _capsFile: {
 	records: [{type: "assistant", sessionId: sid, timestamp: ts, gitBranch: "main", cwd: "/work/app", message: {id: mid, model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}}]
 }
 _capsAttempt: {
-	key: string, n: int, kind: string, started: string, cap_usd: number, claude_cost_usd: number | null, session: string | null, exit: int
+	key: string, n: int, kind: string, started: string, cap_usd: number, claude_cost_usd: number | null, session: string | null, exit: int, claude_started: *null | int
 	ended: started, reason: null, pr: null, head: null, cpu_sec: null, gib_sec: null
 }
