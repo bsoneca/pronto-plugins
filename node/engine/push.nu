@@ -1,6 +1,6 @@
 # push.nu: the node engine's build. The images are built by the node's operator buildkitd and pushed by
 # it to the node's own registry (127.0.0.1:5000 as the node names it): `docker buildx bake --push` on the
-# Mac with a buildx `remote` builder at the buildkitd's port, which tunnel.nu forwards over the release's
+# Mac with a buildx `remote` builder at the buildkitd's unix socket, which tunnel.nu forwards over the release's
 # ssh. No Docker daemon is asked: the Mac holds only the docker CLI with its buildx plugin, in a
 # DOCKER_CONFIG of the release's own, so nothing of it is left in ~/.docker.
 #
@@ -61,8 +61,8 @@ export def with-builder [work: string, fwd: record, body: closure]: nothing -> a
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
-		let c = (^docker buildx create --name $builder --driver remote $"tcp://127.0.0.1:($fwd.buildkit)" | complete)
-		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd (127.0.0.1:($fwd.buildkit)): ($c.stderr | str trim)"} }
+		let c = (^docker buildx create --name $builder --driver remote $"unix://($fwd.buildkit)" | complete)
+		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd \(socket ($fwd.buildkit)\): ($c.stderr | str trim)"} }
 		try {
 			do $body $builder
 		} finally {

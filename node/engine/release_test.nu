@@ -72,6 +72,19 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/ssh.log"
 if [ -f "$d/ssh_denied" ]; then echo "user@node: Permission denied (publickey)." >&2; exit 255; fi
 echo $$ > "$d/ssh.pid"
+[ ! -f "$d/ssh_noise" ] || echo "setsockopt TCP_NODELAY: Operation not supported on socket" >&2
+# a -L whose local end is a socket: listen on it while this ssh lives, as ssh does
+for a in "$@"; do
+  case "$a" in
+    /*.sock:*)
+      p="${a%%:*}"
+      python3 -I -c 'import os,socket,sys;pp=os.getppid();s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(5);s.settimeout(0.3)
+while os.getppid()==pp:
+  try: s.accept()
+  except socket.timeout: pass' "$p" &
+      while [ ! -S "$p" ]; do sleep 0.05; done ;;
+  esac
+done
 if [ -f "$d/ssh_dies" ]; then
   # a tunnel that dies when the test kills it, saying what ssh says; ssh_dies_once makes only this ssh die, the next lives.
   # The trap is set and the markers are gone before ssh_started shows, so the test never kills it before it can answer.
@@ -328,6 +341,11 @@ def main [] {
 	test_a_tenant_runs_no_beforejobs_hook_and_quiesces_nothing
 	test_delete_refuses_the_release_namespace
 	test_tunnel_is_opened_once_and_closed_on_a_failure
+	test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel
+	test_a_unix_socket_answers_only_while_something_listens
+	test_the_tunnel_folder_goes_when_the_tunnel_cannot_open
+	test_what_ssh_said_leaves_out_the_socket_forward_s_harmless_line
+	test_a_temp_folder_with_a_colon_or_a_percent_is_refused_before_ssh_starts
 	test_each_release_has_its_own_tunnel_port_and_kubeconfig
 	test_ssh_that_is_not_user_at_host_never_runs
 	test_a_refused_login_fails_with_ssh_message_and_is_not_asked_again
@@ -1506,15 +1524,111 @@ def test_tunnel_is_opened_once_and_closed_on_a_failure [] {
 	assert (has $log.0 "-N -o BatchMode=yes")
 	assert (has $log.0 "-o ExitOnForwardFailure=yes")
 	assert (has $log.0 "-o IdentitiesOnly=yes -o ConnectTimeout=10")
-	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L [0-9]+:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example')
+	assert ($log.0 =~ '-L [0-9]+:127.0.0.1:6443 -L \S+/bk.sock:127.0.0.1:1234 -L [0-9]+:127.0.0.1:5000 deploy@node.example') "the buildkitd's forward is a socket, the API's and the registry's are ports"
+	assert (has $log.0 "-o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes") "the socket is made 0600"
 	assert (not ($log.0 | str contains "-L 26444:")) "never a port another release may hold"
 	let ports = ($log.0 | parse --regex '-L (?<p>[0-9]+):' | get p)
-	assert equal ($ports | length) 3 "the API, the buildkitd and the registry"
-	assert equal ($ports | uniq | length) 3 "three ports of their own"
+	assert equal ($ports | length) 2 "the API and the registry: the buildkitd has no TCP port"
+	assert equal ($ports | uniq | length) 2 "two ports of their own"
 	assert (not ("5000" in $ports)) "never local port 5000: macOS's AirPlay receiver holds it"
+	assert (not ($log.0 =~ '-L [0-9]+:127.0.0.1:1234')) "the buildkitd is never forwarded to a local TCP port"
 	let pid = (open --raw ($w.dir | path join ssh.pid) | str trim | into int)
 	sleep 300ms
 	assert (not (alive $pid)) "the tunnel is closed"
+	rm -rf $w.dir
+}
+
+def test_the_buildkitd_forward_is_a_private_socket_removed_with_the_tunnel [] {
+	print "test the buildkitd's forward is a socket in a 0700 folder of the release's own, waited on as a socket, and the folder goes on success and on failure..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let seen = (with-env {PATH: $path} {
+		let one = (tunnel with-tunnel $api $build {|fwd| {sock: $fwd.buildkit, mode: (^sh -c $"stat -c %a '($fwd.buildkit | path dirname)' 2>/dev/null || stat -f %Lp '($fwd.buildkit | path dirname)'" | str trim), dir_exists: ($fwd.buildkit | path dirname | path exists)} })
+		let two = (try { tunnel with-tunnel $api $build {|fwd| error make {msg: $"failed with ($fwd.buildkit)"} }; "no error" } catch {|e| $e.msg })
+		{one: $one, two: $two}
+	})
+	assert equal $seen.one.mode "700" "the folder is the release's alone"
+	assert ($seen.one.sock | str ends-with "/bk.sock")
+	assert ($seen.one.dir_exists) "the folder is there while the tunnel is"
+	assert (not ($seen.one.sock | path dirname | path exists)) "the folder goes with the tunnel"
+	assert (not ($seen.two | str replace "failed with " "" | path dirname | path exists)) "and when the body fails"
+	rm -rf $w.dir
+}
+
+def test_a_unix_socket_answers_only_while_something_listens [] {
+	print "test the probe of a unix socket connects to it: a listener answers, a stale socket file and a missing path do not..."
+	let d = (mktemp -d | str trim)
+	let sock = ($d | path join probe.sock)
+	let py = 'import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.bind(sys.argv[1]);s.listen(5);time.sleep(float(sys.argv[2]))'
+	let pid = (^sh -c $"python3 -I -c '($py)' ($sock) 30 >/dev/null 2>&1 & echo $!" | str trim | into int)
+	loop { if ($sock | path exists) { break }; sleep 50ms }
+	let up = (tunnel answers $sock)
+	^kill -9 $pid
+	loop { if not (alive $pid) { break }; sleep 50ms }
+	let stale = (tunnel answers $sock)
+	let missing = (tunnel answers ($d | path join none.sock))
+	rm -rf $d
+	assert $up "a listening socket answers"
+	assert (not $stale) "a socket file nothing listens on does not"
+	assert (not $missing) "nor does a path with no socket"
+}
+
+def test_the_tunnel_folder_goes_when_the_tunnel_cannot_open [] {
+	print "test the tunnel's folder is removed when ssh is refused, and a socket path too long for a unix socket is refused before ssh starts..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let temp = (^mktemp -d /tmp/node-tunnel-test.XXXXXX | str trim)
+	touch ($w.dir | path join ssh_denied)
+	let refused = (with-env {PATH: $path, RUNNER_TEMP: $temp} {
+		try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $refused "Permission denied") $refused
+	assert (ls $temp | is-empty) $"nothing of the tunnel is left: (ls $temp | get name | str join ' ')"
+	rm -rf $temp
+	rm -f ($w.dir | path join ssh_denied)
+	rm -f ($w.dir | path join ssh.log)
+	let long = ($w.dir | path join ("" | fill --character x --width 100))
+	mkdir $long
+	let toolong = (with-env {PATH: $path, RUNNER_TEMP: $long} { try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg } })
+	assert (has $toolong "too long for a unix socket") $toolong
+	assert (ls $long | is-empty) "the folder of the refused path is removed"
+	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
+	rm -rf $w.dir
+}
+
+def test_what_ssh_said_leaves_out_the_socket_forward_s_harmless_line [] {
+	print "test the ssh message of a dead tunnel leaves out the TCP_NODELAY line every socket connection logs, and says ssh gave no reason when nothing else is left..."
+	let d = (mktemp -d | str trim)
+	let noise = "setsockopt TCP_NODELAY: Operation not supported on socket"
+	let f = ($d | path join log)
+	[$noise $noise] | str join "\n" | save -f $f
+	assert equal (tunnel ssh-said $f) "" "only the harmless line: nothing was said"
+	[$noise "Timeout, server not responding." $noise] | str join "\n" | save -f $f
+	assert equal (tunnel ssh-said $f) "Timeout, server not responding." "the real message stays"
+	assert equal (tunnel ssh-said ($d | path join none)) "" "no log"
+	let w = (sandbox)
+	touch ($w.dir | path join ssh_noise)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	let msg = (with-env {PATH: $path} {
+		try { tunnel with-tunnel $api $build {|fwd| ^kill $fwd.pid; loop { if not (tunnel alive $fwd.pid) { break }; sleep 50ms }; error make {msg: "forwarding Ping: no such job"} }; "no error" } catch {|e| $e.msg }
+	})
+	assert (has $msg "ssh said: nothing: it gave no reason") $msg
+	assert (not (has $msg "TCP_NODELAY")) $msg
+	rm -rf $d $w.dir
+}
+
+def test_a_temp_folder_with_a_colon_or_a_percent_is_refused_before_ssh_starts [] {
+	print "test a RUNNER_TEMP with a ':' or a '%' (ssh splits a forward on one and expands the other) is refused before ssh starts, and nothing is left in it..."
+	let w = (sandbox)
+	let path = ([($w.dir | path join bin)] | append $env.PATH)
+	for ch in [":" "%"] {
+		let t = (^mktemp -d $"/tmp/nt($ch).XXXXXX" | str trim)
+		let msg = (with-env {PATH: $path, RUNNER_TEMP: $t} { try { tunnel with-tunnel $api $build {|fwd| "in" }; "no error" } catch {|e| $e.msg } })
+		assert (has $msg "has a ':' or a '%' in it") $msg
+		assert (ls $t | is-empty) $"nothing is left in ($t)"
+		rm -rf $t
+	}
+	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
 	rm -rf $w.dir
 }
 
@@ -2528,12 +2642,12 @@ def released [r: record]: nothing -> bool {
 }
 
 def forwarded [w: record]: nothing -> record {
-	let p = (open --raw ($w.dir | path join ssh.log) | lines | first | parse --regex '-L (?<p>[0-9]+):' | get p)
+	let p = (open --raw ($w.dir | path join ssh.log) | lines | first | parse --regex '-L (?<p>[^ :]+):' | get p)
 	{api: $p.0, buildkit: $p.1, registry: $p.2}
 }
 
 def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
-	print "test a release builds through a remote builder on the tunnel's buildkitd port, tags the node registry's names, reads the database's major, and a failed prune ends it with status 3, the release live..."
+	print "test a release builds through a remote builder on the tunnel's buildkitd socket, tags the node registry's names, reads the database's major, and a failed prune ends it with status 3, the release live..."
 	let w = (sandbox)
 	let r = (in-world $w $release_nu --app $w.app)
 	assert (released $r)
@@ -2541,7 +2655,7 @@ def test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry [] {
 	let docker = (docker-calls $w)
 	let create = ($docker | where {|l| $l | str starts-with "buildx create" })
 	assert equal ($create | length) 2 "one builder for the preflight, one for the build"
-	assert ($create | all {|l| $l =~ $"^buildx create --name node-[a-z0-9]{6} --driver remote tcp://127.0.0.1:($fwd.buildkit)$" }) ($create | str join "\n")
+	assert ($create | all {|l| $l =~ $"^buildx create --name node-[a-z0-9]{6} --driver remote unix://($fwd.buildkit)$" }) ($create | str join "\n")
 	let bake = ($docker | where {|l| $l | str starts-with "buildx bake" })
 	assert equal ($bake | length) 1
 	assert (has $bake.0 "--push --provenance=false")
