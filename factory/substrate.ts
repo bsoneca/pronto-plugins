@@ -673,6 +673,10 @@ async function createAndResumeActor(opts: {
   }
 }
 
+/** Resources the teardown could not confirm gone, across this process; any makes the command exit non-zero. */
+let leakedCount = 0;
+const LEAK_EXIT = 9;
+
 async function runIsolationProbeSuite(proxyUrl: string) {
   const probeScript = [
     'const uidRes = await new Deno.Command("id", { args: ["-u"], stdout: "piped" }).output();',
@@ -1006,13 +1010,16 @@ async function cmdVerifyIsolation(): Promise<number> {
   const createdActors = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
 
-  const cleanup = async () => {
+  const cleanup = async (): Promise<string[]> => {
+    const remaining: string[] = [];
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
       const leaks = await teardownActor(transport, profile, a);
       if (leaks.length === 0) createdActors.delete(a);
-      else for (const l of leaks) console.error(`LEAK: ${l}`);
+      else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
+    leakedCount += remaining.length;
+    return remaining;
   };
   const sigHandler = () => {
     cleanup().finally(() => Deno.exit(130));
@@ -1207,13 +1214,14 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
     }
   }, 5000);
 
-  const cleanup = async () => {
+  const cleanup = async (): Promise<string[]> => {
+    const remaining: string[] = [];
     clearInterval(watcher);
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
       const leaks = await teardownActor(transport, profile, a);
       if (leaks.length === 0) createdActors.delete(a);
-      else for (const l of leaks) console.error(`LEAK: ${l}`);
+      else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
     if (secretProvisioned) {
       try {
@@ -1221,8 +1229,11 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
         secretProvisioned = false;
       } catch (e) {
         console.error(`LEAK: ${(e as Error).message}`);
+        remaining.push((e as Error).message);
       }
     }
+    leakedCount += remaining.length;
+    return remaining;
   };
 
   const sigHandler = () => {
@@ -1526,7 +1537,12 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
   } finally {
     Deno.removeSignalListener("SIGINT", sigHandler);
     Deno.removeSignalListener("SIGTERM", sigHandler);
-    await cleanup();
+    const leaked = await cleanup();
+    if (leaked.length > 0) {
+      // A leaked actor or token Secret fails the run whatever the work did; the attempt records it.
+      exitCode = LEAK_EXIT;
+      reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [claudeToken]);
+    }
     const rdb = open(dbPath);
     recordAttempt(rdb, {
       key,
@@ -1548,19 +1564,24 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
   }
 }
 
+/** A clean exit is not clean while a teardown left something behind. */
+function failOnLeaks(code: number): number {
+  return code === 0 && leakedCount > 0 ? LEAK_EXIT : code;
+}
+
 export async function main(args: string[]): Promise<number> {
   const [verb, ...rest] = args;
   if (verb === "status") return await cmdStatus();
   if (verb === "up") return await cmdUp();
   if (verb === "provision-secret") return await cmdProvisionSecret();
-  if (verb === "verify-isolation") return await cmdVerifyIsolation();
+  if (verb === "verify-isolation") return failOnLeaks(await cmdVerifyIsolation());
   if (verb === "run") {
     const [key, ...runRest] = rest;
     if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
       console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit]");
       return 2;
     }
-    return await cmdRun(key.toUpperCase(), runRest);
+    return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));
   }
   console.error("usage: pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [options]");
   return 2;
