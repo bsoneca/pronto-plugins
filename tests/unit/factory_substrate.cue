@@ -376,10 +376,6 @@ cases: {
 		}, fy.substrate.isolation, "implement"], holds: {passed: true}},
 		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe, fy.substrate.isolation, "verify"], holds: {passed: true}},
 	]}
-	"factory substrate: egressPolicyManifest names the policy after its actor": {suite: "factory", steps: [
-		{call: "factoryrun.egressPolicyManifest", args: [{actorName: "fa-pronto-1-abc123", injectCredential: true}], holds: {metadata: {atespace: "pronto-factory", name: "fa-pronto-1-abc123"}}},
-		{call: "factoryrun.egressPolicyManifest", args: [{actorName: "fb-pronto-1-abc123"}], holds: {metadata: {atespace: "pronto-factory", name: "fb-pronto-1-abc123"}}},
-	]}
 	"factory substrate: evaluateChangedFiles fails closed on git failure, foreign history and empty diffs": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: true, diffStdout: "a.js\u0000.github/x.yml\u0000", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true}], holds: {ok: true, changedFiles: ["a.js", ".github/x.yml"]}},
 		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: false, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: false}},
@@ -392,6 +388,7 @@ cases: {
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-x\" in atespace \"pronto-factory\" has no egress policy"}], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "connection refused"}], expect: false},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{}], expect: false},
 	]}

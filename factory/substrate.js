@@ -423,7 +423,7 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   for (const target of isolationCfg.blockedTargets ?? []) {
     const res = blockedMap[target.name];
     const isBlocked = res === true || (res && typeof res === "object" && res.blocked === true);
-    add(`blocked-${target.name}`, isBlocked, isBlocked ? "blocked" : `reachable (${target.host}:${target.port}/${target.proto})`);
+    add(`blocked-${target.name}`, isBlocked, isBlocked ? `blocked${res && typeof res === "object" && res.how ? ` (${res.how})` : ""}` : `reachable (${target.host}:${target.port}/${target.proto})`);
   }
 
   const failures = checks.filter((c) => !c.ok);
@@ -542,8 +542,8 @@ export function evaluateChangedFiles({
   return { ok: true, reason: null, changedFiles };
 }
 
-/** True when a `kubectl delete secret --ignore-not-found` result proves the Secret is gone. */
+/** True when a kubectl/ate delete result proves the object is gone (deleted, NotFound, or an actor without an egress policy). */
 export function secretDeleteSucceeded(res) {
   if (res?.ok === true) return true;
-  return /not\s*found/i.test(String(res?.stderr ?? ""));
+  return /not\s*found|has no egress policy/i.test(String(res?.stderr ?? ""));
 }

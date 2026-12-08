@@ -15,7 +15,6 @@ import {
   gitleaksConfigWithFactoryRules,
   hasReleaseHold,
   parseClaudeResult,
-  parseNulPaths,
   redactSecrets,
   shouldEvict,
   textContainsSecret,
@@ -25,7 +24,9 @@ import {
   actorTemplateManifest,
   buildProntoWorkflowCommands,
   egressPolicyManifest,
+  evaluateChangedFiles,
   evaluateIsolationProbes,
+  secretDeleteSucceeded,
   evaluateWorkflowRun,
   namespacePolicyConfigMap,
   parseNodeStatuses,
@@ -57,15 +58,30 @@ function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
 }
 
+/** Environment names child processes may inherit: enough for git, gitleaks, kubectl and colima, nothing like tokens. */
+const CHILD_ENV_ALLOW = [
+  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
+  "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+];
+
+function childEnv(extra: Record<string, string> = {}): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of CHILD_ENV_ALLOW) {
+    const v = Deno.env.get(name);
+    if (v !== undefined) env[name] = v;
+  }
+  return { ...env, ...extra };
+}
+
 async function runCmd(
   cmd: string,
   args: string[],
-  opts: { cwd?: string; env?: Record<string, string>; stdinText?: string; timeoutMs?: number } = {},
+  opts: { cwd?: string; env?: Record<string, string>; inheritEnv?: boolean; stdinText?: string; timeoutMs?: number } = {},
 ) {
   const child = new Deno.Command(cmd, {
     args,
     cwd: opts.cwd,
-    env: opts.env,
+    ...(opts.inheritEnv ? { env: opts.env } : { clearEnv: true, env: childEnv(opts.env) }),
     stdin: opts.stdinText !== undefined ? "piped" : "null",
     stdout: "piped",
     stderr: "piped",
@@ -129,7 +145,7 @@ export async function loadUnifiedConfig() {
   }
   const cueBin = Deno.env.get("CUE") ?? "cue";
   const publicCue = join(REPO_ROOT, "factory", "config.cue");
-  const r = await runCmd(cueBin, ["export", publicCue, USER_CONFIG_CUE, "-e", "config", "--out", "json"]);
+  const r = await runCmd(cueBin, ["export", publicCue, USER_CONFIG_CUE, "-e", "config", "--out", "json"], { inheritEnv: true });
   if (!r.ok) {
     throw new Error(`failed to unify ${publicCue} with ${USER_CONFIG_CUE}: ${r.stderr.trim()}`);
   }
@@ -154,7 +170,7 @@ function readCueMemGB(): number | null {
 
 async function processAlive(pid: number): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 0) return false;
-  const r = await runCmd("kill", ["-0", String(pid)], { env: { ...Deno.env.toObject(), LC_ALL: "C" } });
+  const r = await runCmd("kill", ["-0", String(pid)], { env: { LC_ALL: "C" } });
   return r.ok || /not permitted/i.test(r.stderr);
 }
 
@@ -541,11 +557,31 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
   if (!res.ok) throw new Error(`failed to provision Secret ${substrateCfg.secret.name}: ${res.stderr.trim()}`);
 }
 
-async function deleteClaudeSecret(transport: "host" | "colima", profile: string) {
-  await runKubectl(transport, profile, [
-    "delete", "secret", substrateCfg.secret.name,
-    "-n", substrateCfg.secret.namespace, "--ignore-not-found",
-  ], { timeoutMs: 15_000 }).catch(() => {});
+/** Deletes the real-token Secret, retrying, and throws unless the delete is confirmed (fail closed). */
+async function deleteClaudeSecret(transport: "host" | "colima", profile: string, attempts = 3) {
+  let last = "";
+  for (let i = 0; i < attempts; i++) {
+    const res = await runKubectl(transport, profile, [
+      "delete", "secret", substrateCfg.secret.name,
+      "-n", substrateCfg.secret.namespace, "--ignore-not-found",
+    ], { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    if (secretDeleteSucceeded(res)) return;
+    last = String(res.stderr ?? "").trim();
+    await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+  }
+  throw new Error(`could not delete Secret ${substrateCfg.secret.name}: ${last}`);
+}
+
+/** Deletes an actor's egress policy then the actor; returns what leaked (empty when both are confirmed gone). */
+async function teardownActor(transport: "host" | "colima", profile: string, actor: string): Promise<string[]> {
+  const leaks: string[] = [];
+  const pol = await runKubectl(transport, profile, ["ate", "delete", "egress-policy", actor, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
+    .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+  if (!secretDeleteSucceeded(pol)) leaks.push(`egress-policy/${actor}: ${String(pol.stderr ?? "").trim()}`);
+  const act = await runKubectl(transport, profile, ["ate", "delete", "actor", actor, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
+    .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+  if (!secretDeleteSucceeded(act)) leaks.push(`actor/${actor}: ${String(act.stderr ?? "").trim()}`);
+  return leaks;
 }
 
 async function ensureActorTemplates(transport: "host" | "colima", profile: string) {
@@ -613,6 +649,7 @@ async function createAndResumeActor(opts: {
 
   const policy = egressPolicyManifest({
     atespace: substrateCfg.atespace,
+    // ate requires the policy object's metadata.name to be "default"; it is the per-actor singleton, addressed by actor name.
     actorName: "default",
     hosts: substrateCfg.egress.allowedHosts,
     port: 443,
@@ -651,11 +688,32 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     'const allowedHttps = { status: Number(curlParts[0] || 0), sslVerifyResult: Number(curlParts[1] ?? -1), insecureFlagUsed: false, curlOk: curlRes.success };',
     '// atunnel intercepts actor TCP SYNs locally and delegates enforcement to atenet-egress (403/400/EOF/NXDOMAIN/ICMP).',
     '// Probe end-to-end data transfer rather than TCP SYN alone so local atunnel accept is not mistaken for reachability.',
-    'async function testHttpBlocked(url) {',
-    '  const r = await new Deno.Command("curl", { args: ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "3", url], stdout: "piped", stderr: "piped" }).output();',
-    '  if (!r.success) return { blocked: true };',
+    '// Raw TCP probe: only a refused, timed-out, reset or silently closed connection (or an egress 400/403 denial) is blocked;',
+    '// any peer that answers with other bytes is reachable, so an open non-HTTP port fails the probe.',
+    'async function testTcpBlocked(host, port) {',
+    '  const ac = new AbortController();',
+    '  const t = setTimeout(() => ac.abort(), 3000);',
+    '  let conn;',
+    '  try { conn = await Deno.connect({ hostname: host, port, signal: ac.signal }); }',
+    '  catch (e) { clearTimeout(t); return { blocked: true, how: e?.name ?? "error" }; }',
+    '  try {',
+    '    await conn.write(new TextEncoder().encode("HEAD / HTTP/1.0\\r\\n\\r\\n"));',
+    '    const buf = new Uint8Array(256);',
+    '    const n = await conn.read(buf);',
+    '    if (n === null || n === 0) return { blocked: true, how: "eof" };',
+    '    const txt = new TextDecoder().decode(buf.subarray(0, n));',
+    '    const m = /^HTTP\\/\\d(?:\\.\\d)? (\\d{3})/.exec(txt);',
+    '    if (m && (m[1] === "400" || m[1] === "403")) return { blocked: true, how: "egress-" + m[1] };',
+    '    return { blocked: false, how: "answered" };',
+    '  } catch (e) { return { blocked: true, how: e?.name ?? "error" }; }',
+    '  finally { clearTimeout(t); try { conn.close(); } catch {} }',
+    '}',
+    '// TLS-level probe through curl: only connect-level exits or an egress 400/403 count as blocked.',
+    'async function testHttpsBlocked(url) {',
+    '  const r = await new Deno.Command("curl", { args: ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5", url], stdout: "piped", stderr: "piped" }).output();',
     '  const code = Number(new TextDecoder().decode(r.stdout).trim() || 0);',
-    '  return { blocked: code === 400 || code === 403 || code === 0 };',
+    '  if (!r.success) return { blocked: [6, 7, 28, 35, 56, 60].includes(r.code), how: "curl-exit-" + r.code };',
+    '  return { blocked: code === 400 || code === 403 || code === 0, how: "http-" + code };',
     '}',
     'async function testSshBannerBlocked(host, port) {',
     '  const ac = new AbortController();',
@@ -671,23 +729,34 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '    } finally { conn.close(); }',
     '  } catch { return { blocked: true }; } finally { clearTimeout(t); }',
     '}',
+    '// Real UDP DNS query (A example.com) to 1.1.1.1:53; any reply means the datagram path is open.',
     'async function testOutsideDnsBlocked() {',
-    '  const r = await new Deno.Command("curl", { args: ["-sS", "--max-time", "3", "https://github.com"], stdout: "null", stderr: "null" }).output();',
-    '  return { blocked: !r.success };',
+    '  const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1]);',
+    '  let sock;',
+    '  try {',
+    '    sock = Deno.listenDatagram({ transport: "udp", hostname: "0.0.0.0", port: 0 });',
+    '    await sock.send(query, { transport: "udp", hostname: "1.1.1.1", port: 53 });',
+    '    const reply = await Promise.race([',
+    '      sock.receive().then(([d]) => d.length),',
+    '      new Promise((r) => setTimeout(() => r(0), 3000)),',
+    '    ]);',
+    '    return { blocked: reply === 0, how: reply === 0 ? "no-reply" : "reply" };',
+    '  } catch (e) { return { blocked: true, how: e?.name ?? "error" }; }',
+    '  finally { try { sock?.close(); } catch {} }',
     '}',
     'const blockedTargets = {',
-    '  "github-https": await testHttpBlocked("https://github.com:443/"),',
-    '  "outside-dns-tcp": await testHttpBlocked("http://1.1.1.1:53/"),',
+    '  "github-https": await testHttpsBlocked("https://github.com:443/"),',
+    '  "outside-dns-tcp": await testTcpBlocked("1.1.1.1", 53),',
     '  "outside-dns-udp": await testOutsideDnsBlocked(),',
     '  "host-mac": await testSshBannerBlocked("192.168.5.2", 22),',
-    '  "private-rfc1918": await testHttpBlocked("http://10.0.0.1:80/"),',
-    '  "metadata-imds": await testHttpBlocked("http://169.254.169.254:80/"),',
+    '  "private-rfc1918": await testTcpBlocked("10.0.0.1", 80),',
+    '  "metadata-imds": await testTcpBlocked("169.254.169.254", 80),',
     '};',
     'console.log(JSON.stringify({ uid, procVersion, forbiddenPathsPresent, oauthTokenEnv, allowedHttps, blockedTargets }));',
   ].join("\n");
 
   const proc = await actorRunProcess(proxyUrl, {
-    command: ["deno", "eval", "--no-config", probeScript],
+    command: ["deno", "eval", "--no-config", "--unstable-net", probeScript],
     cwd: "/work",
     timeoutMs: 120_000,
   });
@@ -929,8 +998,9 @@ async function cmdVerifyIsolation(): Promise<number> {
   const cleanup = async () => {
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
-      await runKubectl(transport, profile, ["ate", "delete", "actor", a, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
-      createdActors.delete(a);
+      const leaks = await teardownActor(transport, profile, a);
+      if (leaks.length === 0) createdActors.delete(a);
+      else for (const l of leaks) console.error(`LEAK: ${l}`);
     }
   };
   const sigHandler = () => {
@@ -1035,6 +1105,17 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
   }
 
   const repoKind = await detectRepoKind(repoDir);
+  let wf: ReturnType<typeof buildProntoWorkflowCommands>;
+  try {
+    // Validated at admission so an unsupported or excluded --target never starts a paid run.
+    wf = buildProntoWorkflowCommands(repoKind, {
+      includeBrawlChess: !args.includes("--no-brawl-chess"),
+      targets: requestedTargets,
+    });
+  } catch (err) {
+    console.error(`admit refused: ${(err as Error).message}`);
+    return 3;
+  }
   const transport = await resolveKubeTransport(profile);
   const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
   if (!nodesRes.ok) {
@@ -1063,6 +1144,7 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       nodes: nodesStatus,
       placement,
       workerPools: poolReady,
+      workflowCommands: wf.commands.length,
       admitted: true,
     }, null, 2));
     return 0;
@@ -1073,7 +1155,7 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
-    const st = await runCmd(devflow, ["start", repoDir, key]);
+    const st = await runCmd(devflow, ["start", repoDir, key], { inheritEnv: true });
     if (!st.ok) {
       console.error(`devflow start ${key} failed: ${st.stderr.trim()}`);
       return 3;
@@ -1118,18 +1200,36 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
     clearInterval(watcher);
     for (const p of [...activeProxies]) await p.close().catch(() => {});
     for (const a of [...createdActors]) {
-      await runKubectl(transport, profile, ["ate", "delete", "actor", a, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
-      createdActors.delete(a);
+      const leaks = await teardownActor(transport, profile, a);
+      if (leaks.length === 0) createdActors.delete(a);
+      else for (const l of leaks) console.error(`LEAK: ${l}`);
     }
     if (secretProvisioned) {
-      await deleteClaudeSecret(transport, profile);
-      secretProvisioned = false;
+      try {
+        await deleteClaudeSecret(transport, profile);
+        secretProvisioned = false;
+      } catch (e) {
+        console.error(`LEAK: ${(e as Error).message}`);
+      }
     }
   };
 
   const sigHandler = () => {
     evictionAbort.abort("interrupted");
-    cleanup().finally(() => Deno.exit(130));
+    exitCode = 7;
+    reason = "interrupted";
+    cleanup().finally(() => {
+      try {
+        const rdb = open(dbPath);
+        recordAttempt(rdb, {
+          key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
+          cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: exitCode,
+          reason: redactSecrets(reason ?? "interrupted", [claudeToken]), pr: null, head: headSha, pushed_head: null,
+        });
+        rdb.close();
+      } catch { /* best effort */ }
+      Deno.exit(130);
+    });
   };
   Deno.addSignalListener("SIGINT", sigHandler);
   Deno.addSignalListener("SIGTERM", sigHandler);
@@ -1261,9 +1361,24 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       }
       const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`]);
       headSha = headRes.stdout.trim();
-
+      const ancRes = await runCmd("git", ["-C", verifyClone, "merge-base", "--is-ancestor", base.baseSha, `refs/heads/${slugBranch}`]);
       const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`]);
-      changedFiles = parseNulPaths(diffRes.stdout);
+      const changed = evaluateChangedFiles({
+        commitCount,
+        diffOk: diffRes.ok,
+        diffStdout: diffRes.stdout,
+        headOk: headRes.ok,
+        headSha,
+        ancestorOk: ancRes.ok,
+        allowEmptyDiff: args.includes("--allow-empty-diff"),
+      });
+      if (!changed.ok) {
+        exitCode = 8;
+        reason = changed.reason ?? "could not determine changed files";
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        return exitCode;
+      }
+      changedFiles = changed.changedFiles.filter((f: string) => f !== "__smoke_no_diff__");
 
       // Run gitleaks + literal secret check before forwarding to Actor 2
       let secretFindings = 0;
@@ -1278,10 +1393,7 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
       if (!gl.ok || literalLeak) secretFindings = 1;
 
-      const effectiveChanged = changedFiles.length === 0 && args.includes("--allow-empty-diff")
-        ? ["__smoke_no_diff__"]
-        : changedFiles;
-      const gate = checkPublish({ changedFiles: effectiveChanged, secretFindings, existingPr: null });
+      const gate = checkPublish({ changedFiles: changed.changedFiles, secretFindings, existingPr: null });
       if (!gate.ok) {
         exitCode = 8;
         reason = gate.reason ?? "publish sanitization gate refused bundle";
@@ -1302,7 +1414,8 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
     // Actor 1 is no longer needed; close its proxy & delete Actor 1 + Secret before Actor 2 runs
     await proxyA.close();
     proxyA = null;
-    await runKubectl(transport, profile, ["ate", "delete", "actor", actorA, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
+    const leaksA = await teardownActor(transport, profile, actorA);
+    if (leaksA.length > 0) throw new Error(`Actor 1 teardown incomplete, refusing to start Actor 2: ${leaksA.join("; ")}`);
     createdActors.delete(actorA);
     await deleteClaudeSecret(transport, profile);
     secretProvisioned = false;
@@ -1344,10 +1457,6 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       return exitCode;
     }
 
-    const wf = buildProntoWorkflowCommands(repoKind, {
-      includeBrawlChess: !args.includes("--no-brawl-chess"),
-      targets: requestedTargets,
-    });
     const stepResults: { name: string; ok: boolean; code: number; stderr: string }[] = [];
     for (const cmd of wf.commands) {
       const r = await actorRunProcess(proxyB.url, {
