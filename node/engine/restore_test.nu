@@ -5,7 +5,7 @@
 # one. The drill itself needs a cluster and a bucket: it runs on adoption of each app (README.md).
 
 use std/assert
-use restore.nu [shortfall recovery-cluster restore-to]
+use restore.nu [shortfall recovery-cluster restore-to lake-refusal]
 
 def main [] {
 	print "Running node restore tests...\n"
@@ -13,6 +13,7 @@ def main [] {
 	test_recovery_cluster_reads_the_store_and_writes_none
 	test_recovery_to_a_moment
 	test_restore_refuses_the_namespace_the_database_lives_in
+	test_restore_of_an_app_that_runs_events_needs_drop_lake
 	print "\nAll node restore tests passed."
 }
 
@@ -49,4 +50,13 @@ def test_restore_refuses_the_namespace_the_database_lives_in [] {
 	print "test restore into the namespace of the live database is refused..."
 	let msg = (try { restore-to app aprende aprende; "no error" } catch {|e| $e.msg })
 	assert ($msg | str contains "restore into another") $msg
+}
+
+def test_restore_of_an_app_that_runs_events_needs_drop_lake [] {
+	print "test a restore of an app that runs events is refused unless the restored lake database is to be dropped..."
+	let msg = (lake-refusal app true false)
+	assert ($msg | str contains "the lake's files are on the volume app-lake, which the backups do not hold") $msg
+	assert ($msg | str contains "--drop-lake") $msg
+	assert equal (lake-refusal app true true) null "asked to drop it, it is restored"
+	assert equal (lake-refusal app false false) null "an app that runs no events has no lake"
 }

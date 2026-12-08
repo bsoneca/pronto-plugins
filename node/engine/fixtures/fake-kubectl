@@ -5,7 +5,7 @@
 #
 # State (all optional): namespaces/<ns> (exists), revision/<deployment> (an int; apply of a Deployment
 # bumps it), stuck_image (the image the database's primary runs until the Cluster's image is patched), stuck_after_patch (once the Cluster's image is patched the old pod is Terminating past its grace), lease_steal_on_patch (the Lease is taken over by the patch), new_image (the image the last apply set: what new_pod_stopping's pod runs), history/<deployment> (the revisions it has had, space-separated, written on each apply: `rollout undo --to-revision=N` fails when N is not in it), reject (a Kind that a server dry run refuses), job_fail, rollout_fail (a name),
-# bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
+# lake_role_missing (the database Cluster's managed roles lack `lake`), pvc/<name> (the storage a live volume claim asks for), bare (pods without daprd), cluster_instances_ready (how many of the database's instances are ready, a number: all of the Cluster's by default), operators.json (image tags by deployment), noprimary, old_pod_stopping (the instance pod is Terminating past its grace), standby_on_new (a second instance runs the new image), stopping_reads (a count: the old pod is Terminating inside its grace for that many instance-pod reads), noprimary_reads (a count: no primary for that many reads), lease_get_fail_pods (the first instance-pod read makes the Lease unreadable), new_pod_stopping (a new-image instance is Terminating inside its grace), lease_steal_pods (the first instance-pod read finds the release's Lease taken over), buildkit_down and
 # registry_down (the node's builder or registry has no available replica), get_fail_<kind> and missing_<kind>
 # (a read of <kind> in every namespace is refused, or its CRD is not on the node), read_fail_namespace,
 # read_fail_cluster and read_fail_configmap (any read of a namespace, of the database Cluster, or of a ConfigMap, fails as an API error: each its own), cluster_params, cluster_phase, pending_restart and status_fail (the Cluster's parameters, its phase, and its instances' own status: see the pod proxy below) and
@@ -513,6 +513,14 @@ if verb == "get":
         if "--ignore-not-found" in args:
             sys.exit(0)
         fail(f'Error from server (NotFound): configmaps "{args[2]}" not found')
+    # a volume claim: pvc/<name> holds the storage it asks for (the live one, that a render of another size is refused against)
+    if what.startswith("persistentvolumeclaim/"):
+        name = what.split("/", 1)[1]
+        if exists("pvc/" + name):
+            out({"metadata": {"name": name}, "spec": {"resources": {"requests": {"storage": read("pvc/" + name).strip()}}}})
+        if "--ignore-not-found" in args:
+            sys.exit(0)
+        fail(f'Error from server (NotFound): persistentvolumeclaims "{name}" not found')
     if what == "gatewayclass":
         out({"status": {"conditions": [{"type": "Accepted", "status": "True"}]}})
     if what == "deployments":
@@ -637,7 +645,7 @@ if verb == "get":
             fail("Unable to connect to the server: net/http: TLS handshake timeout")
         # the database Cluster: its image when one was recorded, its primary and database, and the namespace it was copied into
         # (`schema_from/<ns>`, written by an annotate of pronto.dev/schema-from)
-        cluster = {"metadata": {"annotations": ({"pronto.dev/schema-from": read("schema_from/" + (ns or ""))} if exists("schema_from/" + (ns or "")) else {})}, "spec": {"bootstrap": {"initdb": {"database": "app"}}}, "status": {"currentPrimary": "db-1", "managedRolesStatus": {"byStatus": {"reconciled": ["authenticator"], "pending-reconciliation": []}}}}
+        cluster = {"metadata": {"annotations": ({"pronto.dev/schema-from": read("schema_from/" + (ns or ""))} if exists("schema_from/" + (ns or "")) else {})}, "spec": {"bootstrap": {"initdb": {"database": "app"}}}, "status": {"currentPrimary": "db-1", "managedRolesStatus": {"byStatus": {"reconciled": ["authenticator"] + ([] if exists("lake_role_missing") else ["lake"]), "pending-reconciliation": []}}}}
         if exists("previous_image"):
             cluster["spec"]["imageName"] = read("previous_image")
         # cluster_params: its postgresql.parameters (JSON), as last applied; cluster_phase: its status.phase (healthy by default)

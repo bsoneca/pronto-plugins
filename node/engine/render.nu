@@ -82,7 +82,8 @@ export def facts [dir: string]: nothing -> record {
 export def refusals [compose: record]: nothing -> list<string> {
 	[
 		(if "airlock" in ($compose.services | columns) { "the app's compose project runs the airlock, which the node engine does not release yet" })
-		(if "vector" in ($compose.services | columns) { "the app's compose project runs events (vector and the lake writer), whose rollouts the node engine does not wait on yet: release it with pronto's own k8s release" })
+		# Upstream's release runs events (vector and the lake writer) from 1.20: before it the render has neither, so the app is refused rather than released without them.
+		(if ("vector" in ($compose.services | columns)) and not (has-release-1-20-fields) { "the app's compose project runs events (vector and the lake writer), which the pronto runtime it pins does not release (1.20 or later does): move the pin" })
 		(if ($env.TRUSTED_JWKS? | default "" | is-not-empty) { "TRUSTED_JWKS is set, which the node engine does not apply yet" })
 	] | compact
 }
@@ -108,12 +109,13 @@ export def app-meta [cue_path: string, preview: string, --tenant: string = "", -
 }
 
 # The services whose images the release builds: the runtime's, the base five, migrate and render
-# where the project has them (as upstream's main builds them).
+# where the project has them, and vector and the lake writer where it runs events (as upstream's main builds them).
 export def build-services [compose: record, has_render: bool, own: list<string> = []]: nothing -> list<string> {
 	let names = ($compose.services | columns)
 	(runtime-names $compose) | append [database crud electric auth caddy]
 		| append (if "migrate" in $names { ["migrate"] } else { [] })
 		| append (if $has_render { ["render"] } else { [] })
+		| append (if "vector" in $names { ["vector" "lake"] } else { [] })
 		| append $own | uniq
 }
 
@@ -178,6 +180,8 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let migrate = if "migrate" in ($compose.services | columns) {
 		{migrate: {env: (migrate-environment $dir $compose)}}
 	} else { {} }
+	# meta.events: compose runs vector and the lake writer, so the data says so (upstream's main does the same: the writer's volume is at its default size).
+	let events = if "vector" in ($compose.services | columns) { {events: {}} } else { {} }
 	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
 	let inputs = ($dir | path join .pronto check-inputs.json)
@@ -190,7 +194,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject -o secretValues providers broker | merge $auth_deployment | merge $auth_door)
-	} | merge $named | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
+	} | merge $named | merge $migrate | merge $events | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).

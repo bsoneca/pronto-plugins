@@ -44,6 +44,8 @@ import (
 	core: [
 		"v1/Namespace", "v1/Service", "v1/ConfigMap", "v1/Secret", "v1/ResourceQuota", "v1/LimitRange",
 		"apps/v1/Deployment", "batch/v1/Job", "batch/v1/CronJob", "v1/ServiceAccount", "networking.k8s.io/v1/NetworkPolicy",
+		// The lake writer's volume (events); never a tenant's, which writes none (#PublisherKinds).
+		"v1/PersistentVolumeClaim",
 	]
 	dapr: "1.16.21":           ["dapr.io/v1alpha1/Configuration", "dapr.io/v1alpha1/Resiliency"]
 	cnpg: "1.30.1":            ["postgresql.cnpg.io/v1/Cluster", "postgresql.cnpg.io/v1/ScheduledBackup", "postgresql.cnpg.io/v1/Backup"]
