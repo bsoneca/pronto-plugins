@@ -51,13 +51,13 @@ export interface Provider {
    * broker's page offers the reader's own browser instead (core.ts signInFlow, PRONTO-448). */
   refusesWebviews?: boolean;
   /** The scope the provider's dialog is asked for, where it is not the OpenID one built from what the tenant asked (Facebook's, PRONTO-449). */
-  scope?: string;
+  scope?: string | ((asked: { profile?: boolean; email?: boolean }) => string);
   /** The tenant flag that turns this provider on, asked of the tenant when a sign-in begins: a flag that cannot be read, or is off, refuses the sign-in. */
   flag?: string;
   /** PKCE toward the provider: the leg's verifier waits in the store under its id, and the challenge goes in the dialog's URL. */
   pkce?: boolean;
   /** Who the provider says the person is, read from its token response, for a provider that gives no ID token to verify (Facebook's Graph). A Refused ends the sign-in as access_denied. */
-  claims?: (exchanged: Response, ctx: { profile: boolean; pn: string }) => Promise<Record<string, unknown> & { sub: string }>;
+  claims?: (exchanged: Response, ctx: { profile: boolean; email?: boolean; pn: string }) => Promise<Record<string, unknown> & { sub: string }>;
 }
 
 export function google(env: (k: string) => string | undefined): Provider | null {
@@ -85,6 +85,57 @@ export function google(env: (k: string) => string | undefined): Provider | null 
     clientId,
     ...(clientSecret ? { clientSecret } : {}),
     ...(door ? { door: `${door}/door/google`, doorAsked, ...(doorAsked ? { doorTenants } : {}) } : {}),
+  };
+}
+
+/** GitHub: OAuth with no ID token, so the person is read from its API. The subject is the account's numeric id, never
+ * the login, which can be renamed and then taken by another person; the address is the primary one, only when verified
+ * (/user's own is whatever the person made public). */
+export function github(env: (k: string) => string | undefined, fetcher: typeof fetch = fetch): Provider | null {
+  const clientId = env("GITHUB_CLIENT_ID"), clientSecret = env("GITHUB_CLIENT_SECRET");
+  if (!clientId && !clientSecret) return null;
+  if (!clientId || !clientSecret) throw new Error("GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET go together");
+  const api = env("GITHUB_API_URL") || "https://api.github.com";
+  return {
+    name: "github",
+    label: "GitHub",
+    authUrl: env("GITHUB_AUTH_URL") || "https://github.com/login/oauth/authorize",
+    tokenUrl: env("GITHUB_TOKEN_URL") || "https://github.com/login/oauth/access_token",
+    issuers: [],
+    keys: () => Promise.resolve(undefined),
+    clientId,
+    clientSecret,
+    pkce: true,
+    // The public profile needs no scope; the addresses do.
+    scope: (asked) => (asked.email ? "user:email" : ""),
+    claims: async (exchanged, ctx) => {
+      // GitHub says no in a 200's `error`, which carries no token.
+      const tokens = await exchanged.json().catch(() => ({})) as { access_token?: unknown; error?: unknown };
+      if (typeof tokens.access_token !== "string") throw new Refused(`token exchange gave no access token: ${tokens.error}`);
+      const get = async (path: string): Promise<unknown> => {
+        let res: Response;
+        try {
+          res = await fetcher(`${api}${path}`, {
+            headers: { accept: "application/vnd.github+json", authorization: `Bearer ${tokens.access_token}`, "user-agent": "pronto-identity" },
+            signal: AbortSignal.timeout(8_000), redirect: "error",
+          });
+          if (res.ok) return await res.json();
+        } catch (e) {
+          throw new Refused(`GET ${path} did not answer (${e instanceof Error ? e.name : "error"})`);
+        }
+        await res.body?.cancel();
+        throw new Refused(`GET ${path} answered ${res.status}`);
+      };
+      const user = await get("/user") as { id?: unknown; name?: unknown; avatar_url?: unknown } | null;
+      if (!Number.isSafeInteger(user?.id)) throw new Refused("GET /user named no id");
+      const claims: Record<string, unknown> & { sub: string } = { sub: String(user!.id), name: user!.name, picture: user!.avatar_url };
+      if (ctx.email) {
+        const emails = await get("/user/emails?per_page=100");
+        const primary = Array.isArray(emails) ? emails.find((e) => e?.primary === true && e?.verified === true) : undefined;
+        if (primary) Object.assign(claims, { email: primary.email, email_verified: true });
+      }
+      return claims;
+    },
   };
 }
 
@@ -292,7 +343,7 @@ export async function broker(p: {
     const to = new URL(provider.authUrl);
     const dialog: Record<string, string> = {
       client_id: provider.clientId, redirect_uri: callback(provider.name), response_type: "code",
-      scope: provider.scope ?? providerScope(r), state: url.searchParams.get("leg")!,
+      scope: typeof provider.scope === "function" ? provider.scope(r) : provider.scope ?? providerScope(r), state: url.searchParams.get("leg")!,
       // An OpenID provider is given the nonce its ID token must carry, and the account chooser; a Graph one has neither.
       ...(provider.claims ? {} : { nonce: leg.pn as string, prompt: "select_account" }),
     };
@@ -339,7 +390,7 @@ export async function broker(p: {
       console.error(`broker: ${name}'s door: ${e instanceof Error ? e.message : e}`);
       return new Response("door", { status: 502 });
     }) : await fetch(provider.tokenUrl, {
-      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form,
+      method: "POST", headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" }, body: form,
       // A provider read through Graph (no ID token) is held to a timeout and no redirect: the secret and the verifier go to one address only.
       ...(provider.claims ? { signal: AbortSignal.timeout(8_000), redirect: "error" as const } : {}),
     }).catch((e) => {
@@ -353,7 +404,7 @@ export async function broker(p: {
     }
     let claims: Record<string, unknown> & { sub: string };
     try {
-      if (provider.claims) claims = await provider.claims(exchanged, { profile: r.profile === true, pn: leg.pn as string });
+      if (provider.claims) claims = await provider.claims(exchanged, { profile: r.profile === true, email: r.email === true, pn: leg.pn as string });
       else {
         const { id_token } = await exchanged.json();
         claims = await verifyIdToken(String(id_token ?? ""), {
@@ -425,7 +476,7 @@ if (import.meta.main) {
   const issuer = env("BROKER_ISSUER");
   const secret = env("BROKER_SECRET");
   if (!issuer || !secret) throw new Error("BROKER_ISSUER and BROKER_SECRET are required");
-  const providers = [google(env)].filter((x): x is Provider => x !== null);
+  const providers = [google(env), github(env)].filter((x): x is Provider => x !== null);
   // The phone, where the operator configured it (phone.ts): its page and token endpoint beside the broker's own.
   const { phoneConfig, phoneUpstream } = await import("./phone.ts");
   const phoneCfg = phoneConfig(env, issuer);
@@ -440,7 +491,7 @@ if (import.meta.main) {
   // Meta's callbacks (deauthorize, data deletion) and the status page its deletion answer links to, beside the phone's routes.
   const { facebookRoutes } = await import("./facebook.ts");
   const facebookRoute = facebookCfg ? facebookRoutes(facebookCfg, { issuer, secret, store, pairwise: await pairwiseKey(secret), sectors: sectorsOf(env("BROKER_SECTORS")) }) : null;
-  if (providers.length === 0) throw new Error("no provider is configured: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or PHONE_PROJECT, or PHONE_OTP=broker, or FACEBOOK_APP_ID");
+  if (providers.length === 0) throw new Error("no provider is configured: GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or PHONE_PROJECT, or PHONE_OTP=broker, or FACEBOOK_APP_ID, or GITHUB_CLIENT_ID");
   Deno.serve({ port: Number(env("PORT") ?? 28443) }, await broker({
     issuer, secret, providers, store, sectors: sectorsOf(env("BROKER_SECTORS")), extra: (req, url) => phone?.handle(req, url) ?? facebookRoute?.(req, url) ?? null, askDoor: askedFlag(env("GOOGLE_DOOR_FLAG") || "signin_door"),
   }));

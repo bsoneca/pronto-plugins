@@ -53,6 +53,7 @@ import * as flagswait from './flags_wait.js';
 import * as daprheal from './daprheal.js';
 import * as registries from './registries.js';
 import * as fb from './facebook.js';
+import * as gh from './github.js';
 import * as factory from '../../factory/ledger.js';
 import * as factoryvm from '../../factory/vm.js';
 import * as factoryspike from '../../factory/spike/spike.js';
@@ -61,5 +62,5 @@ import * as factoryjob from '../../factory/run.js';
 import * as factoryrun from './factory.js';
 
 export function registry(_suite) {
-  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factoryrun, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
+  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factoryrun, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
 }
