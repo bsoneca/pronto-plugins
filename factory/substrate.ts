@@ -26,6 +26,7 @@ import {
   egressPolicyManifest,
   evaluateChangedFiles,
   evaluateIsolationProbes,
+  childEnvFrom,
   classifyTcpReply,
   classifyUdpResult,
   secretDeleteSucceeded,
@@ -60,19 +61,8 @@ function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
 }
 
-/** Environment names child processes may inherit: enough for git, gitleaks, kubectl and colima, nothing like tokens. */
-const CHILD_ENV_ALLOW = [
-  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
-  "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-];
-
 function childEnv(extra: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const name of CHILD_ENV_ALLOW) {
-    const v = Deno.env.get(name);
-    if (v !== undefined) env[name] = v;
-  }
-  return { ...env, ...extra };
+  return childEnvFrom((name) => Deno.env.get(name), extra);
 }
 
 async function runCmd(

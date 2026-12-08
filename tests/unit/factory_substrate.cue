@@ -404,6 +404,11 @@ cases: {
 		{call: "factoryrun.classifyUdpResult", args: [{sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false, how: "probe-error:PermissionDenied (not a network block)"}, why: "a missing --allow-net is a broken probe, not a block"},
 		{call: "factoryrun.classifyUdpResult", args: [{sendError: "TypeError", waitMs: 0}], holds: {blocked: false}, why: "listenDatagram without --unstable-net is a TypeError"},
 	]}
+	"factory substrate: childEnvFrom keeps git's ssh, proxy and CA variables and never an OAuth token": {suite: "factory", steps: [
+		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin", SSH_AUTH_SOCK: "/tmp/agent.sock", GIT_SSH_COMMAND: "ssh -i k", HTTP_PROXY: "http://p:1", HTTPS_PROXY: "http://p:1", NO_PROXY: "x", http_proxy: "http://p:1", https_proxy: "http://p:1", no_proxy: "x", SSL_CERT_FILE: "/ca.pem", CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], holds: {PATH: "/usr/bin", SSH_AUTH_SOCK: "/tmp/agent.sock", GIT_SSH_COMMAND: "ssh -i k", HTTP_PROXY: "http://p:1", HTTPS_PROXY: "http://p:1", NO_PROXY: "x", http_proxy: "http://p:1", https_proxy: "http://p:1", no_proxy: "x", SSL_CERT_FILE: "/ca.pem"}},
+		{call: "factoryrun.childEnvFromObject", args: [{CLAUDE_CODE_OAUTH_TOKEN: "placeholder-do-not-use", GITHUB_TOKEN: "placeholder-do-not-use"}], expect: {}},
+		{call: "factoryrun.childEnvFromObject", args: [{PATH: "/usr/bin"}, {GIT_TERMINAL_PROMPT: "0"}], expect: {PATH: "/usr/bin", GIT_TERMINAL_PROMPT: "0"}},
+	]}
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},

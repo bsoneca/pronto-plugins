@@ -555,6 +555,27 @@ export function secretDeleteSucceeded(res, name = "") {
   return Boolean(name) && err.includes("(NotFound)") && err.includes(`"${name}"`);
 }
 
+/** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
+export const CHILD_ENV_ALLOW = [
+  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
+  "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "SSL_CERT_FILE",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+];
+
+/** The allow-listed child environment from a getter, with `extra` layered on top.
+ * @param {(name: string) => string | undefined} get
+ * @param {Record<string, string>} [extra]
+ */
+export function childEnvFrom(get, extra = {}) {
+  const env = {};
+  for (const name of CHILD_ENV_ALLOW) {
+    const v = get(name);
+    if (v !== undefined) env[name] = v;
+  }
+  return { ...env, ...extra };
+}
+
 const UDP_NETWORK_ERRORS = [
   "ConnectionRefused", "ConnectionReset", "ConnectionAborted", "NotConnected",
   "BrokenPipe", "AddrNotAvailable", "NetworkUnreachable", "HostUnreachable",

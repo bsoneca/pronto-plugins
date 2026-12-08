@@ -12,6 +12,7 @@ import {
   evaluateChangedFiles,
   evaluateIsolationProbes,
   secretDeleteSucceeded,
+  childEnvFrom,
   classifyTcpReply,
   classifyUdpResult,
   evaluateWorkflowRun,
@@ -30,6 +31,7 @@ export {
   evaluateChangedFiles,
   evaluateIsolationProbes,
   secretDeleteSucceeded,
+  childEnvFrom,
   classifyTcpReply,
   classifyUdpResult,
   evaluateWorkflowRun,
@@ -343,4 +345,9 @@ export async function importAttributionFlow() {
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** childEnvFrom over a plain object standing in for the process environment. */
+export function childEnvFromObject(env, extra) {
+  return childEnvFrom((name) => env[name], extra);
 }
