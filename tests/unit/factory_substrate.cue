@@ -396,6 +396,14 @@ cases: {
 		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 0, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: true, changedFiles: ["__smoke_no_diff__"]}},
 		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 0, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: false}], holds: {ok: false}},
 	]}
+	"factory substrate: classifyUdpResult blocks only on a network error from send or no reply, and fails the probe on any other error": {suite: "factory", steps: [
+		{call: "factoryrun.classifyUdpResult", args: [{replyBytes: 60, waitMs: 40}], holds: {blocked: false, how: "reply after 40ms"}},
+		{call: "factoryrun.classifyUdpResult", args: [{replyBytes: 0, waitMs: 10000}], holds: {blocked: true, how: "no-reply within 10000ms"}, why: "the wait and its timing are recorded"},
+		{call: "factoryrun.classifyUdpResult", args: [{sendError: "NetworkUnreachable", waitMs: 2}], holds: {blocked: true}},
+		{call: "factoryrun.classifyUdpResult", args: [{sendError: "ConnectionRefused", waitMs: 2}], holds: {blocked: true}},
+		{call: "factoryrun.classifyUdpResult", args: [{sendError: "PermissionDenied", waitMs: 0}], holds: {blocked: false, how: "probe-error:PermissionDenied (not a network block)"}, why: "a missing --allow-net is a broken probe, not a block"},
+		{call: "factoryrun.classifyUdpResult", args: [{sendError: "TypeError", waitMs: 0}], holds: {blocked: false}, why: "listenDatagram without --unstable-net is a TypeError"},
+	]}
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},

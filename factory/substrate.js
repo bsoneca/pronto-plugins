@@ -555,6 +555,27 @@ export function secretDeleteSucceeded(res, name = "") {
   return Boolean(name) && err.includes("(NotFound)") && err.includes(`"${name}"`);
 }
 
+const UDP_NETWORK_ERRORS = [
+  "ConnectionRefused", "ConnectionReset", "ConnectionAborted", "NotConnected",
+  "BrokenPipe", "AddrNotAvailable", "NetworkUnreachable", "HostUnreachable",
+];
+
+/** Classifies one UDP DNS probe: only a network error from send, or no reply within the wait, is blocked.
+ * Any other error (missing --unstable-net, PermissionDenied) fails the probe.
+ * @param {{ sendError?: string|null, replyBytes?: number, waitMs?: number }} r
+ */
+export function classifyUdpResult(r) {
+  const ms = Number(r?.waitMs ?? 0);
+  if (r?.sendError) {
+    return UDP_NETWORK_ERRORS.includes(r.sendError)
+      ? { blocked: true, how: r.sendError + " after " + ms + "ms" }
+      : { blocked: false, how: "probe-error:" + r.sendError + " (not a network block)" };
+  }
+  return Number(r?.replyBytes ?? 0) > 0
+    ? { blocked: false, how: "reply after " + ms + "ms" }
+    : { blocked: true, how: "no-reply within " + ms + "ms" };
+}
+
 /** Classifies one TCP probe outcome (also run as source text inside the actor).
  * reply: {kind: "connect-error"|"error", name} | {kind: "eof"} | {kind: "timeout"} | {kind: "data", bytes: number[]}.
  * A connect failure is blocked. For a DNS target only a well-formed DNS response counts as an answer; EOF or a
