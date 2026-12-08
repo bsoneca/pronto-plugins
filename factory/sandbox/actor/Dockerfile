@@ -6,6 +6,7 @@ FROM debian:bookworm-slim
 ARG TARGETARCH
 ARG DENO_VERSION=2.5.0
 ARG CUE_VERSION=0.16.1
+ARG CUE_018_VERSION=0.18.0
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_MAJOR=22
 
@@ -38,11 +39,15 @@ RUN DENO_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "aarch64-unknown-linux-gnu" 
   && rm -f /tmp/deno.zip \
   && chmod 0755 /usr/local/bin/deno
 
-# Pinned CUE (matches .mise.toml)
+# Pinned CUE (matches .mise.toml) + CUE 0.18.0 for apps/brawl-chess offline validation
 RUN CUE_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "arm64" || echo "amd64") \
   && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_VERSION}/cue_v${CUE_VERSION}_linux_${CUE_ARCH}.tar.gz" \
     | tar -xz -C /usr/local/bin cue \
-  && chmod 0755 /usr/local/bin/cue
+  && chmod 0755 /usr/local/bin/cue \
+  && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_018_VERSION}/cue_v${CUE_018_VERSION}_linux_${CUE_ARCH}.tar.gz" \
+    | tar -xz -C /tmp cue \
+  && mv /tmp/cue /usr/local/bin/cue-0.18 \
+  && chmod 0755 /usr/local/bin/cue-0.18
 
 # mise
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh \
@@ -50,7 +55,7 @@ RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh \
 
 # Non-root developer user, actor runner directory, and writable working directories
 RUN useradd -m -u 1000 -s /bin/bash dev \
-  && mkdir -p /work/repo /work/claude /cache-base /home/dev/.cache/deno /usr/local/lib/factory-actor \
+  && mkdir -p /work/repo /work/claude /cache-base /home/dev/.cache/deno /home/dev/.cache/cue /usr/local/lib/factory-actor \
   && chown -R dev:dev /work /cache-base /home/dev/.cache
 
 COPY --chown=dev:dev factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
@@ -61,6 +66,8 @@ ENV HOME=/home/dev \
     PORT=8080 \
     DENO_DIR=/home/dev/.cache/deno \
     DENO_NO_UPDATE_CHECK=1 \
+    CUE_CACHE_DIR=/home/dev/.cache/cue \
+    CUE_CACHE=/home/dev/.cache/cue \
     CLAUDE_CONFIG_DIR=/work/claude \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     CUE=/usr/local/bin/cue \
@@ -69,7 +76,7 @@ ENV HOME=/home/dev \
     GIT_COMMITTER_NAME=pronto-factory \
     GIT_COMMITTER_EMAIL=factory@pronto.invalid
 
-# Pre-warm DENO_DIR for offline test/gate execution inside api.anthropic.com-only egress.
+# Pre-warm DENO_DIR and CUE_CACHE_DIR for offline test/gate execution inside api.anthropic.com-only egress.
 COPY --chown=dev:dev . /tmp/preload-repo
 RUN deno cache --no-config \
     /usr/local/lib/factory-actor/runner.ts \
@@ -79,6 +86,17 @@ RUN deno cache --no-config \
     /tmp/preload-repo/factory/substrate.ts \
     /tmp/preload-repo/factory/vm.ts \
     /tmp/preload-repo/factory/ledger.ts \
-  && rm -rf /tmp/preload-repo
+  && rm -rf /tmp/preload-repo \
+  && mkdir -p /tmp/cue-warm \
+  && cd /tmp/cue-warm \
+  && cue-0.18 mod init local.dev/warm@v0 \
+  && cue-0.18 mod get \
+    github.com/bonisoft3/pronto@v1.28.3 \
+    github.com/bonisoft3/bayt@v0.76.0 \
+    github.com/bonisoft3/mecha@v0.44.0 \
+    github.com/bonisoft3/omnishell@v0.45.0 \
+    github.com/bonisoft3/sayt@v0.49.7 \
+  && cd /work \
+  && rm -rf /tmp/cue-warm
 
 ENTRYPOINT ["deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"]

@@ -223,7 +223,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:5001/pronto-factory-actor@sha256:ed9218ce8db95dcf8bdb0b397f1cc9f881a8f7086b9d7d9376826a6667f7312d"
+	actorImage:  "localhost:5001/pronto-factory-actor@sha256:b247b2251c9723636fc868d90effb1ffcd9697173590f50a20b0d23c7db79509"
 
 	workerPools: {
 		a: {
@@ -241,8 +241,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4Gi"
-			poolMemoryLimitsMiB: 4096
+			limitsMemory:        "4480Mi"
+			poolMemoryLimitsMiB: 4480
 		}
 		b: {
 			name:                "factory-worker-b"
@@ -259,8 +259,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4Gi"
-			poolMemoryLimitsMiB: 4096
+			limitsMemory:        "4480Mi"
+			poolMemoryLimitsMiB: 4480
 		}
 	}
 
@@ -270,7 +270,7 @@ substrate: #Substrate & {
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
 		cpuMillicores:        2000
-		actorMemoryBytes:     3758096384 // 3584 MiB = 4096 MiB - 512 MiB (strictly <= (4096 - 64) MiB)
+		actorMemoryBytes:     4294967296 // 4096 MiB = 4480 MiB - 384 MiB (strictly <= (4480 - 64) MiB)
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"
 		placeholderToken:     "placeholder-do-not-use"
@@ -288,6 +288,8 @@ substrate: #Substrate & {
 			{name: "CLAUDE_CONFIG_DIR", value: "/work/claude"},
 			{name: "DENO_DIR", value: "/home/dev/.cache/deno"},
 			{name: "DENO_NO_UPDATE_CHECK", value: "1"},
+			{name: "CUE_CACHE_DIR", value: "/home/dev/.cache/cue"},
+			{name: "CUE_CACHE", value: "/home/dev/.cache/cue"},
 		]
 	}
 
@@ -356,6 +358,8 @@ substrate: #Substrate & {
 			"cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json",
 			"deno lint --no-config tools/factory",
 			"deno check --no-config tools/factory/*.ts",
+			"(cd tools/machine && cue vet -c .)",
+			"deno lint --no-config tools/machine/*.ts",
 		]
 	}
 }

@@ -121,7 +121,7 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
     throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
   }
   const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
-  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 4096;
+  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 4480;
   const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
   if (defaults.actorMemoryBytes > maxActorMemBytes) {
     throw new Error(
@@ -434,7 +434,10 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   };
 }
 
-/** Builds deterministic Sayt/gate workflow commands for a target repository. */
+/** Builds deterministic Sayt/gate workflow commands for a target repository.
+ * @param {string} repoKind
+ * @param {{ includeBrawlChess?: boolean, targets?: string[] }} [opts]
+ */
 export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
   if (norm === "pronto-plugins") {
@@ -450,11 +453,34 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
     };
   }
   if (norm === "pronto") {
-    const cmds = [...substrate.workflows.pronto];
-    if (opts.includeBrawlChess) {
-      cmds.push(
-        "cue vet -c ./apps/brawl-chess",
-      );
+    const brawlCmd = "(cd apps/brawl-chess && mkdir -p join && trap 'rm -rf join' EXIT && cue-0.18 export ./modules/analytics -e analytics --out json > join/analytics.json && cue-0.18 vet -c .)";
+    const targets = Array.isArray(opts.targets) ? opts.targets.map((t) => String(t).replace(/^\.\/+|\/+$/g, "")).filter(Boolean) : [];
+    const cmds = [];
+    if (targets.length > 0) {
+      for (const t of targets) {
+        if (t === "tools/factory") {
+          cmds.push(
+            "cue vet -c ./tools/factory",
+            "cue export ./tools/factory -e targetConfig --out json | diff - tools/factory/config.json",
+            "deno lint --no-config tools/factory",
+            "deno check --no-config tools/factory/*.ts",
+          );
+        } else if (t === "tools/machine") {
+          cmds.push(
+            "(cd tools/machine && cue vet -c .)",
+            "deno lint --no-config tools/machine/*.ts",
+          );
+        } else if (t === "apps/brawl-chess") {
+          cmds.push(brawlCmd);
+        } else {
+          throw new Error(`unsupported or excluded pronto target: ${t}`);
+        }
+      }
+    } else {
+      cmds.push(...substrate.workflows.pronto);
+      if (opts.includeBrawlChess !== false) {
+        cmds.push(brawlCmd);
+      }
     }
     return {
       repoKind: "pronto",

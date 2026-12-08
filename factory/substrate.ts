@@ -49,6 +49,10 @@ function flag(args: string[], name: string): string | null {
   return i >= 0 && i + 1 < args.length && !args[i + 1].startsWith("--") ? args[i + 1] : null;
 }
 
+function flags(args: string[], name: string): string[] {
+  return args.flatMap((a, i) => (a === name && i + 1 < args.length && !args[i + 1].startsWith("--") ? [args[i + 1]] : []));
+}
+
 function shellQuote(s: string): string {
   return `'${s.replaceAll("'", `'\\''`)}'`;
 }
@@ -972,7 +976,13 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
   const model = flag(args, "--model") ?? "haiku";
   const dryAdmit = args.includes("--dry-admit");
   const fromHead = args.includes("--from-head");
-  const timeoutMin = Number(flag(args, "--timeout-min") ?? 30);
+  const requestedTargets = flags(args, "--target");
+  const timeoutStr = flag(args, "--timeout-min");
+  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : 30;
+  if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
+    console.error(`invalid --timeout-min value: ${timeoutStr}`);
+    return 2;
+  }
 
   // 1. Admission & host safety
   const loaded = await loadUnifiedConfig();
@@ -1334,7 +1344,10 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       return exitCode;
     }
 
-    const wf = buildProntoWorkflowCommands(repoKind, { includeBrawlChess: !args.includes("--no-brawl-chess") });
+    const wf = buildProntoWorkflowCommands(repoKind, {
+      includeBrawlChess: !args.includes("--no-brawl-chess"),
+      targets: requestedTargets,
+    });
     const stepResults: { name: string; ok: boolean; code: number; stderr: string }[] = [];
     for (const cmd of wf.commands) {
       const r = await actorRunProcess(proxyB.url, {

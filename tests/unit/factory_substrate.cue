@@ -111,7 +111,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "4Gi"}
+						limits: {cpu: "2", memory: "4480Mi"}
 					}
 				}
 			}
@@ -139,7 +139,7 @@ cases: {
 				preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 3758096384}
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 4294967296}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -151,7 +151,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: fy.substrate.actorImage
+				image: "localhost:5001/pronto-factory-actor@sha256:b247b2251c9723636fc868d90effb1ffcd9697173590f50a20b0d23c7db79509"
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
@@ -180,7 +180,7 @@ cases: {
 			trustBundle: fy.substrate.trustBundle
 			actorDefaults: {
 				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
-				cpuMillicores: 2000, actorMemoryBytes: 4227858433, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				cpuMillicores: 2000, actorMemoryBytes: 4630511617, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
 				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
 				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
 			}
@@ -339,7 +339,17 @@ cases: {
 			commands: fy.substrate.workflows.pronto
 		}},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto", {includeBrawlChess: true}]},
-		{get: "commands.length", expect: 5},
+		{get: "commands.length", expect: 7},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["tools/machine"]}], holds: {
+			repoKind: "pronto"
+			commands: [
+				"(cd tools/machine && cue vet -c .)",
+				"deno lint --no-config tools/machine/*.ts",
+			]
+		}},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"]}]},
+		{get: "commands.0", matches: "cue-0\\.18"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/aprende"]}], throws: "unsupported or excluded pronto target"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[
 			{name: "cue vet", ok: true, code: 0},

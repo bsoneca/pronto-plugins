@@ -134,6 +134,7 @@ async function readBoundedBody(req: Request, maxBytes: number): Promise<Uint8Arr
   if (clHeader !== null) {
     const cl = Number(clHeader);
     if (Number.isFinite(cl) && cl > maxBytes) {
+      await req.body?.cancel().catch(() => {});
       throw new Error("PAYLOAD_TOO_LARGE");
     }
   }
@@ -260,6 +261,8 @@ async function startProcessJob(payload: {
     ...baseEnv,
     DENO_DIR: baseEnv.DENO_DIR || "/home/dev/.cache/deno",
     DENO_NO_UPDATE_CHECK: "1",
+    CUE_CACHE_DIR: baseEnv.CUE_CACHE_DIR || "/home/dev/.cache/cue",
+    CUE_CACHE: baseEnv.CUE_CACHE || "/home/dev/.cache/cue",
   };
   if (payload.env && typeof payload.env === "object") {
     for (const [k, v] of Object.entries(payload.env)) {
@@ -270,6 +273,8 @@ async function startProcessJob(payload: {
   }
   if (!childEnv.DENO_DIR) childEnv.DENO_DIR = "/home/dev/.cache/deno";
   childEnv.DENO_NO_UPDATE_CHECK = "1";
+  if (!childEnv.CUE_CACHE_DIR) childEnv.CUE_CACHE_DIR = "/home/dev/.cache/cue";
+  if (!childEnv.CUE_CACHE) childEnv.CUE_CACHE = "/home/dev/.cache/cue";
 
   const execArgs = typeof cmdSpec === "string"
     ? ["/bin/bash", "-lc", cmdSpec]

@@ -64,6 +64,7 @@ import "list"
 	meta: {
 		name:        string
 		description: string
+		designDoc:   string
 		ir: sha256:  string & =~"^[0-9a-f]{64}$"
 		i18n: {
 			default: string
@@ -75,7 +76,6 @@ import "list"
 	}
 }
 
-_designMd:   _ @embed(file="DESIGN.md", type=text)
 _catalogues: _ @embed(glob="messages/*.json")
 
 code: #App & {
@@ -143,6 +143,7 @@ code: #App & {
 	meta: {
 		name:        "factory-workload"
 		description: "Multi-node Agent Substrate software factory workload."
+		designDoc:   "DESIGN.md"
 		ir: sha256:  "2ee30ff76ae02a9e1a193993784eb859dcc2b77f0051f736b250833b57f23723"
 		i18n: {
 			default: "en"
