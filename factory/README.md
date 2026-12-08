@@ -29,7 +29,7 @@ bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-d
   - Actor 1 (`factory-actor-a`, pinned to `kind-worker` via `pronto.dev/node-slot=worker-a`) runs `claude -p` with `CLAUDE_CODE_OAUTH_TOKEN=placeholder-do-not-use`; `atenet-egress` injects the real Keychain-sourced Secret via `k8s-credential-provider` (`ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token`) only for `api.anthropic.com:443`.
   - Exported bundles are sanitized on the controller (`-c core.hooksPath=/dev/null`, `.github/` & `.gitleaks*` refusal, literal token scan, `gitleaks`) before forwarding to Actor 2.
   - Actor 2 (`factory-actor-b`, pinned to `kind-worker2` via `pronto.dev/node-slot=worker-b`) runs Pronto mechanical gates and fail-closed isolation probes with **no** OAuth `replaceHeaders` injection.
-  - Actor image build (from repo root): `docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .`
+  - Actor image build (from repo root): `docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .` (BuildKit; the context filter is `factory/sandbox/actor/Dockerfile.dockerignore`)
 
 ## Files
 

@@ -76,6 +76,10 @@ ENV HOME=/home/dev \
     GIT_COMMITTER_NAME=pronto-factory \
     GIT_COMMITTER_EMAIL=factory@pronto.invalid
 
+# The context filter is factory/sandbox/actor/Dockerfile.dockerignore (BuildKit only): it keeps .git, .env*, keys,
+# .claude/ and local settings out of this layer. Do not build this image with the legacy builder.
+# NOTE: the github.com/bonisoft3/* CUE module versions below are pinned by hand and must match the
+# versions the repo's cue.mod resolves; bump them together when the repo moves.
 # Pre-warm DENO_DIR and CUE_CACHE_DIR for offline test/gate execution inside api.anthropic.com-only egress.
 COPY --chown=dev:dev . /tmp/preload-repo
 RUN deno cache --no-config \
