@@ -106,6 +106,10 @@ cases: {
 		_got:  (_initdbOf & {command: ["bash", "-c", "a\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
 		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\na\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
 	}
+	"the kubelet reads $$ in a command as $: the initdb script writes each $$ of its DO blocks as $$$$, and a lone $ as it is": {
+		_got:  (_initdbOf & {command: ["bash", "-c", "a\nDO $$\nBEGIN\nEND $$;\nx=$(seq 3) y=$z\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
+		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\na\nDO $$$$\nBEGIN\nEND $$$$;\nx=$(seq 3) y=$z\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+	}
 	"scale sets the named Deployments' replicas and leaves the rest as upstream renders them": {
 		_got:  (_tuned & {release: scale: {"app-crud": {replicas: 3, preview: 2}, "app-caddy": {replicas: 2}}}).replicas
 		_want: {"app-crud": 3, "app-caddy": 2, "app-ticker": 1, "app-electric": 1}
