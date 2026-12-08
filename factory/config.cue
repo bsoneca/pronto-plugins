@@ -16,7 +16,7 @@ import "list"
 // Lowercase DNS hostname only (no scheme, port, IP literal, or GitHub host: repos enter as git bundles).
 #EgressHost: string & =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" & !~"^[0-9.]+$" & !~"(^|\\.)github\\.com$" & !~"(^|\\.)githubusercontent\\.com$"
 
-// Defaults are the owner's caps (2026-12-08), list price: $10 per attempt, $20 per issue, $50 per week. They are defaults, not
+// Defaults are the caps set on 2026-12-08, list price: $10 per attempt, $20 per issue, $50 per week. They are defaults, not
 // concrete values, so `~/.config/pronto/factory.cue` can override them when unified.
 #Caps: {
 	attempt: *10 | #PositiveNum

@@ -459,7 +459,13 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
   const dryAdmit = args.includes("--dry-admit");
 
   // Step 1: Admit
-  const loaded = await loadUnifiedConfig();
+  let loaded: Awaited<ReturnType<typeof loadUnifiedConfig>>;
+  try {
+    loaded = await loadUnifiedConfig();
+  } catch (e) {
+    console.error(`admit refused: ${e instanceof Error ? e.message : String(e)}`);
+    return 3;
+  }
   if (!loaded.exists || !loaded.config) {
     console.error(`admit refused: missing ${USER_CONFIG_CUE} (public placeholders never run a job)`);
     return 3;
@@ -704,13 +710,16 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
       reason = pub.reason;
       if (pub.ok && prNumber && headSha) {
         // Step 6: Opus review in a fresh container per pass (FAIL is not an error: `fix` handles it)
-        const rev = await runOpusReview({
+        // A review pass is capped at what is left of the issue and week caps once this attempt's spend is counted.
+        const spentNow = costUsd ?? capDecision.cap;
+        const reviewCap = Math.min(cfg.caps.review, cfg.caps.issue - issueSpent - spentNow, cfg.caps.week - weekSpent - spentNow);
+        const rev = reviewCap > 0 ? await runOpusReview({
           context,
           network: netName,
           gatewayUrl,
           runtime: cfg.job.containerRuntime,
           image: cfg.job.image,
-          reviewCap: cfg.caps.review,
+          reviewCap,
           key,
           reviewN,
           ghRepo,
@@ -719,12 +728,13 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
           changedFiles: pub.changedFiles,
           diffText: pub.diffText,
           claudeToken,
-        });
+        }) : { passed: false, passes: [] as { role: "code" | "security"; n: number; costUsd: number | null; session: string | null; passed: boolean; reason: string | null }[] };
+        if (reviewCap <= 0) console.error("review skipped: no issue or week cap left after this attempt");
         const rdb = open(dbPath);
         for (const p of rev.passes) {
           recordAttempt(rdb, {
             key, n: p.n, kind: "review", started: new Date().toISOString(), ended: new Date().toISOString(),
-            cap_usd: cfg.caps.review, claude_cost_usd: p.costUsd, session: p.session,
+            cap_usd: reviewCap, claude_cost_usd: p.costUsd, session: p.session,
             exit: p.passed ? 0 : 1, reason: p.passed ? null : redactSecrets(p.reason ?? `${p.role} review failed`, [claudeToken]),
             pr: prNumber, head: headSha,
           });

@@ -134,19 +134,76 @@ cases: {
 		]},
 		{get: "summary.0", holds: {key: "PRONTO-900", ledgerCostUsd: 6, within5Pct: true, pr: 55, cpuSec: 42.5, gibSec: 120}},
 	]}
-	"factory run: caps count only factory attempt sessions, not interactive transcripts in the same window": {suite: "factory", steps: [
+	"factory run: an attempt with no session and exit 7 is still charged by its transcript folder": {suite: "factory", steps: [
 		{call: "factoryrun.attemptsRoundTrip", args: [
-			[
-				{path: "p/s-1.jsonl", records: [
-					{type: "assistant", sessionId: "s-1", timestamp: "2026-12-05T15:00:00Z", gitBranch: "pronto-900/work", cwd: "/work/app", message: {id: "m1", model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}},
-				]},
-				{path: "p/human.jsonl", records: [
-					{type: "assistant", sessionId: "human", timestamp: "2026-12-05T15:00:00Z", gitBranch: "pronto-900/work", cwd: "/work/app", message: {id: "m2", model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}},
-				]},
-			],
-			[{key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 6.1, session: "s-1", exit: 0, reason: null, pr: 55, head: _factorySha, cpu_sec: 42.5, gib_sec: 120.0}],
+			[_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "gone", mid: "m1", ts: "2026-12-05T15:00:00Z"}],
+			[_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 2, claude_cost_usd: null, session: null, exit: 7}],
 			"PRONTO-900", "2026-12-01", "2026-12-07",
 		]},
 		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
 	]}
+	"factory run: an attempt that ended abnormally with no transcript is charged its cap": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[],
+			[_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: null, session: null, exit: 7}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 10, weekSpent: 10}},
+	]}
+	"factory run: a transcript whose sessionId was rewritten still counts under its factory folder": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "rewritten-by-agent", mid: "m1", ts: "2026-12-05T15:00:00Z"}],
+			[_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 1, session: "s-1", exit: 0}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
+	]}
+	"factory run: an interactive transcript does not count toward any cap": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[_capsFile & {path: "-Users-bruno-code-app/human.jsonl", sid: "human", mid: "m1", ts: "2026-12-05T15:00:00Z"}],
+			[_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 0.5, session: "human", exit: 0}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 0.5, weekSpent: 0.5}},
+	]}
+	"factory run: another issue's attempt counts toward the week but not the issue": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "a", mid: "m1", ts: "2026-12-05T15:00:00Z"},
+				_capsFile & {path: "factory-PRONTO-901-1/p/y.jsonl", sid: "b", mid: "m2", ts: "2026-12-05T15:00:00Z"},
+			],
+			[
+				_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "a", exit: 0},
+				_capsAttempt & {key: "PRONTO-901", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "b", exit: 0},
+			],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 12}},
+	]}
+	"factory run: an attempt outside the window counts toward its issue but not the week": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "a", mid: "m1", ts: "2026-11-01T15:00:00Z"}],
+			[_capsAttempt & {key: "PRONTO-900", n: 1, kind: "implement", started: "2026-11-01T14:59:00Z", cap_usd: 10, claude_cost_usd: 6, session: "a", exit: 0}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 0}},
+	]}
+	"factory run: a review session counts toward the issue and the week": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[_capsFile & {path: "factory-PRONTO-900-review-2-code/p/r.jsonl", sid: "r-1", mid: "m1", ts: "2026-12-05T15:00:00Z"}],
+			[_capsAttempt & {key: "PRONTO-900", n: 2, kind: "review", started: "2026-12-05T15:10:00Z", cap_usd: 1, claude_cost_usd: 0.5, session: "r-1", exit: 1}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
+	]}
+}
+
+// One opus request worth $6 at list price, in a file `path` of the temporary projects folder.
+_capsFile: {
+	path: string, sid: string, mid: string, ts: string
+	records: [{type: "assistant", sessionId: sid, timestamp: ts, gitBranch: "main", cwd: "/work/app", message: {id: mid, model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}}]
+}
+_capsAttempt: {
+	key: string, n: int, kind: string, started: string, cap_usd: number, claude_cost_usd: number | null, session: string | null, exit: int
+	ended: started, reason: null, pr: null, head: null, cpu_sec: null, gib_sec: null
 }

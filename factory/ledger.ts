@@ -298,21 +298,54 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
   });
 }
 
-/** Sums list value the factory spent: only requests from factory attempt sessions (`attempts.session`) count.
- * The ledger also imports every interactive transcript on the machine, and those rows, whether attributed to an issue
- * directly, by allocation or not at all, are not factory spend and never count toward a cap.
- * `issueSpent` is the requests of the attempt sessions of `key`; `weekSpent` is the requests of every attempt session
- * for the rolling window `weekFrom`..`today` (inclusive). */
+// A factory attempt's transcripts are copied by the host into `<projects>/factory-<KEY>-<n>/` (an implement or fix attempt) or
+// `<projects>/factory-<KEY>-review-<n>-<role>/` (a review pass). Where the host put a file is what ties it to an attempt: the
+// `sessionId` inside a transcript is written by the sandboxed agent and proves nothing.
+const FACTORY_FOLDER = /\/factory-([A-Za-z]+-\d+)-(review-)?(\d+)(?:-(?:code|security))?\//;
+
+/** What the factory spent, at list price, from the attempts table and the transcripts the host placed in factory folders.
+ * Interactive transcripts (any other folder) are the owner's own work and never count.
+ * Each attempt is charged the largest of: its ledger total by folder, its recorded `claude_cost_usd`, and, when it ended
+ * abnormally (no session, or a non-zero exit with no cost: timeout, eviction, OOM, unreadable output), its `cap_usd`.
+ * A transcript folder with no attempt row is charged its ledger total.
+ * `issueSpent` covers the attempts and folders of `key`; `weekSpent` covers every factory attempt that started, and every
+ * orphan folder request dated, within `weekFrom`..`today` (inclusive). */
 export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, today: string): { issueSpent: number; weekSpent: number } {
-  const iss = db.prepare(
-    `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
-     WHERE session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL)`,
-  ).get(key) as { n: number };
-  const wk = db.prepare(
-    `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
-     WHERE day >= ? AND day <= ? AND session IN (SELECT session FROM attempts WHERE session IS NOT NULL)`,
-  ).get(weekFrom, today) as { n: number };
-  return { issueSpent: Number(iss.n) / 1e9, weekSpent: Number(wk.n) / 1e9 };
+  const unit = (k: string, review: boolean, n: number) => `${k.toUpperCase()}|${review ? "review" : "run"}|${n}`;
+  type Folder = { key: string; all: number; inWindow: number };
+  const folders = new Map<string, Folder>();
+  const files = db.prepare("SELECT file, day, SUM(list_nano) AS n FROM requests WHERE file LIKE '%/factory-%' GROUP BY file, day").all() as { file: string; day: string | null; n: number }[];
+  for (const f of files) {
+    const m = FACTORY_FOLDER.exec(f.file);
+    if (!m) continue;
+    const u = unit(m[1], m[2] !== undefined, Number(m[3]));
+    const e = folders.get(u) ?? { key: m[1].toUpperCase(), all: 0, inWindow: 0 };
+    e.all += Number(f.n);
+    if (f.day !== null && f.day >= weekFrom && f.day <= today) e.inWindow += Number(f.n);
+    folders.set(u, e);
+  }
+  const rows = db.prepare("SELECT key, n, kind, started, cap_usd, claude_cost_usd, session, exit FROM attempts").all() as {
+    key: string; n: number; kind: string; started: string; cap_usd: number; claude_cost_usd: number | null; session: string | null; exit: number | null;
+  }[];
+  let issue = 0;
+  let week = 0;
+  const seen = new Set<string>();
+  const K = key.toUpperCase();
+  for (const a of rows) {
+    const u = unit(a.key, a.kind === "review", a.n);
+    seen.add(u);
+    const abnormal = a.session === null || (a.exit !== null && a.exit !== 0 && a.claude_cost_usd === null);
+    const nano = Math.max(folders.get(u)?.all ?? 0, Math.round((a.claude_cost_usd ?? 0) * 1e9), abnormal ? Math.round(a.cap_usd * 1e9) : 0);
+    if (a.key.toUpperCase() === K) issue += nano;
+    const day = dayOf(a.started);
+    if (day !== null && day >= weekFrom && day <= today) week += nano;
+  }
+  for (const [u, f] of folders) {
+    if (seen.has(u)) continue;
+    if (f.key === K) issue += f.all;
+    week += f.inWindow;
+  }
+  return { issueSpent: issue / 1e9, weekSpent: week / 1e9 };
 }
 
 /** How many requests have no timestamp: they belong to no day, so no report window holds them. */

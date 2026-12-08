@@ -331,7 +331,7 @@ cases: {
 			"1700000900\tcheckout: moving from pronto-20/second to 0123456789abcdef0123456789abcdef01234567",
 		], 1700000950000], expect: null, why: "detached commit SHA is not a branch"},
 	]}
-	"factory ledger import: reflog attributes detached HEAD rows, tool split stores allocations, and losing duplicate rows do not overwrite allocations": {suite: "factory", steps: [
+	"factory ledger import: reflog attributes detached HEAD rows, tool split stores allocations (which no longer feed the caps), and losing duplicate rows do not overwrite allocations": {suite: "factory", steps: [
 		{call: "factoryrun.importAttributionFlow"},
 		{holds: {withIssue: 1, requests: 2, cap11: 0, cap22: 0, cap99: 0, byIssue: {"PRONTO-77": 4, "PRONTO-11": 2.5, "PRONTO-22": 2.5}}},
 	]}
