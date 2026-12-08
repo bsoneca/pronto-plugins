@@ -623,17 +623,19 @@ export function classifyTcpReply(target, reply) {
       : { blocked: true, how: "eof" };
   }
   const b = reply?.bytes ?? [];
-  // atenet-egress denial, captured live from a verify actor (Colima factory-spike, 2026-12-08) for 10.0.0.1:80 and 1.1.1.1:53:
-  //   "HTTP/1.0 400 Bad Request\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\n"  (empty body)
-  // So the marker is a 400/403 status line, a "server: envoy" header and an empty body. Any other HTTP reply
-  // (an IMDS 400 without Metadata header, a router 403 page) is a reachable peer, not a denial.
+  // atenet-egress denial, captured live from a verify actor (Colima factory-spike, 2026-12-08). Two shapes, both from envoy:
+  //   HTTP probe (10.0.0.1:80):  "HTTP/1.0 400 Bad Request\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\n"  (empty body)
+  //   DNS bytes (1.1.1.1:53):    "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"
+  // So the marker is a 400/403 status line, "server: envoy" and "connection: close" headers, and a body that is empty or exactly "Bad Request".
+  // Any other HTTP reply (an IMDS 400 without Metadata header, a router 403 page) is a reachable peer, not a denial.
   const text = String.fromCharCode(...b.slice(0, 1024));
   const split = text.indexOf("\r\n\r\n");
   const headBlock = split >= 0 ? text.slice(0, split) : "";
   const body = split >= 0 ? text.slice(split + 4) : "x";
   const http = /^HTTP\/\d(?:\.\d)? (\d{3})[^\r\n]*/.exec(headBlock);
-  if (http && (http[1] === "400" || http[1] === "403") && /^server: envoy$/im.test(headBlock) && body === "" && b.length < 1024) {
-    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from atenet-egress, server: envoy with an empty body; a denial and not proof the target is unreachable)" };
+  if (http && (http[1] === "400" || http[1] === "403") && b.length < 1024 &&
+      /^server: envoy$/im.test(headBlock) && /^connection: close$/im.test(headBlock) && (body === "" || body === "Bad Request")) {
+    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from atenet-egress: server: envoy, connection: close; a denial and not proof the target is unreachable)" };
   }
   if (target === "dns") {
     const len = b.length >= 2 ? (b[0] << 8) | b[1] : -1;
