@@ -309,4 +309,56 @@ cases: {
 			]}], since: "2026-12-03"},
 		]], holds: [{requests: 1, undated: 1}], why: "m2 is on 2026-12-02, before the since; m1 has no day and is kept"},
 	]}
+	"factory ledger: cwdKey extracts issue keys from worktree folder names and ignores generic paths": {suite: "factory", steps: [
+		{call: "factory.cwdKey", args: ["/work/pp-3336-ledger"], expect: "PRONTO-3336"},
+		{call: "factory.cwdKey", args: ["/work/pronto-wt-3337/"], expect: "PRONTO-3337"},
+		{call: "factory.cwdKey", args: ["/work/wt-2191"], expect: "PRONTO-2191"},
+		{call: "factory.cwdKey", args: ["/work/PRONTO-42-fix"], expect: "PRONTO-42"},
+		{call: "factory.cwdKey", args: ["/work/app"], expect: null},
+		{call: "factory.cwdKey", args: ["/home/dev"], expect: null},
+	]}
+	"factory ledger: reflogBranchAt resolves the branch checked out at the request timestamp (including same-second ties, newest first)": {suite: "factory", steps: [
+		{call: "factory.reflogBranchAt", args: [[
+			"1700000900\tcheckout: moving from pronto-20/second to 0123456789abcdef0123456789abcdef01234567",
+			"1700000500\tcheckout: moving from pronto-10/first to pronto-20/second",
+			"1700000100\tcheckout: moving from main to pronto-10/first",
+		], 1700000300000], expect: "pronto-10/first"},
+		{call: "factory.reflogBranchAt", args: [[
+			"1700000500\tcheckout: moving from pronto-10/first to pronto-20/second",
+			"1700000500\tcheckout: moving from main to pronto-10/first",
+		], 1700000500000], expect: "pronto-20/second", why: "newest-first git reflog tie in same second picks the later checkout"},
+		{call: "factory.reflogBranchAt", args: [[
+			"1700000900\tcheckout: moving from pronto-20/second to 0123456789abcdef0123456789abcdef01234567",
+		], 1700000950000], expect: null, why: "detached commit SHA is not a branch"},
+	]}
+	"factory ledger import: reflog attributes detached HEAD rows, tool split stores allocations, and losing duplicate rows do not overwrite allocations": {suite: "factory", steps: [
+		{call: "factoryrun.importAttributionFlow"},
+		{holds: {withIssue: 1, requests: 2, cap11: 2.5, cap22: 2.5, cap99: 0, byIssue: {"PRONTO-77": 4, "PRONTO-11": 2.5, "PRONTO-22": 2.5}}},
+	]}
+	"factory ledger: attribute places detached rows by reflog, worktree cwd, or tool split": {suite: "factory", steps: [
+		{call: "factory.attribute", args: [{branch: "HEAD", cwd: "/work/app"}, {reflogBranch: "pronto-77/work"}], expect: {issue: "PRONTO-77", rule: "reflog", reason: null}},
+		{call: "factory.attribute", args: [{branch: "HEAD", cwd: "/work/pp-88-fix"}, {}], expect: {issue: "PRONTO-88", rule: "cwd", reason: null}},
+		{call: "factory.attribute", args: [{branch: "main", cwd: "/work/app"}, {promptKeys: ["PRONTO-1", "PRONTO-2"], toolKeys: ["PRONTO-2"]}], expect: {issue: "PRONTO-2", rule: "tool split", reason: null}},
+	]}
+	"factory ledger: toolCallKeysOf and splitSpendByToolKeys split multi-key spend evenly conserving exact nano-dollars": {suite: "factory", steps: [
+		{call: "factory.toolCallKeysOf", args: [{type: "assistant", message: {content: [
+			{type: "tool_use", name: "run", input: {cmd: "git branch pronto-11/a && echo PRONTO-22"}},
+		]}}], expect: ["PRONTO-11", "PRONTO-22"]},
+		{call: "factory.splitSpendByToolKeys", args: [10, ["PRONTO-11", "PRONTO-22", "PRONTO-33"]]},
+		{get: "length", expect: 3},
+		{call: "factory.splitSpendByToolKeys", args: [6, ["PRONTO-11", "PRONTO-22"]]},
+		{expect: [{issue: "PRONTO-11", rule: "tool split", listValue: 3}, {issue: "PRONTO-22", rule: "tool split", listValue: 3}]},
+	]}
+	"factory ledger: cash is kept separate from list value and never summed with it": {suite: "factory", steps: [
+		{call: "factory.summarise", args: [[
+			{day: "2026-12-05", agent: "main", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cache5m: 0, cache1h: 0, listValue: 4, cash: 1.5, issue: "PRONTO-9", rule: "branch", reason: null},
+			{day: "2026-12-05", agent: "main", model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, cache5m: 0, cache1h: 0, listValue: 6, cash: 0, issue: "PRONTO-9", rule: "branch", reason: null},
+		], "day"]},
+		{get: "total", holds: {listValue: 10, cash: 1.5}},
+	]}
+	"factory ledger: summariseCompute sums CPU-s and GiB-s and prices only when explicit rates are set": {suite: "factory", steps: [
+		{call: "factory.summariseCompute", args: [[{cpuSec: 120, gibSec: 400}, {cpuSec: 80, gibSec: 100}]], expect: {cpuSec: 200, gibSec: 500, computeCost: null}},
+		{call: "factory.summariseCompute", args: [[{cpuSec: 100, gibSec: 200}], {cpuPerSec: 0.001, gibPerSec: 0.0005}]},
+		{get: "computeCost", near: {value: 0.2, within: 0.000001}},
+	]}
 }

@@ -15,7 +15,7 @@ mkdir -p -m 700 "$cache"
 cmd="${1:-}"
 case "$cmd" in
   ledger)
-    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=gh factory/ledger.ts "$@"
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=gh,git factory/ledger.ts "$@"
     ;;
   vm)
     shift
@@ -30,7 +30,7 @@ case "$cmd" in
     ;;
   run|fix)
     if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
-      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=cue,colima,sysctl,kill factory/run.ts "$@"
+      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=cue,colima,sysctl,git,kill factory/run.ts "$@"
     fi
     key="${2:-job}"
     exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory $cmd $key" -- deno run --no-config -A factory/run.ts "$@"
