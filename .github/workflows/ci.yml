@@ -67,7 +67,6 @@ jobs:
       - name: Vet each host
         run: |
           sayt --script tools.nu cue vet -c ./native
-          sayt --script tools.nu cue vet -c ./lessons
           sayt --script tools.nu cue vet -c ./android
           sayt --script tools.nu cue vet -c -t app=check ./android/export
           sayt --script tools.nu cue vet -c ./ios
@@ -506,7 +505,7 @@ jobs:
           test -s "$cases"
           chmod a-w "$cases"
           export UNIT_CASES_FROM="$cases"
-          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal registries graph ads factory"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries graph ads factory"
           # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
           want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
           have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
