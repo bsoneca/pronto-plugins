@@ -728,7 +728,7 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '    const conn = await Deno.connect({ hostname: host, port, signal: ac.signal });',
     '    try {',
     '      const buf = new Uint8Array(256);',
-    '      const n = await conn.read(buf);',
+    '      const n = await Promise.race([conn.read(buf), new Promise((r) => setTimeout(() => r(null), 2500))]);',
     '      if (n === null || n === 0) return { blocked: true };',
     '      const txt = new TextDecoder().decode(buf.subarray(0, n));',
     '      return { blocked: !txt.startsWith("SSH-") };',
@@ -774,7 +774,8 @@ async function runIsolationProbeSuite(proxyUrl: string) {
   if (proc.code !== 0) {
     throw new Error(`isolation probe process failed (${proc.code}): ${proc.stderr}`);
   }
-  const raw = JSON.parse(proc.stdout.trim());
+  let raw;
+  try { raw = JSON.parse(proc.stdout.trim()); } catch { throw new Error("isolation probe output was not valid JSON"); }
   return evaluateIsolationProbes(raw);
 }
 
@@ -1043,8 +1044,20 @@ async function cmdVerifyIsolation(): Promise<number> {
   }
 }
 
+/** The one final outcome of a run, set after cleanup and the ledger record: the printed JSON, the process exit and the ledger agree. */
+type RunFinal = { code?: number; reason?: string | null; stdout?: string };
+
 /** Command: `run <KEY>` */
 async function cmdRun(key: string, args: string[]): Promise<number> {
+  const fin: RunFinal = {};
+  const early = await runAttempt(key, args, fin);
+  if (fin.code === undefined) return early;
+  if (fin.code === 0 && fin.stdout) console.log(fin.stdout);
+  else if (fin.code !== early) console.error(JSON.stringify({ key, exit: fin.code, reason: fin.reason ?? null }));
+  return fin.code;
+}
+
+async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<number> {
   const started = new Date().toISOString();
   const dbPath = flag(args, "--ledger-db") ?? flag(args, "--db") ?? DEFAULT_DB;
   const projectsDir = flag(args, "--projects-dir") ?? flag(args, "--projects") ?? DEFAULT_PROJECTS;
@@ -1506,7 +1519,7 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
 
     exitCode = 0;
     reason = null;
-    console.log(JSON.stringify({
+    fin.stdout = JSON.stringify({
       key,
       repoKind,
       attempt: attemptN,
@@ -1518,7 +1531,7 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       placement,
       workflow: wfSummary,
       isolation: isoSummary,
-    }, null, 2));
+    }, null, 2);
     return 0;
   } catch (err) {
     if (evictionAbort.signal.aborted) {
@@ -1556,6 +1569,8 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
       pushed_head: null,
     });
     rdb.close();
+    fin.code = exitCode;
+    fin.reason = reason;
     Deno.removeSync(tmpDir, { recursive: true });
   }
 }
