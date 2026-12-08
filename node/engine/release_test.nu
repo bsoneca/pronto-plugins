@@ -369,6 +369,9 @@ def main [] {
 	test_an_unreadable_lease_before_the_put_back_is_not_put_back_over
 	test_a_database_of_standbys_is_waited_for_whole
 	test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar
+	test_events_are_built_rendered_rolled_out_and_waited_for
+	test_a_lake_login_that_is_not_reconciled_stops_the_release_before_the_writers_roll_out
+	test_a_volume_claim_of_another_size_is_refused_before_any_write
 	test_a_service_secret_must_be_in_the_sops_file_or_the_namespace
 	test_a_seed_file_stays_in_the_app_and_one_configmap_has_one_file
 	test_a_failed_read_is_never_taken_for_absent
@@ -1762,8 +1765,13 @@ def test_refusals [] {
 	assert (has $r3.stderr "render.enabled is true but the app's compose project lacks a render service") $r3.stderr
 	let r4 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'x'\) $meta $compose false"))
 	assert (has $r4.stderr "the preview x would release into the production namespace aprende") $r4.stderr
+	# events (vector and the lake writer) are released from upstream 1.20 on: this runtime (1.21) accepts them, and the closed older schema (1.19.8), whose render has neither, refuses them
 	let r5 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info $node $meta {services: {vector: {}}} false"))
-	assert (has $r5.stderr "runs events (vector and the lake writer)") $r5.stderr
+	assert equal $r5.exit_code 0 $"a runtime that releases events accepts them: ($r5.stderr)"
+	let old = if ($env.PRONTO_RUNTIME_1_19? | is-not-empty) { $env.PRONTO_RUNTIME_1_19 } else { ^mise where "github:bonisoft3/pronto@1.19.8" | str trim }
+	assert ($old | path join k8s release.nu | path exists) $"no pronto runtime 1.19.8 at ($old): set PRONTO_RUNTIME_1_19 or install github:bonisoft3/pronto@1.19.8"
+	let r5_old = (in-world $w --runtime $old -c (script $w $"(inputs $w) refuse $app_info $node $meta {services: {vector: {}}} false"))
+	assert (has $r5_old.stderr "runs events (vector and the lake writer), which the pronto runtime it pins does not release") $r5_old.stderr
 	# upstream 1.29 makes App.namespace the App's name, a preview's too: accepted (the schema moves upstream's objects); any other namespace is still refused
 	let r6 = (in-world $w -c (script $w $"(inputs $w) refuse $app_info \($node | upsert preview 'rc' | upsert namespace 'aprende-rc'\) \($meta | upsert namespace 'aprende'\) $compose false"))
 	assert equal $r6.exit_code 0 $"the App's name as its namespace is accepted in a preview: ($r6.stderr)"
@@ -2193,6 +2201,80 @@ def test_services_are_built_seeded_rolled_out_and_checked_for_their_sidecar [] {
 	let again = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json ...$extra)"))
 	assert equal $again.exit_code 0 $"($again.stdout)\n($again.stderr)"
 	assert equal (calls $w | where {|c| $c == "create -f - <- ConfigMap/aprende-flags" } | length) 0 "a ConfigMap that exists is left alone"
+	rm -rf $w.dir
+}
+
+# The compose project of an app that runs events (meta.events): vector and the lake writer beside the others.
+def with-events [w: record] {
+	let path = ($w.dir | path join compose.json)
+	open $path | update services {|c| $c.services | merge {vector: {}, lake: {}} } | to json | save -f $path
+}
+
+def test_events_are_built_rendered_rolled_out_and_waited_for [] {
+	print "test a release of an app that runs events builds vector and the lake writer, renders their objects, and waits for vector with its sidecar and the lake writer without one..."
+	let w = (sandbox)
+	with-events $w
+	let built = (in-world $w -c (script $w $"(inputs $w) render build-services $compose false \(render own-images $node\) | to json --raw"))
+	assert equal $built.exit_code 0 $built.stderr
+	assert equal ($built.stdout | str trim | from json | sort) ([database crud electric auth caddy migrate vector lake] | sort)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let log = (calls $w)
+	let at = {|pat| $log | enumerate | where {|e| $e.item =~ $pat } | get index }
+	# the volume is written with the other objects, the Deployments after the Jobs
+	for o in [PersistentVolumeClaim/aprende-lake Deployment/aprende-vector Deployment/aprende-lake Service/lake NetworkPolicy/aprende-vector NetworkPolicy/aprende-lake] {
+		assert ((do $at $"apply --server-side --force-conflicts --field-manager=pronto-release -f - <-.*($o)" | length) > 0) $"($o) is applied"
+	}
+	let applied = "^(apply --server-side --force-conflicts --field-manager=pronto-release|create --field-manager=pronto-release) -f - <-"
+	assert ((do $at $"($applied).*PersistentVolumeClaim/aprende-lake" | first) < (do $at $"($applied).*Deployment/aprende-lake" | first)) ($log | str join "\n")
+	# upstream's own `rollouts`: vector, then the lake writer, after crud's and the rest
+	let rolled = (do $at "^rollout status deployment/aprende-(crud|electric|auth|caddy|vector|lake) ")
+	assert equal ($rolled | length) 6 ($log | str join "\n")
+	let vector = (do $at "^rollout status deployment/aprende-vector " | first)
+	let lake = (do $at "^rollout status deployment/aprende-lake " | first)
+	assert ($vector < $lake) "vector is waited for before the lake writer"
+	assert ((do $at "^rollout status deployment/aprende-caddy " | first) < $vector) "the base deployments are waited for before vector"
+	# only vector's pods must carry the sidecar: the lake writer is dialled by vector alone and runs bare
+	assert ($log | any {|c| $c | str contains "app.kubernetes.io/component in (crud,electric,auth,caddy,vector)" }) ($log | str join "\n")
+	assert (not ($log | any {|c| $c | str contains "caddy,vector,lake" })) "the lake writer is not checked for a sidecar"
+	# an app that runs none waits for neither
+	let w2 = (sandbox)
+	let r2 = (in-world $w2 -c (script $w2 $"(inputs $w2) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r2.exit_code 0 $"($r2.stdout)\n($r2.stderr)"
+	assert (not (calls $w2 | any {|c| ($c | str contains "aprende-vector") or ($c | str contains "aprende-lake") })) "no events, no vector or lake"
+	rm -rf $w.dir $w2.dir
+}
+
+def test_a_lake_login_that_is_not_reconciled_stops_the_release_before_the_writers_roll_out [] {
+	print "test a release of an app that runs events waits for the lake writer's managed role, and stops before any rollout when it never stands..."
+	let w = (sandbox)
+	with-events $w
+	"" | save -f ($w.state | path join lake_role_missing)
+	let r = (in-world $w -c (script $w (with-node $w "upsert waits.primary 1" $"release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)")))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "has not reconciled its managed roles") $r.stderr
+	assert (not (calls $w | any {|c| $c | str contains "rollout status deployment/aprende-vector" })) "vector never rolled out"
+	rm -rf $w.dir
+}
+
+def test_a_volume_claim_of_another_size_is_refused_before_any_write [] {
+	print "test a render that asks a live volume claim for another size is refused with nothing written, and the same size or none is released..."
+	let w = (sandbox)
+	with-events $w
+	mkdir ($w.state | path join pvc)
+	"20Gi" | save -f ($w.state | path join pvc aprende-lake)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "a volume claim cannot be resized by a release: aprende-lake: the node holds 20Gi, the render asks for 10Gi") $r.stderr
+	assert equal (writes $w) []
+	# the same size spelled another way is the same size
+	"10240Mi" | save -f ($w.state | path join pvc aprende-lake)
+	let spelled = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
+	assert equal $spelled.exit_code 0 $"10240Mi is 10Gi: ($spelled.stdout)\n($spelled.stderr)"
+	rm -f ($w.state | path join calls.jsonl)
+	"10Gi" | save -f ($w.state | path join pvc aprende-lake)
+	let same = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json vector lake)"))
+	assert equal $same.exit_code 0 $"the same size is released: ($same.stdout)\n($same.stderr)"
 	rm -rf $w.dir
 }
 

@@ -7,7 +7,8 @@
 #       the live database's at the backup; the namespace is deleted at the end (--keep leaves it)
 #   nu node/restore.nu restore --to <namespace> [--app <dir>] [--target-time <timestamp>]
 #       a recovery Cluster `<app>-restore` in <namespace> from the store, for a real incident; switching
-#       the app to it stays a human step
+#       the app to it stays a human step. An app that runs events needs --drop-lake: the lake's files are
+#       not backed up, so the restored `lake` database is dropped (the next release makes it again, empty)
 
 use runtime.nu
 use render.nu
@@ -125,15 +126,38 @@ export def drill [app: string, namespace: string, --scratch: string = "restore-d
 	if $cleanup != null { error make {msg: $cleanup} }
 }
 
-# A recovery Cluster for a real incident, in `to`.
-export def restore-to [app: string, from: string, to: string, --target-time: string = ""] {
+# Why a restore of an app that runs events is refused: the lake's Parquet files are on a volume the backups do not hold, and its catalog is in the database `lake`, which the restore brings
+# back pointing at files the volume no longer has (or never had). Null when the app runs none, or when `drop_lake` says the restored catalog is to be dropped.
+export def lake-refusal [app: string, runs_events: bool, drop_lake: bool]: nothing -> any {
+	if not $runs_events or $drop_lake { return null }
+	$"($app) runs events: the lake's files are on the volume ($app)-lake, which the backups do not hold, so a restored catalog would name files that are gone. Restore with --drop-lake to drop the restored `lake` database \(the next release makes it again, empty\), or do not restore"
+}
+
+# A recovery Cluster for a real incident, in `to`. For an app that runs events (its lake writer's Deployment is there), only with `drop_lake`: the restored `lake` database is then dropped, once
+# the recovery Cluster is ready.
+export def restore-to [app: string, from: string, to: string, --target-time: string = "", --drop-lake] {
 	if $to == $from { error make {msg: $"--to is the namespace the database lives in (($from)): restore into another"} }
 	let cluster = $"($app)-db"
 	let store = $"($app)-backup"
+	let source = (kj -n $from get cluster $cluster)
+	# An app runs events when its lake writer's Deployment is there, or when the Cluster still manages the role `lake` (a first release that failed and was rolled back leaves no Deployment,
+	# but the backups hold the lake database all the same).
+	let runs_events = ((k -n $from get deployment $"($app)-lake" --ignore-not-found -o name | str trim | is-not-empty) or ($source.spec.managed?.roles? | default [] | any {|r| $r.name == "lake" }))
+	let refusal = (lake-refusal $app $runs_events $drop_lake)
+	if $refusal != null { error make {msg: $refusal} }
 	k get namespace $to | ignore
 	copy-store $from $to $store
-	let source = (kj -n $from get cluster $cluster)
 	recovery-cluster $source $"($app)-restore" $cluster $store --target-time $target_time | to json | k -n $to apply -f - | ignore
+	if $runs_events {
+		let t = (date now)
+		loop {
+			if (k -n $to get cluster $"($app)-restore" -o jsonpath='{.status.readyInstances}' | str trim) == "1" { break }
+			if ((date now) - $t) > 1hr { error make {msg: $"the restore was not ready in an hour, so the restored lake database of ($app) was not dropped"} }
+			sleep 5sec
+		}
+		k -n $to exec $"($app)-restore-1" -c postgres -- psql -U postgres -XAtc "DROP DATABASE IF EXISTS lake WITH (FORCE)" | ignore
+		print $"the restored lake database of ($app) is dropped: the next release makes it again, empty. Its Parquet files stay on the volume ($app)-lake: see the README"
+	}
 	print $"cluster/($app)-restore in ($to) is recovering from ($store)(if ($target_time | is-not-empty) { $' up to ($target_time)' }); switching ($app) to it is a human step"
 }
 
@@ -144,6 +168,7 @@ def main [
 	--to: string = ""          # restore: the namespace for the recovery Cluster
 	--target-time: string = "" # restore: recover up to this moment (RFC 3339)
 	--keep                     # drill: leave the scratch namespace
+	--drop-lake                # restore: for an app that runs events, drop the restored lake database (its files are not backed up)
 ] {
 	let app_info = (runtime resolve-app $app)
 	let node = (render node-config $app_info.cue_path "")
@@ -154,7 +179,7 @@ def main [
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {
 			with-env {KUBECONFIG: $kubeconfig} {
-				if $verb == "drill" { drill $node.name $node.namespace --keep=$keep } else { restore-to $node.name $node.namespace $to --target-time $target_time }
+				if $verb == "drill" { drill $node.name $node.namespace --keep=$keep } else { restore-to $node.name $node.namespace $to --target-time $target_time --drop-lake=$drop_lake }
 			}
 		} finally { rm -f $kubeconfig }
 	}

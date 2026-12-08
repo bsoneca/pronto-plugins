@@ -24,6 +24,7 @@ const exports = {
 	release-tree: "k8s/release.nu"
 	roles-reconciled: "k8s/release.nu"
 	run-job: "k8s/release.nu"
+	rollouts: "k8s/release.nu"
 	register-clients: "k8s/release.nu"
 	fresh-schema-runtime: "release-schema.nu"
 }
@@ -47,8 +48,8 @@ const exports = {
 # 1.19.8 is the tool module v1.19.9 names, and 1.19.9 the tool an app's mise may pin beside it (k8s/, release.nu and release-schema.nu are
 # unchanged since 1.18.1: the contract test holds the module's against the engine). Module v1.19.8 names 1.19.7, so apps pin v1.19.9.
 # 1.20.0 is the tool module v1.20.1 names, and 1.20.1 the tool an app's mise may pin beside it. Upstream's k8s/ moved from 1.19.9 (events and the lake writer, realm subdomains,
-# a simulated environment, `rollouts`, `migrate-env`, `release-refusals`). The engine follows `release-refusals` and `migrate-env`, and refuses an app that runs events (vector) rather than
-# release it without waiting on vector and the lake. The contract test checks the engine's data, objects and order against upstream's on its fixtures (none runs events), which render with the newest pin's schema.
+# a simulated environment, `rollouts`, `migrate-env`, `release-refusals`). The engine follows `release-refusals` and `migrate-env`, and releases an app that runs events (vector and the lake writer),
+# waiting on both as upstream's `rollouts` says (the engine calls it); a pin below 1.20 has neither in its render, so the app is refused. The contract test checks the engine's data, objects and order against upstream's on its fixtures (the events fixture is held under CONTRACT_PIN 1.34.1), which render with the newest pin's schema.
 # 1.21.0 is the tool module v1.21.1 names (module x.y.1 names x.y.0), and 1.21.1 the tool an app's mise may pin beside it; k8s/ is unchanged since 1.20.0, which added the release-data
 # fields `database.applied` and `realms` (render.nu sends them from 1.20 on; the fixtures run neither). 1.19.8 stays validated for the apps that have not moved.
 # 1.22.0 to 1.27.1: upstream's k8s/release.nu and release-schema.nu are byte for byte 1.21.1's (1.25 changed k8s/schema's SQL alone), so they are validated as 1.21.1 is.
@@ -134,6 +135,11 @@ export def auth-provider-environment [environment: record, release_providers: an
 export def program-providers-expr []: nothing -> any {
 	let r = (^$nu.current-exe --no-config-file -c $"use '((dir) | path join k8s release.nu)' [PROGRAM_PROVIDERS]; print $PROGRAM_PROVIDERS" | complete)
 	if $r.exit_code == 0 { $r.stdout | str trim } else { null }
+}
+
+# upstream's rollouts (1.20 on): the Deployments a release waits on, `meshed` (each beside its Dapr sidecar) and `bare` (the lake writer, which only vector dials).
+export def rollouts [runtime_names: list<string>, has_render: bool, has_events: bool]: nothing -> record {
+	(call rollouts 'rollouts $p.names $p.render $p.events | to json' {names: $runtime_names, render: $has_render, events: $has_events}).stdout | from json
 }
 
 # upstream's release-tree: the compose project (YAML text) with the door's tree as a release ships it.

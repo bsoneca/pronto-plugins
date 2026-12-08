@@ -206,6 +206,35 @@ def image-version [image: string]: nothing -> string {
 	$image | split row "@" | first | split row ":" | last | str replace -r "^v" ""
 }
 
+# A storage quantity in bytes (`10Gi`, `10240Mi`, `10G`, a plain number), or null where it is not one this reads: two spellings of one size compare equal.
+export def quantity-bytes [q: string]: nothing -> any {
+	let m = ($q | parse --regex '^(?<n>[0-9]+(?:\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$')
+	if ($m | is-empty) { return null }
+	let unit = {Ki: (2 ** 10), Mi: (2 ** 20), Gi: (2 ** 30), Ti: (2 ** 40), Pi: (2 ** 50), Ei: (2 ** 60), k: 1000, M: 1000000, G: 1000000000, T: 1000000000000, P: 1000000000000000, E: 1000000000000000000}
+	let u = ($m.0.u | default "")
+	(($m.0.n | into float) * (if $u == "" { 1 } else { $unit | get $u })) | math round | into int
+}
+
+# A render's volume claim whose live one asks for another size: refused, naming both, with nothing written (a claim is bound for good, and the node's local-path storage cannot resize it).
+# One the namespace lacks is created at its size. The sizes are compared as quantities, so `10240Mi` is `10Gi`. Reads only.
+export def check-volume-sizes [objects: list, namespace: string] {
+	let wrong = (of-kind $objects PersistentVolumeClaim | each {|o|
+		let at = ($o.metadata.namespace? | default $namespace)
+		let live = (^kubectl get $"persistentvolumeclaim/($o.metadata.name)" -n $at --ignore-not-found -o json | complete)
+		if $live.exit_code != 0 { error make {msg: $"reading the volume claim ($o.metadata.name) failed, so its size is unknown: ($live.stderr | str trim)"} }
+		if ($live.stdout | str trim | is-not-empty) {
+			let have = ($live.stdout | from json | get -o spec.resources.requests.storage | default "")
+			let want = ($o.spec.resources.requests.storage? | default "")
+			let same = if $have == $want { true } else {
+				let hb = (quantity-bytes $have)
+				$hb != null and $hb == (quantity-bytes $want)
+			}
+			if not $same { $"($o.metadata.name): the node holds ($have), the render asks for ($want)" }
+		}
+	} | compact)
+	if ($wrong | is-not-empty) { error make {msg: $"a volume claim cannot be resized by a release: ($wrong | str join '; '). Keep its size, or move the data and delete the claim first"} }
+}
+
 # The operators running on the node must be the versions the schema was written for (#Operators):
 # a mismatch refuses before any write. Reads only.
 export def check-operators [node: record] {
@@ -802,14 +831,18 @@ def ensure-replicas [names: list<string>, namespace: string] {
 # The database's roles, reconciled by CloudNativePG: crud logs in as authenticator, whose memberships
 # name the schema's token roles, which the Jobs create. An attempt made before they stood gave up and
 # is made again only when the Cluster changes, so the release changes it.
-def wait-roles [app: string, namespace: string, seconds: int] {
+#
+# `also` names the managed roles beyond authenticator that must stand too: the lake writer's login (events), which CloudNativePG reconciles from a Secret the External Secrets Operator makes,
+# so one that came first can stand in `cannotReconcile` while the pending list is empty; the writer started on it would restart on a failed login until its rollout timed out.
+def wait-roles [app: string, namespace: string, seconds: int, --also: list<string> = []] {
 	let cluster = $"cluster.postgresql.cnpg.io/($app)-db"
 	kubectl-ok annotate $cluster -n $namespace --overwrite $"pronto.dev/roles-restated=(date now | into int)"
 	print $"node: (stamp) waiting for ($cluster) to reconcile its managed roles"
 	let deadline = ((date now) + ($seconds * 1sec))
 	loop {
 		let roles = (kubectl-json get $cluster -n $namespace | get status.managedRolesStatus? | default {})
-		if (runtime roles-reconciled $roles) { return }
+		let reconciled = ($roles.byStatus?.reconciled? | default [])
+		if (runtime roles-reconciled $roles) and ($also | all {|r| $r in $reconciled }) { return }
 		if (date now) > $deadline { error make {msg: $"($cluster) has not reconciled its managed roles: ($roles | to nuon)"} }
 		sleep 3sec
 	}
@@ -1485,6 +1518,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let parts = (namespace-split $objects)
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
+	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
+	check-volume-sizes $objects $ns
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
@@ -1635,7 +1670,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 10. hooks
 			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app --lease $ns_lease
 			# 11. roles, the service token
-			wait-roles $app $ns $node.waits.primary
+			wait-roles $app $ns $node.waits.primary --also (if ("vector" in ($compose.services | columns)) { ["lake"] } else { [] })
 			let runtime_services = (runtime runtime-services $compose)
 			let own = (render own-images $node)
 			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
@@ -1652,9 +1687,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
-			let components = ["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] }) | append $own | uniq
+			# Where the app runs events, upstream's own `rollouts` names what is waited on: vector beside its sidecar, the lake writer (which only vector dials) bare.
+			let has_events = ("vector" in ($compose.services | columns))
+			let rolled_out = if $has_events { runtime rollouts $runtime_names $meta.render.enabled true } else { {meshed: (["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] })), bare: []} }
+			let components = ($rolled_out.meshed | append $own | uniq)
 			# the metrics export has no sidecar: its rollout alone
-			for d in ($components | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
+			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
 				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }

@@ -59,13 +59,15 @@ def runtime-dir []: nothing -> string {
 # The fixture apps: what an app of each shape builds and runs. Studio's has the render service, flagd and the builder
 # (a jailed pod with a Google identity, its own egress and a workspace).
 def fixture-apps []: nothing -> list<record> {
-	(fixtures-all) | where {|fx| not ($fx.flags? | default false) or (has-migrate-deployment) }
+	(fixtures-all) | where {|fx| (not ($fx.flags? | default false) and not ($fx.events? | default false)) or (has-migrate-deployment) }
 }
 
 def fixtures-all []: nothing -> list<record> {
 	[
 		{name: "aprende", services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "brawl-chess", package: "brawlchess", tuned: {scaled: true, plane: true, clocks: [ticker], logins: [analytics_reader], parameters: [max_connections], resources: [electric caddy crud], env: {electric: [CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME]}, replicas: [crud auth caddy render], own: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter], images: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter rclone-s3 imgproxy], secrets: [notify-vapid-private-key]}, services: [database crud electric caddy auth migrate render], build: [database crud electric auth caddy migrate render]}
+		# an app that runs events (meta.events): compose has vector and the lake writer, whose images the release builds and whose rollouts it waits on (the pin's, 1.34's, is the one held: the fixture runs under CONTRACT_PIN=1.34.1)
+		{name: "events", events: true, services: [database crud electric caddy auth migrate vector lake], build: [database crud electric auth caddy migrate vector lake]}
 		{name: "flagged", flags: true, services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "studio", tuned: {backed: true, logins: [], parameters: [], resources: [electric], replicas: [], own: [flagd builder], images: [flagd builder], secrets: [studio-play studio-auth-secrets studio-llm-chatgpt studio-backup-s3]}, services: [database crud electric caddy auth migrate render flagd builder], build: [database crud electric auth caddy migrate render]}
 	]
@@ -459,7 +461,7 @@ def test_objects_change_only_as_declared [fx: record] {
 		let caddy = ($both.engine | where {|o| $o.kind == "Deployment" and ($o.metadata.name | str ends-with "-caddy") })
 		assert equal ($caddy | length) 1 "the door's Deployment"
 		assert equal ($caddy.0.spec.template.metadata.annotations | get "dapr.io/config") $own.0.metadata.name
-		let others = ($both.engine | where {|o| $o.kind == "Deployment" and not ($o.metadata.name | str ends-with "-caddy") } | each {|o| $o.spec.template.metadata.annotations | get -o "dapr.io/config" } | uniq)
+		let others = ($both.engine | where {|o| $o.kind == "Deployment" and not ($o.metadata.name | str ends-with "-caddy") } | each {|o| $o.spec.template.metadata | get -o annotations | default {} | get -o "dapr.io/config" } | uniq)
 		assert (not ($own.0.metadata.name in $others)) "crud, auth and the rest keep the shared configuration"
 		if ($variant | str contains "tenant") {
 			let added = ($both.engine | where kind in $own_kinds | get kind | sort)

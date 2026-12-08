@@ -1033,7 +1033,7 @@ import (
 	replays: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
 	_replayPrefixes: list.UniqueItems() & [for r in replays {strings.SliceRunes(r, 0, 3)}]
 	// Upstream's runtime workloads the app replaces with its own (PRONTO-2365): its render emits a Deployment and Service `<name>` for ticker,
-	// rclone-s3 and imgproxy (and a PersistentVolumeClaim for rclone-s3, whose storage no node operator serves), and the app states them in `services` or
+	// rclone-s3 and imgproxy (and a PersistentVolumeClaim for rclone-s3, whose storage no node operator serves: a claim is refused but the lake writer's), and the app states them in `services` or
 	// `blobs` instead. Only these three names exist here, so no core Service (`database`, `crud`) can be dropped. For each name the engine leaves out
 	// upstream's Deployment, PersistentVolumeClaim, PodDisruptionBudget and NetworkPolicy `<app>-<name>` and Service `<name>` and renders the app's own
 	// (the object names use the release's name, a preview's included: a preview's namespace differs, not its names); a name the app does not emit
@@ -1472,7 +1472,9 @@ import (
 		// A rehomed render that still names the App's namespace (production's, for an rc or a tenant) in a spec: refused, never pointed at production.
 		_strays,
 		[for o in _all if list.Contains(#ClusterScoped, o.kind) {"\(o.kind)/\(o.metadata.name) is cluster scoped"}],
-		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") {
+		// A volume claim is served for one thing only: the lake writer's `<app>-lake` of an app that runs events (upstream's other claims, redis's and an unreplaced rclone-s3's, need
+		// storage no node operator serves). A tenant's publisher writes none (#PublisherKinds).
+		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") if !(o.kind == "PersistentVolumeClaim" && o.apiVersion == "v1" && app.events != _|_ && o.metadata.name == "\(release.name)-lake") {
 			"\(o.apiVersion) \(o.kind)/\(o.metadata.name) is not served by the node's operators (\(release.operators.dapr) dapr, \(release.operators.cnpg) cnpg, \(release.operators.externalSecrets) external-secrets, \(release.operators.envoyGateway) envoy-gateway)"
 		}],
 		[for o in _all if o.kind == "Job" if !list.Contains(release.jobOrder, strings.TrimPrefix(o.metadata.name, "\(release.name)-")) {
