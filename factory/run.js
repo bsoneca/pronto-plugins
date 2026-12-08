@@ -131,8 +131,13 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
   return { exit: 0, reason: null, costUsd, session, subtype, text };
 }
 
+/** Everything under pronto's `tools/factory/` that builds or launches the factory gate (CUE sources and module, the verb config,
+ * the target script, the saytw launcher, sayt and mise config; the repo-root mise config too, which mise reads as a parent of the gate), matched case-insensitively on the repo-relative path. */
+const GATE_PATH = /^(?:tools\/factory\/(?:[^/]+\.cue|cue\.mod\/.*|config\.json|target\.[jt]s|saytw|\.say\.[^/]+|\.?mise(?:\.local)?\.toml|\.config\/mise\.toml|\.tool-versions)|\.?mise(?:\.local)?\.toml|\.tool-versions)$/i;
+
 /** Publish gate (step 5): refuses any change under `.github/`, any scanner config/ignore file (`.gitleaksignore`, `.gitleaks.toml`),
- * any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch.
+ * the factory's own gate (`tools/factory/*.cue`, `cue.mod/`, `config.json`, `target.ts|js`, `saytw`, `.say.*`, mise config and `.tool-versions`, also at the repo root: they supply
+ * the verify verbs and launch the gate of later runs, so a run must not edit its own future gate), any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch.
  * @param {{ changedFiles?: string[], secretFindings?: number, existingPr?: number | null }} opts
  */
 export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr = null }) {
@@ -147,6 +152,10 @@ export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr
   const scanFiles = files.filter((f) => /(?:^|\/)\.gitleaks(?:ignore|\.toml)$/i.test(f));
   if (scanFiles.length > 0) {
     return { ok: false, action: "refuse", reason: `refused secret-scanner config change: ${scanFiles.join(", ")}` };
+  }
+  const gateFiles = files.filter((f) => GATE_PATH.test(f));
+  if (gateFiles.length > 0) {
+    return { ok: false, action: "refuse", reason: `refused factory gate change (what builds or launches the gate of later runs): ${gateFiles.join(", ")}` };
   }
   if (Number(secretFindings) > 0) {
     return { ok: false, action: "refuse", reason: `secret scan found ${secretFindings} finding(s)` };

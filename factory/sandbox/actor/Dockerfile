@@ -1,20 +1,25 @@
 # pronto-factory actor image for Agent Substrate (ate.dev) gVisor WorkerPools.
 # Built from the repository root:
 #   docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG TARGETARCH
 ARG DENO_VERSION=2.5.0
 ARG CUE_VERSION=0.16.1
 ARG CUE_018_VERSION=0.18.0
+ARG MISE_VERSION=2026.12.5
 ARG CLAUDE_CODE_VERSION=2.1.332
-ARG NODE_MAJOR=22
+ARG NODE_VERSION=22.23.5
 
+# Pinned by digest: the base image, Deno, CUE (both versions), mise, Node and the Claude Code native binary; each download is
+# checked against a committed SHA-256 before it is extracted or installed, and a version or architecture with no committed
+# digest fails the build. Bump a version and its digests together.
+# NOT pinned by digest: apt packages (Debian's signed repositories), and the remote modules `deno cache` and `cue mod get`
+# fetch further down.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     ca-certificates \
     curl \
     git \
-    gnupg \
     jq \
     netcat-openbsd \
     openssh-client \
@@ -25,33 +30,75 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     xz-utils \
   && rm -rf /var/lib/apt/lists/*
 
-# Node.js + pinned Claude Code CLI
-RUN curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" | bash - \
-  && apt-get install -y -qq --no-install-recommends nodejs \
-  && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
-  && npm cache clean --force \
-  && rm -rf /var/lib/apt/lists/*
+# Node.js (official tarball; gates may use it)
+RUN case "${NODE_VERSION}/${TARGETARCH}" in \
+      22.23.5/arm64) NODE_ARCH=arm64; NODE_SHA=2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09 ;; \
+      22.23.5/amd64) NODE_ARCH=x64; NODE_SHA=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8 ;; \
+      *) echo "no committed sha256 for node ${NODE_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz \
+  && echo "${NODE_SHA}  /tmp/node.tar.xz" | sha256sum -c - \
+  && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner \
+  && rm -f /tmp/node.tar.xz
+
+# Claude Code: the native binary from the platform npm tarball (package/claude)
+RUN case "${CLAUDE_CODE_VERSION}/${TARGETARCH}" in \
+      2.1.332/arm64) CC_ARCH=arm64; CC_SHA=171a15f1192f411094f606a6602d11617e20d69984733ded2a79e85d9f5cc236 ;; \
+      2.1.332/amd64) CC_ARCH=x64; CC_SHA=1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1 ;; \
+      *) echo "no committed sha256 for claude-code ${CLAUDE_CODE_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-${CC_ARCH}/-/claude-code-linux-${CC_ARCH}-${CLAUDE_CODE_VERSION}.tgz" -o /tmp/claude.tgz \
+  && echo "${CC_SHA}  /tmp/claude.tgz" | sha256sum -c - \
+  && tar -xzf /tmp/claude.tgz -C /usr/local/bin --strip-components=1 --no-same-owner package/claude \
+  && rm -f /tmp/claude.tgz \
+  && chmod 0755 /usr/local/bin/claude
 
 # Pinned Deno
-RUN DENO_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "aarch64-unknown-linux-gnu" || echo "x86_64-unknown-linux-gnu") \
+RUN case "${DENO_VERSION}/${TARGETARCH}" in \
+      2.5.0/arm64) DENO_ARCH=aarch64-unknown-linux-gnu; DENO_SHA=81d2ef446954429f0dcbcb24cdce115e5bb2c3a3548b79c01b49ec959682ac9b ;; \
+      2.5.0/amd64) DENO_ARCH=x86_64-unknown-linux-gnu; DENO_SHA=4561adb06b13f287a3785276cb29f377b7ffb49d54290178223b037e161446d3 ;; \
+      *) echo "no committed sha256 for deno ${DENO_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
   && curl -fsSL "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/deno-${DENO_ARCH}.zip" -o /tmp/deno.zip \
+  && echo "${DENO_SHA}  /tmp/deno.zip" | sha256sum -c - \
   && unzip -q /tmp/deno.zip -d /usr/local/bin \
   && rm -f /tmp/deno.zip \
   && chmod 0755 /usr/local/bin/deno
 
 # Pinned CUE (matches .mise.toml) + CUE 0.18.0 for apps/brawl-chess offline validation
-RUN CUE_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "arm64" || echo "amd64") \
-  && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_VERSION}/cue_v${CUE_VERSION}_linux_${CUE_ARCH}.tar.gz" \
-    | tar -xz -C /usr/local/bin cue \
-  && chmod 0755 /usr/local/bin/cue \
-  && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_018_VERSION}/cue_v${CUE_018_VERSION}_linux_${CUE_ARCH}.tar.gz" \
-    | tar -xz -C /tmp cue \
-  && mv /tmp/cue /usr/local/bin/cue-0.18 \
+RUN case "${CUE_VERSION}/${TARGETARCH}" in \
+      0.16.1/arm64) CUE_ARCH=arm64; CUE_SHA=3cc715a9e969f87b93c4fa34cfaef5388b93e96efa20b248e8ad6826abd25a83 ;; \
+      0.16.1/amd64) CUE_ARCH=amd64; CUE_SHA=5d644c1305a2b86504c8dcd2ec829cf5b4999efc2cf51ee375624e0455f774ae ;; \
+      *) echo "no committed sha256 for cue ${CUE_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_VERSION}/cue_v${CUE_VERSION}_linux_${CUE_ARCH}.tar.gz" -o /tmp/cue.tar.gz \
+  && echo "${CUE_SHA}  /tmp/cue.tar.gz" | sha256sum -c - \
+  && tar -xzf /tmp/cue.tar.gz -C /usr/local/bin cue \
+  && rm -f /tmp/cue.tar.gz \
+  && chmod 0755 /usr/local/bin/cue
+RUN case "${CUE_018_VERSION}/${TARGETARCH}" in \
+      0.18.0/arm64) CUE_ARCH=arm64; CUE_SHA=20b99a70821f358413318d80c956d36214aa98f61307af19130d31c3490b8451 ;; \
+      0.18.0/amd64) CUE_ARCH=amd64; CUE_SHA=6f763cc20c42174344fbead70737714d63a50c3fa7ec71179e67974c4f9c5f81 ;; \
+      *) echo "no committed sha256 for cue ${CUE_018_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://github.com/cue-lang/cue/releases/download/v${CUE_018_VERSION}/cue_v${CUE_018_VERSION}_linux_${CUE_ARCH}.tar.gz" -o /tmp/cue018.tar.gz \
+  && echo "${CUE_SHA}  /tmp/cue018.tar.gz" | sha256sum -c - \
+  && mkdir -p /tmp/cue018 \
+  && tar -xzf /tmp/cue018.tar.gz -C /tmp/cue018 cue \
+  && mv /tmp/cue018/cue /usr/local/bin/cue-0.18 \
+  && rm -rf /tmp/cue018 /tmp/cue018.tar.gz \
   && chmod 0755 /usr/local/bin/cue-0.18
 
-# mise
-RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh \
-  && chmod 0755 /usr/local/bin/mise
+# Pinned mise release binary
+RUN case "${MISE_VERSION}/${TARGETARCH}" in \
+      2026.12.5/arm64) MISE_ARCH=arm64; MISE_SHA=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c65365c6 ;; \
+      2026.12.5/amd64) MISE_ARCH=x64; MISE_SHA=144e9d71401f86e975375a1b466e8ee419f2e0c3f7a5d5d217e436545e1cc624 ;; \
+      *) echo "no committed sha256 for mise ${MISE_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${MISE_ARCH}" -o /tmp/mise \
+  && echo "${MISE_SHA}  /tmp/mise" | sha256sum -c - \
+  && install -m 0755 /tmp/mise /usr/local/bin/mise \
+  && rm -f /tmp/mise
 
 # Non-root developer user, actor runner directory, and writable working directories
 RUN useradd -m -u 1000 -s /bin/bash dev \

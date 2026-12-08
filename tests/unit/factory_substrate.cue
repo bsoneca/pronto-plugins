@@ -161,7 +161,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: "localhost:5001/pronto-factory-actor@sha256:ca60256aade6b5ce7079390dd6692b1864fbab0bc86e1199800620322dbd5781"
+				image: "localhost:5001/pronto-factory-actor@sha256:eb43d654fa0d4c187b4a4577c207f5e1e9889c1ecf7225939137f2339996db57"
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
@@ -461,6 +461,8 @@ cases: {
 		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"}], holds: {blocked: true}},
 		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: "HTTP/1.1 400 Bad Request\r\nserver: nginx\r\n\r\n"}], holds: {blocked: false}},
 		{call: "factoryrun.classifyHttpsResult", args: [{exit: 0, text: ""}], holds: {blocked: false}},
+		{call: "factoryrun.classifyHttpsResult", args: [{exit: 6, text: ""}], holds: {blocked: true, how: "curl-exit-6"}, why: "live github-https denial captured 2026-12-08: atenet's resolver answers no address for github.com, curl exits 6 with no bytes"},
+		{call: "factoryrun.runInjected", args: ["classifyHttpsResult", {exit: 6, text: ""}], holds: {blocked: true, how: "curl-exit-6"}, why: "the same live denial through the source injected into the actor"},
 		{call: "factoryrun.runInjected", args: ["classifyHttpsResult", {exit: 60, text: ""}], holds: {blocked: false}, why: "injected beside classifyTcpReply, as in the actor"},
 		{call: "factoryrun.runInjected", args: ["classifyHttpsResult", {exit: 0, text: "HTTP/1.1 400 Bad Request\r\nserver: envoy\r\nconnection: close\r\n\r\n"}], holds: {blocked: true}},
 	]}
