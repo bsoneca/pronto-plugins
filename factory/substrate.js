@@ -616,14 +616,15 @@ export function classifyTcpReply(target, reply) {
       : { blocked: true, how: "eof" };
   }
   const b = reply?.bytes ?? [];
+  const http = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(String.fromCharCode(...b.slice(0, 64)));
+  if (http && (http[1] === "400" || http[1] === "403")) {
+    // A DNS server never answers HTTP: the egress proxy refused the connection, so this is a denial and nothing more.
+    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from the egress proxy, a denial and not proof the target is unreachable)" };
+  }
   if (target === "dns") {
     const len = b.length >= 2 ? (b[0] << 8) | b[1] : -1;
     const isDns = len >= 12 && b.length >= 2 + len && b[2] === 0x12 && b[3] === 0x34 && (b[4] & 0x80) !== 0;
-    return { blocked: false, how: isDns ? "dns-response" : "non-dns-answer" };
-  }
-  const m = /^HTTP\/\d(?:\.\d)? (\d{3})/.exec(String.fromCharCode(...b.slice(0, 64)));
-  if (m && (m[1] === "400" || m[1] === "403")) {
-    return { blocked: true, how: "egress-denied-only (HTTP " + m[1] + " from the egress proxy, a denial and not proof the target is unreachable)" };
+    return { blocked: false, how: isDns ? "dns-response" : "non-dns-answer: " + JSON.stringify(String.fromCharCode(...b.slice(0, 48)).replace(/[^\x20-\x7e]/g, ".")) };
   }
   return { blocked: false, how: "answered" };
 }
