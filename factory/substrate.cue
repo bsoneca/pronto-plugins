@@ -138,7 +138,11 @@ import "strings"
 		forbiddenPaths:           [string, ...string]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		allowedUrl:               string & =~"^https://"
-		allowedHttpStatuses:      [int, ...int]
+		// Per actor role: the credential-injecting actor may see 200 (real token injected); the verify actor must see 401.
+		allowedHttpStatuses: {
+			implement: [int, ...int]
+			verify:    [int, ...int]
+		}
 		blockedTargets:           [#BlockedTarget, ...#BlockedTarget]
 	}
 
@@ -333,7 +337,10 @@ substrate: #Substrate & {
 		forbiddenPaths:           ["/Users", "/Volumes"]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		allowedUrl:               "https://api.anthropic.com/v1/models"
-		allowedHttpStatuses:      [200, 401]
+		allowedHttpStatuses: {
+			implement: [200, 401]
+			verify:    [401]
+		}
 		blockedTargets: [
 			{name: "github-https", host: "github.com", port: 443, proto: "tcp"},
 			{name: "outside-dns-tcp", host: "1.1.1.1", port: 53, proto: "tcp"},

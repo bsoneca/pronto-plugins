@@ -363,4 +363,36 @@ cases: {
 			{name: "deno lint", ok: false, code: 1, stderr: "lint error"},
 		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
 	]}
+	"factory substrate: evaluateIsolationProbes lets only the credential-injecting actor see 200": {suite: "factory", steps: [
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			allowedHttps: {status: 200, sslVerifyResult: 0, insecureFlagUsed: false}
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			allowedHttps: {status: 200, sslVerifyResult: 0, insecureFlagUsed: false}
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "implement"], holds: {passed: true}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe, fy.substrate.isolation, "verify"], holds: {passed: true}},
+	]}
+	"factory substrate: egressPolicyManifest names the policy after its actor": {suite: "factory", steps: [
+		{call: "factoryrun.egressPolicyManifest", args: [{actorName: "fa-pronto-1-abc123", injectCredential: true}], holds: {metadata: {atespace: "pronto-factory", name: "fa-pronto-1-abc123"}}},
+		{call: "factoryrun.egressPolicyManifest", args: [{actorName: "fb-pronto-1-abc123"}], holds: {metadata: {atespace: "pronto-factory", name: "fb-pronto-1-abc123"}}},
+	]}
+	"factory substrate: evaluateChangedFiles fails closed on git failure, foreign history and empty diffs": {suite: "factory", steps: [
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: true, diffStdout: "a.js\u0000.github/x.yml\u0000", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true}], holds: {ok: true, changedFiles: ["a.js", ".github/x.yml"]}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: false, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: false}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: true, diffStdout: "", headOk: false, headSha: "", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: false}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: false, allowEmptyDiff: true}], holds: {ok: false}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 1, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: false}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 0, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: true}], holds: {ok: true, changedFiles: ["__smoke_no_diff__"]}},
+		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 0, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: false}], holds: {ok: false}},
+	]}
+	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "connection refused"}], expect: false},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{}], expect: false},
+	]}
 }

@@ -382,8 +382,8 @@ export function planMultiNodeActors(nodesStatus, pools = substrate.workerPools, 
   };
 }
 
-/** Evaluates Actor 2 sandbox isolation & fail-closed egress probe results. */
-export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolation) {
+/** Evaluates sandbox isolation & fail-closed egress probe results for an actor role ("verify" by default: exactly 401, since it never gets the real token). */
+export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolation, role = "verify") {
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
 
@@ -411,7 +411,7 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   );
 
   const tls = probe?.allowedHttps ?? {};
-  const allowedStatuses = new Set(isolationCfg.allowedHttpStatuses ?? [200, 401]);
+  const allowedStatuses = new Set(isolationCfg.allowedHttpStatuses?.[role] ?? []);
   const tlsOk = tls.sslVerifyResult === 0 && allowedStatuses.has(Number(tls.status)) && tls.insecureFlagUsed !== true;
   add(
     "allowed-egress-mitm-tls",
@@ -510,4 +510,40 @@ export function evaluateWorkflowRun(stepResults = []) {
       reason: String(s?.reason ?? s?.stderr ?? "failed"),
     })),
   };
+}
+
+/** Decides whether the files Actor 1 changed were read reliably. Fails closed on any git failure, a head that
+ * does not descend from baseSha, or an empty diff for commits (only a run with no commits may use the smoke path). */
+export function evaluateChangedFiles({
+  commitCount = 0,
+  diffOk = false,
+  diffStdout = "",
+  headOk = false,
+  headSha = "",
+  ancestorOk = false,
+  allowEmptyDiff = false,
+} = {}) {
+  if (!headOk || !/^[0-9a-f]{40}$/i.test(String(headSha).trim())) {
+    return { ok: false, reason: "could not resolve the bundle head revision", changedFiles: [] };
+  }
+  if (!ancestorOk) {
+    return { ok: false, reason: "bundle head does not descend from the base commit", changedFiles: [] };
+  }
+  if (!diffOk) {
+    return { ok: false, reason: "git diff of the bundle failed", changedFiles: [] };
+  }
+  const changedFiles = String(diffStdout).split("\0").filter(Boolean);
+  if (changedFiles.length === 0) {
+    if (allowEmptyDiff && Number(commitCount) === 0) {
+      return { ok: true, reason: null, changedFiles: ["__smoke_no_diff__"] };
+    }
+    return { ok: false, reason: "bundle has commits but git reports no changed files", changedFiles: [] };
+  }
+  return { ok: true, reason: null, changedFiles };
+}
+
+/** True when a `kubectl delete secret --ignore-not-found` result proves the Secret is gone. */
+export function secretDeleteSucceeded(res) {
+  if (res?.ok === true) return true;
+  return /not\s*found/i.test(String(res?.stderr ?? ""));
 }

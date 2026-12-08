@@ -212,10 +212,15 @@
         ],
         "expectedPlaceholderToken": "placeholder-do-not-use",
         "allowedUrl": "https://api.anthropic.com/v1/models",
-        "allowedHttpStatuses": [
-            200,
-            401
-        ],
+        "allowedHttpStatuses": {
+            "implement": [
+                200,
+                401
+            ],
+            "verify": [
+                401
+            ]
+        },
         "blockedTargets": [
             {
                 "name": "github-https",
