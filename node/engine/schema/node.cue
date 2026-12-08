@@ -2474,6 +2474,8 @@ import (
 		SQL
 
 		"""
+	// The kubelet reads `$$` in a container command as an escaped `$`, so the script's dollar-quoted DO blocks (upstream's generated-SQL bundle, 1.32) reached psql as `DO $` and the Job failed with a syntax error.
+	// Every `$$` is written as `$$$$` in the command, which the kubelet turns back into `$$`.
 	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
 	out: {
 		for k, v in in if k != "spec" {(k): v}
@@ -2497,7 +2499,7 @@ import (
 									// hidden, likewise: the script has the text a tenant's roles step goes in place of (node.cue #TuneInitdb rolesAnchor)
 									_rolesAnchor: true & strings.Contains(c.command[2], rolesAnchor)
 								}
-								command: [c.command[0], "-c", wait + [if release._publisher {waitRoles + strings.Replace(replayed, rolesAnchor, rolesStep, 1)}, replayed][0]]
+								command: [c.command[0], "-c", strings.Replace(wait + [if release._publisher {waitRoles + strings.Replace(replayed, rolesAnchor, rolesStep, 1)}, replayed][0], "$$", "$$$$", -1)]
 							}
 							if len(c.command) != 3 {command: c.command}
 							if len(c.command) == 3 if c.command[1] != "-c" {command: c.command}
