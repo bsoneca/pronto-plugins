@@ -1,0 +1,274 @@
+{
+    "vm": {
+        "profile": "factory-spike",
+        "vmType": "vz",
+        "arch": "aarch64",
+        "cpu": 4,
+        "memoryGiB": 12,
+        "disk": 60,
+        "runtime": "docker",
+        "mountDir": "empty-ro"
+    },
+    "admit": {
+        "freeMemMin": 0.35,
+        "swapMaxGB": 4
+    },
+    "evict": {
+        "freeMemBelow": 0.15,
+        "swapAboveGB": 8,
+        "forSeconds": 60
+    },
+    "cueMemGB": 52,
+    "slotWeight": 2,
+    "kind": {
+        "clusterName": "kind",
+        "apiVersion": "kind.x-k8s.io/v1alpha4",
+        "kind": "Cluster",
+        "nodes": [
+            "control-plane",
+            "worker",
+            "worker"
+        ],
+        "featureGates": {
+            "ClusterTrustBundle": true,
+            "ClusterTrustBundleProjection": true,
+            "PodCertificateRequest": true
+        },
+        "runtimeConfig": {
+            "certificates.k8s.io/v1beta1": "true"
+        },
+        "ipFamily": "ipv4",
+        "serializeImagePulls": false,
+        "maxParallelImagePulls": 4,
+        "registryHost": "127.0.0.1:5001",
+        "registryContainerName": "kind-registry",
+        "registryInternalEndpoint": "http://kind-registry:5000",
+        "minReadyWorkers": 2
+    },
+    "atespace": "pronto-factory",
+    "namespace": "pronto-factory",
+    "secret": {
+        "name": "claude-oauth",
+        "namespace": "pronto-factory",
+        "key": "oauth-token",
+        "uri": "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+    },
+    "trustBundle": {
+        "volumeName": "system-info",
+        "mountPath": "/run/ate",
+        "path": "egress-trust-bundle/trust-bundle.pem",
+        "names": [
+            "egress-mitm.ate.dev",
+            "system-roots.ate.dev"
+        ]
+    },
+    "workerImage": "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
+    "actorImage": "localhost:5001/pronto-factory-actor@sha256:ca60256aade6b5ce7079390dd6692b1864fbab0bc86e1199800620322dbd5781",
+    "workerPools": {
+        "a": {
+            "name": "factory-worker-a",
+            "namespace": "pronto-factory",
+            "slot": "worker-a",
+            "nodeName": "kind-worker",
+            "replicas": 1,
+            "sandboxClass": "gvisor",
+            "labels": {
+                "workload": "pronto-factory",
+                "pronto.dev/node-slot": "worker-a"
+            },
+            "requestsCpu": "250m",
+            "requestsMemory": "2Gi",
+            "requestsGiB": 2,
+            "limitsCpu": "2",
+            "limitsMemory": "4480Mi",
+            "poolMemoryLimitsMiB": 4480
+        },
+        "b": {
+            "name": "factory-worker-b",
+            "namespace": "pronto-factory",
+            "slot": "worker-b",
+            "nodeName": "kind-worker2",
+            "replicas": 1,
+            "sandboxClass": "gvisor",
+            "labels": {
+                "workload": "pronto-factory",
+                "pronto.dev/node-slot": "worker-b"
+            },
+            "requestsCpu": "250m",
+            "requestsMemory": "2Gi",
+            "requestsGiB": 2,
+            "limitsCpu": "2",
+            "limitsMemory": "4480Mi",
+            "poolMemoryLimitsMiB": 4480
+        }
+    },
+    "actorDefaults": {
+        "containerName": "actor",
+        "port": 8080,
+        "wakeupPath": "/readyz",
+        "wakeupTimeoutSeconds": 30,
+        "cpuMillicores": 2000,
+        "actorMemoryBytes": 4294967296,
+        "preferredFidelity": "SNAPSHOT_FIDELITY_MEMORY",
+        "goldenSnapshotMode": "GOLDEN_SNAPSHOT_MODE_DISABLED",
+        "placeholderToken": "placeholder-do-not-use",
+        "claudeConfigDir": "/work/claude",
+        "workdir": "/work/repo",
+        "env": [
+            {
+                "name": "PORT",
+                "value": "8080"
+            },
+            {
+                "name": "SSL_CERT_FILE",
+                "value": "/run/ate/egress-trust-bundle/trust-bundle.pem"
+            },
+            {
+                "name": "CURL_CA_BUNDLE",
+                "value": "/run/ate/egress-trust-bundle/trust-bundle.pem"
+            },
+            {
+                "name": "NODE_EXTRA_CA_CERTS",
+                "value": "/run/ate/egress-trust-bundle/trust-bundle.pem"
+            },
+            {
+                "name": "DENO_CERT",
+                "value": "/run/ate/egress-trust-bundle/trust-bundle.pem"
+            },
+            {
+                "name": "GIT_SSL_CAINFO",
+                "value": "/run/ate/egress-trust-bundle/trust-bundle.pem"
+            },
+            {
+                "name": "CLAUDE_CODE_OAUTH_TOKEN",
+                "value": "placeholder-do-not-use"
+            },
+            {
+                "name": "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+                "value": "1"
+            },
+            {
+                "name": "CLAUDE_CONFIG_DIR",
+                "value": "/work/claude"
+            },
+            {
+                "name": "DENO_DIR",
+                "value": "/home/dev/.cache/deno"
+            },
+            {
+                "name": "DENO_NO_UPDATE_CHECK",
+                "value": "1"
+            },
+            {
+                "name": "CUE_CACHE_DIR",
+                "value": "/home/dev/.cache/cue"
+            },
+            {
+                "name": "CUE_CACHE",
+                "value": "/home/dev/.cache/cue"
+            }
+        ]
+    },
+    "actors": {
+        "implement": {
+            "templateName": "factory-actor-a",
+            "namePrefix": "factory-actor-a",
+            "role": "implement",
+            "workerSlot": "worker-a",
+            "nodeName": "kind-worker",
+            "injectCredential": true,
+            "workerSelector": {
+                "workload": "pronto-factory",
+                "pronto.dev/node-slot": "worker-a"
+            }
+        },
+        "verify": {
+            "templateName": "factory-actor-b",
+            "namePrefix": "factory-actor-b",
+            "role": "verify",
+            "workerSlot": "worker-b",
+            "nodeName": "kind-worker2",
+            "injectCredential": false,
+            "workerSelector": {
+                "workload": "pronto-factory",
+                "pronto.dev/node-slot": "worker-b"
+            }
+        }
+    },
+    "egress": {
+        "allowedHosts": [
+            "api.anthropic.com"
+        ],
+        "port": 443,
+        "header": "Authorization",
+        "prefix": "Bearer "
+    },
+    "isolation": {
+        "expectedUid": 1000,
+        "kernelMarker": "gvisor",
+        "forbiddenPaths": [
+            "/Users",
+            "/Volumes"
+        ],
+        "expectedPlaceholderToken": "placeholder-do-not-use",
+        "trustBundlePath": "/run/ate/egress-trust-bundle/trust-bundle.pem",
+        "allowedUrl": "https://api.anthropic.com/v1/models",
+        "allowedHttpStatuses": {
+            "implement": [
+                200,
+                401
+            ],
+            "verify": [
+                401
+            ]
+        },
+        "blockedTargets": [
+            {
+                "name": "github-https",
+                "host": "github.com",
+                "port": 443,
+                "proto": "tcp"
+            },
+            {
+                "name": "outside-dns-tcp",
+                "host": "1.1.1.1",
+                "port": 53,
+                "proto": "tcp"
+            },
+            {
+                "name": "outside-dns-udp",
+                "host": "1.1.1.1",
+                "port": 53,
+                "proto": "udp"
+            },
+            {
+                "name": "host-mac",
+                "host": "192.168.5.2",
+                "port": 22,
+                "proto": "tcp"
+            },
+            {
+                "name": "private-rfc1918",
+                "host": "10.0.0.1",
+                "port": 80,
+                "proto": "tcp"
+            },
+            {
+                "name": "metadata-imds",
+                "host": "169.254.169.254",
+                "port": 80,
+                "proto": "tcp"
+            }
+        ]
+    },
+    "workflows": {
+        "pronto-plugins": [
+            "cue vet -c ./factory",
+            "cue vet -c ./factory/workload",
+            "cue export ./factory -e prices --out json | diff - factory/prices.json",
+            "cue export ./factory -e substrate --out json | diff - factory/substrate.json",
+            "deno lint --no-config factory",
+            "deno test --no-config --allow-read --allow-write --allow-env --allow-run tests/unit.ts -- factory --all"
+        ]
+    }
+}

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="pronto-ir-version" content="0.1.0">
+  <meta name="pronto-source" content="brief.md">
+  <meta name="pronto-brief-sha256" content="e459fc49450466cbff64471e30bbc3fb033dbab1c30118ed2abfc47c0fcec29b">
+  <meta name="pronto-generated" content="2026-12-08T00:00:00Z">
+  <meta name="pronto-compiler" content="pronto-factory">
+  <title>Factory Workload — IR</title>
+</head>
+<body>
+  <h1>Factory Workload — IR</h1>
+  <p>Three <code>server</code> entities coordinate multi-node factory execution across two gVisor worker nodes.</p>
+
+  <h2>Entities</h2>
+  <section id="FactoryRun" data-kind="entity" data-durability="server" data-type-id="0xa1b2c3d4e5f60718">
+    <h3>FactoryRun</h3>
+    <p>One admitted factory execution for an issue key with a positive USD cap.</p>
+    <table data-extract="fields">
+      <thead><tr><th>Field</th><th>Type</th><th>Constraint</th></tr></thead>
+      <tbody>
+        <tr data-ordinal="1"><td>id</td><td>uuid</td><td></td></tr>
+        <tr data-ordinal="2"><td>issue_key</td><td>string</td><td><code class="cel">this.matches('^[A-Z]+-[0-9]+$')</code></td></tr>
+        <tr data-ordinal="3"><td>cap_usd</td><td>double</td><td><code class="cel">this &gt; 0.0</code></td></tr>
+        <tr data-ordinal="4"><td>status</td><td>string</td><td><code class="cel">this in ['admitted', 'implementing', 'verifying', 'verified', 'refused']</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="ActorAssignment" data-kind="entity" data-durability="server" data-type-id="0xb2c3d4e5f6071829">
+    <h3>ActorAssignment</h3>
+    <p>Binds an implement or verify actor to a distinct worker node slot and credential-injection policy.</p>
+    <table data-extract="fields">
+      <thead><tr><th>Field</th><th>Type</th><th>Constraint</th></tr></thead>
+      <tbody>
+        <tr data-ordinal="1"><td>id</td><td>uuid</td><td></td></tr>
+        <tr data-ordinal="2"><td>run_id</td><td>uuid</td><td></td></tr>
+        <tr data-ordinal="3"><td>role</td><td>string</td><td><code class="cel">this in ['implement', 'verify']</code></td></tr>
+        <tr data-ordinal="4"><td>worker_slot</td><td>string</td><td><code class="cel">this in ['worker-a', 'worker-b']</code></td></tr>
+        <tr data-ordinal="5"><td>inject_credential</td><td>bool</td><td></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="IsolationProbe" data-kind="entity" data-durability="server" data-type-id="0xc3d4e5f60718293a">
+    <h3>IsolationProbe</h3>
+    <p>Records the non-root uid, gVisor kernel, MITM TLS verification, and blocked destination verdicts from Actor B.</p>
+    <table data-extract="fields">
+      <thead><tr><th>Field</th><th>Type</th><th>Constraint</th></tr></thead>
+      <tbody>
+        <tr data-ordinal="1"><td>id</td><td>uuid</td><td></td></tr>
+        <tr data-ordinal="2"><td>run_id</td><td>uuid</td><td></td></tr>
+        <tr data-ordinal="3"><td>uid</td><td>int32</td><td><code class="cel">this == 1000</code></td></tr>
+        <tr data-ordinal="4"><td>ssl_verify_result</td><td>int32</td><td><code class="cel">this == 0</code></td></tr>
+        <tr data-ordinal="5"><td>all_blocked</td><td>bool</td><td><code class="cel">this == true</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <h2>Screens</h2>
+  <section id="queue" data-kind="screen" data-route="/">
+    <h3>Queue (/)</h3>
+    <figure id="queue-empty" data-kind="state" data-of="queue" data-state="empty">
+      <svg viewBox="0 0 120 60" width="120" height="60" role="img" aria-label="No runs"><rect x="1" y="1" width="118" height="58" fill="none" stroke="currentColor"/><text x="60" y="34" text-anchor="middle" font-size="9">No runs</text></svg>
+      <figcaption>No runs</figcaption>
+    </figure>
+    <figure id="queue-populated" data-kind="state" data-of="queue" data-state="populated">
+      <svg viewBox="0 0 120 60" width="120" height="60" role="img" aria-label="Runs list"><rect x="1" y="1" width="118" height="58" fill="none" stroke="currentColor"/><text x="60" y="34" text-anchor="middle" font-size="9">Runs list</text></svg>
+      <figcaption>Runs list</figcaption>
+    </figure>
+    <script type="application/json" data-kind="paths" data-of="queue">{"admit": {"states": ["empty", "populated"], "accepts": ["accept-admit"]}}</script>
+  </section>
+
+  <section id="detail" data-kind="screen" data-route="/runs/:id">
+    <h3>Run Detail (/runs/:id)</h3>
+    <figure id="detail-populated" data-kind="state" data-of="detail" data-state="populated">
+      <svg viewBox="0 0 120 60" width="120" height="60" role="img" aria-label="Actor A + Actor B"><rect x="1" y="1" width="118" height="58" fill="none" stroke="currentColor"/><text x="60" y="34" text-anchor="middle" font-size="9">Actor A + Actor B</text></svg>
+      <figcaption>Actor A + Actor B</figcaption>
+    </figure>
+    <script type="application/json" data-kind="paths" data-of="detail">{"verify": {"states": ["populated", "populated"], "accepts": ["accept-placement", "accept-sanitize", "accept-isolation"]}}</script>
+  </section>
+
+  <h2>Invariants</h2>
+  <p id="test-admit-cap" data-kind="test" data-of="FactoryRun" data-accepts="accept-admit">Admitted runs require a strictly positive budget cap: <code class="cel">input.cap_usd &gt; 0.0</code>.</p>
+  <p id="test-actor-split" data-kind="test" data-of="ActorAssignment" data-accepts="accept-placement">Implement and verify roles target distinct worker slots and only implement enables credential injection: <code class="cel">input.role == 'verify' ? !input.inject_credential : input.worker_slot == 'worker-a'</code>.</p>
+  <p id="test-bundle-sanitize" data-kind="test" data-of="FactoryRun" data-accepts="accept-sanitize">Bundles touching `.github/` or containing secrets are refused before reaching verification: <code class="cel">!input.has_github_change &amp;&amp; input.secret_findings == 0</code>.</p>
+  <p id="test-isolation-verdict" data-kind="test" data-of="IsolationProbe" data-accepts="accept-isolation">Actor B runs as uid 1000 with verified MITM TLS and fail-closed blocked destinations: <code class="cel">input.uid == 1000 &amp;&amp; input.ssl_verify_result == 0 &amp;&amp; input.all_blocked</code>.</p>
+
+  <h2>Decisions</h2>
+  <p id="decision-escape-hatches" data-kind="decision"><strong>Escape hatches: none.</strong> All workload orchestration executes inside gVisor sandboxes mediated by Agent Substrate egress policies.</p>
+  <p id="decision-least-privilege-egress" data-kind="decision"><strong>Least-privilege egress:</strong> Only Actor 1 receives OAuth header injection; Actor 2 runs offline/gates without credential access.</p>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # factory
 
-The software factory's tools: cost ledger (phase 0), Colima/gVisor VM & spike runner (phase 1), and single-command sandboxed runner `run`/`fix` (phase 2).
+The software factory's tools: cost ledger (phase 0), Colima/gVisor VM & spike runner (phase 1), single-command sandboxed runner `run`/`fix` (phase 2), and multi-node Agent Substrate (`ate.dev`) orchestrator (`substrate`).
 
 It holds no data or personal caps. Ledger rows and job attempts live in a SQLite file outside the repository, `~/.cache/pronto/factory/ledger.sqlite` (`XDG_CACHE_HOME` moves it, `--db <file>` names another; folder 0700, files 0600). Public caps in [`config.cue`](config.cue) are placeholders only; real caps live in `~/.config/pronto/factory.cue`, unified at run time (`run` exits 3 when that file is absent).
 
@@ -13,6 +13,11 @@ bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]
 bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
 bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
+bin/pronto-factory substrate status
+bin/pronto-factory substrate up
+bin/pronto-factory substrate provision-secret
+bin/pronto-factory substrate verify-isolation
+bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <title>] [--description <desc>] [--dry-admit]
 ```
 
 - **ledger import** walks `~/.claude/projects/**/*.jsonl`, subagents' `agent-*.jsonl` included. One row per `message.id` (the last streamed record). Re-importing is idempotent.
@@ -20,16 +25,24 @@ bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap 
 - **vm** manages the `factory` Colima profile (`vz`, `aarch64`, 4 CPU, 12 GiB, 60 GiB, Docker) from `config.cue`, replacing the default `$HOME` mount with an explicit read-only empty directory and registering gVisor (`runsc` with `--platform=systrap`) under `docker.runtimes`.
 - **spike** runs the gVisor vs `runc` checks defined in [`spike/checks.cue`](spike/checks.cue), claims `machine/slot.ts --weight 2`, writes `results.json`, and prints the verdict table.
 - **run / fix** executes a Ready issue inside an isolated container (`--cap-drop ALL`, `--security-opt no-new-privileges`, `--dns 0.0.0.0`, internal Docker network whose only peer is the port-443 CONNECT `gateway` sharing `config.cue`'s `egress` list). Repos enter and leave as `git bundle`s with hooks off; `.github/` changes and `gitleaks` findings are refused before push; Opus review runs in a second fresh container; regular `*.jsonl` transcripts are copied out and attempts are recorded in `ledger.sqlite` even on failure.
+- **substrate** orchestrates two-node gVisor actor execution on Agent Substrate (`ate.dev`) inside Colima (`factory-spike` profile, 3-node `kind` cluster):
+  - Actor 1 (`factory-actor-a`, pinned to `kind-worker` via `pronto.dev/node-slot=worker-a`) runs `claude -p` with `CLAUDE_CODE_OAUTH_TOKEN=placeholder-do-not-use`; `atenet-egress` injects the real Keychain-sourced Secret via `k8s-credential-provider` (`ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token`) only for `api.anthropic.com:443`.
+  - Exported bundles are sanitized on the controller (`-c core.hooksPath=/dev/null`, `.github/` & `.gitleaks*` refusal, literal token scan, `gitleaks`) before forwarding to Actor 2.
+  - Actor 2 (`factory-actor-b`, pinned to `kind-worker2` via `pronto.dev/node-slot=worker-b`) runs Pronto mechanical gates and fail-closed isolation probes with **no** OAuth `replaceHeaders` injection.
+  - Actor image build (from repo root): `docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .` (BuildKit; the context filter is `factory/sandbox/actor/Dockerfile.dockerignore`)
 
 ## Files
 
 - [`prices.cue`](prices.cue) / [`prices.json`](prices.json) — dated list prices (CUE source of truth, verified by unit case).
 - [`config.cue`](config.cue) / [`config.json`](config.json) — placeholder caps, VM & job sizes, admit/evict thresholds, egress allow-list, slot weight.
+- [`substrate.cue`](substrate.cue) / [`substrate.json`](substrate.json) — multi-node `kind` cluster, `WorkerPool`, `ActorTemplate`, least-privilege `EgressPolicy`, and isolation thresholds.
+- [`substrate.js`](substrate.js) / [`substrate.ts`](substrate.ts) — pure manifest/placement/isolation logic & effectful multi-node CLI (`status`, `up`, `provision-secret`, `verify-isolation`, `run`).
 - [`ledger.js`](ledger.js) / [`ledger.ts`](ledger.ts) — pure ledger rules / CLI & SQLite (`requests` + `attempts`).
 - [`vm.js`](vm.js) / [`vm.ts`](vm.ts) — pure Colima config & isolation checks / VM lifecycle.
 - [`spike/`](spike/) — `checks.cue`, `checks.json`, `spike.js`, `spike.ts`.
 - [`run.js`](run.js) / [`run.ts`](run.ts) — pure admission, cap, eviction, Claude JSON & publish checks / 7-step `run` & `fix`.
-- [`sandbox/`](sandbox/) — multi-arch `Dockerfile`, `cloudbuild.yaml`, and Deno HTTP CONNECT `gateway/`.
+- [`sandbox/`](sandbox/) — multi-arch `Dockerfile`, `cloudbuild.yaml`, Deno HTTP CONNECT `gateway/`, and `actor/` (`runner.ts` + `Dockerfile` with pre-warmed `DENO_DIR`).
+- [`workload/`](workload/) — Pronto-expressed factory workload app (`brief.md`, `acceptance.md`, `DESIGN.md`, `ir.html`, `program.cue`, `messages/en.json`, `.say.yaml`).
 
 ## Tests
 

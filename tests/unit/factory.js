@@ -5,6 +5,46 @@ import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttemp
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
+import {
+  actorTemplateManifest,
+  buildProntoWorkflowCommands,
+  egressPolicyManifest,
+  evaluateChangedFiles,
+  evaluateIsolationProbes,
+  secretDeleteSucceeded,
+  childEnvFrom,
+  classifyTcpReply,
+  classifyHttpsResult,
+  capTranscriptEntries,
+  classifyUdpResult,
+  evaluateWorkflowRun,
+  kindClusterConfigYaml,
+  namespacePolicyConfigMap,
+  parseNodeStatuses,
+  planMultiNodeActors,
+  substrate as substrateConfig,
+  workerPoolManifest,
+} from '../../factory/substrate.js';
+
+export {
+  actorTemplateManifest,
+  buildProntoWorkflowCommands,
+  egressPolicyManifest,
+  evaluateChangedFiles,
+  evaluateIsolationProbes,
+  secretDeleteSucceeded,
+  childEnvFrom,
+  classifyTcpReply,
+  classifyHttpsResult,
+  capTranscriptEntries,
+  classifyUdpResult,
+  evaluateWorkflowRun,
+  kindClusterConfigYaml,
+  namespacePolicyConfigMap,
+  parseNodeStatuses,
+  planMultiNodeActors,
+  workerPoolManifest,
+};
 
 /** The rows of the records, one per message id (the last), carrying fallback content-block hops across streamed records of the same id. */
 export function deduped(records, ctx = {}) {
@@ -56,6 +96,11 @@ export function configSame(exported) {
 /** Whether the committed spike/checks.json is what factory/spike/checks.cue exports. */
 export function spikeChecksSame(exported) {
   return canonSame(exported, spikeChecks);
+}
+
+/** Whether the committed substrate.json is what factory/substrate.cue exports. */
+export function substrateSame(exported) {
+  return canonSame(exported, substrateConfig);
 }
 
 const jsonl = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -304,4 +349,22 @@ export async function importAttributionFlow() {
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** childEnvFrom over a plain object standing in for the process environment. */
+export function childEnvFromObject(env, extra) {
+  return childEnvFrom((name) => env[name], extra);
+}
+
+/** classifyTcpReply over a text reply, as the bytes the actor would read. */
+export function classifyTcpText(target, text) {
+  return classifyTcpReply(target, { kind: 'data', bytes: [...new TextEncoder().encode(text)] });
+}
+
+/** Runs a function the way the actor does: only its own source text (fn.toString()), in a scope with no module bindings. */
+export function runInjected(fnName, ...args) {
+  const fns = { classifyTcpReply, classifyHttpsResult, classifyUdpResult };
+  // Every injected function is in scope together, as in the actor's script, so one may call another.
+  const fn = new Function(`${Object.values(fns).map((f) => f.toString()).join('\n')}\nreturn ${fnName};`)();
+  return fn(...args);
 }

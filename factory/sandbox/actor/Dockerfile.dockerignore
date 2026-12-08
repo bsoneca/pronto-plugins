@@ -1,0 +1,28 @@
+# BuildKit reads <Dockerfile>.dockerignore for `docker build -f factory/sandbox/actor/Dockerfile .`.
+# The build context is the repository root and `COPY . /tmp/preload-repo` would otherwise
+# bake history, local settings and secrets into an image layer.
+**/.git
+**/.git/**
+.gitmodules
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.age
+**/.claude
+**/.claude/**
+**/.omc
+**/.omc/**
+**/.codex
+**/.wrangler
+**/settings.local.json
+**/*.bak*
+**/node_modules
+**/.DS_Store
+**/.envrc
+**/.netrc
+**/.npmrc
+**/id_rsa*
+**/id_ed25519*
+**/*.bundle

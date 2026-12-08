@@ -6,6 +6,7 @@
 #   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 #   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
 #   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
+#   bin/pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
@@ -35,8 +36,33 @@ case "$cmd" in
     key="${2:-job}"
     exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory $cmd $key" -- deno run --no-config -A factory/run.ts "$@"
     ;;
+  substrate)
+    shift
+    sub="${1:-}"
+    case "$sub" in
+      status)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,sysctl,kill factory/substrate.ts "$@"
+        ;;
+      provision-secret)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,security factory/substrate.ts "$@"
+        ;;
+      run)
+        if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
+          exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=cue,colima,kubectl,sysctl,git,kill factory/substrate.ts "$@"
+        fi
+        key="${2:-job}"
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate run $key" -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      up|verify-isolation)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate $sub" -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      *)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env factory/substrate.ts "$@"
+        ;;
+    esac
+    ;;
   *)
-    echo "usage: pronto-factory ledger|vm|spike|run|fix ..." >&2
+    echo "usage: pronto-factory ledger|vm|spike|run|fix|substrate ..." >&2
     exit 2
     ;;
 esac

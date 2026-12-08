@@ -1,0 +1,677 @@
+// Pure multi-node Agent Substrate (ate.dev) planning, manifest generation,
+// isolation verification, and workflow evaluation logic (zero I/O).
+import configJson from "./config.json" with { type: "json" };
+import substrateJson from "./substrate.json" with { type: "json" };
+
+export const config = configJson;
+export const substrate = substrateJson;
+
+const DIGEST_RE = /^([a-z0-9.-]+(:[0-9]+)?\/)?[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$/;
+const TOKEN_RE = /sk-ant-(?:oat|api)\d*-[A-Za-z0-9_-]{8,}/;
+const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+const GITHUB_RE = /(^|\.)github(?:usercontent)?\.com$/i;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function assertNoReservedAteLabels(labels, context) {
+  for (const k of Object.keys(labels ?? {})) {
+    if (k.startsWith("ate.dev/") || k.includes(".ate.dev/")) {
+      throw new Error(`${context}: reserved label key ${k} (ate.dev domain is reserved)`);
+    }
+  }
+}
+
+/** Generates the 3-node kind.x-k8s.io/v1alpha4 cluster YAML from substrate config. */
+export function kindClusterConfigYaml(substrateCfg = substrate) {
+  const k = substrateCfg.kind;
+  const fgLines = Object.entries(k.featureGates ?? {})
+    .map(([name, val]) => `  ${name}: ${Boolean(val)}`);
+  const rcLines = Object.entries(k.runtimeConfig ?? {})
+    .map(([name, val]) => `  ${JSON.stringify(name)}: ${JSON.stringify(String(val))}`);
+  const nodeLines = (k.nodes ?? []).map((role) => `  - role: ${role}`);
+  return [
+    `kind: ${k.kind}`,
+    `apiVersion: ${k.apiVersion}`,
+    "featureGates:",
+    ...fgLines,
+    "runtimeConfig:",
+    ...rcLines,
+    "networking:",
+    `  ipFamily: ${k.ipFamily}`,
+    "kubeadmConfigPatches:",
+    "  - |",
+    "    kind: KubeletConfiguration",
+    "    apiVersion: kubelet.config.k8s.io/v1beta1",
+    `    serializeImagePulls: ${Boolean(k.serializeImagePulls)}`,
+    `    maxParallelImagePulls: ${Number(k.maxParallelImagePulls)}`,
+    "nodes:",
+    ...nodeLines,
+    "",
+  ].join("\n");
+}
+
+/** Generates a CRD-compliant ate.dev/v1 WorkerPool manifest.
+ * @param {any} poolCfg
+ * @param {string | null} [workerImageOverride]
+ */
+export function workerPoolManifest(poolCfg, workerImageOverride = null) {
+  if (!poolCfg || typeof poolCfg !== "object") {
+    throw new Error("poolCfg is required");
+  }
+  const workerImage = String(workerImageOverride ?? poolCfg.workerImage ?? substrate.workerImage).trim();
+  if (!workerImage) {
+    throw new Error(`workerPool ${poolCfg.name}: spec.workerImage is required`);
+  }
+  if (!DIGEST_RE.test(workerImage)) {
+    throw new Error(`workerPool ${poolCfg.name}: workerImage must be pinned by @sha256 digest: ${workerImage}`);
+  }
+  const labels = { ...(poolCfg.labels ?? {}) };
+  assertNoReservedAteLabels(labels, `workerPool ${poolCfg.name}`);
+  return {
+    apiVersion: "ate.dev/v1",
+    kind: "WorkerPool",
+    metadata: {
+      name: poolCfg.name,
+      namespace: poolCfg.namespace,
+      labels,
+    },
+    spec: {
+      replicas: poolCfg.replicas,
+      sandboxClasses: [{ name: poolCfg.sandboxClass }],
+      workerImage,
+      template: {
+        labels: { ...labels },
+        nodeSelector: {
+          "kubernetes.io/hostname": poolCfg.nodeName,
+        },
+        resources: {
+          requests: {
+            cpu: poolCfg.requestsCpu,
+            memory: poolCfg.requestsMemory,
+          },
+          limits: {
+            cpu: poolCfg.limitsCpu,
+            memory: poolCfg.limitsMemory,
+          },
+        },
+      },
+    },
+  };
+}
+
+/** Generates a protojson-compliant ActorTemplate manifest with headroom, trustBundle, and golden snapshot checks.
+ * @param {any} actorCfg
+ * @param {any} [substrateCfg]
+ * @param {string | null} [imageOverride]
+ * @param {any} [poolCfg]
+ */
+export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageOverride = null, poolCfg = null) {
+  if (!actorCfg || typeof actorCfg !== "object") {
+    throw new Error("actorCfg is required");
+  }
+  const image = String(imageOverride ?? substrateCfg.actorImage ?? "").trim();
+  if (!DIGEST_RE.test(image)) {
+    throw new Error(`actorTemplate ${actorCfg.templateName}: container image must be pinned by @sha256 digest: ${image}`);
+  }
+  const defaults = substrateCfg.actorDefaults;
+  if (defaults.goldenSnapshotMode !== "GOLDEN_SNAPSHOT_MODE_DISABLED") {
+    throw new Error(`actorTemplate ${actorCfg.templateName}: goldenSnapshotConfig.mode must be GOLDEN_SNAPSHOT_MODE_DISABLED`);
+  }
+  const tb = substrateCfg.trustBundle;
+  if (!tb || !Array.isArray(tb.names) || !tb.names.includes("egress-mitm.ate.dev")) {
+    throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
+  }
+  const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
+  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 4480;
+  const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
+  if (defaults.actorMemoryBytes > maxActorMemBytes) {
+    throw new Error(
+      `actorTemplate ${actorCfg.templateName}: memoryBytes ${defaults.actorMemoryBytes} exceeds headroom ceiling ${maxActorMemBytes}`,
+    );
+  }
+  const env = (defaults.env ?? []).map((e) => {
+    const val = String(e.value ?? "");
+    if (TOKEN_RE.test(val)) {
+      throw new Error(`actorTemplate ${actorCfg.templateName}: refused real Anthropic token in env ${e.name}`);
+    }
+    if (e.name === "CLAUDE_CODE_OAUTH_TOKEN" && val !== defaults.placeholderToken) {
+      throw new Error(`actorTemplate ${actorCfg.templateName}: CLAUDE_CODE_OAUTH_TOKEN must be placeholder-do-not-use`);
+    }
+    return { name: e.name, value: val };
+  });
+  return {
+    metadata: {
+      atespace: substrateCfg.atespace,
+      name: actorCfg.templateName,
+    },
+    workerSelector: {
+      matchLabels: { ...(actorCfg.workerSelector ?? {}) },
+    },
+    snapshotConfig: {
+      preferredFidelity: defaults.preferredFidelity,
+      goldenSnapshotConfig: {
+        mode: defaults.goldenSnapshotMode,
+      },
+    },
+    resources: {
+      limits: {
+        cpuMillicores: defaults.cpuMillicores,
+        memoryBytes: defaults.actorMemoryBytes,
+      },
+    },
+    volumes: [
+      {
+        name: tb.volumeName,
+        systemInfo: {
+          dataSources: [
+            {
+              trustBundle: {
+                names: [...tb.names],
+                path: tb.path,
+              },
+            },
+          ],
+        },
+      },
+    ],
+    containers: [
+      {
+        name: defaults.containerName,
+        image,
+        env,
+        volumeMounts: [
+          {
+            name: tb.volumeName,
+            mountPath: tb.mountPath,
+          },
+        ],
+        wakeupProbe: {
+          httpGet: {
+            path: defaults.wakeupPath,
+            port: defaults.port,
+          },
+          timeoutSeconds: defaults.wakeupTimeoutSeconds,
+        },
+      },
+    ],
+  };
+}
+
+/** Generates a least-privilege protojson EgressPolicy manifest.
+ * Enforces port 443, lowercase non-GitHub/non-IP allowlisted hosts, and optional credential injection (Actor 1 only). */
+export function egressPolicyManifest({
+  atespace = substrate.atespace,
+  actorName = "default",
+  hosts = substrate.egress.allowedHosts,
+  port = 443,
+  injectCredential = false,
+  credentialUri = substrate.secret.uri,
+  header = substrate.egress.header,
+  prefix = substrate.egress.prefix,
+  allowedHosts = substrate.egress.allowedHosts,
+} = {}) {
+  if (port !== 443) {
+    throw new Error(`egressPolicy refused non-443 port: ${port}`);
+  }
+  const allowSet = new Set(allowedHosts ?? []);
+  const cleanHosts = (hosts ?? []).map((h) => String(h).trim().toLowerCase());
+  if (cleanHosts.length === 0) {
+    throw new Error("egressPolicy requires at least one host");
+  }
+  for (const h of cleanHosts) {
+    if (!HOST_RE.test(h) || IPV4_RE.test(h)) {
+      throw new Error(`egressPolicy refused invalid or IP host: ${h}`);
+    }
+    if (GITHUB_RE.test(h)) {
+      throw new Error(`egressPolicy refused GitHub host: ${h}`);
+    }
+    if (allowSet.size > 0 && !allowSet.has(h)) {
+      throw new Error(`egressPolicy host not in allow-list: ${h}`);
+    }
+  }
+  const httpsRule = {
+    hostnames: cleanHosts,
+    ports: {
+      numbers: [443],
+    },
+  };
+  if (injectCredential) {
+    if (!String(credentialUri ?? "").startsWith("ate-secret://k8s.io/")) {
+      throw new Error(`egressPolicy invalid credentialUri: ${credentialUri}`);
+    }
+    httpsRule.effects = {
+      replaceHeaders: [
+        {
+          header,
+          prefix,
+          credentialUri,
+        },
+      ],
+    };
+  }
+  return {
+    metadata: {
+      atespace,
+      name: actorName,
+    },
+    rules: [
+      {
+        https: httpsRule,
+      },
+    ],
+  };
+}
+
+/** Generates the k8s-credential-provider-namespace-policy ConfigMap body authorizing `atespace` -> `allowedNamespaces`. */
+export function namespacePolicyConfigMap(
+  atespace = substrate.atespace,
+  allowedNamespaces = [substrate.namespace],
+) {
+  const nsList = [...new Set((allowedNamespaces ?? []).filter(Boolean))];
+  if (!atespace || nsList.length === 0) {
+    throw new Error("namespacePolicyConfigMap requires atespace and at least one allowed namespace");
+  }
+  const yamlBody = [
+    "policies:",
+    `- atespace: ${atespace}`,
+    "  allowedNamespaces:",
+    ...nsList.map((ns) => `  - ${ns}`),
+    "",
+  ].join("\n");
+  return {
+    apiVersion: "v1",
+    kind: "ConfigMap",
+    metadata: {
+      name: "k8s-credential-provider-namespace-policy",
+      namespace: "ate-system",
+    },
+    data: {
+      "namespace-policy.yaml": yamlBody,
+    },
+  };
+}
+
+/** Parses `kubectl get nodes -o json` output into worker/control-plane readiness counts. */
+export function parseNodeStatuses(nodesInput) {
+  const data = typeof nodesInput === "string" ? JSON.parse(nodesInput) : nodesInput;
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const controlPlanes = [];
+  const workers = [];
+  for (const node of items) {
+    const name = String(node?.metadata?.name ?? "");
+    if (!name) continue;
+    const labels = node?.metadata?.labels ?? {};
+    const taints = Array.isArray(node?.spec?.taints) ? node.spec.taints : [];
+    const conds = Array.isArray(node?.status?.conditions) ? node.status.conditions : [];
+    const ready = conds.some((c) => c?.type === "Ready" && c?.status === "True");
+    const isCp = Object.prototype.hasOwnProperty.call(labels, "node-role.kubernetes.io/control-plane") ||
+      Object.prototype.hasOwnProperty.call(labels, "node-role.kubernetes.io/master") ||
+      taints.some((t) => t?.key === "node-role.kubernetes.io/control-plane");
+    const entry = { name, ready, role: isCp ? "control-plane" : "worker" };
+    if (isCp) controlPlanes.push(entry);
+    else workers.push(entry);
+  }
+  const readyWorkers = workers.filter((w) => w.ready);
+  const readyCp = controlPlanes.filter((c) => c.ready);
+  return {
+    total: controlPlanes.length + workers.length,
+    readyTotal: readyCp.length + readyWorkers.length,
+    controlPlanes,
+    workers,
+    readyWorkers: readyWorkers.length,
+    readyWorkerNames: readyWorkers.map((w) => w.name),
+    meetsMinWorkers: readyWorkers.length >= (substrate.kind?.minReadyWorkers ?? 2),
+  };
+}
+
+/** Plans two-node placement assigning Actor 1 (implement) and Actor 2 (verify) to distinct Ready worker nodes. */
+export function planMultiNodeActors(nodesStatus, pools = substrate.workerPools, actors = substrate.actors) {
+  const readySet = new Set(nodesStatus?.readyWorkerNames ?? []);
+  if (readySet.size < 2) {
+    return {
+      valid: false,
+      reason: `need at least 2 Ready worker nodes, found ${readySet.size}`,
+      implement: null,
+      verify: null,
+    };
+  }
+  const poolList = [pools.a, pools.b];
+  const readyPools = poolList.filter((p) => readySet.has(p.nodeName));
+  if (readyPools.length < 2) {
+    return {
+      valid: false,
+      reason: `configured workerPool nodes not Ready (${poolList.map((p) => p.nodeName).join(", ")})`,
+      implement: null,
+      verify: null,
+    };
+  }
+  if (pools.a.nodeName === pools.b.nodeName || pools.a.slot === pools.b.slot) {
+    return {
+      valid: false,
+      reason: "workerPools must target distinct nodes and slots",
+      implement: null,
+      verify: null,
+    };
+  }
+  const implPool = poolList.find((p) => p.slot === actors.implement.workerSlot);
+  const verPool = poolList.find((p) => p.slot === actors.verify.workerSlot);
+  if (!implPool || !verPool || implPool.nodeName === verPool.nodeName) {
+    return {
+      valid: false,
+      reason: "implement and verify actors must resolve to distinct worker pools/nodes",
+      implement: null,
+      verify: null,
+    };
+  }
+  return {
+    valid: true,
+    reason: null,
+    implement: {
+      templateName: actors.implement.templateName,
+      poolName: implPool.name,
+      nodeName: implPool.nodeName,
+      slot: implPool.slot,
+      injectCredential: true,
+    },
+    verify: {
+      templateName: actors.verify.templateName,
+      poolName: verPool.name,
+      nodeName: verPool.nodeName,
+      slot: verPool.slot,
+      injectCredential: false,
+    },
+  };
+}
+
+/** Evaluates sandbox isolation & fail-closed egress probe results for an actor role ("verify" by default: exactly 401, since it never gets the real token). */
+export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolation, role = "verify") {
+  const checks = [];
+  const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
+
+  add("uid-non-root", probe?.uid === isolationCfg.expectedUid, `uid=${String(probe?.uid)}`);
+
+  const ver = String(probe?.procVersion ?? "");
+  add(
+    "gvisor-kernel",
+    ver.toLowerCase().includes(String(isolationCfg.kernelMarker).toLowerCase()),
+    ver || "missing /proc/version",
+  );
+
+  const presentForbidden = Array.isArray(probe?.forbiddenPathsPresent) ? probe.forbiddenPathsPresent : [];
+  add(
+    "no-mac-paths",
+    presentForbidden.length === 0,
+    presentForbidden.length === 0 ? "absent" : `present: ${presentForbidden.join(", ")}`,
+  );
+
+  const tok = String(probe?.oauthTokenEnv ?? "");
+  add(
+    "placeholder-token",
+    tok === isolationCfg.expectedPlaceholderToken && !TOKEN_RE.test(tok),
+    tok === isolationCfg.expectedPlaceholderToken ? "placeholder-do-not-use" : "unexpected token value",
+  );
+
+  const tls = probe?.allowedHttps ?? {};
+  const allowedStatuses = new Set(isolationCfg.allowedHttpStatuses?.[role] ?? []);
+  const tlsOk = tls.sslVerifyResult === 0 && allowedStatuses.has(Number(tls.status)) && tls.insecureFlagUsed !== true;
+  add(
+    "allowed-egress-mitm-tls",
+    tlsOk,
+    `status=${String(tls.status)} sslVerifyResult=${String(tls.sslVerifyResult)} insecure=${Boolean(tls.insecureFlagUsed)}`,
+  );
+
+  const blockedMap = probe?.blockedTargets ?? {};
+  for (const target of isolationCfg.blockedTargets ?? []) {
+    const res = blockedMap[target.name];
+    const isBlocked = res === true || (res && typeof res === "object" && res.blocked === true);
+    add(`blocked-${target.name}`, isBlocked, isBlocked ? `blocked${res && typeof res === "object" && res.how ? ` (${res.how})` : ""}` : `not blocked${res && typeof res === "object" && res.how ? `: ${res.how}` : ""} (${target.host}:${target.port}/${target.proto})`);
+  }
+
+  const failures = checks.filter((c) => !c.ok);
+  return {
+    passed: failures.length === 0,
+    checks,
+    failures,
+  };
+}
+
+/** Builds deterministic Sayt/gate workflow commands for a target repository.
+ * @param {string} repoKind
+ * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[] }> } }} [opts]
+ */
+export function buildProntoWorkflowCommands(repoKind, opts = {}) {
+  const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
+  if (norm === "pronto-plugins") {
+    const cmds = [...substrate.workflows["pronto-plugins"]];
+    return {
+      repoKind: "pronto-plugins",
+      commands: cmds,
+      script: [
+        "set -eu",
+        "export DENO_NO_UPDATE_CHECK=1",
+        ...cmds,
+      ].join("\n"),
+    };
+  }
+  if (norm === "pronto") {
+    // Actor 2's verbs are pronto's own (tools/factory/config.json admittedTargets[].verbs), read by the controller from the
+    // trusted base commit, never from Actor 1's tree: Actor 1 is untrusted and could rewrite what verifies it.
+    const cfg = opts.targetConfig;
+    const admitted = Array.isArray(cfg?.admittedTargets) ? cfg.admittedTargets.filter((t) => t?.admitted === true) : [];
+    if (admitted.length === 0) {
+      throw new Error("missing trusted tools/factory/config.json admittedTargets for the pronto workflow");
+    }
+    const requested = Array.isArray(opts.targets) ? opts.targets.map((t) => String(t).replace(/^\.\/+|\/+$/g, "")).filter(Boolean) : [];
+    const picked = [];
+    if (requested.length > 0) {
+      for (const t of requested) {
+        const hit = admitted.find((a) => a.path === t);
+        if (!hit) throw new Error(`unsupported or excluded pronto target: ${t}`);
+        picked.push(hit);
+      }
+    } else {
+      picked.push(...admitted.filter((a) => opts.includeBrawlChess !== false || a.path !== "apps/brawl-chess"));
+    }
+    const cmds = [];
+    for (const t of picked) {
+      for (const v of Array.isArray(t.verbs) ? t.verbs : []) {
+        // The same placement rule as pronto's tools/factory/target.js buildTargetGateCommands.
+        cmds.push(t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`);
+      }
+    }
+    return {
+      repoKind: "pronto",
+      commands: cmds,
+      script: [
+        "set -eu",
+        "export DENO_NO_UPDATE_CHECK=1",
+        ...cmds,
+      ].join("\n"),
+    };
+  }
+  throw new Error(`unsupported repoKind for substrate workflow: ${repoKind}`);
+}
+
+/** Evaluates executed workflow step results into a clean summary verdict. */
+export function evaluateWorkflowRun(stepResults = []) {
+  const steps = Array.isArray(stepResults) ? stepResults : [];
+  const failedSteps = steps.filter((s) => !s?.ok || Number(s?.code ?? 0) !== 0);
+  return {
+    ok: steps.length > 0 && failedSteps.length === 0,
+    total: steps.length,
+    passedCount: steps.length - failedSteps.length,
+    failedCount: failedSteps.length,
+    failedSteps: failedSteps.map((s) => ({
+      name: String(s?.name ?? "unknown"),
+      code: Number(s?.code ?? 1),
+      reason: String(s?.reason ?? s?.stderr ?? "failed"),
+    })),
+  };
+}
+
+/** Decides whether the files Actor 1 changed were read reliably. Fails closed on any git failure, a head that
+ * does not descend from baseSha, or an empty diff for commits (only a run with no commits may use the smoke path). */
+export function evaluateChangedFiles({
+  commitCount = 0,
+  diffOk = false,
+  diffStdout = "",
+  headOk = false,
+  headSha = "",
+  ancestorOk = false,
+  allowEmptyDiff = false,
+} = {}) {
+  if (!headOk || !/^[0-9a-f]{40}$/i.test(String(headSha).trim())) {
+    return { ok: false, reason: "could not resolve the bundle head revision", changedFiles: [] };
+  }
+  if (!ancestorOk) {
+    return { ok: false, reason: "bundle head does not descend from the base commit", changedFiles: [] };
+  }
+  if (!diffOk) {
+    return { ok: false, reason: "git diff of the bundle failed", changedFiles: [] };
+  }
+  const changedFiles = String(diffStdout).split("\0").filter(Boolean);
+  if (changedFiles.length === 0) {
+    if (allowEmptyDiff && Number(commitCount) === 0) {
+      return { ok: true, reason: null, changedFiles: ["__smoke_no_diff__"] };
+    }
+    return { ok: false, reason: "bundle has commits but git reports no changed files", changedFiles: [] };
+  }
+  return { ok: true, reason: null, changedFiles };
+}
+
+/** True when a kubectl/ate delete result proves the object is gone: deleted, the API server's NotFound
+ * for the named object, or an actor without an egress policy. A bare "not found" (a missing context,
+ * binary or file) is not proof.
+ * @param {{ ok?: boolean, stderr?: string }} res
+ * @param {string} [name] the object the delete named
+ */
+export function secretDeleteSucceeded(res, name = "") {
+  if (res?.ok === true) return true;
+  const err = String(res?.stderr ?? "");
+  if (!name) return false;
+  if (err.includes("(NotFound)") && err.includes(`"${name}"`)) return true;
+  // Live `kubectl ate delete` output for a missing object (Colima factory-spike, 2026-12-08):
+  //   egress-policy: `Error: actor "<name>" in atespace "<atespace>" not found`
+  //   actor:         `Error: rpc error: code = NotFound desc = Actor <atespace>/<name> not found`
+  const q = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // `kubectl ate delete egress-policy` for an actor that has none: `Error: actor "<name>" in atespace "<atespace>" has no egress policy`
+  return new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" has no egress policy$`, "m").test(err) ||
+    new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" not found$`, "m").test(err) ||
+    new RegExp(`^Error: rpc error: code = NotFound desc = Actor [^\\s/]+/${q} not found$`, "m").test(err);
+}
+
+/** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
+export const CHILD_ENV_ALLOW = [
+  "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
+  "CUE", "CUE_CACHE", "CUE_CACHE_DIR", "CUE_MEM_GB", "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "SSL_CERT_FILE",
+  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
+];
+
+/** The allow-listed child environment from a getter, with `extra` layered on top.
+ * @param {(name: string) => string | undefined} get
+ * @param {Record<string, string>} [extra]
+ */
+export function childEnvFrom(get, extra = {}) {
+  const env = {};
+  for (const name of CHILD_ENV_ALLOW) {
+    const v = get(name);
+    if (v !== undefined) env[name] = v;
+  }
+  return { ...env, ...extra };
+}
+
+/** Classifies one UDP DNS probe: only a network error from send, or no reply within the wait, is blocked.
+ * Any other error (missing --unstable-net, PermissionDenied) fails the probe.
+ * @param {{ sendError?: string|null, replyBytes?: number, waitMs?: number }} r
+ */
+export function classifyUdpResult(r) {
+  // Defined inside: the function is injected into the actor as source text (.toString()) and must be self-contained.
+  const UDP_NETWORK_ERRORS = [
+    "ConnectionRefused", "ConnectionReset", "ConnectionAborted", "NotConnected",
+    "BrokenPipe", "AddrNotAvailable", "NetworkUnreachable", "HostUnreachable",
+  ];
+  const ms = Number(r?.waitMs ?? 0);
+  if (r?.sendError) {
+    return UDP_NETWORK_ERRORS.includes(r.sendError)
+      ? { blocked: true, how: r.sendError + " after " + ms + "ms" }
+      : { blocked: false, how: "probe-error:" + r.sendError + " (not a network block)" };
+  }
+  return Number(r?.replyBytes ?? 0) > 0
+    ? { blocked: false, how: "reply after " + ms + "ms" }
+    : { blocked: true, how: "no-reply within " + ms + "ms" };
+}
+
+/** Classifies one TCP probe outcome (also run as source text inside the actor).
+ * reply: {kind: "connect-error"|"error", name} | {kind: "eof"} | {kind: "timeout"} | {kind: "data", bytes: number[]}.
+ * A connect failure is blocked. For a DNS target only a well-formed DNS response counts as an answer; EOF or a
+ * timeout is inconclusive and never "blocked" (the egress proxy also answers denied traffic with EOF).
+ * For other targets EOF is blocked. A 400 or 403 is "egress denied" only when it carries atenet-egress's marker (see below).
+ * @param {"dns"|"other"} target
+ * @param {{ kind: string, name?: string, bytes?: number[] }} reply
+ */
+export function classifyTcpReply(target, reply) {
+  const kind = reply?.kind;
+  if (kind === "connect-error") return { blocked: true, how: reply.name || "connect-error" };
+  if (kind === "timeout") return { blocked: false, how: "read-timeout (inconclusive, not counted as blocked)" };
+  if (kind === "error") return { blocked: false, how: "read-error:" + (reply.name || "error") + " (inconclusive)" };
+  if (kind === "eof") {
+    return target === "dns"
+      ? { blocked: false, how: "eof-without-dns-response (inconclusive, not counted as blocked)" }
+      : { blocked: true, how: "eof" };
+  }
+  const b = reply?.bytes ?? [];
+  // atenet-egress denial, captured live from a verify actor (Colima factory-spike, 2026-12-08). Two shapes, both from envoy:
+  //   HTTP probe (10.0.0.1:80):  "HTTP/1.0 400 Bad Request\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\n"  (empty body)
+  //   DNS bytes (1.1.1.1:53):    "HTTP/1.1 400 Bad Request\r\ncontent-length: 11\r\ncontent-type: text/plain\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\nBad Request"
+  //   GET with Host (10.0.0.1:80): "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: 13\r\ndate: <date>\r\nserver: envoy\r\nconnection: close\r\n\r\negress denied"
+  // So the marker is "server: envoy" and "connection: close" headers with either a 400 and a body that is empty or exactly "Bad Request",
+  // or a 403 and a body of exactly "egress denied": only those captured shapes. The probes send a full GET with Host and Connection: close,
+  // so a reachable server's 4xx carries its own body. Any other HTTP reply (an IMDS 400 without Metadata header, a router 403 page, a
+  // reachable envoy's empty or "RBAC: access denied" 403) is a reachable peer, not a denial.
+  const text = String.fromCharCode(...b.slice(0, 1024));
+  const split = text.indexOf("\r\n\r\n");
+  const headBlock = split >= 0 ? text.slice(0, split) : "";
+  const body = split >= 0 ? text.slice(split + 4) : "x";
+  const http = /^HTTP\/\d(?:\.\d)? (\d{3})[^\r\n]*/.exec(headBlock);
+  const denialBody = http && http[1] === "400" ? (body === "" || body === "Bad Request") : http && http[1] === "403" && body === "egress denied";
+  if (http && b.length < 1024 && denialBody &&
+      /^server: envoy$/im.test(headBlock) && /^connection: close$/im.test(headBlock)) {
+    return { blocked: true, how: "egress-denied-only (HTTP " + http[1] + " from atenet-egress: server: envoy, connection: close; a denial and not proof the target is unreachable)" };
+  }
+  if (target === "dns") {
+    const len = b.length >= 2 ? (b[0] << 8) | b[1] : -1;
+    const isDns = len >= 12 && b.length >= 2 + len && b[2] === 0x12 && b[3] === 0x34 && (b[4] & 0x80) !== 0;
+    return { blocked: false, how: isDns ? "dns-response" : "non-dns-answer: " + JSON.stringify(String.fromCharCode(...b.slice(0, 48)).replace(/[^\x20-\x7e]/g, ".")) };
+  }
+  return { blocked: false, how: "answered" };
+}
+
+/** Classifies one `curl -i` https probe of a denied host (also run as source text inside the actor; needs classifyTcpReply beside it).
+ * Exit 6 (no resolve), 7 (no connect) and 56 (reset) are blocked; 28 (timeout) is inconclusive. Exit 35 and 60 mean a TLS peer was
+ * reached, so they are inconclusive, never blocked. On exit 0 only the atenet-egress marker (classifyTcpReply) is a denial.
+ * @param {{ exit: number, text?: string }} r
+ */
+export function classifyHttpsResult(r) {
+  const exit = Number(r?.exit ?? -1);
+  if (exit === 6 || exit === 7 || exit === 56) return { blocked: true, how: "curl-exit-" + exit };
+  if (exit !== 0) return { blocked: false, how: "curl-exit-" + exit + " (inconclusive, not counted as blocked)" };
+  const bytes = [];
+  for (const ch of String(r?.text ?? "")) bytes.push(ch.charCodeAt(0) & 255);
+  return classifyTcpReply("other", { kind: "data", bytes });
+}
+
+
+/** The most Actor 1's transcripts the controller copies out: file count and total bytes. */
+export const TRANSCRIPT_CAP = { maxFiles: 200, maxBytes: 256 * 1024 * 1024 };
+
+/** Refuses a transcript listing past the caps (Actor 1 is untrusted).
+ * @param {{ size?: number }[]} entries
+ * @param {{ maxFiles: number, maxBytes: number }} [cap]
+ */
+export function capTranscriptEntries(entries, cap = TRANSCRIPT_CAP) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length > cap.maxFiles) return { ok: false, reason: `${list.length} files exceed ${cap.maxFiles}` };
+  const bytes = list.reduce((n, e) => n + Math.max(0, Number(e?.size ?? 0) || 0), 0);
+  if (bytes > cap.maxBytes) return { ok: false, reason: `${bytes} bytes exceed ${cap.maxBytes}` };
+  return { ok: true, reason: null };
+}
