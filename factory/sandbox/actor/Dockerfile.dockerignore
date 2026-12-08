@@ -20,3 +20,9 @@
 **/*.bak*
 **/node_modules
 **/.DS_Store
+**/.envrc
+**/.netrc
+**/.npmrc
+**/id_rsa*
+**/id_ed25519*
+**/*.bundle
