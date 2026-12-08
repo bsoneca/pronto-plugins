@@ -41,9 +41,24 @@
 #   CUE_WATCHDOG_NAME          executable name to match instead of `cue`
 
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
-# The ceiling is the memory budget itself (RAM but 32 GB, as tests/slot.ts's STACK_MEM_RESERVE): a
+# The ceiling is the memory budget itself (RAM minus STACK_MEM_RESERVE and any CUE_VM_RESERVE_GB): a
 # cue the budget admits alone may grow to it; one past it cannot be evaluated on this machine.
-max_gb=${CUE_WATCHDOG_MAX_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 - ${STACK_MEM_RESERVE:-32} ))}
+# Computed in awk so fractional values (which slot.ts accepts) never break bash arithmetic or leave max_gb empty.
+if [ -n "${CUE_WATCHDOG_MAX_GB:-}" ]; then
+  max_gb="$CUE_WATCHDOG_MAX_GB"
+else
+  mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+  max_gb=$(awk -v b="$mem_bytes" -v sr="${STACK_MEM_RESERVE:-32}" -v vr="${CUE_VM_RESERVE_GB:-0}" 'BEGIN {
+    r = (sr ~ /^[0-9]+(\.[0-9]+)?$/) ? sr + 0 : 32
+    v = (vr ~ /^[0-9]+(\.[0-9]+)?$/) ? vr + 0 : 0
+    g = int((b / 1073741824) - r - v)
+    if (g < 1) g = 1
+    print g
+  }')
+fi
+case "$max_gb" in
+  ''|*[!0-9.]*) echo "cue-watchdog: invalid max_gb=$max_gb" >&2; exit 1 ;;
+esac
 min_free=${CUE_WATCHDOG_MIN_FREE_PCT:-10}
 max_swap=${CUE_WATCHDOG_MAX_SWAP_GB:-8}
 log=${CUE_WATCHDOG_LOG:-$HOME/Library/Logs/pronto/cue-watchdog.log}

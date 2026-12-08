@@ -74,6 +74,7 @@ releaseCron: #Cron
 		rehearsalStopped: "the rehearsal was stopped"
 		previewFailed:    "the release preview failed"
 		previewStopped:   "the preview was stopped"
+		previewNotStarted: "the preview could not be started"
 		endedBeforeSlot:  "ended before its slot"
 		signal:           "stopped by a signal"
 		treeMoved:        "the run's tree moved"
@@ -153,8 +154,8 @@ releaseCron: #Cron
 
 // A command that opens an ssh connection says how it learns the other end is gone: ServerAliveInterval. A step has no time
 // limit (a release takes as long as it takes), so a connection to a node that rebooted, its TCP state lost with it, would be
-// waited on for ever: on 2026-11-11 a rc preview sat 104 min on a dead ssh to a node that had restarted at 15:41 BRT, and the
-// run was recorded only once the lead killed the ssh by hand. With it ssh ends with 255 after interval x count seconds and
+// waited on for ever: a rc preview once sat for hours on a dead ssh to a node that had restarted, and the
+// run was recorded only once the ssh was killed by hand. With it ssh ends with 255 after interval x count seconds and
 // the run records the failure itself.
 #SshAlive: {
 	cmd:   [string, ...string]

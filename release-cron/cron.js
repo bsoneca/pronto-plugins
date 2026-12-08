@@ -11,7 +11,7 @@ import { causes, outcomes } from "./causes.js"; // releaseCron.causes and .outco
 export const due = (now, last, gap) => last === null || now >= last + gap * 60_000;
 
 // A time a person reads (the run's log line, its log's name, the pause file), in the operator's
-// zone with its offset, to the second: 2026-11-03T17:28:12-03:00. `ms` is since the epoch. What the
+// zone with its offset, to the second: 2026-01-02T03:04:05-03:00. `ms` is since the epoch. What the
 // code compares with other tools' records (detail's `since`) stays in UTC.
 export const zone = "America/Sao_Paulo";
 export const local = (ms, tz = zone) => {
@@ -27,7 +27,7 @@ export const activeLine = (app, pid, started, phase) => JSON.stringify({ app, pi
 
 // ssh exits 255 for its own failure (a dropped connection, a connect that timed out), or when the remote command exits
 // 255; either way, what the node serves decides (landed)
-// (PRONTO-758: two such drops on 2026-11-18, 07:05 and 11:34 BRT, the path to the node losing packets for minutes).
+// (PRONTO-758: a path to the node that loses packets for minutes drops it).
 export const sshDropped = (code) => code === 255;
 // A release whose ssh dropped has landed when the node serves the commit it was releasing (`serving`, read after the
 // drop): the release ran to its end on the node, its update-ref too, and only the session died. That holds only when
@@ -125,9 +125,9 @@ export const failedRehearsal = (text) =>
   [...new Set([...(text ?? "").matchAll(/^ {2}✗ ([^:\n(]+?)\s*(?::.*)?$/gm)].map((m) => m[1].trim()))];
 
 // Whether a change since a failed run concerns what its failed checks read, so the next run retries
-// without the gap: the first file that does, with why, or null, and the run waits the gap (2026-11-07:
-// 17:56 failed integrate@local's visual lint; main moved by tools/metrics and .github alone, and 18:16
-// ran the same rehearsal to the same failure 8 minutes later, most of the machine for both). `files`:
+// without the gap: the first file that does, with why, or null, and the run waits the gap (a run
+// that failed integrate@local's visual lint, with main moved by tools/metrics and .github alone, once ran the same rehearsal
+// to the same failure minutes later, most of the machine for both). `files`:
 // what the change touched, from the repository's top; `app`: the app's folder there; `sig`: the failure
 // (signature); `checks`: failedRehearsal's; `sqlHot(file)`: whether a SQL file matters to the failed
 // scenarios by what their last green runs touched (tests/scenarios/select.ts's touched and hotSql), null
@@ -230,8 +230,8 @@ export const previewProbes = (probes) => Object.entries(probes).filter(([, p]) =
 
 // The preview is asked only through its own forward: before `reach` starts, the origin's port must answer nothing.
 // `localhost` is 127.0.0.1 and ::1, and ssh -L binds whichever is free (ExitOnForwardFailure exits only when neither
-// is), so a listener on either would answer the probes in the preview's place: Bonk Chess's 14:22 BRT run of
-// 2026-11-23 got 405 on every probe from such a listener, its first answer milliseconds after the forward was spawned.
+// is), so a listener on either would answer the probes in the preview's place: a run once
+// got 405 on every probe from such a listener, its first answer milliseconds after the forward was spawned.
 // The addresses to ask, each without a path.
 export const previewPortAddresses = (origin) => {
   const u = new URL(origin);
@@ -303,8 +303,10 @@ export const report = (runs) => {
 // The launchd job (a LaunchAgent's plist): `program` with `args`, every `poll` minutes (launchd
 // never starts it while it runs, and after a sleep runs it once), its output appended to `log`,
 // with PATH and the variables in `env`. `ExitTimeOut`: the seconds launchd waits after its TERM before it KILLs the driver (its default is far shorter than a stop's
-// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish.
-const EXIT_TIMEOUT = 420;
+// grace of 60 s and a rehearsal's teardown of 5 minutes, release-cron.ts), so a stop launchd asked for is let finish: the keyless wrapper's stop (60 s), the signal loop (STOP_GRACE
+// and a teardown, 360 s) and the reads and the end of the run round them. A preview's `up` and `down` have no limit of their own, so a run's end can still pass it: `install` and `uninstall`
+// refuse while a run holds the lock (release-cron.ts), so no stop of theirs cuts one. The systemd unit's TimeoutStopSec is the same number.
+export const EXIT_TIMEOUT = 600;
 export const plist = ({ label, program, args, poll, log, env }) => {
   const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const str = (s) => `<string>${esc(s)}</string>`;
@@ -339,6 +341,8 @@ Description=release-cron ${label}
 
 [Service]
 Type=oneshot
+TimeoutStopSec=${EXIT_TIMEOUT}
+KillMode=mixed
 ExecStart=${[program, ...args].map(q).join(" ")}
 ${Object.entries(env).map(([k, v]) => `Environment=${q(`${k}=${v}`)}\n`).join("")}StandardOutput=append:${log}
 StandardError=append:${log}
@@ -415,7 +419,7 @@ export const hungTail = (lines, n = 40) => (lines ?? []).slice(-n).map((l) => l.
 // Whether a run says its rehearsal gave no verdict, or was stopped because the preview failed first (preview `when: "beside"`):
 // the bisect skips it, as it does a run a signal stopped. A record with a `cause` is read by that key; an older one by its `why`.
 export const noVerdictRun = (why, cause) =>
-  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
+  cause ? ["noVerdict", "rehearsalStopped", "signal", "treeMoved", "preReleaseRefused", "hung", "previewNotStarted"].includes(cause) : (why ?? "").startsWith(causes.noVerdict) || (why ?? "").startsWith(causes.hung) || (why ?? "").startsWith(causes.treeMoved) || (why ?? "").includes(`; ${causes.rehearsalStopped}`);
 
 // A run's reason and its cause key, for the failures the driver names itself (releaseCron.causes): `beforeSlot` (the rehearsal
 // ended before its slot: `command` its text, `code` its exit, `noVerdict` whether that is no verdict), `noVerdict`, `rehearsalFailed`
@@ -431,6 +435,8 @@ export const failureOf = (kind, a) => {
   if (kind === "preRelease" && a.unreadable) return { why: `${causes.preReleaseRefused} (the tree could not be read): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease" && a.changed) return { why: `${causes.preReleaseRefused} (it changed the tree): nothing released`, cause: "preReleaseRefused" };
   if (kind === "preRelease") return { why: `${causes.preReleaseRefused} (exit ${a.code}): nothing released`, cause: "preReleaseRefused" };
+  // The cancel marker could not be made ready (`why`): the machine's fault, the preview never started, so no verdict of the tree.
+  if (kind === "previewNotStarted") return { why: `${causes.previewNotStarted}: ${a.why}: nothing released`, cause: "previewNotStarted" };
   if (kind === "previewFailed") return { why: `${causes.previewFailed}: ${a.bad.join("; ")}${a.stopped ? `; ${causes.rehearsalStopped}` : ""}: nothing released`, cause: a.stopped ? "rehearsalStopped" : "previewFailed" };
   // The tree the run checked out moved while the rehearsal and the preview ran (`from`, `to`): an infrastructure failure, no verdict of the tree.
   if (kind === "treeMoved") return { why: `${causes.treeMoved} from ${a.from} to ${a.to} while the rehearsal and the preview ran: nothing released`, cause: "treeMoved" };
@@ -501,9 +507,10 @@ export const evidenceOf = (rehearsals, strict = false) => strict || rehearsals.s
 // then only its tagged records are evidence, whatever the history holds.
 // The rehearsal child's env: REHEARSE_LIVE names the commit that serves when the app's target is a command
 // (its release leaves no release record for the classifier to read), REHEARSE_COMMIT the commit the rehearsal runs on;
-// any inherited one is dropped first, so the child never reads a value another run left.
+// any inherited one is dropped first, so the child never reads a value another run left. So are SLOW, SCENARIOS_ALL and ONLY: what a rehearsal slows or runs is the app's rehearse command's to say (it sets them
+// itself where it wants them), never a left-over of the shell that started the run.
 export const rehearsalEnv = (env, live, isCommandTarget, rehearsed) => {
-  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, ...rest } = env;
+  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, ...rest } = env;
   return { ...rest, ...(isCommandTarget && live ? { REHEARSE_LIVE: live } : {}), ...(rehearsed ? { REHEARSE_COMMIT: rehearsed } : {}) };
 };
 // The rehearsal child as started: the whole environment is supplied (rehearsalEnv removed the stale keys from it), so nothing the parent has is inherited
@@ -636,23 +643,23 @@ export const next = (commits, known) => {
 // Whether a bisect may name a commit, from the failing commit's own check: "bad" reproduced the run's
 // failure, and the search goes on; anything else did not, and the why says so. A release failure the
 // check passes showed only in the cloud (the rc preview). A rehearsal failure the check passes came
-// from the run's conditions, not its tree: on 2026-11-06 every flagd on the machine was killed from
+// from the run's conditions, not its tree: once every flagd on the machine was killed from
 // outside mid-rehearsal, and the bisect, assuming the failing commit bad, blamed the last PR merged.
 export const unreproduced = (kind, v) => v === "bad" ? null :
   `the check ${v === "good" ? "passes" : "did not finish"} here on the failing commit: ${kind === "release" ? "a failure only the cloud shows" : "a failure of the run's conditions (a service stopped from outside, the machine), not of a commit"}, not bisected`;
 
 // Whether a failed run's failure is one a bisect cannot decide, whatever it names: a failure that
 // depends on a flag (the scenario's `flags`), on time (a scenario marked `slow`, the menu budget) or on
-// the machine's load says nothing about the commit it ran on. On 2026-11-06 the bisect blamed #773 for
-// #771's flag-off menu path, and a check run while the machine sat at load 185 fails by itself.
+// the machine's load says nothing about the commit it ran on. A bisect once blamed the last PR merged for
+// an earlier PR's flag-off menu path, and a check run while the machine sits at a very high load fails by itself.
 // `specs` is [{id, flags, slow}] of the scenarios; `load` the 1-minute load average and `cores` the machine's.
 export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
   if (sig.kind === "android") return "the android step runs on an emulator, which the bisect's check (integrate@local) does not: not bisected";
   // A release's failure is the cloud's (its rc preview), so the machine's load now says nothing of it;
-  // one whose only failed checks are the menu budget's timing is not the commit's either (2026-11-07
-  // 10:11 BRT: "menu time 9327 ms > 6000 ms" on the rc, and its bisect ran a whole local check to say so).
+  // one whose only failed checks are the menu budget's timing is not the commit's either (a menu time over
+  // its budget on the rc once made a bisect run a whole local check to say so).
   // Nor is one with nothing a local check can run: no scenario named and no failed check read, or only
-  // scenarios the run itself saw flake (they passed on a retry). Of 15 bisects to 2026-11-07, 7 ended "a
+  // scenarios the run itself saw flake (they passed on a retry). Many bisects ended "a
   // failure only the cloud shows" after a whole local check on the failing commit; this decides it before.
   if (sig.kind === "release") {
     const checks = failedChecks(text);
@@ -668,6 +675,11 @@ export const undecidable = (sig, text, specs, load, cores, flaked = []) => {
   return null;
 };
 
+// A Linux bisect's own systemd user unit (`systemd-run --user`): the run's unit is KillMode=mixed and ends with its main process, which would SIGKILL a bisect left in the run's cgroup however it was
+// detached. The unit is named after the job's (`<label>-bisect`, --collect frees the name when it ends), runs from `cwd`, and its output goes nowhere, as the detached bisect's did. A unit starts with none
+// of the caller's environment: each name is given as `--setenv=NAME`, which takes its value from systemd-run's own environment (the caller starts it with `env`), so no value is in the process list.
+export const bisectUnit = (label, argv, env, cwd) => ["--user", "--quiet", "--collect", `--unit=${label}-bisect`, `--working-directory=${cwd}`, "--property=StandardOutput=null", "--property=StandardError=null",
+  ...Object.keys(env).map((k) => `--setenv=${k}`), "--", ...argv];
 // A bisect's check in the background: `nice -n 19`, under macOS's background QoS (`taskpolicy -b`: the
 // lowest CPU, disk and network priority) where there is one, so a gate or a release always outranks it.
 // Every process the check starts inherits both. `os` is Deno.build.os: Linux has no taskpolicy.
@@ -690,8 +702,8 @@ export const failedChecks = (text) => {
 // it yields to a release-cron run that holds the run's lock (`holder`, alive; not the run that started
 // it, `starter`, which lets the lock go as it ends), and it is moot once a run after the failed one
 // released (`releasedAfter`) or a commit on main after the failed one is green for this failure in the
-// records (`fixedBy`, its sha). On 2026-11-07 a bisect of the 11:29 BRT failure held the release runner,
-// waiting 11th in line for its check, until it was stopped at 15:12: no release ran from 14:12.
+// records (`fixedBy`, its sha). A bisect once held the release runner, waiting far down the
+// line for its check, for hours: no release ran meanwhile.
 export const stopsBisect = (holder, starter, alive, releasedAfter, fixedBy) =>
   holder > 0 && alive && holder !== starter ? `a release-cron run (${holder}) is going: the bisect yields to it, its verdicts kept`
   : releasedAfter ? `a run since released ${releasedAfter.slice(0, 8)}: nothing to bisect`
@@ -712,7 +724,7 @@ export const bisectLine = (b) =>
 // --- New-feature scenarios: pronto's gcp release ships when only they fail. ---
 
 // The scenarios a release's output line names: `released on stable features; new-feature scenarios
-// failed: a, b (absent from <commit8>, live release)`, or the same rule's older line (gcp.85-87)
+// failed: a, b (absent from <commit8>, live release)`, or the same rule's older line
 // `new-feature scenarios failed, released anyway: a, b (absent from ...)`; none for any other text.
 export const newFeatureNames = (text) => {
   const m = (text ?? "").match(/(?:released on stable features; new-feature scenarios failed|new-feature scenarios failed, released anyway): (.+?)(?: \(absent from|$)/m);
@@ -788,8 +800,7 @@ export const channels = (notify, platform) =>
   : ["log"];
 
 // The hook reads the repository's devflow.cue with `cue` (pronto-plugins' devflow/spec.ts: $CUE, else PATH's),
-// and launchd's PATH has no mise, so every run's board step failed "Failed to spawn 'cue'" (PRONTO-77,
-// 2026-11-08 21:18 BRT). It is handed mise's newest cue, as .github/workflows/plane.yml hands its own; a CUE
+// and launchd's PATH has no mise, so every run's board step failed "Failed to spawn 'cue'" (PRONTO-77). It is handed mise's newest cue, as .github/workflows/plane.yml hands its own; a CUE
 // already set is kept, and with no cue installed the environment is unchanged.
 export const boardEnv = (env, home, cues) => {
   if (env.CUE) return env;
@@ -932,6 +943,15 @@ const lockRemoveStale = (io, path, look) => {
   } else { try { io.remove(gone); } catch { /* left for a person: it is no longer the lock */ } }
 };
 
+// The pid of the run that holds the lock and is alive, or 0 (no lock, or its holder gone): what `install` and `uninstall` refuse to cut short, since a stop of theirs gives a run only
+// ExitTimeOut seconds and a preview's `up` and `down` have no limit. The pid file is read through the lock (a link to its staging directory); only a missing one is no run, any other error throws.
+export const liveRun = (io, path) => {
+  let text;
+  try { text = io.readFile(`${path}/pid`); } catch (e) { if (e?.code === "ENOENT" || e instanceof Deno.errors.NotFound) return 0; throw e; }
+  const t = String(text).trim();
+  const pid = holderPid(t) ? Number(t) : 0;
+  return pid > 0 && io.alive(pid) ? pid : 0;
+};
 // Takes the lock at `path`: `{ got: true, stage }`, or `{ got: false, pid }` while another run holds it. A holder that cannot be told, a failed
 // write and more attempts than `tries` throw: a run that does not hold the lock must not go on, nor report itself as skipped for a holder
 // that does not exist.
@@ -1025,6 +1045,30 @@ export const previewRecorded = async (io, path, text, body) => {
   return out;
 };
 
+// The environment the preview's commands run in (PRONTO-1076): the release lane for any slot they claim. `up`'s (`forUp`) also names the cancel marker in RELEASE_CRON_PREVIEW_CANCEL, and only there: it is
+// the app's `up` that sets STACK_CANCEL_FILE (harness tests/slot.ts: a claim of the one command that may be cancelled gives up when the file appears, exit `slotGaveUp`), so that no claim a command
+// starts in its turn, halfway through a deploy, can. `down` gets no marker: it is never cancelled. The driver sets no STACK_CANCEL_FILE and passes none it inherited. The slot wait (STACK_WAIT_MINUTES)
+// is the run's own environment's, never set here, and what the run's environment holds for these names never decides them.
+export const previewEnv = (inherited, marker, forUp) => {
+  const { STACK_CANCEL_FILE: _a, RELEASE_CRON_PREVIEW_CANCEL: _b, ...rest } = inherited;
+  return { ...rest, STACK_PRIORITY: "release", ...(forUp ? { RELEASE_CRON_PREVIEW_CANCEL: marker } : {}) };
+};
+// The cancel markers (`preview.cancel.<pid>`, one per run) among the names in the state folder whose run is gone (`alive(pid)`): left by a run that was killed, and removed by the next.
+export const previewMarkersGone = (names, alive) => names.filter((n) => /^preview\.cancel\.[0-9]+$/.test(n) && !alive(Number(n.split(".")[2])));
+// The exit of a command whose queued slot claim gave up because its cancel marker appeared (tests/slot.ts CANCELLED_EXIT).
+export const slotGaveUp = 75;
+// The cancel marker made ready before `up`: a leftover is removed. Only "not found" is nothing to say: any other error (a folder where the file should be, no right to remove it) returns the reason, and the
+// preview does not start, since a stale marker would make `up` skip what the run still needs. `io.remove(path)` throws as Deno.removeSync does.
+export const previewMarkerReset = (io, path) => {
+  try { io.remove(path); return ""; } catch (e) { return e?.name === "NotFound" ? "" : `the preview's cancel marker ${path} cannot be removed (${e?.message ?? e}): the preview is not started`; }
+};
+// The marker written when the preview is cancelled: a failure says one line (once), and never throws, whatever `io.say` does. Returns whether it was written.
+export const previewMarkerWrite = (io, path, text, told) => {
+  try { io.write(path, text); return true; } catch (e) {
+    if (!told.done) { told.done = true; try { io.say(`the preview's cancel marker ${path} could not be written (${e?.message ?? e}): a command of the preview that looks for it will not see the cancel`); } catch { /* a log that fails cannot fail the run */ } }
+    return false;
+  }
+};
 // How long a preview with no forward is waited for to answer `/` below 500 before the probes: `up` (the node's release@k8s
 // --preview=rc) can return while the rollout is still going, and a long-lived origin may still serve the previous rc.
 export const previewAnswerWait = 10 * 60_000;
@@ -1046,6 +1090,8 @@ export const previewRun = async (pv, io, probes, signal) => {
     const up = await io.up();
     unknown = sshDropped(up.code);
     if (unknown) bad.push(`the preview (${pv.up.join(" ")}) lost its connection (exit ${up.code}): what runs on the node is unknown, so it is not removed and its record stays`);
+    // A queued slot claim of `up` that gave up for the cancel marker is the cancel's doing, not a failure of the preview.
+    else if (up.code === slotGaveUp && io.stopped()) io.say(`the preview's up gave up its queued slot claim: the run was cancelled`);
     else if (up.code !== 0) bad.push(`the preview (${pv.up.join(" ")}) failed (exit ${up.code})`);
     else if (!io.stopped() && pv.reach) {
       // The port is the forward's alone (previewPortAddresses): what answers there now is someone else's listener, which the
@@ -1102,7 +1148,7 @@ export const previewRun = async (pv, io, probes, signal) => {
   } finally {
     if (reach) { try { await reach.stop(); } catch { /* already gone */ } }
     // `down` is idempotent (a preview already gone is removed), so a failure, most often ssh's own 255 when the connection to the node dropped
-    // ("Read from remote host: Operation timed out", the 2026-11-22 02:09 run, which had passed its kill rehearsal), is tried again after a pause:
+    // ("Read from remote host: Operation timed out", seen on a run that had passed its kill rehearsal), is tried again after a pause:
     // 15 s, 30 s, 60 s. A preview still standing after the last try fails the run, as ever.
     if (!unknown) {
       let down = await io.down();

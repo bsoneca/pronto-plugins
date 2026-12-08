@@ -914,6 +914,23 @@ cases: "the cue memory budget defaults to half the machine's memory, and to one 
 		{get: "zero", expect: 0.001},
 		{use: "r"},
 		{get: "nan", expect: 0.001},
+		{use: "r"},
+		{get: "g128vm12", expect: 52, why: "12 GiB factory VM reservation lowers 64 -> 52"},
+		{use: "r"},
+		{get: "g128vm24", expect: 40, why: "24 GiB multi-VM reservation lowers 64 -> 40"},
+		{use: "r"},
+		{get: "envWins", expect: 40, why: "explicit CUE_MEM_GB env overrides config file"},
+		{use: "r"},
+		{get: "fileWins", expect: 52, why: "machine config file lowers budget across every process"},
+		{use: "r"},
+		{get: "reserveFallback", expect: 52},
+	]
+}
+cases: "install --cue-mem-gb rejects invalid values without overwriting, and watchdog handles fractional CUE_VM_RESERVE_GB": {
+	suite: "machine"
+	steps: [
+		{call: "machine.cueMemGuards"},
+		{expect: {badCodes: [2, 2, 2, 2, 2, 2], kept: "52", watchdogCode: 0, wouldKill: false}},
 	]
 }
 cases: "the pool's lock a minute old is reclaimed only once its owner is gone": {
@@ -1102,5 +1119,171 @@ cases: "a claim waits for a release within its hours cap and runs once its pid f
 		{get: "withinHolds", expect: true, why: "a live release written just now holds a weight-1 claim (no room beside it is offered)"},
 		{use: "r"},
 		{get: "pastRuns", expect: true, why: "past the cap, with the weight file rewritten a second ago, it no longer holds, so the claim runs"},
+	]
+}
+cases: "a job's command is given the tracked mise config files of its own worktree, when its slot.ts is in that worktree, and nothing else (PRONTO-3175)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.miseTrust"},
+		{keep: "r"},
+		{get: "ownIsTheTrackedFiles", expect: true, why: "run by its own worktree's slot.ts (its path holds a space), the command is given exactly the tracked mise config files: not the folder, not a tracked link to a file outside, not an ignored folder's config, not a config nobody git added, not a tracked file that is no config, not a tracked path replaced by a folder (the untracked config below it)"},
+		{use: "r"},
+		{get: "ownSubSame", expect: true, why: "the same from a folder of the worktree"},
+		{use: "r"},
+		{get: "kept", expect: true, why: "an existing value is kept, in its order, the files after it"},
+		{use: "r"},
+		{get: "twiceNotAgain", expect: true, why: "a file already listed is not listed twice"},
+		{use: "r"},
+		{get: "sharedNothing", expect: "", why: "a slot.ts shared from another checkout, run in this worktree, adds nothing"},
+		{use: "r"},
+		{get: "foreignNothing", expect: "", why: "a shared slot.ts run in another repository adds nothing"},
+		{use: "r"},
+		{get: "foreignUnderMineNothing", expect: "", why: "nor does a worktree's own slot.ts run in another repository"},
+		{use: "r"},
+		{get: "nestedNothing", expect: "", why: "a worktree nested in the one the slot.ts is in is another worktree: nothing"},
+		{use: "r"},
+		{get: "outerNothing", expect: "", why: "our checkout inside a foreign repository, run from that repository's folder: nothing (the worktree slot.ts belongs to is not the one it runs in)"},
+		{use: "r"},
+		{get: "innerNothing", expect: "", why: "a nested repository's own slot.ts run from the outer worktree's top: nothing (the same check as the layout above, the other way round)"},
+		{use: "r"},
+		{get: "gitVarsSame", expect: true, why: "GIT_DIR and GIT_WORK_TREE set from outside do not move the top to a parent"},
+		{use: "r"},
+		{get: "outside", expect: "", why: "outside a git worktree nothing is added"},
+		{use: "r"},
+		{get: "outsideKept", expect: "/keep/one", why: "and an existing value is left as it was"},
+		{use: "r"},
+		{get: "colon", expect: "/keep/one", why: "a config whose path holds the list separator is skipped"},
+		{use: "r"},
+		{get: "homeNothing", expect: "", why: "a worktree that is $HOME is never trusted"},
+	]
+}
+cases: "a --weight job refuses a stack verb of saytw started with no slot, before it claims anything (PRONTO-3245)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stackVerbJob"},
+		{keep: "r"},
+		{get: "integrateCode", expect: 2, why: "integrate@local under --weight, no STACK_SLOT: exit 2"},
+		{use: "r"},
+		{get: "integrateRan", expect: false, why: "the command never ran"},
+		{use: "r"},
+		{get: "integrateSaid", expect: true, why: "the refusal points to deno run -A tests/slot.ts ./saytw integrate@host"},
+		{use: "r"},
+		{get: "launchCode", expect: 2, why: "launch@local is a stack verb too"},
+		{use: "r"},
+		{get: "bareCode", expect: 2, why: "no host is the local stack too"},
+		{use: "r"},
+		{get: "hostHostCode", expect: 2, why: "launch@host starts the stack on the checkout's ports"},
+		{use: "r"},
+		{get: "android", expect: true, why: "integrate@android starts no stack on the checkout's ports: it runs"},
+		{use: "r"},
+		{get: "launchAndroid", expect: true, why: "launch@android runs (the inner slot.ts launch is what the android host runs under)"},
+		{use: "r"},
+		{get: "ios", expect: true, why: "launch@ios runs"},
+		{use: "r"},
+		{get: "journeys", expect: true, why: "launch@journeys runs"},
+		{use: "r"},
+		{get: "gcp", expect: true, why: "integrate@gcp runs"},
+		{use: "r"},
+		{get: "gcpEu", expect: true, why: "a host with a hyphen runs too"},
+		{use: "r"},
+		{get: "nestedNotRefused", expect: true, why: "a nested claim (STACK_SLOT set) is not refused"},
+		{use: "r"},
+		{get: "timedCode", expect: 2, why: "`timeout 60 saytw integrate@local` is looked through"},
+		{use: "r"},
+		{get: "envCode", expect: 2, why: "`env -i A=b saytw launch@local` is looked through"},
+
+		{use: "r"},
+		{get: "envSlotNotRefused", expect: true, why: "`env STACK_SLOT=3` names a slot, so it is a nested claim"},
+		{use: "r"},
+		{get: "verifyCode", expect: 0, why: "verify@local takes its own slot: it runs"},
+		{use: "r"},
+		{get: "verifyRan", expect: true},
+		{use: "r"},
+		{get: "testCode", expect: 0, why: "saytw test starts no stack: it runs"},
+		{use: "r"},
+		{get: "testRan", expect: true},
+	]
+}
+cases: "a claim gives up, exit 75, once the file STACK_CANCEL_FILE names exists: queued, or with room free before its first try; not before it, not with the variable unset; the command it admits never gets the variable": {
+	suite: "machine"
+	steps: [
+		{call: "machine.queuedGivesUp"},
+		{keep: "r"},
+		{get: "waitingBefore", expect: true, why: "with no file the queued claim keeps waiting"},
+		{use: "r"},
+		{get: "code", expect: 75, why: "its own exit status"},
+		{use: "r"},
+		{get: "ran", expect: false, why: "the command never ran"},
+		{use: "r"},
+		{get: "says", expect: true, why: "the message names the file and the variable"},
+		{use: "r"},
+		{get: "unsetWaits", expect: true, why: "with the variable unset an existing file changes nothing"},
+		{use: "r"},
+		{get: "roomCode", expect: 75, why: "room free and the file there: the claim is not granted (a failing rehearsal cancels and frees its slot together)"},
+		{use: "r"},
+		{get: "roomRan", expect: false},
+		{use: "r"},
+		{get: "roomSays", expect: true},
+		{use: "r"},
+		{get: "keptCode", expect: 0},
+		{use: "r"},
+		{get: "keptSays", expect: "cancel=unset", why: "the command a claim admitted is not given STACK_CANCEL_FILE"},
+	]
+}
+cases: "a slot granted to a claim that was cancelled meanwhile is given back, and a kept one is kept": {
+	suite: "machine"
+	steps: [
+		{call: "machine.grantedThenCancelled"},
+		{keep: "r"},
+		{get: "said", expect: "gave up the slot it was granted: /x exists"},
+		{use: "r"},
+		{get: "afterCancel", expect: 1, why: "the slot was released before the claim gave up"},
+		{use: "r"},
+		{get: "kept", expect: true},
+		{use: "r"},
+		{get: "releasedInAll", expect: 1, why: "a claim with no cancel keeps its slot"},
+	]
+}
+cases: "a plain child gets exactly the environment it is passed: a STACK_CANCEL_FILE the process holds does not reach it": {
+	suite: "machine"
+	steps: [
+		{call: "machine.plainKeepsNoCancel"},
+		{keep: "r"},
+		{get: "code", expect: 0},
+		{use: "r"},
+		{get: "said", expect: "cancel=unset keep=yes", why: "ownRun takes the variable out of the environment it hands runPlain, and the parent's must not bring it back"},
+	]
+}
+cases: "a local gate's pass is stamped only for a tree whose slowed scenarios were slowed as the release slows them, every one ran, and it did not move (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.stampChoice", args: [{}], expect: {stamp: true, said: ""}, why: "SLOW unset: the gate slows the races itself"},
+		{call: "machine.stampChoice", args: [{SLOW:"1"}], expect: {stamp: true, said: ""}, why: "the release's own slowing"},
+		{call: "machine.stampChoice", args: [{SLOW:"4,300"}], expect: {stamp: true, said: ""}, why: "a pair as hard as the release's"},
+		{call: "machine.stampChoice", args: [{SLOW:"6,500"}], expect: {stamp: true, said: ""}, why: "a harder pair"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",SCENARIOS_ALL:"1"}], expect: {stamp: true, said: ""}, why: "every scenario slowed, every one run"},
+		{call: "machine.stampChoice", args: [{SLOW:"0"}], expect: {stamp: false, said: "SLOW is 0, below the release's 4,300"}, why: "SLOW off"},
+		{call: "machine.stampChoice", args: [{SLOW:""}], expect: {stamp: false, said: "SLOW is empty, below the release's 4,300"}, why: "SLOW empty"},
+		{call: "machine.stampChoice", args: [{SLOW:"1,0"}], expect: {stamp: false, said: "SLOW is 1,0, below the release's 4,300"}, why: "a pair that slows nothing"},
+		{call: "machine.stampChoice", args: [{SLOW:"3,300"}], expect: {stamp: false, said: "SLOW is 3,300, below the release's 4,300"}, why: "a pair under the release's CPU"},
+		{call: "machine.stampChoice", args: [{SLOW:"4,299"}], expect: {stamp: false, said: "SLOW is 4,299, below the release's 4,300"}, why: "a pair under the release's latency"},
+		{call: "machine.stampChoice", args: [{SCENARIOS_ALL:"1"}], expect: {stamp: false, said: "SCENARIOS_ALL runs every scenario unslowed"}, why: "SCENARIOS_ALL with SLOW unset runs every scenario unslowed, by design: no pass of the slowed gate"},
+		{call: "machine.stampChoice", args: [{ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "one scenario is not a full pass"},
+		{call: "machine.stampChoice", args: [{ONLY:""}], expect: {stamp: false, said: "ONLY is set ()"}, why: "an empty ONLY is still set: with ONLY_ABSENT=pass it runs no scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",SCENARIOS_QUEUE:"/q"}], expect: {stamp: false, said: "SCENARIOS_QUEUE is set"}, why: "a shared queue: this run did not run every scenario"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",FLAGS_TESTER:"t"}], expect: {stamp: false, said: "FLAGS_TESTER is set"}, why: "a flag's run"},
+		{call: "machine.stampChoice", args: [{SLOW:"1",ONLY:"menu"}], expect: {stamp: false, said: "ONLY is set (menu)"}, why: "slowed, but narrowed"},
+		{call: "machine.stampChoice", args: [{}, "k1", "k2"], expect: {stamp: false, said: "the tree changed during the run"}, why: "a tree that moved is not stamped"},
+		{call: "machine.stampChoice", args: [{}, "", ""], expect: {stamp: false, said: "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}, why: "no key, no stamp"},
+	]
+}
+cases: "the release's local pre-gate runs the gate without the caller's SLOW (PRONTO-1092)": {
+	suite: "machine"
+	steps: [
+		{call: "machine.releaseGateEnv"},
+		{keep: "r"},
+		{get: "found", expect: true, why: "the gate's command is where the test looks for it"},
+		{use: "r"},
+		{get: "said", expect: ["slow=unset all=unset only=unset absent=unset queue=unset tester=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE or FLAGS_TESTER does not reach the gate"},
 	]
 }

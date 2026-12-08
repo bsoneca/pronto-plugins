@@ -12,7 +12,7 @@ use std/assert
 use tunnel.nu
 use scratch.nu
 use rollback.nu
-use release.nu [cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
+use release.nu [stamp-dapr-config cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
 use runtime.nu
 use registry.nu
@@ -281,6 +281,10 @@ def main [] {
 	test_generator_objects_are_created_once_and_never_applied
 	test_a_held_generator_object_is_in_no_apply_or_dry_run_and_its_drift_is_said
 	test_secret_hashes_roll_the_readers_of_a_changed_secret_alone
+	test_the_release_stamps_the_dapr_configuration_its_deployments_name
+	test_a_repaired_dapr_configuration_changes_the_template_and_an_unchanged_one_does_not
+	test_a_dapr_configuration_a_deployment_names_that_is_missing_fails_before_the_apply
+	test_a_dapr_configuration_read_is_tried_three_times_on_a_transient_failure_and_once_otherwise
 	test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready
 	test_check_tags_the_database_with_the_live_clusters_postgres_major
 	test_check_on_a_missing_namespace_asks_in_default
@@ -428,6 +432,8 @@ def main [] {
 	test_a_template_accepted_before_its_revision_moves_is_rolled_back
 	test_the_registry_restarts_after_its_collection_when_it_caches_blobs
 	test_the_prune_outcome_is_recorded_in_the_release_configmap
+	test_the_prunes_bookkeeping_never_fails_a_live_release
+	test_settling_the_maintenance_frees_only_what_the_prune_may_free
 	test_a_database_image_without_pg_major_is_an_explicit_error
 	test_adopt_applies_server_side_and_forced
 	test_schema_from_copies_the_live_schema_once_and_reads_only
@@ -456,6 +462,7 @@ def main [] {
 	test_the_named_release_data_and_a_preview_in_its_own_namespace
 	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
+	test_the_migrate_job_runs_as_the_released_deployment
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
 	test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar
@@ -1913,11 +1920,18 @@ def runtime-dir-1-32 []: nothing -> string {
 	$d
 }
 
+# The 1.34 runtime and module (module v1.34.1 names the 1.34.0 tool; module v1.34.0 names 1.33.0, never pinned): PRONTO_RUNTIME_1_34 (ci installs it), else mise's.
+def runtime-dir-1-34 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_34? | is-not-empty) { $env.PRONTO_RUNTIME_1_34 } else { ^mise where "github:bonisoft3/pronto@1.34.0" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.34.0 at ($d): set PRONTO_RUNTIME_1_34 or install github:bonisoft3/pronto@1.34.0"
+	$d
+}
+
 # From 1.29 the release data names the deployment (`App.name`), the App's namespace is its name, and the engine releases a preview into `<app>-rc` by moving upstream's objects there,
 # every name kept (the rc's Secrets): a preview's objects are production's, in the other namespace. Runtimes before 1.29 send no name.
 def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
-	print "test on runtimes 1.31 and 1.32 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
-	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"}] {
+	print "test on runtimes 1.31, 1.32 and 1.34 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
+	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"}] {
 		let w = (sandbox-1-28)
 		# the sandbox is removed whether the checks pass or an assert fails
 		try { named-release-checks $w $shape.rt $shape.module } catch {|e| rm -rf $w.dir; error make {msg: $e.msg} }
@@ -1999,6 +2013,39 @@ def test_the_lake_passwords_never_reach_the_migrate_job [] {
 	assert (not ($r.stdout | str contains "dev-lake")) "the lake password is in the data"
 	assert (not ($r.stdout | str contains "dev-reader")) "the reader password is in the data"
 	rm -rf $w.dir
+}
+
+def test_the_migrate_job_runs_as_the_released_deployment [] {
+	print "test a migrate service that names PRONTO_DEPLOYMENT (dev, in compose) gets the released deployment, never dev, and one that names none is unchanged..."
+	let rt = (runtime-dir-1-28)
+	let data = {|w: record, menv: record|
+		hide-env -i PRONTO_DEPLOYMENT
+		in-world $w --runtime $rt -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment ($menv | to nuon)\); render release-data $app_info.dir $compose $facts (pushed-json) '' | to json --raw")
+	}
+	let w = (sandbox-1-28 --config {deployments: {live: {tier: "production", target: "k8s", identity: {providers: []}}}})
+	let with_key = (do $data $w {REQUIRED_TABLES: "a", PRONTO_DEPLOYMENT: "dev"})
+	assert equal $with_key.exit_code 0 $"($with_key.stdout)\n($with_key.stderr)"
+	assert equal ($with_key.stdout | from json | get App.migrate.env) {REQUIRED_TABLES: "a", PRONTO_DEPLOYMENT: "live"} "the released deployment stands in for dev"
+	let without = (do $data $w {REQUIRED_TABLES: "a"})
+	assert equal $without.exit_code 0 $"($without.stdout)\n($without.stderr)"
+	assert equal ($without.stdout | from json | get App.migrate.env) {REQUIRED_TABLES: "a"} "no key, no change"
+	# where no deployment can be determined the substitution itself stops (the auth service's lookup would too, before it: so the helper is asked alone), and dev is never the answer
+	let two = (sandbox-1-28 --config {deployments: {a: {tier: "production", target: "k8s", identity: {providers: []}}, b: {tier: "production", target: "k8s", identity: {providers: []}}}})
+	let alone = {|w: record, rt: string|
+		hide-env -i PRONTO_DEPLOYMENT
+		in-world $w --runtime $rt -c (script $w $"(inputs $w) let compose = \($compose | upsert services.migrate.environment {PRONTO_DEPLOYMENT: 'dev'}\); render migrate-environment $app_info.dir $compose | to json --raw")
+	}
+	let refused = (do $alone $two $rt)
+	assert ($refused.exit_code != 0)
+	assert (has $refused.stderr "config.json has 2 deployments on k8s: name one of a, b") $refused.stderr
+	assert (not ($refused.stdout | str contains "dev")) "dev reached the output"
+	# a runtime before 1.28 has no deployment to release as: a migrate service that names one is refused
+	let w21 = (sandbox)
+	let old = (do $alone $w21 (runtime-dir))
+	assert ($old.exit_code != 0)
+	assert (has $old.stderr "pin pronto 1.28 or later") $old.stderr
+	assert (not ($old.stdout | str contains "dev")) "dev reached the output"
+	rm -rf $w.dir $two.dir $w21.dir
 }
 
 def with-node [w: record, change: string, then: string]: nothing -> string {
@@ -4086,6 +4133,75 @@ def test_the_prune_outcome_is_recorded_in_the_release_configmap [] {
 	rm -rf $w.dir
 }
 
+def test_the_prunes_bookkeeping_never_fails_a_live_release [] {
+	print "test a failure of the prune's bookkeeping (outcome, lock, lease, API) ends a live release with status 3, a failure of its own record still fails it, a hung tunnel is reopened once (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e pruneBookkeeping --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
+		let run = (in-world $w $release_nu --app $w.app ...(if $c.spec.check { [--check --build] } else { [] }))
+		let failure = (try {
+			let out = $"($run.stdout)\n($run.stderr)"
+			let why = $"($c.name) \(($c.spec.why)\): exit ($run.exit_code)\n($out)"
+			assert equal $run.exit_code $c.spec.exit $why
+			for t in $c.spec.says { assert (has $out $t) $"($c.name): the output says ($t)\n($out)" }
+			for t in $c.spec.silent { assert (not (has $out $t)) $"($c.name): the output does not say ($t)\n($out)" }
+			assert equal (open --raw ($w.dir | path join ssh.log) | lines | length) $c.spec.sshStarts $"($c.name): ssh processes started"
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
+			# the release's own record carries `at` (record-release); a patch of the outcome alone does not
+			assert equal (($data | get -o at | default "") | is-not-empty) $c.spec.recordWritten $"($c.name): the release's own record"
+			let outcome = ($data | get -o pruned | default "")
+			assert equal $outcome $c.spec.outcome $"($c.name): the prune's outcome in the record"
+			assert equal ((calls $w) | any {|k| $k | str contains "<- Lease/registry-gc-lock" }) $c.spec.pruneRan $"($c.name): the prune ran"
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone $"($c.name): the collector's lock is gone"
+			# the kubeconfig each call used: the outcome's write ran with another than the release's own after a reopen
+			let used = (open --raw ($w.state | path join calls.jsonl) | lines | each {|l| $l | from json })
+			let own = ($used | where {|k| ($k.args | str join " ") =~ "get lease registry-gc-lock" } | get -o 0.as | default "")
+			let last = ($used | where {|k| ($k.args | str join " ") =~ "patch configmap pronto-release.*pruned" } | get -o 0.as | default $own)
+			assert equal ($last != $own) $c.spec.newKubeconfig $"($c.name): the bookkeeping's kubeconfig is a new one"
+			null
+		} catch {|e| $e.msg })
+		if $failure != null { $failed = ($failed | append $"($c.name): ($failure | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
+def test_settling_the_maintenance_frees_only_what_the_prune_may_free [] {
+	print "test settle-maintenance deletes the release's lease, records the outcome, frees the collector's lock after a failed prune, and leaves a lock another holds or one the prune kept (tests/prune_bookkeeping.cue)..."
+	let r = (do { cd ($engine_dir | path join ../..); ^cue export ./node/engine/tests -e settle --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	mut failed = []
+	for c in ($r.stdout | from json | transpose name spec) {
+		let w = (sandbox)
+		for s in ($c.spec.switches | items {|k, v| {k: $k, v: $v} }) { $s.v | save -f ($w.state | path join $s.k) }
+		let holder = (if $c.spec.lock == "other" { "collector-bbbbbbbb" } else { "collector-aaaaaaaa" })
+		let lease = "registry-lease-aprende-abcdef"
+		let make = $"let ns = \($node.build.registry.namespace\); def lease [name: string, who: string] { {apiVersion: 'coordination.k8s.io/v1', kind: 'Lease', metadata: {name: $name, namespace: $ns}, spec: {holderIdentity: $who, renewTime: '2026-01-01T00:00:00.000000Z', leaseDurationSeconds: 600}} | to json | ^kubectl create -f - | ignore }; "
+		let lock_step = (if $c.spec.lock != "" { $"lease registry-gc-lock '($holder)'; " } else { "" })
+		let lease_step = (if $c.spec.lease { $"lease '($lease)' '($lease)'; " } else { "" })
+		let failure = (if $c.spec.failure == null { "null" } else { $"'($c.spec.failure)'" })
+		let call = $"print \(settle-maintenance $node '(if $c.spec.lease { $lease } else { '' })' 'collector-aaaaaaaa' ($failure) '($c.spec.pending)'\)"
+		let run = (in-world $w -c (script $w $"(inputs $w) ($make)($lock_step)($lease_step)($call)"))
+		let problem = (try {
+			assert equal $run.exit_code 0 $"($run.stdout)\n($run.stderr)"
+			if $c.spec.notes == "" { assert equal ($run.stdout | str trim) "" $"the answer: ($run.stdout)" } else { assert (has $run.stdout $c.spec.notes) $"the answer has ($c.spec.notes): ($run.stdout)" }
+			assert equal (not ($w.state | path join lease registry-gc-lock | path exists)) $c.spec.lockGone "the collector's lock"
+			assert equal (not ($w.state | path join lease $lease | path exists)) $c.spec.leaseGone "the release's lease"
+			let record = ($w.state | path join cm pronto-release)
+			let data = if ($record | path exists) { open --raw $record | from json | get -o data | default {} } else { {} }
+			assert equal ($data | get -o pruned | default "") $c.spec.outcome "the outcome in the record"
+			null
+		} catch {|e| $e.msg })
+		if $problem != null { $failed = ($failed | append $"($c.name): ($problem | lines | first)") }
+		rm -rf $w.dir
+	}
+	assert equal $failed [] $"cases that failed: ($failed | str join '; ')"
+}
+
 def test_untracked_secret_looking_files_are_not_staged [] {
 	print "test an untracked file that looks like a secret is not in the build context, a tracked one or a SOPS file is..."
 	let w = (sandbox)
@@ -4244,6 +4360,117 @@ def test_secret_hashes_roll_the_readers_of_a_changed_secret_alone [] {
 	# env, envFrom and volumes are all reads
 	let reads = (read-secrets {spec: {template: {spec: {containers: [{env: [{valueFrom: {secretKeyRef: {name: "e"}}}], envFrom: [{secretRef: {name: "f"}}]}], initContainers: [{envFrom: [{secretRef: {name: "i"}}]}], volumes: [{secret: {secretName: "v"}} {projected: {sources: [{secret: {name: "p"}}]}} {configMap: {name: "cm"}}]}}}})
 	assert equal $reads [e f i p v] "the Secrets a pod reads"
+}
+
+# The Deployments a release sent (the last of each: the server dry run asks them before they are stamped), with the Dapr Configuration each names and the stamp it carries.
+def dapr-stamps [w: record]: nothing -> list {
+	open --raw ($w.state | path join all_objects.jsonl) | lines | each {|l| $l | from json } | flatten | where kind == Deployment
+		| each {|d| {name: $d.metadata.name, config: ($d | get -o spec.template.metadata.annotations."dapr.io/config"), stamp: ($d | get -o spec.template.metadata.annotations."pronto.dev/dapr-config")} }
+		| reverse | uniq-by name | reverse
+}
+
+def test_the_release_stamps_the_dapr_configuration_its_deployments_name [] {
+	print "test a Deployment that names a Dapr Configuration is applied with the Configuration's live uid and generation on its pod template, and one that names none is left alone..."
+	let w = (sandbox)
+	let r = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let sent = (dapr-stamps $w)
+	let named = ($sent | where config != null)
+	assert ($named | is-not-empty) $"no Deployment names a Dapr Configuration: ($sent | to nuon)"
+	# the node's answer after step 6 applied the Configuration (its first apply moves the generation to 2): a read made before that applies would say 1
+	assert ($named | all {|d| $d.stamp == $"uid-($d.config)/2" }) $"the stamp is what the node answers once the Configuration is applied: ($named | to nuon)"
+	assert ($sent | where config == null | all {|d| $d.stamp == null }) "a Deployment that names no Configuration was stamped"
+	assert ((calls $w) | any {|c| $c =~ '^get configurations.dapr.io .* -n aprende .*--request-timeout=20s' }) "the Configuration was read live, with a request timeout"
+	# a Deployment that names none is returned as it is, with no read of the node
+	let bare = {kind: "Deployment", metadata: {name: "d"}, spec: {template: {metadata: {annotations: {keep: "me"}}, spec: {containers: [{name: "c"}]}}}}
+	assert equal (stamp-dapr-config [$bare] "ns") [$bare] "a Deployment that names no Configuration was changed"
+	# the read is after step 6's apply of the Configuration and before the Deployments' apply
+	let log = (calls $w | enumerate)
+	let read_at = ($log | where {|e| $e.item =~ '^get configurations.dapr.io' } | get index | first)
+	let applied_at = ($log | where {|e| $e.item =~ '^apply --server-side.* <- .*Deployment/' } | get index | last)
+	assert ($read_at < $applied_at) "the Configuration was read after the Deployments were applied"
+	rm -rf $w.dir
+}
+
+def test_a_repaired_dapr_configuration_changes_the_template_and_an_unchanged_one_does_not [] {
+	print "test a release that finds the Configuration at a higher generation (or a new uid) applies a different template, and the same answer the same one..."
+	let w = (sandbox)
+	let run = {|| in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let one = (do $run)
+	assert equal $one.exit_code 0 $"($one.stdout)\n($one.stderr)"
+	let first = (dapr-stamps $w | where config != null)
+	rm -f ($w.state | path join all_objects.jsonl)
+	let same = (do $run)
+	assert equal $same.exit_code 0 $"($same.stdout)\n($same.stderr)"
+	assert equal (dapr-stamps $w | where config != null) $first "an unchanged Configuration changed the template"
+	mkdir ($w.state | path join dapr_config)
+	for n in ($first | get config | uniq) { "uid-new/7" | save -f ($w.state | path join dapr_config $n) }
+	rm -f ($w.state | path join all_objects.jsonl)
+	let moved = (do $run)
+	assert equal $moved.exit_code 0 $"($moved.stdout)\n($moved.stderr)"
+	let after = (dapr-stamps $w | where config != null)
+	assert ($after | all {|d| $d.stamp == "uid-new/7" }) $"the new uid and generation: ($after | to nuon)"
+	assert (($after | get stamp) != ($first | get stamp)) "the template did not change"
+	rm -rf $w.dir
+}
+
+def test_a_dapr_configuration_a_deployment_names_that_is_missing_fails_before_the_apply [] {
+	print "test a Dapr Configuration a Deployment names that the node does not have fails the release before the Deployments are applied, naming it..."
+	let w = (sandbox)
+	let probe = (in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (dapr-stamps $w | where config != null | first | get config)
+	let w2 = (sandbox)
+	mkdir ($w2.state | path join dapr_config_missing)
+	"" | save -f ($w2.state | path join dapr_config_missing $name)
+	let r = (in-world $w2 -c (script $w2 $"(inputs $w2) release-app $app_info $node $meta $compose $facts [] (pushed-json)"))
+	assert ($r.exit_code != 0) "the release went through"
+	assert (($r.stderr + $r.stdout) | str contains $"the Dapr Configuration ($name) that a Deployment names") $"($r.stdout)\n($r.stderr)"
+	assert (not ((writes $w2) | any {|c| $c =~ '<- .*Deployment/' })) "a Deployment was applied"
+	rm -rf $w.dir $w2.dir
+}
+
+def dapr-reads [w: record, name: string]: nothing -> int {
+	calls $w | where {|c| $c =~ $"^get configurations.dapr.io ($name) " } | length
+}
+
+def test_a_dapr_configuration_read_is_tried_three_times_on_a_transient_failure_and_once_otherwise [] {
+	print "test the read of a Dapr Configuration is tried up to three times when the API fails as a dropped connection does, and once on NotFound or Forbidden..."
+	let run = {|w| in-world $w -c (script $w $"(inputs $w) release-app $app_info $node $meta $compose $facts [] (pushed-json)") }
+	let w = (sandbox)
+	let probe = (do $run $w)
+	assert equal $probe.exit_code 0 $"($probe.stdout)\n($probe.stderr)"
+	let name = (dapr-stamps $w | where config != null | first | get config)
+	assert equal (dapr-reads $w $name) 1 "one read when the API answers"
+	rm -rf $w.dir
+	# two dropped connections, then an answer: the release goes through on the third read
+	let flaky = (sandbox)
+	mkdir ($flaky.state | path join dapr_config_flaky)
+	"2" | save -f ($flaky.state | path join dapr_config_flaky $name)
+	let ok = (do $run $flaky)
+	assert equal $ok.exit_code 0 $"($ok.stdout)\n($ok.stderr)"
+	assert equal (dapr-reads $flaky $name) 3 "two failures and the third read answers"
+	rm -rf $flaky.dir
+	# a connection that never comes back: three reads, then the release fails saying what the API said, before any Deployment is applied
+	let down = (sandbox)
+	mkdir ($down.state | path join dapr_config_flaky)
+	"always" | save -f ($down.state | path join dapr_config_flaky $name)
+	let bad = (do $run $down)
+	assert ($bad.exit_code != 0) "the release went through"
+	assert equal (dapr-reads $down $name) 3 "three attempts, no more"
+	assert (($bad.stderr + $bad.stdout) | str contains "TLS handshake timeout") $"($bad.stdout)\n($bad.stderr)"
+	assert (not ((writes $down) | any {|c| $c =~ '<- .*Deployment/' })) "a Deployment was applied"
+	rm -rf $down.dir
+	# Forbidden and NotFound are answers, not hiccups: one read each
+	for kind in [dapr_config_forbidden dapr_config_missing] {
+		let w2 = (sandbox)
+		mkdir ($w2.state | path join $kind)
+		"" | save -f ($w2.state | path join $kind $name)
+		let r = (do $run $w2)
+		assert ($r.exit_code != 0) $"the release went through with ($kind)"
+		assert equal (dapr-reads $w2 $name) 1 $"($kind): one read, no retry"
+		rm -rf $w2.dir
+	}
 }
 
 def test_the_release_stamps_the_secrets_its_deployments_read_after_the_externalsecrets_are_ready [] {

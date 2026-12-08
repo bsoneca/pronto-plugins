@@ -1,0 +1,307 @@
+// What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
+// records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
+import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
+import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
+import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
+import { config as factoryConfig } from '../../factory/vm.js';
+import { checks as spikeChecks } from '../../factory/spike/spike.js';
+
+/** The rows of the records, one per message id (the last), carrying fallback content-block hops across streamed records of the same id. */
+export function deduped(records, ctx = {}) {
+  const hopsById = new Map();
+  const all = [];
+  for (const r of records) {
+    const mid = typeof r?.message?.id === 'string' ? r.message.id : null;
+    const extra = mid ? (hopsById.get(mid) ?? []) : [];
+    all.push(...rowsOf(r, extra));
+    if (mid) {
+      const h = fallbackHopsOf(r);
+      if (h.length) hopsById.set(mid, [...extra, ...h]);
+    }
+  }
+  return dedupe(all).map((r) => ledgerRow(r, ctx));
+}
+
+/** The rule of each row of the records. */
+export function ruleOf(records) {
+  return deduped(records).map((r) => r.rule);
+}
+
+/** The issue and the reason of each row of the records: one of the two is null. */
+export function issueOrReason(records) {
+  return deduped(records).map((r) => [r.issue, r.reason]);
+}
+
+/** The one row a record gives, as the ledger keeps it. */
+export function rowOfRecord(record, ctx = {}) {
+  return ledgerRow(rowsOf(record)[0], ctx);
+}
+
+/** Whether two JSON values are canonically equal (keys sorted: cue's order differs between commands). */
+function canonSame(a, b) {
+  const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+  return JSON.stringify(canon(a)) === JSON.stringify(canon(b));
+}
+
+/** Whether the committed prices.json is what factory/prices.cue exports. */
+export function pricesSame(exported) {
+  return canonSame(exported, prices);
+}
+
+/** Whether the committed config.json is what factory/config.cue exports. */
+export function configSame(exported) {
+  return canonSame(exported, factoryConfig);
+}
+
+/** Whether the committed spike/checks.json is what factory/spike/checks.cue exports. */
+export function spikeChecksSame(exported) {
+  return canonSame(exported, spikeChecks);
+}
+
+const jsonl = (records) => records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+
+/** Imports `files` (`{ path, records, meta? }`) under a temporary folder twice, then once more after `change` rewrites one file, and reports
+ * what each import read and what the ledger held after it. */
+export async function importRuns(files, change) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-ledger-' });
+  const db = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  const write = (f) => {
+    const p = `${projects}/${f.path}`;
+    Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+    Deno.writeTextFileSync(p, jsonl(f.records));
+    if (f.meta) Deno.writeTextFileSync(p.replace(/\.jsonl$/, '.meta.json'), JSON.stringify(f.meta));
+  };
+  const held = () => {
+    const d = open(db);
+    const s = summarise(rowsBetween(d, '2000-01-01', '2100-01-01'), 'agent');
+    const issues = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
+    d.close();
+    return { requests: s.total.requests, output: s.total.output, listValue: s.total.listValue, agents: Object.fromEntries(s.groups.map((g) => [g.key, g.requests])), issues };
+  };
+  try {
+    files.forEach(write);
+    const out = [];
+    for (const step of [null, null, change]) {
+      if (step) {
+        write(step);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      const read = await importAll(projects, db, null);
+      out.push({ read: read.read, unchanged: read.unchanged, failed: read.failed, ...held() });
+    }
+    return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The lines `linesOf` reads of `text` with the cap `max`, and how many it skipped. */
+export async function linesCapped(text, max) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-lines-' });
+  try {
+    const path = `${dir}/t.jsonl`;
+    Deno.writeTextFileSync(path, text);
+    const lines = [];
+    let skipped = 0;
+    for await (const l of linesOf(path, () => skipped++, max)) lines.push(l);
+    return { lines, skipped };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Runs imports one after another over one folder and database: each step may write `files` first, and imports with its `since`. Reports what each
+ * import read and what the ledger held after it. */
+export async function importSeq(steps) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-ledger-' });
+  const db = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  try {
+    const out = [];
+    for (const step of steps) {
+      for (const f of step.files ?? []) {
+        const p = `${projects}/${f.path}`;
+        Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+        Deno.writeTextFileSync(p, jsonl(f.records));
+      }
+      const read = await importAll(projects, db, step.since);
+      const d = open(db);
+      const s = summarise(rowsBetween(d, '2000-01-01', '2100-01-01'), 'agent');
+      const issues = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
+      const dateless = undated(d);
+      d.close();
+      out.push({ read: read.read, unchanged: read.unchanged, failed: read.failed, requests: s.total.requests + dateless, undated: dateless, issues });
+    }
+    return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Records attempts and transcript rows in a temporary SQLite ledger, then returns attemptsSummary and spendForCaps. */
+export async function attemptsRoundTrip(files, attempts, key, from, to) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attempts-' });
+  const dbPath = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  try {
+    for (const f of files ?? []) {
+      const p = `${projects}/${f.path}`;
+      Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+      Deno.writeTextFileSync(p, jsonl(f.records));
+    }
+    await importAll(projects, dbPath, null);
+    const db = open(dbPath);
+    for (const a of attempts ?? []) recordAttempt(db, a);
+    const forKey = attemptsForKey(db, key);
+    const summary = attemptsSummary(db, from, to);
+    const caps = spendForCaps(db, key, from, to);
+    db.close();
+    return { count: forKey.length, summary, caps };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Verifies `isReleaseHeld` against a real temporary `slot.ts`-format pool directory (slot-1/weight, queue/<ms>-<pid>, live vs dead pid). */
+export async function releasePoolCheck() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-pool-' });
+  const livePid = Deno.pid;
+  const deadPid = 999999;
+  try {
+    Deno.mkdirSync(`${dir}/slot-1`, { recursive: true });
+    Deno.mkdirSync(`${dir}/queue`, { recursive: true });
+
+    // Live release holder in slot-1/weight
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 6 prio=release`);
+    const liveHolder = await isReleaseHeld(dir);
+
+    // Dead release holder in slot-1/weight is ignored
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${deadPid} 6 prio=release`);
+    const deadHolder = await isReleaseHeld(dir);
+
+    // Live normal holder in slot-1/weight is not a release hold
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 2 prio=normal`);
+    const normalHolder = await isReleaseHeld(dir);
+
+    // Live queued release ticket in queue/<ms>-<pid>
+    Deno.writeTextFileSync(`${dir}/queue/1700000000000-${livePid}`, `6 prio=release beside=1 release-cron`);
+    const liveQueue = await isReleaseHeld(dir);
+
+    return { liveHolder, deadHolder, normalHolder, liveQueue };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Proves `prepareBaseBundle` fetches authoritative `origin/main` even when the caller checkout is on a feature branch with WIP and a stale local `main`. */
+export async function seedBundleUsesOriginMain() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-base-' });
+  const env = {
+    ...Deno.env.toObject(),
+    GIT_AUTHOR_NAME: 'Dev',
+    GIT_AUTHOR_EMAIL: 'dev@example.test',
+    GIT_COMMITTER_NAME: 'Dev',
+    GIT_COMMITTER_EMAIL: 'dev@example.test',
+  };
+  const git = (cwd, args) => {
+    const o = new Deno.Command('git', { args: ['-C', cwd, ...args], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!o.success) throw new Error(`git ${args.join(' ')} failed: ${new TextDecoder().decode(o.stderr)}`);
+    return new TextDecoder().decode(o.stdout).trim();
+  };
+  try {
+    const origin = `${dir}/origin.git`;
+    const upstream = `${dir}/upstream`;
+    const caller = `${dir}/caller`;
+    const outTmp = `${dir}/out`;
+    const cloned = `${dir}/cloned`;
+    Deno.mkdirSync(origin, { recursive: true });
+    Deno.mkdirSync(outTmp, { recursive: true });
+    git(origin, ['init', '--bare', '-b', 'main']);
+
+    new Deno.Command('git', { args: ['clone', origin, upstream], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm1\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm1']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+
+    // Caller clones at M1 (local main stays stale at M1) and switches HEAD to an unrelated WIP branch
+    new Deno.Command('git', { args: ['clone', origin, caller], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    git(caller, ['checkout', '-b', 'wip/other']);
+    Deno.writeTextFileSync(`${caller}/wip.txt`, 'unrelated wip\n');
+    git(caller, ['add', 'wip.txt']);
+    git(caller, ['commit', '-m', 'unrelated wip']);
+
+    // Upstream advances origin/main to M2
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm2\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm2']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+    const m2Sha = git(upstream, ['rev-parse', 'HEAD']);
+
+    const bundlePath = `${outTmp}/main.bundle`;
+    const { baseSha } = await prepareBaseBundle(caller, bundlePath, outTmp);
+    const heads = new TextDecoder().decode(new Deno.Command('git', { args: ['bundle', 'list-heads', bundlePath], env, stdout: 'piped', stderr: 'piped' }).outputSync().stdout);
+    const hasBundleHead = /\bHEAD\b/.test(heads) && /\brefs\/heads\/main\b/.test(heads);
+    const cloneRes = new Deno.Command('git', { args: ['clone', '-b', 'main', bundlePath, cloned], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!cloneRes.success) throw new Error(`git clone -b main failed: ${new TextDecoder().decode(cloneRes.stderr)}`);
+    git(cloned, ['checkout', '-B', 'pronto-1/test', 'main']);
+    const clonedHead = git(cloned, ['rev-parse', 'HEAD']);
+    let hasWip = true;
+    try { Deno.statSync(`${cloned}/wip.txt`); } catch { hasWip = false; }
+    return { matchesOriginMain: baseSha === m2Sha, clonedMatchesOriginMain: clonedHead === m2Sha, hasBundleHead, hasWip };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Imports a transcript whose detached HEAD row sits inside a real temp git repo with a reflog checkout,
+ * plus a multi-key tool-call session on `main`, and returns both summary and spendForCaps. */
+export async function importAttributionFlow() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attr-' });
+  const dbPath = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  const repo = `${dir}/repo`;
+  try {
+    Deno.mkdirSync(repo, { recursive: true });
+    const git = (args) => new Deno.Command('git', {
+      args: ['-C', repo, ...args],
+      env: { ...Deno.env.toObject(), GIT_AUTHOR_NAME: 'Dev', GIT_AUTHOR_EMAIL: 'dev@example.test', GIT_COMMITTER_NAME: 'Dev', GIT_COMMITTER_EMAIL: 'dev@example.test' },
+      stdout: 'piped', stderr: 'piped',
+    }).outputSync();
+    git(['init', '-b', 'main']);
+    Deno.writeTextFileSync(`${repo}/a.txt`, '1\n');
+    git(['add', 'a.txt']);
+    git(['commit', '-m', 'init']);
+    git(['checkout', '-b', 'pronto-77/work']);
+    const tsIso = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 1100));
+    git(['checkout', '--detach', 'HEAD']);
+
+    const p1 = `${projects}/p/detached.jsonl`;
+    const p2 = `${projects}/p/lead.jsonl`;
+    const p3 = `${projects}/p/lead-dup-loser.jsonl`;
+    Deno.mkdirSync(`${projects}/p`, { recursive: true });
+    Deno.writeTextFileSync(p1, jsonl([
+      { type: 'assistant', sessionId: 's-det', timestamp: tsIso, gitBranch: 'HEAD', cwd: repo, message: { id: 'm-det', model: 'claude-opus-5-5', role: 'assistant', usage: { input_tokens: 1000000, output_tokens: 0 } } },
+    ]));
+    Deno.writeTextFileSync(p2, jsonl([
+      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-11 and PRONTO-22' } }], usage: { input_tokens: 1000000, output_tokens: 50000 } } },
+    ]));
+    // Duplicate message id with lower output tokens (loses UPSERT): must NOT overwrite or delete m-lead's allocations!
+    Deno.writeTextFileSync(p3, jsonl([
+      { type: 'assistant', sessionId: 's-lead', timestamp: '2026-12-05T15:00:00Z', gitBranch: 'main', cwd: '/work/app', message: { id: 'm-lead', model: 'claude-opus-5-5', role: 'assistant', content: [{ type: 'tool_use', name: 'bash', input: { cmd: 'work on PRONTO-99 and PRONTO-88' } }], usage: { input_tokens: 1000000, output_tokens: 10 } } },
+    ]));
+    await importAll(projects, dbPath, null);
+    const db = open(dbPath);
+    const s = summarise(rowsBetween(db, '2000-01-01', '2100-01-01'), 'issue');
+    const byIssue = Object.fromEntries(s.byIssue.map((i) => [i.issue, i.listValue]));
+    const cap11 = spendForCaps(db, 'PRONTO-11', '2000-01-01', '2100-01-01').issueSpent;
+    const cap22 = spendForCaps(db, 'PRONTO-22', '2000-01-01', '2100-01-01').issueSpent;
+    const cap99 = spendForCaps(db, 'PRONTO-99', '2000-01-01', '2100-01-01').issueSpent;
+    db.close();
+    return { withIssue: s.withIssue, requests: s.total.requests, byIssue, cap11, cap22, cap99 };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}

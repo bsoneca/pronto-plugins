@@ -29,8 +29,12 @@ export interface DevFlow {
   cluster?: { context: string; ssh: string; namespace: string; tunnel: string; apiPort: number };
   token: { kind: "secret-manager"; project: string; secret: string } | { kind: "env"; name: string };
   team: { engineers: number; sre: number; architect: number; product: number; featureEngineers: number };
+  /** The weekly usage limit's stages and pace cap (schema.cue, usage). */
+  usage: { stages: { from: number; engineers: number }[]; pace: { points: number; engineers: number }; staleHours: number; contextTokens: number };
   infra: string[];
   design: string[];
+  /** The modules release-cron releases (schema.cue `released`). */
+  released: string[];
   architectModel: string;
   /** Where the Ready queue is read, and how long an issue may wait there (schema.cue, queue). */
   queue: { starvingDays: number; mergedDays: number; order?: "ready" | "filed"; jump?: string[]; childrenAtUmbrella?: boolean };

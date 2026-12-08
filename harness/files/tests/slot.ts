@@ -144,6 +144,10 @@
 //   place in the line, and gives back no slot when it is not admitted then. The wait has no
 //   wall-clock limit but progress: a claim fails after STACK_WAIT_MINUTES (else 120) in which no
 //   ticket ahead of it left and no weight held dropped.
+//   STACK_CANCEL_FILE=<path> (unset: off): a claim gives up once that file exists, exit 75 and `slot: gave up ...: <path> (STACK_CANCEL_FILE) exists ...`: asked before its first try, at every poll while it
+//   queues, and once more when it was admitted (the slot it was granted is given back). The command a claim admits is not given the variable, so a claim it makes itself never sees it.
+//   (PRONTO-1076: release-cron names its cancel marker to a preview's `up` in RELEASE_CRON_PREVIEW_CANCEL; the app's command that may be cancelled sets STACK_CANCEL_FILE from it, so a cancelled run does not
+//   hold its lock while that command queues, nor start what it was queued for.)
 //
 //   deno run -A tests/slot.ts <command...>   the command on a slot, in the slot's copy, with
 //                                            APP_URL, ORIGIN and every port variable set
@@ -216,12 +220,26 @@ const asked = Number(Deno.env.get("STACK_SLOT") ?? "0");
 // The cue memory budget (GB) and cores (PRONTO-870): what the evaluations claimed through --mem and --cores-claim may add up to.
 // A value that is not a finite number above 0 is the default.
 const positive = (v: string | undefined, def: number) => { const n = v === undefined || v.trim() === "" ? NaN : Number(v); return Number.isFinite(n) && n > 0 ? n : def; };
-// The default cue memory budget is half the machine's physical memory (GB; CUE_MEM_GB overrides it). Where the memory cannot be read it is one
-// evaluation at a time (a budget no claim but the oldest fits in): never a number written for another machine.
-export const cueMemDefault = (totalBytes: number | undefined): number =>
-  totalBytes !== undefined && Number.isFinite(totalBytes) && totalBytes > 0 ? Math.max(0.1, Math.floor((totalBytes / 2 ** 30 / 2) * 10) / 10) : 0.001;
+// The default cue memory budget is half the machine's physical memory minus any VM memory reservation (GB; CUE_MEM_GB
+// and ~/.config/pronto/cue-mem-gb override it). Where the memory cannot be read it is one evaluation at a time
+// (a budget no claim but the oldest fits in): never a number written for another machine.
+export const cueMemDefault = (totalBytes: number | undefined, vmReserveGb = 0): number => {
+  if (totalBytes === undefined || !Number.isFinite(totalBytes) || totalBytes <= 0) return 0.001;
+  const reserve = Number.isFinite(vmReserveGb) && vmReserveGb > 0 ? vmReserveGb : 0;
+  return Math.max(0.1, Math.floor(((totalBytes / 2 ** 30 / 2) - reserve) * 10) / 10);
+};
+/** Resolves the effective cue memory budget: explicit CUE_MEM_GB env > machine config file (~/.config/pronto/cue-mem-gb) > cueMemDefault. */
+export const cueMemBudget = (envVal: string | undefined, fileVal: string | undefined, totalBytes: number | undefined, vmReserveGb = 0): number =>
+  positive(envVal, positive(fileVal, cueMemDefault(totalBytes, vmReserveGb)));
+const readCueMemFile = (): string | undefined => {
+  const home = Deno.env.get("HOME");
+  const file = Deno.env.get("PRONTO_CUE_MEM_FILE") ?? (home ? `${home}/.config/pronto/cue-mem-gb` : undefined);
+  if (!file) return undefined;
+  try { return Deno.readTextFileSync(file).trim(); } catch { return undefined; }
+};
 const physicalMemory = (): number | undefined => { try { return Deno.systemMemoryInfo().total; } catch { return undefined; } };
-const cueMem = positive(Deno.env.get("CUE_MEM_GB"), cueMemDefault(physicalMemory()));
+const vmReserveGb = positive(Deno.env.get("CUE_VM_RESERVE_GB"), 0);
+const cueMem = cueMemBudget(Deno.env.get("CUE_MEM_GB"), readCueMemFile(), physicalMemory(), vmReserveGb);
 // The machine's one-minute load, as release-cron reads it. A failed read throws with its cause: a claim a release holds
 // keeps moving its deadline, so a read that failed every poll would hold it through the whole release (PRONTO-1020).
 export function load1(read: () => number[] = () => Deno.loadavg()): number {
@@ -595,6 +613,30 @@ export const holder = async (name: string) => {
 // average, 0.53 at p90), a stack, a rehearsal, and each lane a rehearsal adds to its own
 // (tests/rehearse.ts), a scenarios pass's or Premium's.
 export const weights = { launch: 0.5, stack: 1, rehearsal: 6, pass: 6, premium: 2, gate: 3 };
+// PRONTO-3245: a job (--weight) holds a weight and runs its command where it is, no stack slot of its own, so a stack verb that starts
+// the app's stack on the checkout's own ports (integrate or launch, with no host, @local or @host) started under it would run that stack
+// with no slot, beside the claim that was meant to bound it. Refused before the claim, unless the job already runs under a slot
+// (STACK_SLOT: a nested claim). Other hosts (@android, @ios, @journeys, @gcp ...) start no such stack and run, verify@local takes its
+// own slot and `saytw test` starts no stack: all stay allowed. `timeout ...` and `env ...` before saytw are looked through.
+// This is a guard against mistakes, not a boundary. It lets through `env -u NAME`, `saytw --verbose integrate`, `mise exec -- saytw ...`,
+// `nice ...`, `sh -c '...'` and any wrapper script.
+export const stackVerbRefusal = (cmd: string[], env: Record<string, string | undefined>): string | undefined => {
+  let i = 0, slotted = !!env.STACK_SLOT;
+  for (;;) {
+    const exe = (cmd[i] ?? "").split("/").pop();
+    if (exe === "timeout") {
+      i++;
+      while ((cmd[i] ?? "").startsWith("-")) i += ["-s", "-k", "--signal", "--kill-after"].includes(cmd[i]) ? 2 : 1;
+      i++;
+    } else if (exe === "env") {
+      i++;
+      while (cmd[i] !== undefined && (cmd[i].startsWith("-") || /^\w+=/.test(cmd[i]))) { if (/^STACK_SLOT=./.test(cmd[i])) slotted = true; i++; }
+    } else break;
+  }
+  return /(^|\/)saytw$/.test(cmd[i] ?? "") && /^(integrate|launch)(@(local|host))?$/.test(cmd[i + 1] ?? "") && !slotted
+    ? `slot: --weight runs ${cmd[i]} ${cmd[i + 1]} with no stack slot: run it under a slot, deno run -A tests/slot.ts ${cmd[i]} ${cmd[i + 1]}`
+    : undefined;
+};
 // What a command run under slot.ts weighs when STACK_WEIGHT names none: a launch, a stack, or, for an
 // integrate@local whose pages will run throttled, the stack and those pages (weights.pass). It mirrors
 // tests/slow.ts: SLOW named (not 0 or empty) throttles every scenario's pages, weights.pass; SLOW unset
@@ -606,6 +648,22 @@ export const commandWeight = (args: string[], env: Record<string, string | undef
   const asked = env.SLOW;
   if (asked === undefined) return env.INTEGRATE_LOCAL_DRIVERS === "all" && !env.SCENARIOS_ALL ? weights.gate : weights.stack;
   return asked !== "" && asked !== "0" ? weights.pass : weights.stack;
+};
+// What becomes of a passing local gate's tree: stamped as passed, or not, and what is said (PRONTO-1092). The stamp lets a release skip its own slowed gate for that tree, so it must mean that the scenarios the
+// release slows were slowed, as hard, and that every one ran: not with SLOW off (`0`, empty) or below the release's own (4,300: `1,0`), not with SCENARIOS_ALL and SLOW unset (every scenario unslowed, by design), not
+// with ONLY set, even empty (one scenario is not a full pass), not with ONLY_ABSENT, SCENARIOS_QUEUE, SCENARIO_BLOBS or any FLAG* (FLAGS_TESTER and the rest) set (the run was narrowed, shared, read-only or a flag's), not for a tree that moved during the run or has no key.
+// Only the environment this process holds is seen: a SLOW (or any of these) that the app's mise config sets for the command is not. `before` and `after` are the tree's key before and after the run ("" when it has none).
+export const gateStamp = (env: Record<string, string | undefined>, before: string, after: string): { stamp: boolean; say: string } => {
+  const pair = (env.SLOW ?? "").split(",").map(Number);
+  const slowed = env.SLOW === undefined ? !env.SCENARIOS_ALL
+    : env.SLOW === "1" || (pair.length === 2 && pair.every(Number.isFinite) && pair[0] >= 4 && pair[1] >= 300);
+  if (env.ONLY !== undefined) return { stamp: false, say: `ONLY is set (${env.ONLY}): one scenario is not a full pass, so the pass is not recorded` };
+  const narrowed = ["ONLY_ABSENT", "SCENARIOS_QUEUE", "SCENARIO_BLOBS", ...Object.keys(env).filter((k) => k.startsWith("FLAG") && env[k] !== undefined)].find((k) => env[k] !== undefined);
+  if (narrowed) return { stamp: false, say: `${narrowed} is set: this run is not the whole gate as a release runs it, so the pass is not recorded` };
+  if (!slowed) return { stamp: false, say: `${env.SLOW === undefined ? "SCENARIOS_ALL runs every scenario unslowed" : `SLOW is ${env.SLOW === "" ? "empty" : env.SLOW}, below the release's 4,300`}, so the slowed scenarios were not slowed as a release slows them: the pass is not recorded; unset SLOW (and SCENARIOS_ALL) to record it` };
+  if (!before) return { stamp: false, say: "the tree has no key (the runtime keeps no ledger, or it cannot be read): the pass is not recorded" };
+  if (before !== after) return { stamp: false, say: "the tree changed during the run: the pass is not recorded" };
+  return { stamp: true, say: "" };
 };
 // A holder's record, "<pid> <weight>[ cue mem=<GB> cores=<n>][ in=<holder>]", its holder's only while the
 // pid is the holder's: a holder that wrote none weighs a stack. A cue holder's mem is what it claims (and,
@@ -1315,6 +1373,20 @@ export const ancestry = async (pid: number, strict = false) => {
 export const claimEnv = (weight: number): Record<string, string> => weight > 0 ? { STACK_CLAIM_WEIGHT: String(weight) } : {};
 export const nestedUnder = (holders: number[], above: number[]) => holders.find((h) => heldByAncestor(h, above)) ?? 0;
 
+// A claim whose STACK_CANCEL_FILE exists gives up (PRONTO-1076): the run that asked for it was cancelled, and what it would start is not wanted. Checked before the first try and at every poll of the wait
+// loop (no timer of its own), and once more when the claim is admitted, whose slot is then given back: a failing rehearsal cancels and frees its slot together, so a claim with room free is the common case.
+// Unset (the default): no claim ever gives up for this. The command's exit is 75 (CANCELLED_EXIT), apart from a timeout's 1.
+export const CANCELLED_EXIT = 75;
+export class ClaimCancelled extends Error {}
+// The slot a claim was granted, given back when the cancel came after the grant (`gone`: the message, "" when none came).
+export const keptUnlessCancelled = <S extends { release: () => void }>(granted: S, gone: string): S => {
+  if (gone) { granted.release(); throw new ClaimCancelled(gone); }
+  return granted;
+};
+// The claim of a command, given up cleanly: the message on stderr and CANCELLED_EXIT, the ticket already gone (claim's own finally).
+const orGiveUp = async <T>(f: () => Promise<T>): Promise<T> => {
+  try { return await f(); } catch (e) { if (e instanceof ClaimCancelled) { console.error(`slot: ${e.message}`); Deno.exit(CANCELLED_EXIT); } throw e; }
+};
 export async function claim(pid?: number, what?: string, weight?: number, wait?: true, job?: boolean, mem?: number, cores?: number): Promise<Slot>;
 export async function claim(pid: number, what: string, weight: number, wait: false, job?: boolean, mem?: number, cores?: number): Promise<Slot | undefined>;
 export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weight = Number(Deno.env.get("STACK_WEIGHT") ?? weights.stack), wait = true, job = false, mem = 0, cores = 0): Promise<Slot | undefined> {
@@ -1375,14 +1447,22 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
   const put = async (file: string, text: string) => { await Deno.writeTextFile(`${file}.${pid}.tmp`, text); await Deno.rename(`${file}.${pid}.tmp`, file); };
   if (line !== "none") await put(`${queue}/${mine}`, ticketText({ weight, nested, mem: line === "cue" ? mem : undefined, cores: line === "cue" ? cores : undefined, release, marked: true, what }));
   const minutes = Number(Deno.env.get("STACK_WAIT_MINUTES") ?? 120);
+  const cancelFile = Deno.env.get("STACK_CANCEL_FILE") ?? "";
+  const cancelled = (when: string) => cancelFile ? Deno.stat(cancelFile).then(() => `gave up ${when}: ${cancelFile} (STACK_CANCEL_FILE) exists, so the run that queued this claim was cancelled`, () => "") : Promise.resolve("");
+  const grant = async (granted: Slot): Promise<Slot> => keptUnlessCancelled(granted, await cancelled("the slot it was granted"));
   let end = Date.now() + minutes * 60_000, fewest = Infinity, fewestCores = Infinity, lightest = Infinity, leanest = Infinity;
   const warned = new Set<string>();
   // What dead postgres left, freed once a claim: the stack this claim starts may need a segment.
   await reclaimSegments();
   await reapRuns();
   await reapDeadClaims();
+  let tried = false;
   try {
   for (;;) {
+    // Before every try, the first included: a cancelled run's claim is not even tried (a try with room free would be granted).
+    const early = await cancelled(tried ? "waiting for a slot" : "before its first try");
+    if (early) throw new ClaimCancelled(early);
+    tried = true;
     // A poll that admits nothing for a reason that moves no progress counter (all at Infinity: nothing "dropped").
     const waiting = (why: string): { why: string; ahead: number; coresAhead: number; used: number; memHeld: number; held: boolean } =>
       ({ why, ahead: Infinity, coresAhead: Infinity, used: Infinity, memHeld: Infinity, held: false });
@@ -1598,7 +1678,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
           releaseBrowsers(pid);
         };
         // What it claimed, for the runner its command starts (PRONTO-3015); a nested claim weighs none and leaves its holder's.
-        return { n, dir, door, env: claimEnv(weight), release, queued, admitted: Date.now(), free: 0 };
+        return await grant({ n, dir, door, env: claimEnv(weight), release, queued, admitted: Date.now(), free: 0 });
       }
       // The slot's copy of the app: links to the checkout, but its process-compose.
       const copy = `${dir}/app`;
@@ -1618,7 +1698,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         try { Deno.removeSync(`${dir}/pid`); } catch { /* gone */ }
         releaseBrowsers(pid);
       };
-      return { n, dir: copy, door, env, release, queued, admitted: Date.now(), free };
+      return await grant({ n, dir: copy, door, env, release, queued, admitted: Date.now(), free });
     }
     if (!wait) { say(`not taken: ${got.why}`); return undefined; }
     // Said again when the reason changes.
@@ -2518,6 +2598,63 @@ export function ownSys(): RealSys {
   return realSys;
 }
 
+// PRONTO-3175: mise refuses a worktree's .mise.toml until it is trusted, in the record format of the mise that reads it, and the
+// mises a run can reach (the shims flap between versions) disagree on that record. MISE_TRUSTED_CONFIG_PATHS is read the same by
+// every mise, so the command a run launches is given the tracked mise config files of its own worktree through it, for that process
+// tree. It writes nothing to mise's trust store or config. The rule is narrow on purpose, because a mise config can run code:
+//  - only when this slot.ts is itself inside that worktree (real paths), so the repository whose code already runs is the one trusted;
+//    a slot.ts shared from another checkout, run in some other repository or worktree (a clone, a nested worktree), adds nothing;
+//  - files, never the folder: the files git tracks (index mode 100644 or 100755, so no link) that mise reads as config, so an ignored
+//    folder, a link to a file elsewhere or a nested repository gains nothing; a new config must be `git add`ed first;
+//  - git is asked without the inherited GIT_* variables and with fsmonitor off, and the top must hold a .git of its own, so neither a
+//    variable nor a core.worktree can move the top to a parent; never `/`, $HOME or a folder holding it; a path with ":" is skipped.
+// Setting the variable replaces mise's own trusted_config_paths setting for that command (mise reads one or the other), and the user's
+// config is not read here: a folder trusted only there is not trusted under a command that was given files. Nothing is set, and
+// so nothing hidden, when there is no file to add.
+const real = (p: string): string | undefined => { try { return Deno.realPathSync(p); } catch { return undefined; } };
+const MISE_CONFIG = /(^|\/)(\.?mise\.toml|\.?mise\.[^/]+\.toml|\.tool-versions|\.config\/mise\.toml|\.config\/mise\/.+\.toml|\.mise\/.+\.toml)$/;
+export function worktreeConfigs(cwd: string, self = real(decodeURIComponent(new URL(import.meta.url).pathname)), home = Deno.env.get("HOME")): string[] {
+  if (!self || new URL(import.meta.url).protocol !== "file:") return [];
+  const env = Object.fromEntries(Object.entries(Deno.env.toObject()).filter(([k]) => !k.startsWith("GIT_")));
+  const git = (dir: string, ...args: string[]) => {
+    try {
+      const o = new Deno.Command("git", { args: ["-C", dir, "-c", "core.fsmonitor=false", ...args], clearEnv: true, env, stdout: "piped", stderr: "null", stdin: "null" }).outputSync();
+      return o.code === 0 ? new TextDecoder().decode(o.stdout) : undefined;
+    } catch { return undefined; }
+  };
+  const top = real(git(cwd, "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "");
+  if (!top || top === "/" || !real(`${top}/.git`)) return [];
+  const h = home ? real(home) : undefined;
+  if (h && (top === h || h.startsWith(top + "/"))) return [];
+  if (!self.startsWith(top + "/")) return [];
+  // The worktree this slot.ts belongs to must be the one it runs in: a checkout of ours inside a foreign repository, run from that
+  // repository's folder, is inside its top but is not it.
+  if (real(git(self.slice(0, self.lastIndexOf("/")), "rev-parse", "--show-toplevel")?.replace(/\r?\n$/, "") ?? "") !== top) return [];
+  const listed = git(top, "ls-files", "-s", "-z", "--full-name", "--", ":/");
+  if (!listed) return [];
+  const files: string[] = [];
+  for (const e of listed.split("\0")) {
+    const m = /^(100644|100755) [0-9a-f]+ 0\t(.+)$/s.exec(e);
+    if (!m || !MISE_CONFIG.test(m[2])) continue;
+    const f = `${top}/${m[2]}`;
+    // A plain file reached through no link, whatever the index says of it now: a folder put in its place is no config.
+    if (f.includes(":") || real(f) !== f || !Deno.lstatSync(f).isFile) continue;
+    files.push(f);
+  }
+  return files;
+}
+// The value of MISE_TRUSTED_CONFIG_PATHS with `files` added: what was there kept, in its order, and no file twice.
+export function trustedWith(existing: string | undefined, files: string[]): string | undefined {
+  const kept = (existing ?? "").split(":").filter(Boolean);
+  const have = new Set(kept.map((e) => real(e) ?? e));
+  const add = files.filter((f) => !have.has(f));
+  return add.length ? [...kept, ...add].join(":") : existing;
+}
+const withTrust = (env: Record<string, string>, cwd: string): Record<string, string> => {
+  const v = trustedWith(env.MISE_TRUSTED_CONFIG_PATHS, worktreeConfigs(cwd));
+  return v === env.MISE_TRUSTED_CONFIG_PATHS || v === undefined ? env : { ...env, MISE_TRUSTED_CONFIG_PATHS: v };
+};
+
 export type OwnOpts = {
   what?: string;
   // How long the root has, once it is told to stop, before it is killed (ms; 120 s as every wait for a child here).
@@ -2554,8 +2691,9 @@ const onStop = (on: (sig: string) => void) => {
   return () => { for (const [s, h] of handlers) Deno.removeSignalListener(s, h); };
 };
 // A command run as a plain child, as before the owner: inside a live run, the outer owner covers what it starts.
-async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string>): Promise<OwnResult> {
-  const c = new Deno.Command(cmd[0], { args: cmd.slice(1), cwd: opts.cwd, env, stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: opts.pgroup }).spawn();
+// `env` is the whole environment (clearEnv): Deno overlays one on the parent's otherwise, and a variable ownRun took out of it (STACK_CANCEL_FILE) would reach the command all the same.
+export async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string>): Promise<OwnResult> {
+  const c = new Deno.Command(cmd[0], { args: cmd.slice(1), cwd: opts.cwd, env, clearEnv: true, stdin: "inherit", stdout: "inherit", stderr: "inherit", detached: opts.pgroup }).spawn();
   opts.onSpawn?.(c.pid);
   if (opts.rootOut) Deno.writeTextFileSync(opts.rootOut, `${c.pid}\n`);
   let stopped = 0;
@@ -2586,7 +2724,9 @@ async function runPlain(cmd: string[], opts: OwnOpts, env: Record<string, string
 // reaped last. A passing root that left processes running still passes: each is said, as "left running by <what>".
 export async function ownRun(cmd: string[], opts: OwnOpts = {}): Promise<OwnResult> {
   const what = opts.what ?? defaultWhat(cmd);
-  const env = { ...Deno.env.toObject(), ...opts.env };
+  const env = withTrust({ ...Deno.env.toObject(), ...opts.env }, opts.cwd ?? Deno.cwd());
+  // The command a claim admitted is never given STACK_CANCEL_FILE (PRONTO-1076): it names the marker of the one claim that may be cancelled, not of what that command starts.
+  delete env.STACK_CANCEL_FILE;
   // Off on Linux until it has been run there: the ci of PR 381 broke the cue wrapper's end-to-end cases on it (stdout lost, nested
   // wrappers looping), which could not be reproduced on a Mac. The command runs as a plain child, as it did before the owner.
   // The leak PRONTO-684 is about is macOS's.
@@ -2884,6 +3024,8 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
     console.error('usage: deno run -A tests/slot.ts --weight <n> [--mem <GB>] [--cores-claim <n>] [--wait-out <file>] [--mem-learn <file>] --what "<label>" -- <command...>');
     Deno.exit(2);
   }
+  const refused = stackVerbRefusal(cmd, Deno.env.toObject());
+  if (refused) { console.error(refused); Deno.exit(2); }
   const what = opts.includes("--what") ? opt("--what") : defaultWhat(cmd);
   // Before the command runs (waiting in the line) a signal only gives the claim back; once it runs, its owner (ownRun) ends it.
   let slot: Slot | undefined, owned = false;
@@ -2900,7 +3042,7 @@ if (import.meta.main && ["--weight", "--what", "--mem", "--mem-claim", "--cores-
   const series: { t: number; cpu: number }[] = [];
   let peak = 0, cpu = 0, wall = 0, waited = 0, status: { success: boolean; code: number; signal: string | null };
   for (let attempt = 1; ; attempt++) {
-    slot = await claim(Deno.pid, what, weight, true, true, mem, cores);
+    slot = await orGiveUp(() => claim(Deno.pid, what, weight, true, true, mem, cores));
     // The seconds from its ticket to its admission, over every attempt, for the wrapper's log.
     waited += (slot.admitted - slot.queued) / 1000;
     if (waitOut) await Deno.writeTextFile(waitOut, `${Math.round(waited)}\n`).catch(() => {});
@@ -3104,7 +3246,7 @@ if (import.meta.main) {
   // Under a claim of its own (a job: no stack, no ports), so the build takes its weight from the budget
   // like any heavy work; the stack's slot is claimed after, once generate has written its definition.
   if (args !== Deno.args || hostGate) {
-    const prep = await claim(Deno.pid, `generate and build for ${defaultWhat(args)}`, weights.stack, true, true);
+    const prep = await orGiveUp(() => claim(Deno.pid, `generate and build for ${defaultWhat(args)}`, weights.stack, true, true));
     for (const verb of ["generate", "build"]) {
       say(`${verb}, in the checkout, as ${hostGate ? "integrate@host" : Deno.args[1] === "launch@host" ? "launch@host" : "launch@local"} does before its stack`);
       const { code } = await new Deno.Command("./saytw", { args: [verb], cwd: app, stdin: "null", stdout: "inherit", stderr: "inherit" }).output();
@@ -3114,7 +3256,7 @@ if (import.meta.main) {
   }
   // The tree as it is when its stack starts: generate and build have written what they write.
   const before = gateSteps?.mode === "all" ? await gateSteps.key() : "";
-  const slot = await claim(Deno.pid, defaultWhat(args), Number(Deno.env.get("STACK_WEIGHT") ?? commandWeight(args, Deno.env.toObject())));
+  const slot = await orGiveUp(() => claim(Deno.pid, defaultWhat(args), Number(Deno.env.get("STACK_WEIGHT") ?? commandWeight(args, Deno.env.toObject()))));
   let stopping: (() => Promise<void>) | undefined;
   // Where the command was run from: the owner dir an expiry names (the cwd, not the slot's copy).
   const checkout = Deno.cwd();
@@ -3206,8 +3348,9 @@ if (import.meta.main) {
     // A pass stamps the tree as it was before the run, if it still is (gcp/local-gate-key.nu).
     if (gateSteps?.mode === "all" && code === 0) {
       const after = await gateSteps.key();
-      if (!before || before !== after) say(`${before ? "the tree changed during the run" : "the tree has no key (the runtime keeps no ledger, or it cannot be read)"}: the pass is not recorded`);
-      else if (!await gateSteps.stamp(before)) { say("the pass could not be stamped"); code = 1; }
+      const choice = gateStamp(Deno.env.toObject(), before, after);
+      if (choice.say) say(choice.say);
+      if (choice.stamp && !await gateSteps.stamp(before)) { say("the pass could not be stamped"); code = 1; }
     }
   }
   slot.release();

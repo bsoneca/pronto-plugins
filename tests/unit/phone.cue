@@ -89,6 +89,7 @@ cases: {
 	"the broker starts as a program with the phone configured, and offers it beside Google": {suite: "identity", steps: [
 		{call: "identity.started", expect: ["google", "phone"], why: "phone.ts once imported main.ts, which loads it with a top-level await: the cycle never resolved and Cloud Run's revision exited"},
 		{call: "identity.started", args: [false], expect: ["google"]},
+		{call: "identity.silent", args: [300], expect: {never: "answered"}, why: "a program that neither prints its Listening line nor exits is waited on for the bound and given up, not for ever"},
 	]}
 	"a send that fails is logged with Firebase's code and message, and tried once more against the emulator alone": {suite: "identity", steps: [
 		{call: "identity.sendTries", args: [true, 1], expect: {sent: true, tries: 2, lines: ["phone: no code sent (try 1): request dropped"]}, why: "a loaded machine's emulator dropped a send with no code: a gate's phone sign-in failed on it"},

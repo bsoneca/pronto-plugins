@@ -85,7 +85,23 @@ export def write [] {
 }
 
 # The flags in the app's database (the program's `flagd.sql`), into flags/flags.sql, which an app with a
-# database lists among its raw migrations.
-export def sql [] {
-	$in | from json | save-changed flags/flags.sql
+# database lists among its raw migrations, and into flags/<name> too where the app names one (flagsMigration:
+# upstream wants a raw migration's file named as the migration is).
+export def sql [name?: any] {
+	let text = ($in | from json)
+	$text | save-changed flags/flags.sql
+	if $name != null { $text | save-changed ("flags" | path join ($name | into string)) }
+}
+
+# The app's flags in the form upstream pronto's built-in flags validate (the program's `flagd.upstream`, which `exports of
+# flagupstream` prints), into flags.flagd.json beside program.cue. null, where the app did not opt in (`flagsUpstream: true`),
+# writes nothing. A client flag naming accounts stops it: upstream would send those ids to every page. Opting out leaves
+# the file where it is: delete it by hand.
+export def upstream [] {
+	let up = ($in | from json)
+	if $up == null { return }
+	if ($up.refused | is-not-empty) {
+		error make {msg: $"pronto-flags: flagsUpstream cannot carry ($up.refused | str join ', '): a client flag with accounts would send those account ids to every page. Make the flag not client, or drop its accounts."}
+	}
+	$up.document | to json --indent 2 | $"($in)\n" | save-changed flags.flagd.json
 }

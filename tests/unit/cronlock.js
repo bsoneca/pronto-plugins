@@ -8,7 +8,7 @@
 // text: the lock renamed away turns out to hold that pid, as when another run replaced it). The result is the outcome, or the thrown message, the
 // lock's pid file (read through a link) and kind as they end, `linkedWhole` (every symlink onto the lock pointed at a directory already holding a
 // pid) and `madeLockDir` (the lock itself was ever made empty, with mkdir).
-import { lockAcquire, lockRelease, aliveFromKill, previewRecordStop, previewRecorded, previewRecord, previewRun, previewProbes, previewAnswerWait } from '../../release-cron/cron.js';
+import { liveRun, previewMarkersGone, previewMarkerReset, previewMarkerWrite, lockAcquire, lockRelease, aliveFromKill, previewRecordStop, previewRecorded, previewRecord, previewRun, previewProbes, previewAnswerWait } from '../../release-cron/cron.js';
 
 const err = (code, msg) => Object.assign(new Error(`${code}: ${msg}`), { code });
 const dirOf = (p) => p.slice(0, p.lastIndexOf('/'));
@@ -133,7 +133,7 @@ export async function previewCycle(c = {}) {
 // `probes` the [name, spec] list, `upCode`/`downCode` the commands' exits. `events` is what happened in sequence (a repeat is `x<n>`): "up", "held" (the port
 // checked), "reach" (a forward started), "ask <path>", "reach stop", "down"; `bad` what failed; `waited` the virtual seconds the run took.
 export async function previewDrive(c = {}) {
-  const { origin = 'https://rc.example', reach = null, answers = {}, probes = [['home', { path: '/' }], ['player', { path: '/player/1', has: ['rc'] }]], upCode = 0, downCodes = [0] } = c;
+  const { origin = 'https://rc.example', reach = null, answers = {}, probes = [['home', { path: '/' }], ['player', { path: '/player/1', has: ['rc'] }]], upCode = 0, downCodes = [0], stopped = false } = c;
   const pv = { up: ['mise', 'run', 'up'], down: ['mise', 'run', 'down'], origin, ...(reach ? { reach } : {}) };
   const events = [];
   const turns = {};
@@ -152,9 +152,40 @@ export async function previewDrive(c = {}) {
       return Promise.resolve({ status: a, body: path === '/' ? '' : 'rc', location: null });
     },
     sleep: (ms) => { t += ms; return Promise.resolve(); },
-    now: () => t, say: () => {}, stopped: () => false, interrupted: () => false,
+    now: () => t, say: (m) => { if (c.sayEvents) events.push(`say ${m}`); }, stopped: () => stopped, interrupted: () => false,
   };
   const { bad, downCode } = await previewRun(pv, io, previewProbes(Object.fromEntries(probes)), 'stopped by a signal');
   const runs = events.reduce((a, e) => (a.at(-1)?.[0] === e ? a.at(-1)[1]++ : a.push([e, 1]), a), []).map(([e, n]) => (n > 1 ? `${e} x${n}` : e));
   return { events: runs, bad, downCode, waited: Math.round(t / 1000), deadline: previewAnswerWait / 1000 };
 }
+
+// The cancel marker made ready before `up` (cron.js previewMarkerReset) on a stand-in for the filesystem: `kind` "none" (nothing there: remove says NotFound), "stale" (a leftover: removed), "folder" (a folder
+// there: remove refuses). `removed` says whether a remove was asked.
+export function markerReset(kind) {
+  let removed = false;
+  const remove = () => {
+    removed = true;
+    if (kind === 'none') throw Object.assign(new Error('no such file'), { name: 'NotFound' });
+    if (kind === 'folder') throw Object.assign(new Error('Directory not empty'), { name: 'Error' });
+  };
+  return { said: previewMarkerReset({ remove }, '/state/preview.cancel.1'), removed };
+}
+// The marker written (cron.js previewMarkerWrite): `write` fails or not, `say` throws or not. It is asked twice: one line is said, whatever happens, and nothing throws.
+export function markerWrite(c = {}) {
+  const { writeFails = false, sayThrows = false } = c;
+  const said = [], wrote = [];
+  const io = { write: (f, _t) => { if (writeFails) throw new Error('No space left on device'); wrote.push(f); }, say: (m) => { if (sayThrows) throw new Error('log gone'); said.push(m); } };
+  const told = { done: false };
+  const first = previewMarkerWrite(io, '/state/preview.cancel.1', 'cancelled', told);
+  const second = previewMarkerWrite(io, '/state/preview.cancel.1', 'cancelled', told);
+  return { first, second, wrote: wrote.length, said: said.length, line: said[0]?.includes('could not be written') ?? false };
+}
+
+// PRONTO-1076: the markers of runs that are gone, by name (`alive`: the pids that answer).
+export const markersGone = (names, alive) => previewMarkersGone(names, (pid) => alive.includes(pid));
+
+// PRONTO-3281: the run `install` and `uninstall` refuse to cut short: the pid in the lock's pid file when that process is alive, else 0; a missing pid file is no run, any other error is thrown.
+export const liveRunOf = ({ text, alive, code }) => {
+  const io = { readFile: () => { if (code) throw Object.assign(new Error(`${code}: read`), { code }); return text; }, alive: (pid) => alive.includes(pid) };
+  try { return liveRun(io, "/state/lock"); } catch (e) { return `threw ${e.message}`; }
+};

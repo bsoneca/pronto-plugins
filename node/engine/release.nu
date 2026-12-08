@@ -25,7 +25,7 @@
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
-#  12  the Deployments (crud always rolls), their rollouts
+#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
@@ -428,6 +428,41 @@ export def stamp-secret-hashes [deployments: list, digests: record]: nothing -> 
 			$d | upsert spec.template.metadata.annotations $ann
 		}
 	}
+}
+
+# The Dapr Configuration a Deployment's pods read (`dapr.io/config`) is read live, after step 6 applied it, and its uid and generation are
+# stamped on the pod template (`pronto.dev/dapr-config`): a Configuration that drifted and was put back by the apply has a new generation,
+# and one deleted and made again a new uid, so the pods that started during the drift (and loaded its policy) roll. With no drift the stamp is the
+# same release to release and nothing extra rolls; the generation, not the resourceVersion, so the operator's own writes do not roll them. A
+# Configuration a template names that is not there fails the release before the apply, naming it. A Deployment that names none is left as it is.
+export def stamp-dapr-config [deployments: list, namespace: string]: nothing -> list {
+	let named = {|d| $d | get -o spec.template.metadata.annotations | default {} | get -o "dapr.io/config" }
+	mut live: any = {}
+	for n in ($deployments | each {|d| do $named $d } | where {|n| $n != null } | uniq) {
+		let r = (read-dapr-config $n $namespace)
+		let at = ($r.stdout | str trim)
+		if $r.exit_code != 0 or $at in ["" "/"] { error make {msg: $"the Dapr Configuration ($n) that a Deployment names \(dapr.io/config) cannot be read in ($namespace): ($r.stderr | str trim)"} }
+		$live = ($live | upsert $n $at)
+	}
+	let found = $live
+	$deployments | each {|d|
+		let n = (do $named $d)
+		if $n == null { $d } else {
+			$d | upsert spec.template.metadata.annotations (($d | get -o spec.template.metadata.annotations | default {}) | upsert "pronto.dev/dapr-config" ($found | get $n))
+		}
+	}
+}
+
+# A Dapr Configuration's `uid/generation`, read with a 20 s request timeout and up to three attempts when the API fails for a reason that may
+# pass (a dropped connection, a timeout); a Configuration that is not there (NotFound) or a read that is refused (Forbidden) is answered at once.
+def read-dapr-config [name: string, namespace: string]: nothing -> record {
+	mut r: any = null
+	for i in 1..3 {
+		$r = (^kubectl get configurations.dapr.io $name -n $namespace --request-timeout=20s -o "jsonpath={.metadata.uid}/{.metadata.generation}" | complete)
+		if $r.exit_code == 0 or ($r.stderr =~ '(?i)notfound|not found|forbidden') or $i == 3 { break }
+		sleep 1sec
+	}
+	$r
 }
 
 def data-digest [o: record]: nothing -> string {
@@ -972,7 +1007,7 @@ def renew-lease [node: record, lease: string, --before-live] {
 # What the prune did, in the release's ConfigMap: `pruned` "true", "false" or "pending" (the collection was deferred, to be retried), and `prune_error` (empty on success).
 export def record-prune [node: record, failure: any, pending: string = ""] {
 	let data = if $failure != null { {pruned: "false", prune_error: ($failure | into string | str substring 0..499)} } else if ($pending | is-not-empty) { {pruned: "pending", prune_error: $"collection deferred: ($pending)" } } else { {pruned: "true", prune_error: ""} }
-	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw)
+	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw) --request-timeout=20s
 }
 
 # --- the release ---
@@ -1609,7 +1644,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 11b. what each Deployment reads is stamped on its pod template, so a changed Secret rolls the pods that read it
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
-			let stamped = (stamp-secret-hashes $rolled $digests)
+			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
 			apply-objects $stamped $ns
 			ensure-replicas $quiesced $ns
 			let runtime_names = ($runtime_services | columns)
@@ -1805,6 +1840,46 @@ export def error-text [e: record]: nothing -> string {
 	[$e.msg (if $labels != "" { $": ($labels)" } else { "" }) (if $help != "" { $" \(($help)\)" } else { "" })] | str join ""
 }
 
+# Whether the node's API answers through the KUBECONFIG in the environment: one request, 15 s at most (a tunnel whose ssh lives
+# but is hung answers nothing, and ssh's own check of its process does not see it).
+def api-answers []: nothing -> bool {
+	(^kubectl get --raw /readyz --request-timeout=15s | complete).exit_code == 0
+}
+
+# `body` run where the node's API answers: through the release's own tunnel (the KUBECONFIG in the environment) when it does, else
+# through one new tunnel of its own, opened once. A new tunnel whose API does not answer either fails the call, with no third try.
+def with-answering-api [node: record, body: closure]: nothing -> any {
+	if (api-answers) { return (do $body) }
+	print -e $"node: (stamp) the node's API does not answer through the release's tunnel: opening a new one, once"
+	tunnel with-tunnel $node.api $node.build {|again|
+		let kubeconfig = (tunnel kubeconfig $node.context $again.api)
+		try {
+			with-env {KUBECONFIG: $kubeconfig} {
+				if not (api-answers) { error make {msg: "the node's API does not answer through a new tunnel either"} }
+				do $body
+			}
+		} finally { rm -f $kubeconfig }
+	}
+}
+
+# The bookkeeping that follows a prune of a release that is live and whose own record is written (record-release): the collector's
+# lock freed after a failed prune, the release's registry lease deleted, the prune's outcome recorded. It is never a failure of the
+# release: what could not be done is answered, as text for the MAINTENANCE FAILED status (empty when all was done), and the
+# outcome is recorded with it. Every step runs over an API that answers (`with-answering-api`).
+export def settle-maintenance [node: record, lease: string, holder: string, failure: any, pending: string]: nothing -> string {
+	let steps = {||
+		# A lock the prune kept on purpose (its work may still run) is never freed here: it expires.
+		let lock = if $failure != null and not (registry lock-kept $failure) { try { registry lock-release $node.build $holder; null } catch {|e| $"the registry's collection lock ($holder) was not released: (error-text $e)" } } else { null }
+		let gone = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $"the registry lease ($lease) was not released: (error-text $e)" } } else { null }
+		# The recorded text is cut to 500 characters: the prune's own error is cut first so the notes after it fit.
+		let found = ([(($failure | default "") | str substring 0..249) ($lock | default "") ($gone | default "")] | where {|t| $t != "" })
+		let unrecorded = (try { if ($found | is-not-empty) { record-prune $node ($found | str join "; ") } else { record-prune $node null $pending }; null } catch {|e| $"the prune's outcome could not be recorded: ($e.msg)" })
+		($found | append $unrecorded | compact | where {|t| $t != "" })
+	}
+	let notes = (try { with-answering-api $node $steps } catch {|e| [(($failure | default "") | str substring 0..249) $"the registry's bookkeeping was not done \(the collection lock, the release's lease, the prune's outcome\): ($e.msg)"] | where {|t| $t != "" } })
+	$notes | str join "; "
+}
+
 # A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
 # lease left behind blocks every other release's registry maintenance for an hour, so it is deleted over a tunnel of its own
 # (one login, as the release's). A failure for any other reason is `why`, as it was; answers null once the lease is gone.
@@ -1976,6 +2051,9 @@ def main [
 					# no other release collects the registry's garbage under its pushes (registry.nu).
 					let lease = if (not $check) or $build { registry lease-acquire $node.build $node.name $node.namespace } else { "" }
 					mut maintenance = ""
+					mut live = false
+					mut pruned: any = {failure: null, pending: ""}
+					let holder = (registry collector-name)
 					let body_failure = (try {
 						# 2. build, or placeholders for a check
 						renew-lease $node $lease --before-live
@@ -1990,31 +2068,36 @@ def main [
 						renew-lease $node $lease --before-live
 						release-app $app_info $node $meta $compose $facts $secrets $pushed --check=$check --adopt=$adopt --schema-from $schema_from
 						renew-lease $node $lease
-						# 16. prune: the release is live, so a failure here does not undo it; it is recorded beside the release
-						# (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed
+						# 16. prune: the release is live and its record written, so a failure here does not undo it: it is recorded beside
+						# the release (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed. The
+						# bookkeeping after it (the lock, the lease, the record of the outcome) is `settle-maintenance`, below.
 						if not $check {
+							$live = true
 							mut pending = ""
-							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease); null } catch {|e|
+							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease --holder $holder); null } catch {|e|
 								print -e $"node: (stamp) MAINTENANCE FAILED: the node's registry was not pruned, the release is live: ($e.msg)"
 								$e.msg
 							})
-							let unrecorded = (try { record-prune $node $failure $pending; null } catch {|e| $e.msg })
-							if $unrecorded != null { error make {msg: $"the release is live, but the prune's outcome could not be recorded: ($unrecorded)"} }
-							$maintenance = ($failure | default "")
+							$pruned = {failure: $failure, pending: $pending}
 						}
 						null
 					} catch {|e| (error-text $e) })
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
-					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
-					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
+					# hour) without turning a live release into a plain failure. A release that is live (`$live`, set after its own
+					# record was written in release-app) leaves the lock, the lease and the outcome to `settle-maintenance`: "released,
+					# maintenance failed" (status 3). A body that failed (nothing is live) says its lease too.
+					let lease_failure = if $lease != "" and not ($live and $body_failure == null) { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
 					if $lease_failure != null {
 						let why = $"the registry lease ($lease) was not released: ($lease_failure)"
-						$maintenance = (if ($maintenance | is-not-empty) { $"($maintenance); ($why)" } else { $why })
-						try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" }
+						$maintenance = $why
+						# a check released nothing: the live release's record says nothing of it, so no outcome is written there
+						if not $check { try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" } }
+					}
+					if $live and $body_failure == null {
+						$maintenance = (settle-maintenance $node $lease $holder $pruned.failure $pruned.pending)
 					}
 					if ($maintenance | is-empty) { null } else { $maintenance }
 				}
@@ -2024,7 +2107,11 @@ def main [
 		}
 	})
 	if $maintenance_failure != null {
-		print -e $"node: (stamp) released, but the registry maintenance failed, which pronto-release records and --serving reports: ($maintenance_failure)"
+		if $check {
+			print -e $"node: (stamp) MAINTENANCE FAILED: the check released nothing, but its registry lease was left behind, which blocks the registry's maintenance for an hour: ($maintenance_failure)"
+		} else {
+			print -e $"node: (stamp) MAINTENANCE FAILED: released, but the registry maintenance failed, which pronto-release records, when that write landed, and --serving reports: ($maintenance_failure)"
+		}
 		exit 3
 	}
 }

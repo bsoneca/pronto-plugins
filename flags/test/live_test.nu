@@ -1260,15 +1260,15 @@ let dbsql = $"($dir)/db.sql"
 def dbspec [] {
 	$"package drill
 flags: drill_break_checkout: {default: false, local: true}
-flagsLive: {dir: \"flagstore\", url: \"https://drill.example\", database: \"test -z $DB_FAIL || { echo refused >&2; exit 3; }; cat >> ($dbsql)\"}
+flagsLive: {dir: \"flagstore\", url: \"https://drill.example\", database: \"test -z $DB_FAIL || { echo refused >&2; exit 3; }; test -z $DB_ECHO || exec cat; python3 ($here)/fake_db.py ($dbsql)\"}
 " | save -f $"($drill)/flags_spec.cue"
 }
-def puts [] { if ($dbsql | path exists) { open --raw $dbsql | lines | where {|l| $l | str starts-with "SELECT pronto_flags.put(" } } else { [] } }
-def put-doc [line: string] { $line | str replace "SELECT pronto_flags.put('" "" | str replace "'::jsonb, 'drill.example');" "" | str replace -a "''" "'" | from json }
+def puts [] { if ($dbsql | path exists) { open --raw $dbsql | lines | where {|l| $l | str starts-with "DO $pf$ DECLARE d jsonb := '" } } else { [] } }
+def put-doc [line: string] { $line | parse -r "(?s):= '(?<d>.*)'::jsonb; BEGIN" | get 0.d | str replace -a "''" "'" | from json }
 dbspec
 let dp = (dlive [push $drill --untested "the database" --sync drill_break_checkout])
 check ($dp.exit_code == 0 and (puts | length) == 1 and ($dp.stdout | str contains "written to the database")) "database: a push puts the document"
-check ((put-doc (puts | last)) == (open $"($store)/flags.json") and ((puts | last) | str ends-with "'drill.example');")) "database: the document written, with flagsLive.url's host"
+check ((put-doc (puts | last)) == (open $"($store)/flags.json") and ((puts | last) | str contains "PERFORM pronto_flags.put_both(d, 'drill.example'); ELSE PERFORM pronto_flags.put(d, 'drill.example');")) "database: the document written, with flagsLive.url's host"
 let drb = (dlive [rollback $drill])
 check ($drb.exit_code == 0 and (puts | length) == 2 and (put-doc (puts | last)) == (open $"($store)/flags.json")) "database: a rollback puts the version it restored"
 let nv3 = (dversions)
@@ -1276,6 +1276,19 @@ let ddry = (dlive [rollback $drill] {PRONTO_FLAGS_DRY_RUN: "1"})
 check ($ddry.exit_code == 0 and (puts | length) == 2 and (dversions) == $nv3) "database: a dry run writes nothing there"
 let dfail = (dlive [rollback $drill] {DB_FAIL: "1"})
 check ($dfail.exit_code != 0 and ($dfail.stderr | str contains "the database write through") and ($dfail.stderr | str contains "refused") and (puts | length) == 2) "database: a write that fails there fails the push"
+# A command that echoes what it was sent (or exits 0 and says nothing) has not confirmed: the digest is computed by the database.
+let nv_echo = (dversions)
+let decho = (dlive [rollback $drill] {DB_ECHO: "1"})
+check ($decho.exit_code != 0 and ($decho.stderr | flat | str contains "did not confirm it") and (puts | length) == 2) "database: a command that echoes the SQL back is not a confirmation, for an app that did not opt in either"
+# A kubeconfig mirror beside flagsLive.database is refused before anything is written, the bucket included.
+let nv_kc = (dversions)
+$"package drill
+flags: drill_break_checkout: {default: false, local: true}
+flagsLive: {dir: \"flagstore\", url: \"https://drill.example\", database: \"python3 ($here)/fake_db.py ($dbsql)\", mirrors: [{kubeconfig: \"/nonexistent/kubeconfig\", namespace: \"drill\", configMap: \"drill-flags\"}]}
+" | save -f $"($drill)/flags_spec.cue"
+let dkc = (dlive [push $drill --untested "x" --sync drill_break_checkout])
+check ($dkc.exit_code != 0 and ($dkc.stderr | flat | str contains "beside a kubeconfig mirror") and (dversions) == $nv_kc) "database: a kubeconfig mirror beside flagsLive.database is refused before the bucket is written"
+dbspec
 
 # ---- PRONTO-680: a push merges over the live flags (keep-live) and a release record lets a retired one go ----
 
@@ -1349,13 +1362,13 @@ def kspec [defs: record] {
 		let d = if ($v | describe | str starts-with "record") { $v } else { {default: $v} }
 		let acc = if ($d.accounts? | default [] | is-empty) { "" } else { $", accounts: ($d.accounts | to json -r)" }
 		$"flags: ($k): {default: ($d.default), local: true($acc)}\n" } | str join)
-	$"package drill\nflags: drill_break_checkout: {default: false, local: true}\n($body)flagsLive: {dir: \"flagstore\", url: \"https://drill.example\", database: \"cat >> ($dbsql)\", mirrors: [{ssh: \"ops@node.example\", namespace: \"drill\", configMap: \"drill-flags\"}]}\n" | save -f $"($drill)/flags_spec.cue"
+	$"package drill\nflags: drill_break_checkout: {default: false, local: true}\n($body)flagsLive: {dir: \"flagstore\", url: \"https://drill.example\", database: \"python3 ($here)/fake_db.py ($dbsql)\", mirrors: [{ssh: \"ops@node.example\", namespace: \"drill\", configMap: \"drill-flags\"}]}\n" | save -f $"($drill)/flags_spec.cue"
 }
 def klive [args: list<string>, extra: record = {}] { dlive $args ({PATH: ([$bin] | append $env.PATH), FLAGS_OFREP_CMD: $"python3 ($here)/fake_ofrep.py", FAKE_OFREP_FILE: $"($store)/flags.json"} | merge $extra) }
 def kflags [] { open $"($store)/flags.json" | get flags }
 def kdef [f: string] { (kflags | get $f).variants.default }
-def kputs [] { if ($dbsql | path exists) { open --raw $dbsql | lines | where {|l| $l | str starts-with "SELECT pronto_flags.put(" } } else { [] } }
-def kdoc [line: string] { $line | str replace "SELECT pronto_flags.put('" "" | str replace "'::jsonb, 'drill.example');" "" | str replace -a "''" "'" | from json }
+def kputs [] { if ($dbsql | path exists) { open --raw $dbsql | lines | where {|l| $l | str starts-with "DO $pf$ DECLARE d jsonb := '" } } else { [] } }
+def kdoc [line: string] { $line | parse -r "(?s):= '(?<d>.*)'::jsonb; BEGIN" | get 0.d | str replace -a "''" "'" | from json }
 kspec {}
 klive [push $drill --untested "base" --sync drill_break_checkout] | ignore
 kspec {ka: false, kb: false, kc: false}
@@ -1917,5 +1930,8 @@ flags: xc: {default: false, local: true, after: ["xa"]}
 let pc3 = (pclive [push $pc --flip xb --untested "x"])
 check ($pc3.exit_code != 0 and ($pc3.stderr | flat | str contains "xb waits, through `after`, for itself")) "prerequisites: a three-flag cycle is refused too"
 
+# The opted-in app's push-level cases run on a real database engine: test/upstream_live_test.nu (fake_pg.ts).
+# An app that did not opt in keeps its database written as before, but inside BEGIN ... COMMIT and confirmed by the digest, with no preflight.
+check (not (open --raw $dbsql | lines | any {|l| $l == "ROLLBACK;" }) and (open --raw $dbsql | lines | any {|l| $l == "COMMIT;" }) and (open --raw $dbsql | str contains "ELSE PERFORM pronto_flags.put(d,")) "not opted in: the DO block is written inside BEGIN ... COMMIT, never preflighted"
 rm -rf $dir
 print "flags: live commands pass"
