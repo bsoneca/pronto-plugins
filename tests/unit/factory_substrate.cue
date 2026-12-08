@@ -397,10 +397,13 @@ cases: {
 		{call: "factoryrun.evaluateChangedFiles", args: [{commitCount: 0, diffOk: true, diffStdout: "", headOk: true, headSha: "0123456789abcdef0123456789abcdef01234567", ancestorOk: true, allowEmptyDiff: false}], holds: {ok: false}},
 	]}
 	"factory substrate: secretDeleteSucceeded accepts only a confirmed delete or NotFound": {suite: "factory", steps: [
-		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}], expect: true},
-		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}], expect: true},
-		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-x\" in atespace \"pronto-factory\" has no egress policy"}], expect: true},
-		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "connection refused"}], expect: false},
-		{call: "factoryrun.secretDeleteSucceeded", args: [{}], expect: false},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: true, stderr: ""}, "claude-oauth"], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"claude-oauth\" not found"}, "claude-oauth"], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-x\" in atespace \"pronto-factory\" has no egress policy"}, "fb-x"], expect: true},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "connection refused"}, "claude-oauth"], expect: false},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "error: context \"x\" not found"}, "claude-oauth"], expect: false, why: "a missing kube context is not proof the Secret is gone"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "sh: kubectl: not found"}, "claude-oauth"], expect: false, why: "a missing binary is not proof either"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"other\" not found"}, "claude-oauth"], expect: false, why: "NotFound for another object proves nothing"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{}, "claude-oauth"], expect: false},
 	]}
 }

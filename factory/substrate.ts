@@ -566,7 +566,7 @@ async function deleteClaudeSecret(transport: "host" | "colima", profile: string,
       "delete", "secret", substrateCfg.secret.name,
       "-n", substrateCfg.secret.namespace, "--ignore-not-found",
     ], { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
-    if (secretDeleteSucceeded(res)) return;
+    if (secretDeleteSucceeded(res, substrateCfg.secret.name)) return;
     last = String(res.stderr ?? "").trim();
     await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
   }
@@ -578,10 +578,10 @@ async function teardownActor(transport: "host" | "colima", profile: string, acto
   const leaks: string[] = [];
   const pol = await runKubectl(transport, profile, ["ate", "delete", "egress-policy", actor, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
     .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
-  if (!secretDeleteSucceeded(pol)) leaks.push(`egress-policy/${actor}: ${String(pol.stderr ?? "").trim()}`);
+  if (!secretDeleteSucceeded(pol, actor)) leaks.push(`egress-policy/${actor}: ${String(pol.stderr ?? "").trim()}`);
   const act = await runKubectl(transport, profile, ["ate", "delete", "actor", actor, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
     .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
-  if (!secretDeleteSucceeded(act)) leaks.push(`actor/${actor}: ${String(act.stderr ?? "").trim()}`);
+  if (!secretDeleteSucceeded(act, actor)) leaks.push(`actor/${actor}: ${String(act.stderr ?? "").trim()}`);
   return leaks;
 }
 

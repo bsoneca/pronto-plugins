@@ -542,10 +542,17 @@ export function evaluateChangedFiles({
   return { ok: true, reason: null, changedFiles };
 }
 
-/** True when a kubectl/ate delete result proves the object is gone (deleted, NotFound, or an actor without an egress policy). */
-export function secretDeleteSucceeded(res) {
+/** True when a kubectl/ate delete result proves the object is gone: deleted, the API server's NotFound
+ * for the named object, or an actor without an egress policy. A bare "not found" (a missing context,
+ * binary or file) is not proof.
+ * @param {{ ok?: boolean, stderr?: string }} res
+ * @param {string} [name] the object the delete named
+ */
+export function secretDeleteSucceeded(res, name = "") {
   if (res?.ok === true) return true;
-  return /not\s*found|has no egress policy/i.test(String(res?.stderr ?? ""));
+  const err = String(res?.stderr ?? "");
+  if (/has no egress policy/i.test(err)) return true;
+  return Boolean(name) && err.includes("(NotFound)") && err.includes(`"${name}"`);
 }
 
 /** Classifies one TCP probe outcome (also run as source text inside the actor).
