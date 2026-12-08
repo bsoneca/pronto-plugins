@@ -1,0 +1,13 @@
+say:
+  lint:
+    rulemap:
+      builtin: null
+      cue:
+        cmds:
+          - do: "cue vet -c ."
+  test:
+    rulemap:
+      builtin: null
+      cue:
+        cmds:
+          - do: "cue export . -e code --out json > /dev/null"

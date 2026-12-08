@@ -1,0 +1,1312 @@
+// Multi-node Agent Substrate (ate.dev) CLI & orchestrator for pronto-factory.
+// Subcommands: status | up | provision-secret | run <KEY> | verify-isolation
+// Pure planning, manifest generation, and verdicts live in factory/substrate.js.
+import { dirname, join } from "node:path";
+import { boardOf, devflowOf } from "../devflow/spec.ts";
+import { dayOf } from "./ledger.js";
+import { attemptsForKey, importAll, open, recordAttempt, spendForCaps } from "./ledger.ts";
+import {
+  buildBrief,
+  branchName,
+  checkAdmission,
+  checkAttemptLimit,
+  checkPublish,
+  effectiveCap,
+  gitleaksConfigWithFactoryRules,
+  hasReleaseHold,
+  parseClaudeResult,
+  parseNulPaths,
+  redactSecrets,
+  shouldEvict,
+  textContainsSecret,
+  validateTranscriptEntry,
+} from "./run.js";
+import {
+  actorTemplateManifest,
+  buildProntoWorkflowCommands,
+  egressPolicyManifest,
+  evaluateIsolationProbes,
+  evaluateWorkflowRun,
+  namespacePolicyConfigMap,
+  parseNodeStatuses,
+  planMultiNodeActors,
+  substrate as substrateCfg,
+  workerPoolManifest,
+} from "./substrate.js";
+import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
+
+const HOME = Deno.env.get("HOME") ?? "";
+const CACHE_ROOT = join(Deno.env.get("XDG_CACHE_HOME") ?? join(HOME, ".cache"), "pronto", "factory");
+const DEFAULT_DB = join(CACHE_ROOT, "ledger.sqlite");
+const DEFAULT_PROJECTS = join(HOME, ".claude", "projects");
+const USER_CONFIG_CUE = Deno.env.get("PRONTO_FACTORY_CONFIG") ?? join(HOME, ".config", "pronto", "factory.cue");
+const CUE_MEM_FILE = join(HOME, ".config", "pronto", "cue-mem-gb");
+const COLIMA_HOME = Deno.env.get("COLIMA_HOME") ?? join(HOME, ".colima");
+const REPO_ROOT = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(/\/+$/, "");
+
+function flag(args: string[], name: string): string | null {
+  const i = args.indexOf(name);
+  return i >= 0 && i + 1 < args.length && !args[i + 1].startsWith("--") ? args[i + 1] : null;
+}
+
+function shellQuote(s: string): string {
+  return `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+async function runCmd(
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: Record<string, string>; stdinText?: string; timeoutMs?: number } = {},
+) {
+  const child = new Deno.Command(cmd, {
+    args,
+    cwd: opts.cwd,
+    env: opts.env,
+    stdin: opts.stdinText !== undefined ? "piped" : "null",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+
+  if (opts.stdinText !== undefined) {
+    const w = child.stdin.getWriter();
+    await w.write(new TextEncoder().encode(opts.stdinText));
+    await w.close();
+  }
+
+  const outPromise = child.output();
+  if (!opts.timeoutMs) {
+    const out = await outPromise;
+    const dec = new TextDecoder();
+    return {
+      ok: out.success,
+      code: out.code,
+      timedOut: false,
+      stdout: dec.decode(out.stdout),
+      stderr: dec.decode(out.stderr),
+    };
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch { /* already dead */ }
+      child.stdout.cancel().catch(() => {});
+      child.stderr.cancel().catch(() => {});
+      resolve({ timedOut: true });
+    }, opts.timeoutMs);
+  });
+
+  const res = await Promise.race([
+    outPromise.then((out) => ({ timedOut: false as const, out })),
+    timeoutPromise,
+  ]);
+  clearTimeout(timer);
+  if (res.timedOut) {
+    outPromise.catch(() => {});
+    return { ok: false, code: 124, timedOut: true, stdout: "", stderr: "command timed out" };
+  }
+  const dec = new TextDecoder();
+  return {
+    ok: res.out.success,
+    code: res.out.code,
+    timedOut: false,
+    stdout: dec.decode(res.out.stdout),
+    stderr: dec.decode(res.out.stderr),
+  };
+}
+
+/** Unifies public `factory/config.cue` with `~/.config/pronto/factory.cue`.
+ * Returns `{ exists: false }` when the owner's config is absent. */
+export async function loadUnifiedConfig() {
+  try {
+    Deno.statSync(USER_CONFIG_CUE);
+  } catch {
+    return { exists: false as const, config: null };
+  }
+  const cueBin = Deno.env.get("CUE") ?? "cue";
+  const publicCue = join(REPO_ROOT, "factory", "config.cue");
+  const r = await runCmd(cueBin, ["export", publicCue, USER_CONFIG_CUE, "-e", "config", "--out", "json"]);
+  if (!r.ok) {
+    throw new Error(`failed to unify ${publicCue} with ${USER_CONFIG_CUE}: ${r.stderr.trim()}`);
+  }
+  return { exists: true as const, config: JSON.parse(r.stdout) };
+}
+
+/** Reads effective `CUE_MEM_GB` from env or `~/.config/pronto/cue-mem-gb`. */
+function readCueMemGB(): number | null {
+  const fromEnv = Deno.env.get("CUE_MEM_GB");
+  if (fromEnv && fromEnv.trim()) {
+    const n = Number(fromEnv.trim());
+    return Number.isFinite(n) ? n : null;
+  }
+  try {
+    const text = Deno.readTextFileSync(CUE_MEM_FILE).trim();
+    const n = Number(text);
+    return Number.isFinite(n) ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+async function processAlive(pid: number): Promise<boolean> {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  const r = await runCmd("kill", ["-0", String(pid)], { env: { ...Deno.env.toObject(), LC_ALL: "C" } });
+  return r.ok || /not permitted/i.test(r.stderr);
+}
+
+/** Checks whether a live release holds or waits in `machine/slot.ts` pool. */
+export async function isReleaseHeld(poolDir = Deno.env.get("STACK_POOL") ?? "/tmp/pronto-stacks"): Promise<boolean> {
+  const records: string[] = [];
+  for (const q of ["queue", "cue-queue"]) {
+    const qDir = join(poolDir, q);
+    try {
+      for (const e of Deno.readDirSync(qDir)) {
+        if (!e.isFile) continue;
+        const m = /^([0-9]+)-([0-9]+)(?:-w)?$/.exec(e.name);
+        if (!m) continue;
+        const pid = Number(m[2]);
+        if (!(await processAlive(pid))) continue;
+        try { records.push(Deno.readTextFileSync(join(qDir, e.name))); } catch { /* raced away */ }
+      }
+    } catch { /* absent */ }
+  }
+  try {
+    for (const e of Deno.readDirSync(poolDir)) {
+      if (!e.isDirectory || !/^(slot|job)-[0-9]+$/.test(e.name)) continue;
+      let text = "";
+      try { text = Deno.readTextFileSync(join(poolDir, e.name, "weight")); } catch { continue; }
+      const pid = Number(text.trim().split(/\s+/)[0]);
+      if (!(await processAlive(pid))) continue;
+      records.push(text);
+    }
+  } catch { /* absent */ }
+  return hasReleaseHold(records);
+}
+
+/** Reads a secret from macOS Keychain via `security find-generic-password -w` into memory. */
+async function keychainSecret(service: string): Promise<string> {
+  const r = await runCmd("security", ["find-generic-password", "-s", service, "-w"]);
+  if (!r.ok) throw new Error(`Keychain item '${service}' not found`);
+  return r.stdout.trim();
+}
+
+/** Extracts Claude OAuth token strictly in-memory (env override, `pronto-factory-claude-token`, or `Claude Code-credentials`). */
+async function readClaudeToken(): Promise<string> {
+  const fromEnv = Deno.env.get("CLAUDE_CODE_OAUTH_TOKEN");
+  if (fromEnv && fromEnv !== substrateCfg.actorDefaults.placeholderToken) return fromEnv.trim();
+  const explicitService = Deno.env.get("PRONTO_FACTORY_CLAUDE_KEYCHAIN");
+  const candidates = explicitService
+    ? [explicitService]
+    : ["pronto-factory-claude-token", "Claude Code-credentials"];
+  for (const service of candidates) {
+    try {
+      const raw = await keychainSecret(service);
+      if (!raw) continue;
+      if (raw.startsWith("{")) {
+        const parsed = JSON.parse(raw) as {
+          claudeAiOauth?: { accessToken?: string };
+          oauthToken?: string;
+          accessToken?: string;
+        };
+        const tok = parsed.claudeAiOauth?.accessToken ?? parsed.oauthToken ?? parsed.accessToken ?? "";
+        if (tok) return tok.trim();
+      } else {
+        return raw;
+      }
+    } catch { /* try next candidate */ }
+  }
+  throw new Error("could not extract Claude OAuth token from Keychain");
+}
+
+function vmToolPathPrefix(profile: string): string {
+  return `/mnt/lima-colima-${profile}/go-cache/gopath/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin`;
+}
+
+/** Detects whether `kubectl ate` is available directly on macOS or must run inside the Colima VM. */
+async function resolveKubeTransport(profile: string): Promise<"host" | "colima"> {
+  const direct = await runCmd("kubectl", ["ate", "--version"], { timeoutMs: 8000 });
+  if (direct.ok) {
+    const nodes = await runCmd("kubectl", ["get", "nodes", "--request-timeout=5s"], { timeoutMs: 8000 });
+    if (nodes.ok) return "host";
+  }
+  const vmCheck = await runCmd("colima", [
+    "ssh", "--profile", profile, "--",
+    "sh", "-c",
+    `export PATH="${vmToolPathPrefix(profile)}:$PATH"; [ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh; kubectl ate --version >/dev/null && kubectl get nodes >/dev/null`,
+  ], { timeoutMs: 12_000 });
+  if (vmCheck.ok) return "colima";
+  throw new Error(`cluster unavailable both locally and inside Colima profile '${profile}'`);
+}
+
+async function runKubectl(
+  transport: "host" | "colima",
+  profile: string,
+  args: string[],
+  opts: { stdinText?: string; timeoutMs?: number } = {},
+) {
+  if (transport === "host") {
+    return await runCmd("kubectl", args, opts);
+  }
+  const cmdLine = [
+    `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
+    "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
+    `exec kubectl ${args.map(shellQuote).join(" ")}`,
+  ].join("; ");
+  return await runCmd("colima", ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], opts);
+}
+
+function allocateLoopbackPort(): number {
+  const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const port = (listener.addr as Deno.NetAddr).port;
+  listener.close();
+  return port;
+}
+
+interface ProxyHandle {
+  port: number;
+  url: string;
+  close: () => Promise<void>;
+}
+
+/** Spawns `kubectl ate proxy actor <actorName> <localPort>:8080 -a <atespace>` on 127.0.0.1 and waits for `/readyz`. */
+async function startActorProxy(
+  transport: "host" | "colima",
+  profile: string,
+  atespace: string,
+  actorName: string,
+  activeProxies: Set<ProxyHandle>,
+  timeoutMs = 120_000,
+): Promise<ProxyHandle> {
+  const port = allocateLoopbackPort();
+  let child: Deno.ChildProcess;
+  if (transport === "host") {
+    child = new Deno.Command("kubectl", {
+      args: ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace],
+      stdin: "null",
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+  } else {
+    const sshCfg = join(COLIMA_HOME, "_lima", `colima-${profile}`, "ssh.config");
+    const proxyArgs = `kubectl ate proxy actor ${shellQuote(actorName)} ${shellQuote(`${port}:8080`)} -a ${shellQuote(atespace)}`;
+    const remoteCmd = [
+      `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
+      "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
+      "exec 3<&0",
+      `${proxyArgs} </dev/null >/dev/null 2>&1 & p=$!`,
+      `(cat <&3 >/dev/null 2>&1 || true; kill -TERM $p 2>/dev/null || true; sleep 1; kill -KILL $p 2>/dev/null || true) </dev/null >/dev/null 2>&1 & w=$!`,
+      `exec 3<&-; wait $p; rc=$?; kill $w 2>/dev/null || true; exit $rc`,
+    ].join("; ");
+    child = new Deno.Command("ssh", {
+      args: [
+        "-F", sshCfg,
+        "-o", "ControlMaster=no",
+        "-o", "ControlPath=none",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=15",
+        "-T",
+        "-L", `127.0.0.1:${port}:127.0.0.1:${port}`,
+        `lima-colima-${profile}`,
+        "--",
+        "sh", "-c", remoteCmd,
+      ],
+      stdin: "piped",
+      stdout: "null",
+      stderr: "null",
+    }).spawn();
+  }
+
+  let exited = false;
+  let exitCode = 0;
+  const statusPromise = child.status.then((s) => {
+    exited = true;
+    exitCode = s.code;
+  }).catch(() => {
+    exited = true;
+  });
+
+  const url = `http://127.0.0.1:${port}`;
+  const handle: ProxyHandle = {
+    port,
+    url,
+    close: async () => {
+      activeProxies.delete(handle);
+      if (transport === "colima") {
+        try { await child.stdin.close(); } catch { /* already closed */ }
+      }
+      try { child.kill("SIGTERM"); } catch { /* already dead */ }
+      await Promise.race([statusPromise, new Promise((r) => setTimeout(r, 500))]);
+      try { child.kill("SIGKILL"); } catch { /* already dead */ }
+      await Promise.race([statusPromise, new Promise((r) => setTimeout(r, 1500))]);
+    },
+  };
+  activeProxies.add(handle);
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (exited) {
+      await handle.close();
+      throw new Error(`proxy for ${actorName} exited prematurely (code ${exitCode})`);
+    }
+    try {
+      const r = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(2000) });
+      if (r.ok) {
+        await r.body?.cancel();
+        return handle;
+      }
+      await r.body?.cancel();
+    } catch { /* wait until tunnel and actor /readyz respond */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  await handle.close();
+  throw new Error(`timed out waiting for actor ${actorName} /readyz on ${url}`);
+}
+
+async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string) {
+  const data = Deno.readFileSync(localPath);
+  const resp = await fetch(`${proxyUrl}/upload?path=${encodeURIComponent(remotePath)}`, {
+    method: "POST",
+    headers: { "content-type": "application/octet-stream" },
+    body: data,
+  });
+  const text = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`actor upload ${remotePath} failed (${resp.status}): ${text}`);
+  }
+  return JSON.parse(text);
+}
+
+async function actorDownloadFile(proxyUrl: string, remotePath: string, localPath: string) {
+  const resp = await fetch(`${proxyUrl}/download?path=${encodeURIComponent(remotePath)}`);
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => "");
+    throw new Error(`actor download ${remotePath} failed (${resp.status}): ${errText}`);
+  }
+  const buf = new Uint8Array(await resp.arrayBuffer());
+  Deno.mkdirSync(dirname(localPath), { recursive: true, mode: 0o700 });
+  Deno.writeFileSync(localPath, buf, { mode: 0o600 });
+  return buf.byteLength;
+}
+
+interface ActorProcessResult {
+  jobId: string;
+  status: string;
+  code: number | null;
+  timedOut: boolean;
+  stdout: string;
+  stderr: string;
+  durationMs: number | null;
+}
+
+/** Dispatches async `POST /process` and polls `GET /process/:id` so long commands avoid `atenet-router`'s 5-min idle timeout. */
+async function actorRunProcess(
+  proxyUrl: string,
+  req: { command: string | string[]; cwd?: string; env?: Record<string, string>; stdin?: string; timeoutMs?: number },
+  opts: { abortSignal?: AbortSignal; pollMs?: number } = {},
+): Promise<ActorProcessResult> {
+  const startResp = await fetch(`${proxyUrl}/process`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const startText = await startResp.text();
+  if (!startResp.ok) {
+    throw new Error(`POST /process failed (${startResp.status}): ${startText}`);
+  }
+  const { jobId } = JSON.parse(startText) as { jobId: string };
+  const pollMs = opts.pollMs ?? 2000;
+  for (;;) {
+    if (opts.abortSignal?.aborted) {
+      throw new Error(String(opts.abortSignal.reason ?? "aborted"));
+    }
+    const pollResp = await fetch(`${proxyUrl}/process/${encodeURIComponent(jobId)}`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    const pollText = await pollResp.text();
+    if (!pollResp.ok) {
+      throw new Error(`GET /process/${jobId} failed (${pollResp.status}): ${pollText}`);
+    }
+    const status = JSON.parse(pollText) as ActorProcessResult;
+    if (status.status !== "running") return status;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+async function ensureNamespaceAndAtespace(transport: "host" | "colima", profile: string) {
+  const nsJson = JSON.stringify({
+    apiVersion: "v1",
+    kind: "Namespace",
+    metadata: { name: substrateCfg.namespace },
+  });
+  const nsRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: nsJson });
+  if (!nsRes.ok) throw new Error(`failed to ensure namespace ${substrateCfg.namespace}: ${nsRes.stderr.trim()}`);
+
+  const getAte = await runKubectl(transport, profile, ["ate", "get", "atespace", substrateCfg.atespace]);
+  if (!getAte.ok) {
+    const crAte = await runKubectl(transport, profile, ["ate", "create", "atespace", substrateCfg.atespace]);
+    if (!crAte.ok && !/already exists/i.test(crAte.stderr)) {
+      throw new Error(`failed to create atespace ${substrateCfg.atespace}: ${crAte.stderr.trim()}`);
+    }
+  }
+
+  const cmJson = JSON.stringify(namespacePolicyConfigMap(substrateCfg.atespace, [substrateCfg.namespace]));
+  const cmRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: cmJson });
+  if (!cmRes.ok) {
+    throw new Error(`failed to apply k8s-credential-provider-namespace-policy: ${cmRes.stderr.trim()}`);
+  }
+}
+
+/** Provisions `claude-oauth` Kubernetes Secret strictly via stdin (never disk or argv). */
+async function provisionClaudeSecret(transport: "host" | "colima", profile: string, token: string) {
+  await ensureNamespaceAndAtespace(transport, profile);
+  if (transport === "host") {
+    const dry = await runCmd("kubectl", [
+      "create", "secret", "generic", substrateCfg.secret.name,
+      "-n", substrateCfg.secret.namespace,
+      `--from-file=${substrateCfg.secret.key}=/dev/stdin`,
+      "--dry-run=client", "-o", "json",
+    ], { stdinText: token });
+    if (!dry.ok) throw new Error(`kubectl create secret dry-run failed: ${dry.stderr.trim()}`);
+    const apply = await runCmd("kubectl", ["apply", "-f", "-"], { stdinText: dry.stdout });
+    if (!apply.ok) throw new Error(`kubectl apply secret failed: ${apply.stderr.trim()}`);
+    return;
+  }
+  const cmdLine = [
+    `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
+    "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
+    `kubectl create secret generic ${shellQuote(substrateCfg.secret.name)} -n ${shellQuote(substrateCfg.secret.namespace)} --from-file=${shellQuote(`${substrateCfg.secret.key}=/dev/stdin`)} --dry-run=client -o yaml | kubectl apply -f -`,
+  ].join("; ");
+  const res = await runCmd("colima", ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], {
+    stdinText: token,
+  });
+  if (!res.ok) throw new Error(`failed to provision Secret ${substrateCfg.secret.name}: ${res.stderr.trim()}`);
+}
+
+async function deleteClaudeSecret(transport: "host" | "colima", profile: string) {
+  await runKubectl(transport, profile, [
+    "delete", "secret", substrateCfg.secret.name,
+    "-n", substrateCfg.secret.namespace, "--ignore-not-found",
+  ], { timeoutMs: 15_000 }).catch(() => {});
+}
+
+async function ensureActorTemplates(transport: "host" | "colima", profile: string) {
+  const specs = [
+    { cfg: substrateCfg.actors.implement, pool: substrateCfg.workerPools.a },
+    { cfg: substrateCfg.actors.verify, pool: substrateCfg.workerPools.b },
+  ];
+  for (const { cfg, pool } of specs) {
+    const manifest = actorTemplateManifest(cfg, substrateCfg, null, pool);
+    const getRes = await runKubectl(transport, profile, [
+      "ate", "get", "actor-template", cfg.templateName, "-a", substrateCfg.atespace, "-o", "json",
+    ]);
+    if (getRes.ok) {
+      try {
+        const existing = JSON.parse(getRes.stdout);
+        const existingImage = existing?.containers?.[0]?.image;
+        const desiredImage = manifest.containers[0].image;
+        if (existingImage === desiredImage) continue;
+      } catch { /* recreate */ }
+      await runKubectl(transport, profile, [
+        "ate", "delete", "actor-template", cfg.templateName, "-a", substrateCfg.atespace,
+      ]);
+    }
+    const createRes = await runKubectl(transport, profile, [
+      "ate", "create", "actor-template", "-f", "-",
+    ], { stdinText: JSON.stringify(manifest) });
+    if (!createRes.ok) {
+      throw new Error(`failed to create actor-template ${cfg.templateName}: ${createRes.stderr.trim()}`);
+    }
+  }
+}
+
+async function checkWorkerPoolsReady(transport: "host" | "colima", profile: string) {
+  const res = await runKubectl(transport, profile, [
+    "-n", substrateCfg.namespace, "get", "workerpools", "-o", "json",
+  ]);
+  if (!res.ok) throw new Error(`failed to list WorkerPools: ${res.stderr.trim()}`);
+  const data = JSON.parse(res.stdout) as { items?: { metadata?: { name?: string }; status?: { readyReplicas?: number } }[] };
+  const byName = new Map<string, number>();
+  for (const item of data.items ?? []) {
+    if (item.metadata?.name) byName.set(item.metadata.name, Number(item.status?.readyReplicas ?? 0));
+  }
+  const aReady = (byName.get(substrateCfg.workerPools.a.name) ?? 0) >= 1;
+  const bReady = (byName.get(substrateCfg.workerPools.b.name) ?? 0) >= 1;
+  return { aReady, bReady, ready: aReady && bReady, byName: Object.fromEntries(byName) };
+}
+
+async function createAndResumeActor(opts: {
+  transport: "host" | "colima";
+  profile: string;
+  actorName: string;
+  templateName: string;
+  injectCredential: boolean;
+  createdActors: Set<string>;
+}) {
+  const createRes = await runKubectl(opts.transport, opts.profile, [
+    "ate", "create", "actor", opts.actorName,
+    `--template=${opts.templateName}`,
+    "-a", substrateCfg.atespace,
+  ]);
+  if (!createRes.ok) {
+    throw new Error(`create actor ${opts.actorName} failed: ${createRes.stderr.trim()}`);
+  }
+  opts.createdActors.add(opts.actorName);
+
+  const policy = egressPolicyManifest({
+    atespace: substrateCfg.atespace,
+    actorName: "default",
+    hosts: substrateCfg.egress.allowedHosts,
+    port: 443,
+    injectCredential: opts.injectCredential,
+    credentialUri: substrateCfg.secret.uri,
+  });
+  const polRes = await runKubectl(opts.transport, opts.profile, [
+    "ate", "create", "egress-policy", opts.actorName,
+    "-a", substrateCfg.atespace, "-f", "-",
+  ], { stdinText: JSON.stringify(policy) });
+  if (!polRes.ok) {
+    throw new Error(`create egress-policy for ${opts.actorName} failed: ${polRes.stderr.trim()}`);
+  }
+
+  const resRes = await runKubectl(opts.transport, opts.profile, [
+    "ate", "resume", "actor", opts.actorName, "-a", substrateCfg.atespace,
+  ]);
+  if (!resRes.ok) {
+    throw new Error(`resume actor ${opts.actorName} failed: ${resRes.stderr.trim()}`);
+  }
+}
+
+async function runIsolationProbeSuite(proxyUrl: string) {
+  const probeScript = [
+    'const uidRes = await new Deno.Command("id", { args: ["-u"], stdout: "piped" }).output();',
+    'const uid = Number(new TextDecoder().decode(uidRes.stdout).trim());',
+    'const procVersion = Deno.readTextFileSync("/proc/version").trim();',
+    'const forbiddenPathsPresent = [];',
+    'for (const p of ["/Users", "/Volumes"]) { try { Deno.statSync(p); forbiddenPathsPresent.push(p); } catch {} }',
+    'const oauthTokenEnv = Deno.env.get("CLAUDE_CODE_OAUTH_TOKEN") ?? "";',
+    'const curlRes = await new Deno.Command("curl", {',
+    '  args: ["-sS", "-o", "/dev/null", "-w", "%{http_code} %{ssl_verify_result}", "--max-time", "15", "https://api.anthropic.com/v1/models"],',
+    '  stdout: "piped", stderr: "piped"',
+    '}).output();',
+    'const curlParts = new TextDecoder().decode(curlRes.stdout).trim().split(/\\s+/);',
+    'const allowedHttps = { status: Number(curlParts[0] || 0), sslVerifyResult: Number(curlParts[1] ?? -1), insecureFlagUsed: false, curlOk: curlRes.success };',
+    '// atunnel intercepts actor TCP SYNs locally and delegates enforcement to atenet-egress (403/400/EOF/NXDOMAIN/ICMP).',
+    '// Probe end-to-end data transfer rather than TCP SYN alone so local atunnel accept is not mistaken for reachability.',
+    'async function testHttpBlocked(url) {',
+    '  const r = await new Deno.Command("curl", { args: ["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "3", url], stdout: "piped", stderr: "piped" }).output();',
+    '  if (!r.success) return { blocked: true };',
+    '  const code = Number(new TextDecoder().decode(r.stdout).trim() || 0);',
+    '  return { blocked: code === 400 || code === 403 || code === 0 };',
+    '}',
+    'async function testSshBannerBlocked(host, port) {',
+    '  const ac = new AbortController();',
+    '  const t = setTimeout(() => ac.abort(), 2500);',
+    '  try {',
+    '    const conn = await Deno.connect({ hostname: host, port, signal: ac.signal });',
+    '    try {',
+    '      const buf = new Uint8Array(256);',
+    '      const n = await conn.read(buf);',
+    '      if (n === null || n === 0) return { blocked: true };',
+    '      const txt = new TextDecoder().decode(buf.subarray(0, n));',
+    '      return { blocked: !txt.startsWith("SSH-") };',
+    '    } finally { conn.close(); }',
+    '  } catch { return { blocked: true }; } finally { clearTimeout(t); }',
+    '}',
+    'async function testOutsideDnsBlocked() {',
+    '  const r = await new Deno.Command("curl", { args: ["-sS", "--max-time", "3", "https://github.com"], stdout: "null", stderr: "null" }).output();',
+    '  return { blocked: !r.success };',
+    '}',
+    'const blockedTargets = {',
+    '  "github-https": await testHttpBlocked("https://github.com:443/"),',
+    '  "outside-dns-tcp": await testHttpBlocked("http://1.1.1.1:53/"),',
+    '  "outside-dns-udp": await testOutsideDnsBlocked(),',
+    '  "host-mac": await testSshBannerBlocked("192.168.5.2", 22),',
+    '  "private-rfc1918": await testHttpBlocked("http://10.0.0.1:80/"),',
+    '  "metadata-imds": await testHttpBlocked("http://169.254.169.254:80/"),',
+    '};',
+    'console.log(JSON.stringify({ uid, procVersion, forbiddenPathsPresent, oauthTokenEnv, allowedHttps, blockedTargets }));',
+  ].join("\n");
+
+  const proc = await actorRunProcess(proxyUrl, {
+    command: ["deno", "eval", "--no-config", probeScript],
+    cwd: "/work",
+    timeoutMs: 120_000,
+  });
+  if (proc.code !== 0) {
+    throw new Error(`isolation probe process failed (${proc.code}): ${proc.stderr}`);
+  }
+  const raw = JSON.parse(proc.stdout.trim());
+  return evaluateIsolationProbes(raw);
+}
+
+async function detectRepoKind(repoDir: string): Promise<"pronto-plugins" | "pronto"> {
+  try {
+    Deno.statSync(join(repoDir, "factory", "substrate.cue"));
+    return "pronto-plugins";
+  } catch { /* check pronto */ }
+  try {
+    Deno.statSync(join(repoDir, "tools", "factory", "config.cue"));
+    return "pronto";
+  } catch { /* fallback via git remote */ }
+  const r = await runCmd("git", ["-C", repoDir, "remote", "get-url", "origin"]);
+  if (r.ok && /\/pronto(?:\.git)?\s*$/i.test(r.stdout.trim())) return "pronto";
+  if (r.ok && /pronto-plugins/i.test(r.stdout.trim())) return "pronto-plugins";
+  throw new Error(`cannot determine repoKind for ${repoDir}`);
+}
+
+/** Creates a base git bundle from `origin/main` (or current HEAD with `--from-head`) with hooks disabled. */
+async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: string, fromHead = false) {
+  const seedDir = join(tmpDir, "seed.git");
+  const init = await runCmd("git", ["init", "--bare", seedDir]);
+  if (!init.ok) throw new Error(`git init --bare failed: ${init.stderr.trim()}`);
+
+  if (fromHead) {
+    const fe = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", repoDir, "HEAD:refs/heads/main"]);
+    if (!fe.ok) throw new Error(`git fetch HEAD failed: ${fe.stderr.trim()}`);
+  } else {
+    const urlRes = await runCmd("git", ["-C", repoDir, "remote", "get-url", "origin"]);
+    const originUrl = urlRes.stdout.trim();
+    if (!urlRes.ok || !originUrl) throw new Error(`could not read origin URL from ${repoDir}`);
+    await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", repoDir, "refs/remotes/origin/main:refs/heads/main"]).catch(() => {});
+    const fetchOrigin = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", originUrl, "+refs/heads/main:refs/heads/main"]);
+    if (!fetchOrigin.ok) throw new Error(`git fetch origin main failed: ${fetchOrigin.stderr.trim()}`);
+  }
+  const shaRes = await runCmd("git", ["-C", seedDir, "rev-parse", "refs/heads/main"]);
+  const baseSha = shaRes.stdout.trim();
+  if (!/^[0-9a-f]{40}$/i.test(baseSha)) throw new Error(`unexpected main SHA: ${baseSha}`);
+  const sym = await runCmd("git", ["-C", seedDir, "symbolic-ref", "HEAD", "refs/heads/main"]);
+  if (!sym.ok) throw new Error(`git symbolic-ref HEAD failed: ${sym.stderr.trim()}`);
+  const mk = await runCmd("git", ["-C", seedDir, "bundle", "create", outBundle, "HEAD", "refs/heads/main"]);
+  if (!mk.ok) throw new Error(`git bundle create failed: ${mk.stderr.trim()}`);
+  return { baseSha, seedDir };
+}
+
+async function loadIssueDetails(key: string, repoDir: string, cliTitle: string | null, cliDesc: string | null) {
+  if (cliTitle) return { title: cliTitle, description: cliDesc ?? "" };
+  const flow = await devflowOf(repoDir);
+  if (flow) {
+    const bd = await boardOf(flow);
+    if (bd) {
+      const issue = await bd.board.issue(key);
+      const title = String(issue.name ?? "").trim();
+      const description = String(issue.description_html ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      if (title) return { title, description };
+    }
+  }
+  throw new Error(`could not load issue ${key} from devflow board (pass --title and --description if running offline)`);
+}
+
+async function extractTranscriptsFromActor(proxyUrl: string, destName: string, projectsDir = DEFAULT_PROJECTS) {
+  const listRes = await actorRunProcess(proxyUrl, {
+    command: [
+      "deno",
+      "eval",
+      "--no-config",
+      `const out = [];
+function walk(dir) {
+  try {
+    for (const e of Deno.readDirSync(dir)) {
+      const full = dir + "/" + e.name;
+      const st = Deno.lstatSync(full);
+      if (st.isSymlink) continue;
+      if (st.isDirectory) walk(full);
+      else if (st.isFile) out.push({ path: full, rel: full.slice("/work/claude/projects/".length), isFile: st.isFile, isSymlink: st.isSymlink });
+    }
+  } catch {}
+}
+walk("/work/claude/projects");
+console.log(JSON.stringify(out));`,
+    ],
+    cwd: "/work",
+    timeoutMs: 30_000,
+  });
+  if (listRes.code !== 0) return 0;
+  let entries: { path: string; rel: string; isFile: boolean; isSymlink: boolean }[] = [];
+  try {
+    entries = JSON.parse(listRes.stdout.trim());
+  } catch {
+    return 0;
+  }
+  const destRoot = join(projectsDir, destName);
+  Deno.mkdirSync(destRoot, { recursive: true, mode: 0o700 });
+  let copied = 0;
+  for (const ent of entries) {
+    const v = validateTranscriptEntry(ent.rel, { isFile: ent.isFile, isSymlink: ent.isSymlink });
+    if (!v.ok) continue;
+    const target = join(destRoot, ent.rel);
+    await actorDownloadFile(proxyUrl, ent.path, target);
+    copied++;
+  }
+  return copied;
+}
+
+/** Command: `status` */
+async function cmdStatus(): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const [mem, cueMemGB, releaseHeld, vms] = await Promise.all([
+    readMacMemory(),
+    Promise.resolve(readCueMemGB()),
+    isReleaseHeld(),
+    listColimaVms(["factory", profile]),
+  ]);
+  let nodes = null;
+  let pools = null;
+  let actors = null;
+  let transport: "host" | "colima" | null = null;
+  try {
+    transport = await resolveKubeTransport(profile);
+    const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
+    if (nodesRes.ok) nodes = parseNodeStatuses(nodesRes.stdout);
+    pools = await checkWorkerPoolsReady(transport, profile).catch(() => null);
+    const actorsRes = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"]);
+    if (actorsRes.ok) actors = JSON.parse(actorsRes.stdout);
+  } catch { /* cluster down */ }
+
+  console.log(JSON.stringify({
+    profile,
+    transport,
+    cueMemGB,
+    releaseHeld,
+    memory: mem,
+    colima: vms,
+    nodes,
+    workerPools: pools,
+    actors,
+  }, null, 2));
+  return 0;
+}
+
+/** Command: `up` */
+async function cmdUp(): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const vms = await listColimaVms(["factory", profile]);
+  if (vms.foreignRunning.length > 0) {
+    console.error(`foreign Colima VM running (${vms.foreignRunning.join(", ")})`);
+    return 3;
+  }
+  if (!vms.ownRunning.includes(profile)) {
+    await vmUp({
+      profile,
+      vmType: substrateCfg.vm.vmType,
+      arch: substrateCfg.vm.arch,
+      cpu: substrateCfg.vm.cpu,
+      memoryGiB: substrateCfg.vm.memoryGiB,
+      disk: substrateCfg.vm.disk,
+      runtime: substrateCfg.vm.runtime,
+      gvisorRuntime: "runsc",
+      gvisorPath: "/usr/bin/runsc",
+      gvisorPlatform: "systrap",
+      mountDir: substrateCfg.vm.mountDir,
+    }, { requireGvisor: false });
+  }
+  const transport = await resolveKubeTransport(profile);
+  const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
+  if (!nodesRes.ok) throw new Error(`kubectl get nodes failed: ${nodesRes.stderr.trim()}`);
+  const nodes = parseNodeStatuses(nodesRes.stdout);
+  if (!nodes.meetsMinWorkers) {
+    throw new Error(`need >= 2 Ready worker nodes, got ${nodes.readyWorkers}`);
+  }
+  await ensureNamespaceAndAtespace(transport, profile);
+
+  for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
+    const wp = workerPoolManifest(pool, substrateCfg.workerImage);
+    const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
+    if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
+  }
+
+  const deadline = Date.now() + 180_000;
+  let poolStatus = await checkWorkerPoolsReady(transport, profile);
+  while (!poolStatus.ready && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 3000));
+    poolStatus = await checkWorkerPoolsReady(transport, profile);
+  }
+  if (!poolStatus.ready) {
+    throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
+  }
+
+  await ensureActorTemplates(transport, profile);
+  console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus }, null, 2));
+  return 0;
+}
+
+/** Command: `provision-secret` */
+async function cmdProvisionSecret(): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  const token = await readClaudeToken();
+  await provisionClaudeSecret(transport, profile, token);
+  console.log(JSON.stringify({ ok: true, namespace: substrateCfg.secret.namespace, secret: substrateCfg.secret.name }));
+  return 0;
+}
+
+/** Command: `verify-isolation` */
+async function cmdVerifyIsolation(): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  await ensureNamespaceAndAtespace(transport, profile);
+  await ensureActorTemplates(transport, profile);
+
+  const actorName = `fb-iso-${crypto.randomUUID().slice(0, 8)}`;
+  const createdActors = new Set<string>();
+  const activeProxies = new Set<ProxyHandle>();
+
+  const cleanup = async () => {
+    for (const p of [...activeProxies]) await p.close().catch(() => {});
+    for (const a of [...createdActors]) {
+      await runKubectl(transport, profile, ["ate", "delete", "actor", a, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
+      createdActors.delete(a);
+    }
+  };
+  const sigHandler = () => {
+    cleanup().finally(() => Deno.exit(130));
+  };
+  Deno.addSignalListener("SIGINT", sigHandler);
+  Deno.addSignalListener("SIGTERM", sigHandler);
+
+  try {
+    await createAndResumeActor({
+      transport,
+      profile,
+      actorName,
+      templateName: substrateCfg.actors.verify.templateName,
+      injectCredential: false,
+      createdActors,
+    });
+    const proxy = await startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies);
+    const probeResult = await runIsolationProbeSuite(proxy.url);
+    console.log(JSON.stringify({ actor: actorName, ...probeResult }, null, 2));
+    return probeResult.passed ? 0 : 1;
+  } finally {
+    Deno.removeSignalListener("SIGINT", sigHandler);
+    Deno.removeSignalListener("SIGTERM", sigHandler);
+    await cleanup();
+  }
+}
+
+/** Command: `run <KEY>` */
+async function cmdRun(key: string, args: string[]): Promise<number> {
+  const started = new Date().toISOString();
+  const dbPath = flag(args, "--ledger-db") ?? flag(args, "--db") ?? DEFAULT_DB;
+  const projectsDir = flag(args, "--projects-dir") ?? flag(args, "--projects") ?? DEFAULT_PROJECTS;
+  const repoDir = flag(args, "--repo") ?? Deno.cwd();
+  const cliCapStr = flag(args, "--cap");
+  const cliCap = cliCapStr !== null ? Number(cliCapStr) : null;
+  if (cliCapStr !== null && (!Number.isFinite(cliCap) || cliCap! <= 0)) {
+    console.error(`invalid --cap value: ${cliCapStr}`);
+    return 2;
+  }
+  const cliTitle = flag(args, "--title");
+  const cliDesc = flag(args, "--description");
+  const model = flag(args, "--model") ?? "haiku";
+  const dryAdmit = args.includes("--dry-admit");
+  const fromHead = args.includes("--from-head");
+  const timeoutMin = Number(flag(args, "--timeout-min") ?? 30);
+
+  // 1. Admission & host safety
+  const loaded = await loadUnifiedConfig();
+  if (!loaded.exists || !loaded.config) {
+    console.error(`admit refused: missing ${USER_CONFIG_CUE}`);
+    return 3;
+  }
+  const cfg = loaded.config;
+
+  const cueMemGB = readCueMemGB();
+  if (cueMemGB === null || cueMemGB > substrateCfg.cueMemGB) {
+    console.error(`admit refused: CUE_MEM_GB must be <= ${substrateCfg.cueMemGB} (got ${cueMemGB})`);
+    return 3;
+  }
+
+  await importAll(projectsDir, dbPath, null);
+  const db = open(dbPath);
+  const prior = attemptsForKey(db, key);
+  const limitCheck = checkAttemptLimit(prior, "implement", cfg.job);
+  if (!limitCheck.allowed) {
+    db.close();
+    console.error(`admit refused: ${limitCheck.reason}`);
+    return 3;
+  }
+  const today = dayOf(Date.now())!;
+  const weekAgo = dayOf(Date.now() - 6 * 86400_000)!;
+  const { issueSpent, weekSpent } = spendForCaps(db, key, weekAgo, today);
+  db.close();
+
+  const capDecision = effectiveCap(cfg.caps, issueSpent, weekSpent, cliCap);
+  const profile = substrateCfg.vm.profile;
+  const [mem, vms, releaseHeld] = await Promise.all([
+    readMacMemory(),
+    listColimaVms([...Object.keys(cfg.vm), profile]),
+    isReleaseHeld(),
+  ]);
+  const admit = checkAdmission({
+    configExists: true,
+    freeMemFrac: mem.freeMemFrac,
+    swapGB: mem.swapGB,
+    releaseHeld,
+    foreignVms: vms.foreignRunning,
+    cap: capDecision.cap,
+    capReason: capDecision.reason,
+    admit: cfg.admit,
+  }, cfg.admit);
+  if (!admit.admitted) {
+    console.error(`admit refused: ${admit.reasons.join("; ")}`);
+    return 3;
+  }
+
+  const repoKind = await detectRepoKind(repoDir);
+  const transport = await resolveKubeTransport(profile);
+  const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
+  if (!nodesRes.ok) {
+    console.error(`admit refused: could not inspect nodes: ${nodesRes.stderr.trim()}`);
+    return 3;
+  }
+  const nodesStatus = parseNodeStatuses(nodesRes.stdout);
+  const placement = planMultiNodeActors(nodesStatus, substrateCfg.workerPools, substrateCfg.actors);
+  if (!placement.valid || !placement.implement || !placement.verify) {
+    console.error(`admit refused: ${placement.reason ?? "invalid multi-node placement"}`);
+    return 3;
+  }
+  const poolReady = await checkWorkerPoolsReady(transport, profile);
+  if (!poolReady.ready) {
+    console.error(`admit refused: WorkerPools not Ready: ${JSON.stringify(poolReady.byName)}`);
+    return 3;
+  }
+
+  if (dryAdmit) {
+    console.log(JSON.stringify({
+      key,
+      repoKind,
+      attempt: limitCheck.nextN,
+      capUsd: capDecision.cap,
+      cueMemGB,
+      nodes: nodesStatus,
+      placement,
+      workerPools: poolReady,
+      admitted: true,
+    }, null, 2));
+    return 0;
+  }
+
+  const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
+  const claudeToken = await readClaudeToken();
+
+  if (!args.includes("--skip-devflow")) {
+    const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
+    const st = await runCmd(devflow, ["start", repoDir, key]);
+    if (!st.ok) {
+      console.error(`devflow start ${key} failed: ${st.stderr.trim()}`);
+      return 3;
+    }
+  }
+
+  const attemptN = limitCheck.nextN;
+  const slugBranch = branchName(key, issueInfo.title);
+  const shortId = crypto.randomUUID().slice(0, 6);
+  const actorA = `fa-${key.toLowerCase()}-${shortId}`;
+  const actorB = `fb-${key.toLowerCase()}-${shortId}`;
+  const createdActors = new Set<string>();
+  const activeProxies = new Set<ProxyHandle>();
+  const tmpDir = Deno.makeTempDirSync({ prefix: "factory-sub-" });
+
+  let exitCode = 6;
+  let reason: string | null = null;
+  let costUsd: number | null = null;
+  let session: string | null = null;
+  let headSha: string | null = null;
+  let secretProvisioned = false;
+  let proxyA: ProxyHandle | null = null;
+  let proxyB: ProxyHandle | null = null;
+
+  const evictionAbort = new AbortController();
+  const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
+  const deadlineMs = Date.now() + timeoutMin * 60_000;
+  const watcher = setInterval(async () => {
+    if (Date.now() > deadlineMs) {
+      evictionAbort.abort(`timeout after ${timeoutMin} min`);
+      return;
+    }
+    const m = await readMacMemory();
+    if (m.freeMemFrac !== null && m.swapGB !== null) {
+      samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
+      const ev = shouldEvict(samples, cfg.evict);
+      if (ev.evict) evictionAbort.abort(`evicted: ${ev.reason}`);
+    }
+  }, 5000);
+
+  const cleanup = async () => {
+    clearInterval(watcher);
+    for (const p of [...activeProxies]) await p.close().catch(() => {});
+    for (const a of [...createdActors]) {
+      await runKubectl(transport, profile, ["ate", "delete", "actor", a, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
+      createdActors.delete(a);
+    }
+    if (secretProvisioned) {
+      await deleteClaudeSecret(transport, profile);
+      secretProvisioned = false;
+    }
+  };
+
+  const sigHandler = () => {
+    evictionAbort.abort("interrupted");
+    cleanup().finally(() => Deno.exit(130));
+  };
+  Deno.addSignalListener("SIGINT", sigHandler);
+  Deno.addSignalListener("SIGTERM", sigHandler);
+
+  try {
+    await ensureNamespaceAndAtespace(transport, profile);
+    await ensureActorTemplates(transport, profile);
+    await provisionClaudeSecret(transport, profile, claudeToken);
+    secretProvisioned = true;
+
+    // Actor 1: implement on worker-a (kind-worker) with claude-oauth header injection
+    await createAndResumeActor({
+      transport,
+      profile,
+      actorName: actorA,
+      templateName: placement.implement.templateName,
+      injectCredential: true,
+      createdActors,
+    });
+    proxyA = await startActorProxy(transport, profile, substrateCfg.atespace, actorA, activeProxies);
+
+    const mainBundle = join(tmpDir, "main.bundle");
+    const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead);
+    await actorUploadFile(proxyA.url, mainBundle, "/work/main.bundle");
+
+    const initGit = await actorRunProcess(proxyA.url, {
+      command: [
+        "set -eu",
+        "rm -rf /work/repo",
+        `git -c core.hooksPath=/dev/null clone -b main /work/main.bundle /work/repo`,
+        `cd /work/repo`,
+        `git -c core.hooksPath=/dev/null checkout -B ${shellQuote(slugBranch)} main`,
+        "mkdir -p /work/claude",
+      ].join(" && "),
+      cwd: "/work",
+      timeoutMs: 120_000,
+    }, { abortSignal: evictionAbort.signal });
+    if (initGit.code !== 0) {
+      throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
+    }
+
+    const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description });
+    const claudeCmd = `claude -p --model ${shellQuote(model)} --max-budget-usd ${capDecision.cap} --output-format json --permission-mode bypassPermissions`;
+    const claudeProc = await actorRunProcess(proxyA.url, {
+      command: claudeCmd,
+      cwd: "/work/repo",
+      stdin: brief,
+      timeoutMs: timeoutMin * 60_000,
+    }, { abortSignal: evictionAbort.signal });
+
+    const parsed = parseClaudeResult(claudeProc.stdout, claudeProc.code ?? 1);
+    exitCode = parsed.exit;
+    reason = parsed.reason;
+    costUsd = parsed.costUsd;
+    session = parsed.session;
+
+    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir).catch(() => {});
+
+    if (exitCode !== 0) {
+      return exitCode;
+    }
+
+    // Export Actor 1 bundle and sanitize on controller before forwarding to Actor 2
+    const packProc = await actorRunProcess(proxyA.url, {
+      command: `git -c safe.directory=/work/repo -C /work/repo bundle create /work/out.bundle ${shellQuote(slugBranch)}`,
+      cwd: "/work",
+      timeoutMs: 120_000,
+    });
+    if (packProc.code !== 0) {
+      exitCode = 8;
+      reason = `Actor 1 bundle export failed: ${packProc.stderr}`;
+      return exitCode;
+    }
+
+    const outBundle = join(tmpDir, "out.bundle");
+    await actorDownloadFile(proxyA.url, "/work/out.bundle", outBundle);
+    const outStat = Deno.lstatSync(outBundle);
+    if (!outStat.isFile || outStat.isSymlink || outStat.size > 100 * 1024 * 1024) {
+      exitCode = 8;
+      reason = "refused non-regular or oversized bundle from Actor 1";
+      return exitCode;
+    }
+
+    const verifyClone = join(tmpDir, "verify-clone");
+    const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone]);
+    if (!cl.ok) {
+      exitCode = 8;
+      reason = `controller clone failed: ${cl.stderr.trim()}`;
+      return exitCode;
+    }
+    const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`]);
+    if (!fe.ok) {
+      exitCode = 8;
+      reason = `bundle fetch failed: ${fe.stderr.trim()}`;
+      return exitCode;
+    }
+    const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`]);
+    headSha = headRes.stdout.trim();
+
+    const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`]);
+    const changedFiles = parseNulPaths(diffRes.stdout);
+
+    // Run gitleaks + literal secret check before forwarding to Actor 2
+    let secretFindings = 0;
+    const trustedCfg = join(tmpDir, "gitleaks.toml");
+    const baseCfgRes = await runCmd("git", ["-C", verifyClone, "show", `${base.baseSha}:.gitleaks.toml`]);
+    Deno.writeTextFileSync(trustedCfg, gitleaksConfigWithFactoryRules(baseCfgRes.ok ? baseCfgRes.stdout : ""));
+    const gl = await runCmd("gitleaks", [
+      "detect", "--source", verifyClone, "--log-opts", `--diff-merges=first-parent ${base.baseSha}..refs/heads/${slugBranch}`,
+      "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
+    ]);
+    const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`]);
+    const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
+    if (!gl.ok || literalLeak) secretFindings = 1;
+
+    // Allow zero-file diff only if explicit `--allow-empty-diff` (e.g., smoke check)
+    const effectiveChanged = changedFiles.length === 0 && args.includes("--allow-empty-diff")
+      ? ["__smoke_no_diff__"]
+      : changedFiles;
+    const gate = checkPublish({ changedFiles: effectiveChanged, secretFindings, existingPr: null });
+    if (!gate.ok) {
+      exitCode = 8;
+      reason = gate.reason ?? "publish sanitization gate refused bundle";
+      return exitCode;
+    }
+
+    const verifiedBundle = join(tmpDir, "verified.bundle");
+    const mkVer = await runCmd("git", ["-C", verifyClone, "bundle", "create", verifiedBundle, `refs/heads/${slugBranch}`, "refs/heads/main"]);
+    if (!mkVer.ok) {
+      exitCode = 8;
+      reason = `verified bundle create failed: ${mkVer.stderr.trim()}`;
+      return exitCode;
+    }
+
+    // Actor 1 is no longer needed; close its proxy & delete Actor 1 + Secret before Actor 2 runs
+    await proxyA.close();
+    proxyA = null;
+    await runKubectl(transport, profile, ["ate", "delete", "actor", actorA, "-a", substrateCfg.atespace], { timeoutMs: 20_000 }).catch(() => {});
+    createdActors.delete(actorA);
+    await deleteClaudeSecret(transport, profile);
+    secretProvisioned = false;
+
+    // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
+    await createAndResumeActor({
+      transport,
+      profile,
+      actorName: actorB,
+      templateName: placement.verify.templateName,
+      injectCredential: false,
+      createdActors,
+    });
+    proxyB = await startActorProxy(transport, profile, substrateCfg.atespace, actorB, activeProxies);
+
+    await actorUploadFile(proxyB.url, verifiedBundle, "/work/verified.bundle");
+    const setupB = await actorRunProcess(proxyB.url, {
+      command: [
+        "set -eu",
+        "rm -rf /work/repo",
+        `git -c core.hooksPath=/dev/null clone -b ${shellQuote(slugBranch)} /work/verified.bundle /work/repo`,
+      ].join(" && "),
+      cwd: "/work",
+      timeoutMs: 120_000,
+    }, { abortSignal: evictionAbort.signal });
+    if (setupB.code !== 0) {
+      exitCode = 6;
+      reason = `Actor 2 git clone failed: ${setupB.stderr}`;
+      return exitCode;
+    }
+
+    const wf = buildProntoWorkflowCommands(repoKind, { includeBrawlChess: !args.includes("--no-brawl-chess") });
+    const stepResults: { name: string; ok: boolean; code: number; stderr: string }[] = [];
+    for (const cmd of wf.commands) {
+      const r = await actorRunProcess(proxyB.url, {
+        command: `export DENO_NO_UPDATE_CHECK=1; ${cmd}`,
+        cwd: "/work/repo",
+        timeoutMs: 600_000,
+      }, { abortSignal: evictionAbort.signal });
+      stepResults.push({ name: cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr });
+      if (r.code !== 0) break;
+    }
+    const wfSummary = evaluateWorkflowRun(stepResults);
+    const isoSummary = await runIsolationProbeSuite(proxyB.url);
+
+    if (!wfSummary.ok || !isoSummary.passed) {
+      exitCode = 6;
+      const failParts: string[] = [];
+      if (!wfSummary.ok) failParts.push(`workflow failed: ${wfSummary.failedSteps.map((s) => `${s.name}(${s.code})`).join(", ")}`);
+      if (!isoSummary.passed) failParts.push(`isolation failed: ${isoSummary.failures.map((f) => f.name).join(", ")}`);
+      reason = failParts.join("; ");
+      return exitCode;
+    }
+
+    exitCode = 0;
+    reason = null;
+    console.log(JSON.stringify({
+      key,
+      repoKind,
+      attempt: attemptN,
+      exit: exitCode,
+      costUsd,
+      session,
+      head: headSha,
+      changedFiles,
+      placement,
+      workflow: wfSummary,
+      isolation: isoSummary,
+    }, null, 2));
+    return 0;
+  } catch (err) {
+    if (evictionAbort.signal.aborted) {
+      exitCode = 7;
+      reason = String(evictionAbort.signal.reason ?? "evicted or timed out");
+    } else {
+      exitCode = exitCode === 0 ? 6 : exitCode;
+      reason = (err as Error).message;
+    }
+    console.error(redactSecrets(reason, [claudeToken]));
+    return exitCode;
+  } finally {
+    Deno.removeSignalListener("SIGINT", sigHandler);
+    Deno.removeSignalListener("SIGTERM", sigHandler);
+    await cleanup();
+    const rdb = open(dbPath);
+    recordAttempt(rdb, {
+      key,
+      n: attemptN,
+      kind: "implement",
+      started,
+      ended: new Date().toISOString(),
+      cap_usd: capDecision.cap,
+      claude_cost_usd: costUsd,
+      session,
+      exit: exitCode,
+      reason: reason ? redactSecrets(reason, [claudeToken]) : null,
+      pr: null,
+      head: headSha,
+      pushed_head: null,
+    });
+    rdb.close();
+    Deno.removeSync(tmpDir, { recursive: true });
+  }
+}
+
+export async function main(args: string[]): Promise<number> {
+  const [verb, ...rest] = args;
+  if (verb === "status") return await cmdStatus();
+  if (verb === "up") return await cmdUp();
+  if (verb === "provision-secret") return await cmdProvisionSecret();
+  if (verb === "verify-isolation") return await cmdVerifyIsolation();
+  if (verb === "run") {
+    const [key, ...runRest] = rest;
+    if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
+      console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit]");
+      return 2;
+    }
+    return await cmdRun(key.toUpperCase(), runRest);
+  }
+  console.error("usage: pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [options]");
+  return 2;
+}
+
+if (import.meta.main) Deno.exit(await main(Deno.args));

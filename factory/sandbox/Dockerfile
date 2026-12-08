@@ -15,7 +15,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     git \
     gnupg \
     jq \
+    netcat-openbsd \
     openssh-client \
+    procps \
     ripgrep \
     sqlite3 \
     unzip \

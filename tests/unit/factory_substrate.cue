@@ -1,0 +1,354 @@
+// Multi-node Agent Substrate (ate.dev) unit cases (factory/substrate.cue, factory/substrate.json, factory/substrate.js).
+// All fixtures, paths, and tokens are invented placeholders.
+package unit
+
+import fy "github.com/bsoneca/pronto-plugins/factory"
+
+_subNodesReady: {
+	items: [
+		{
+			metadata: {
+				name: "kind-control-plane"
+				labels: {"node-role.kubernetes.io/control-plane": ""}
+			}
+			spec: taints: [{key: "node-role.kubernetes.io/control-plane", effect: "NoSchedule"}]
+			status: conditions: [{type: "Ready", status: "True"}]
+		},
+		{
+			metadata: {name: "kind-worker", labels: {}}
+			status: conditions: [{type: "Ready", status: "True"}]
+		},
+		{
+			metadata: {name: "kind-worker2", labels: {}}
+			status: conditions: [{type: "Ready", status: "True"}]
+		},
+	]
+}
+
+_subNodesOneReady: {
+	items: [
+		{
+			metadata: {
+				name: "kind-control-plane"
+				labels: {"node-role.kubernetes.io/control-plane": ""}
+			}
+			status: conditions: [{type: "Ready", status: "True"}]
+		},
+		{
+			metadata: {name: "kind-worker", labels: {}}
+			status: conditions: [{type: "Ready", status: "True"}]
+		},
+		{
+			metadata: {name: "kind-worker2", labels: {}}
+			status: conditions: [{type: "Ready", status: "False"}]
+		},
+	]
+}
+
+_subAllBlocked: {
+	"github-https":    {blocked: true}
+	"outside-dns-tcp": {blocked: true}
+	"outside-dns-udp": {blocked: true}
+	"host-mac":        {blocked: true}
+	"private-rfc1918": {blocked: true}
+	"metadata-imds":   {blocked: true}
+}
+
+_subValidProbe: {
+	uid:                   1000
+	procVersion:           "Linux version 4.19.0-gvisor (sandbox@ate.dev)"
+	forbiddenPathsPresent: []
+	oauthTokenEnv:         "placeholder-do-not-use"
+	allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
+	blockedTargets: _subAllBlocked
+}
+
+_subBadPoolA: {
+	name:           "factory-worker-a"
+	namespace:      "pronto-factory"
+	slot:           "worker-a"
+	nodeName:       "kind-worker"
+	replicas:       1
+	sandboxClass:   "gvisor"
+	requestsCpu:    "250m"
+	requestsMemory: "2Gi"
+	limitsCpu:      "2"
+	limitsMemory:   "4Gi"
+}
+
+cases: {
+	"factory substrate: the substrate.json committed is the one factory/substrate.cue exports": {suite: "factory", steps: [
+		{call: "factoryrun.substrateSame", args: [fy.substrate], expect: true},
+	]}
+	"factory substrate: kindClusterConfigYaml emits 3-node kind v1alpha4 config with ClusterTrustBundle and parallel pulls": {suite: "factory", steps: [
+		{call: "factoryrun.kindClusterConfigYaml", args: [fy.substrate]},
+		{matches: "kind: Cluster"},
+		{matches: "apiVersion: kind\\.x-k8s\\.io/v1alpha4"},
+		{matches: "ClusterTrustBundle: true"},
+		{matches: "ClusterTrustBundleProjection: true"},
+		{matches: "PodCertificateRequest: true"},
+		{matches: "\"certificates\\.k8s\\.io/v1beta1\": \"true\""},
+		{matches: "ipFamily: ipv4"},
+		{matches: "serializeImagePulls: false"},
+		{matches: "maxParallelImagePulls: 4"},
+		{matches: "nodes:\\n  - role: control-plane\\n  - role: worker\\n  - role: worker\\n"},
+	]}
+	"factory substrate: workerPoolManifest sets metadata.labels, pronto.dev/node-slot, nested spec.template, and rejects reserved ate.dev labels or unpinned images": {suite: "factory", steps: [
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, fy.substrate.workerImage], holds: {
+			apiVersion: "ate.dev/v1"
+			kind:       "WorkerPool"
+			metadata: {
+				name:      "factory-worker-a"
+				namespace: "pronto-factory"
+				labels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+			}
+			spec: {
+				replicas:       1
+				sandboxClasses: [{name: "gvisor"}]
+				workerImage:    fy.substrate.workerImage
+				template: {
+					labels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
+					resources: {
+						requests: {cpu: "250m", memory: "2Gi"}
+						limits: {cpu: "2", memory: "4Gi"}
+					}
+				}
+			}
+		}},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.b, fy.substrate.workerImage], holds: {
+			metadata: {
+				name:   "factory-worker-b"
+				labels: {"pronto.dev/node-slot": "worker-b"}
+			}
+			spec: template: {
+				labels: {"pronto.dev/node-slot": "worker-b"}
+				nodeSelector: {"kubernetes.io/hostname": "kind-worker2"}
+			}
+		}},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, "localhost:5001/ateworker-gvisor:latest"], throws: "pinned by @sha256 digest"},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, ""], throws: "spec\\.workerImage is required"},
+		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {"ate.dev/bad": "x"}}, fy.substrate.workerImage], throws: "reserved label key"},
+		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {"foo.ate.dev/bad": "x"}}, fy.substrate.workerImage], throws: "reserved label key"},
+	]}
+	"factory substrate: actorTemplateManifest enforces digest pinning, GOLDEN_SNAPSHOT_MODE_DISABLED, trustBundle, headroom and zero real tokens": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], holds: {
+			metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
+			workerSelector: matchLabels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+			snapshotConfig: {
+				preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
+				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
+			}
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 3758096384}
+			volumes: [{
+				name: "system-info"
+				systemInfo: dataSources: [{
+					trustBundle: {
+						names: ["egress-mitm.ate.dev", "system-roots.ate.dev"]
+						path:  "egress-trust-bundle/trust-bundle.pem"
+					}
+				}]
+			}]
+			containers: [{
+				name:  "actor"
+				image: fy.substrate.actorImage
+				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
+			}]
+		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.verify, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.b], holds: {
+			metadata: {name: "factory-actor-b"}
+			workerSelector: matchLabels: {"pronto.dev/node-slot": "worker-b"}
+		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor:local", fy.substrate.workerPools.a], throws: "pinned by @sha256 digest"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "GOLDEN_SNAPSHOT_MODE_DISABLED"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: {volumeName: "system-info", mountPath: "/run/ate", path: "tb.pem", names: ["system-roots.ate.dev"]}
+			actorDefaults: fy.substrate.actorDefaults
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "egress-mitm.ate.dev"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 4227858433, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "exceeds headroom ceiling"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "sk-ant-oat01-fakeTestToken1234567890"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "refused real Anthropic token"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"},
+	]}
+	"factory substrate: egressPolicyManifest injects Bearer only for Actor 1 and rejects non-443 or disallowed hosts": {suite: "factory", steps: [
+		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true}], holds: {
+			metadata: {atespace: "pronto-factory", name: "default"}
+			rules: [{
+				https: {
+					hostnames: ["api.anthropic.com"]
+					ports: numbers: [443]
+					effects: replaceHeaders: [{
+						header:        "Authorization"
+						prefix:        "Bearer "
+						credentialUri: "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+					}]
+				}
+			}]
+		}},
+		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: false}], holds: {
+			metadata: {atespace: "pronto-factory", name: "default"}
+			rules: [{https: {hostnames: ["api.anthropic.com"], ports: numbers: [443]}}]
+		}},
+		{get: "rules.0.https.effects", matches: "^undefined$", why: "Actor 2 least-privilege policy must omit credential injection"},
+		{call: "factoryrun.egressPolicyManifest", args: [{port: 80}], throws: "refused non-443 port"},
+		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["github.com"]}], throws: "refused GitHub host"},
+		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["169.254.169.254"]}], throws: "invalid or IP host"},
+		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["evil.example"]}], throws: "not in allow-list"},
+		{call: "factoryrun.egressPolicyManifest", args: [{hosts: []}], throws: "requires at least one host"},
+		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true, credentialUri: "https://evil.example/tok"}], throws: "invalid credentialUri"},
+	]}
+	"factory substrate: namespacePolicyConfigMap formats policy ConfigMap for ate-system": {suite: "factory", steps: [
+		{call: "factoryrun.namespacePolicyConfigMap", args: ["pronto-factory", ["pronto-factory"]], holds: {
+			apiVersion: "v1"
+			kind:       "ConfigMap"
+			metadata: {name: "k8s-credential-provider-namespace-policy", namespace: "ate-system"}
+			data: {"namespace-policy.yaml": "policies:\n- atespace: pronto-factory\n  allowedNamespaces:\n  - pronto-factory\n"}
+		}},
+		{call: "factoryrun.namespacePolicyConfigMap", args: ["", ["pronto-factory"]], throws: "requires atespace"},
+	]}
+	"factory substrate: parseNodeStatuses requires >=2 Ready worker nodes and separates control-plane": {suite: "factory", steps: [
+		{call: "factoryrun.parseNodeStatuses", args: [_subNodesReady], holds: {
+			total:            3
+			readyTotal:       3
+			readyWorkers:     2
+			readyWorkerNames: ["kind-worker", "kind-worker2"]
+			meetsMinWorkers:  true
+		}},
+		{call: "factoryrun.parseNodeStatuses", args: [_subNodesOneReady], holds: {
+			total:            3
+			readyTotal:       2
+			readyWorkers:     1
+			readyWorkerNames: ["kind-worker"]
+			meetsMinWorkers:  false
+		}},
+	]}
+	"factory substrate: planMultiNodeActors places Actor 1 and Actor 2 on distinct Ready worker nodes": {suite: "factory", steps: [
+		{call: "factoryrun.planMultiNodeActors", args: [{readyWorkerNames: ["kind-worker", "kind-worker2"]}], holds: {
+			valid:  true
+			reason: null
+			implement: {
+				templateName:     "factory-actor-a"
+				poolName:         "factory-worker-a"
+				nodeName:         "kind-worker"
+				slot:             "worker-a"
+				injectCredential: true
+			}
+			verify: {
+				templateName:     "factory-actor-b"
+				poolName:         "factory-worker-b"
+				nodeName:         "kind-worker2"
+				slot:             "worker-b"
+				injectCredential: false
+			}
+		}},
+		{call: "factoryrun.planMultiNodeActors", args: [{readyWorkerNames: ["kind-worker"]}], holds: {valid: false, implement: null, verify: null}},
+		{call: "factoryrun.planMultiNodeActors", args: [{readyWorkerNames: ["kind-worker", "kind-worker3"]}], holds: {valid: false, implement: null, verify: null}},
+		{call: "factoryrun.planMultiNodeActors", args: [
+			{readyWorkerNames: ["kind-worker", "kind-worker2"]},
+			{a: fy.substrate.workerPools.a, b: fy.substrate.workerPools.a},
+		], holds: {valid: false, implement: null, verify: null}},
+	]}
+	"factory substrate: evaluateIsolationProbes enforces non-root, gVisor, placeholder env, sslVerifyResult === 0 and blocked egress": {suite: "factory", steps: [
+		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe], holds: {passed: true, failures: []}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 20, insecureFlagUsed: false},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: true},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 0, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 6.8.0-generic", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: ["/Volumes"], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "sk-ant-oat01-fakeTestToken1234567890",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false},
+			blockedTargets: _subAllBlocked,
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use",
+			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false},
+			blockedTargets: {
+				"github-https":    {blocked: false}
+				"outside-dns-tcp": {blocked: true}
+				"outside-dns-udp": {blocked: true}
+				"host-mac":        {blocked: true}
+				"private-rfc1918": {blocked: true}
+				"metadata-imds":   {blocked: true}
+			},
+		}], holds: {passed: false}},
+	]}
+	"factory substrate: buildProntoWorkflowCommands and evaluateWorkflowRun validate repo gate commands and step verdicts": {suite: "factory", steps: [
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto-plugins"], holds: {
+			repoKind: "pronto-plugins"
+			commands: fy.substrate.workflows["pronto-plugins"]
+		}},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {includeBrawlChess: false}], holds: {
+			repoKind: "pronto"
+			commands: fy.substrate.workflows.pronto
+		}},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto", {includeBrawlChess: true}]},
+		{get: "commands.length", expect: 5},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["unknown-repo"], throws: "unsupported repoKind"},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[
+			{name: "cue vet", ok: true, code: 0},
+			{name: "deno lint", ok: true, code: 0},
+		]], expect: {ok: true, total: 2, passedCount: 2, failedCount: 0, failedSteps: []}},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[]], holds: {ok: false, total: 0}},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[
+			{name: "cue vet", ok: true, code: 0},
+			{name: "deno lint", ok: false, code: 1, stderr: "lint error"},
+		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
+	]}
+}
