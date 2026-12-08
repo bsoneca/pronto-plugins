@@ -134,4 +134,19 @@ cases: {
 		]},
 		{get: "summary.0", holds: {key: "PRONTO-900", ledgerCostUsd: 6, within5Pct: true, pr: 55, cpuSec: 42.5, gibSec: 120}},
 	]}
+	"factory run: caps count only factory attempt sessions, not interactive transcripts in the same window": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[
+				{path: "p/s-1.jsonl", records: [
+					{type: "assistant", sessionId: "s-1", timestamp: "2026-12-05T15:00:00Z", gitBranch: "pronto-900/work", cwd: "/work/app", message: {id: "m1", model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}},
+				]},
+				{path: "p/human.jsonl", records: [
+					{type: "assistant", sessionId: "human", timestamp: "2026-12-05T15:00:00Z", gitBranch: "pronto-900/work", cwd: "/work/app", message: {id: "m2", model: "claude-opus-5-5", role: "assistant", usage: {input_tokens: 1000000, output_tokens: 100000}}},
+				]},
+			],
+			[{key: "PRONTO-900", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 6.1, session: "s-1", exit: 0, reason: null, pr: 55, head: _factorySha, cpu_sec: 42.5, gib_sec: 120.0}],
+			"PRONTO-900", "2026-12-01", "2026-12-07",
+		]},
+		{get: "caps", holds: {issueSpent: 6, weekSpent: 6}},
+	]}
 }

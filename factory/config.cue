@@ -2,9 +2,9 @@
 // Written once here and emitted to factory/config.json (`cue export ./factory -e config --out json > factory/config.json`;
 // the `factory` unit suite holds the committed file equal to this one).
 //
-// This repository is public: `caps` here holds placeholders only. The owner's real caps live in
+// This repository is public: `caps` here are the factory's list-price spend caps (no secrets). The owner may override them in
 // `~/.config/pronto/factory.cue`, unified with this file at run time (`pronto-factory run` exits 3
-// when that file is absent, so the placeholders never run a job).
+// when that file is absent).
 package factory
 
 import "list"
@@ -16,11 +16,13 @@ import "list"
 // Lowercase DNS hostname only (no scheme, port, IP literal, or GitHub host: repos enter as git bundles).
 #EgressHost: string & =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" & !~"^[0-9.]+$" & !~"(^|\\.)github\\.com$" & !~"(^|\\.)githubusercontent\\.com$"
 
+// Defaults are the owner's caps (2026-12-08), list price: $10 per attempt, $20 per issue, $50 per week. They are defaults, not
+// concrete values, so `~/.config/pronto/factory.cue` can override them when unified.
 #Caps: {
-	attempt: *1 | #PositiveNum
+	attempt: *10 | #PositiveNum
 	review:  *1 | #PositiveNum
-	issue:   *2 | #PositiveNum
-	week:    *5 | #PositiveNum
+	issue:   *20 | #PositiveNum
+	week:    *50 | #PositiveNum
 	_issueGeAttempt: (issue >= attempt) & true
 	_weekGeIssue:    (week >= issue) & true
 }

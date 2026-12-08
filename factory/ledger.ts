@@ -298,22 +298,21 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
   });
 }
 
-/** Sums list value spent for a single issue (direct rows + attempt sessions + non-overlapping multi-issue allocations)
- * and for the rolling 7-day window ending `today` (inclusive). */
+/** Sums list value the factory spent: only requests from factory attempt sessions (`attempts.session`) count.
+ * The ledger also imports every interactive transcript on the machine, and those rows, whether attributed to an issue
+ * directly, by allocation or not at all, are not factory spend and never count toward a cap.
+ * `issueSpent` is the requests of the attempt sessions of `key`; `weekSpent` is the requests of every attempt session
+ * for the rolling window `weekFrom`..`today` (inclusive). */
 export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, today: string): { issueSpent: number; weekSpent: number } {
-  const issDirect = db.prepare(
+  const iss = db.prepare(
     `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
-     WHERE issue = ? OR session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL)`,
-  ).get(key, key) as { n: number };
-  const issAlloc = db.prepare(
-    `SELECT COALESCE(SUM(a.list_nano), 0) AS n FROM allocations a
-     JOIN requests r ON r.id = a.request_id
-     WHERE a.issue = ?
-       AND (r.issue IS NULL OR r.issue != ?)
-       AND (r.session IS NULL OR r.session NOT IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL))`,
-  ).get(key, key, key) as { n: number };
-  const wk = db.prepare("SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests WHERE day >= ? AND day <= ?").get(weekFrom, today) as { n: number };
-  return { issueSpent: (Number(issDirect.n) + Number(issAlloc.n)) / 1e9, weekSpent: Number(wk.n) / 1e9 };
+     WHERE session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL)`,
+  ).get(key) as { n: number };
+  const wk = db.prepare(
+    `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
+     WHERE day >= ? AND day <= ? AND session IN (SELECT session FROM attempts WHERE session IS NOT NULL)`,
+  ).get(weekFrom, today) as { n: number };
+  return { issueSpent: Number(iss.n) / 1e9, weekSpent: Number(wk.n) / 1e9 };
 }
 
 /** How many requests have no timestamp: they belong to no day, so no report window holds them. */

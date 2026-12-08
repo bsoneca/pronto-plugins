@@ -333,7 +333,7 @@ cases: {
 	]}
 	"factory ledger import: reflog attributes detached HEAD rows, tool split stores allocations, and losing duplicate rows do not overwrite allocations": {suite: "factory", steps: [
 		{call: "factoryrun.importAttributionFlow"},
-		{holds: {withIssue: 1, requests: 2, cap11: 2.5, cap22: 2.5, cap99: 0, byIssue: {"PRONTO-77": 4, "PRONTO-11": 2.5, "PRONTO-22": 2.5}}},
+		{holds: {withIssue: 1, requests: 2, cap11: 0, cap22: 0, cap99: 0, byIssue: {"PRONTO-77": 4, "PRONTO-11": 2.5, "PRONTO-22": 2.5}}},
 	]}
 	"factory ledger: attribute places detached rows by reflog, worktree cwd, or tool split": {suite: "factory", steps: [
 		{call: "factory.attribute", args: [{branch: "HEAD", cwd: "/work/app"}, {reflogBranch: "pronto-77/work"}], expect: {issue: "PRONTO-77", rule: "reflog", reason: null}},
