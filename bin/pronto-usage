@@ -11,11 +11,14 @@
 # Options are ccusage's: --breakdown (per model), --json, --since/--until YYYYMMDD, --offline.
 set -eu
 version=20.1.2
-export DO_NOT_TRACK=1
-command -v deno >/dev/null 2>&1 || { echo "pronto-usage: needs deno on PATH" >&2; exit 2; }
-ccusage() { exec deno run --quiet --allow-all "npm:ccusage@$version" "$@"; }
+export DO_NOT_TRACK=1 DENO_NO_UPDATE_CHECK=1
+# No config and no lock: run from any folder (a Deno project, the status line's), it reads and writes none of its files.
+ccusage() {
+	command -v deno >/dev/null 2>&1 || { echo "pronto-usage: needs deno on PATH" >&2; exit 2; }
+	exec deno run --quiet --no-config --no-lock --allow-all "npm:ccusage@$version" "$@"
+}
 case "${1:-}" in
-	install) ccusage --version ;;
+	install) [ $# -eq 1 ] || { echo "pronto-usage: install takes no arguments" >&2; exit 2; }; ccusage --version ;;
 	--) shift; ccusage "$@" ;;
 	daily|weekly|monthly|session|blocks|statusline) sub=$1; shift; ccusage claude "$sub" "$@" ;;
 	"" | -*) ccusage claude daily "$@" ;;

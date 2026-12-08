@@ -234,7 +234,7 @@ jobs:
           home=$(mktemp -d) && mkdir "$home/projects"
           sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage install | grep -qx "ccusage $(sed -n 's/^version=//p' bin/pronto-usage)"
           CLAUDE_CONFIG_DIR="$home" sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage daily --json --offline | grep -q '"daily": \[\]'
-          ! ./bin/pronto-usage nope
+          ./bin/pronto-usage nope 2>&1 | grep -q 'unknown command nope'
       - name: Opt an app into pronto-probe, then refresh it keeping its own journeys
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"

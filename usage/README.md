@@ -61,5 +61,5 @@ Claude Code's own `/usage` shows how much of each limit is used. Costs are list 
 ## Privacy
 
 ccusage sends a daily anonymous usage ping unless told not to; `bin/pronto-usage` sets
-`DO_NOT_TRACK=1` on every run, so nothing leaves the machine but the price list's download
-(none with `--offline`). Nothing from the transcripts is sent.
+`DO_NOT_TRACK=1` (and Deno's `DENO_NO_UPDATE_CHECK=1`) on every run, so nothing leaves the machine but
+ccusage's packages from npm on first use and the price list's download (none with `--offline`). Nothing from the transcripts is sent.
