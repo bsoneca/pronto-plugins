@@ -38,6 +38,7 @@ and `bin/pronto-journeys` refuse an app that is not.
 - [modular-design](modular-design/README.md): an app's design split into modules, each exported alone, so a change rebuilds only its module.
 - [perf](perf/README.md): frame, interaction and paint timings on readers' devices.
 - [prod-watch](prod-watch/README.md): what production logged that may be a bug, triaged by an agent on a loop.
+- [usage](usage/README.md): Claude Code's token usage and its list-price cost, per day, week, session and model, and the open 5-hour window's burn, by the pinned [ccusage](https://github.com/ccusage/ccusage): `bin/pronto-usage`.
 - [status](status/README.md): a project's status (board, releases, merged and open pull requests, flags, load) posted to a chat webhook (Discord first) by a schedule its owner turns on.
 - [alerts](alerts/README.md): an app's Cloud Monitoring incidents, read from a Pub/Sub subscription into an inbox on the Mac.
 - [probe](probe/README.md): a journey run against the released app every few seconds, and an alert naming the flag write just before it broke.

@@ -229,6 +229,12 @@ jobs:
           grep -q "the app's own" "$app/prod_watch.cue"
           (cd "$app" && cue export prod_watch.cue prod_watch_plugin.cue -e prodWatch.lifecycle.start.within) | grep -qx 60
           ! ./bin/pronto-prod-watch "$app" nope=1
+      - name: The usage plugin runs its pinned ccusage with no transcripts, and refuses an unknown view
+        run: |
+          home=$(mktemp -d) && mkdir "$home/projects"
+          sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage install | grep -qx "ccusage $(sed -n 's/^version=//p' bin/pronto-usage)"
+          CLAUDE_CONFIG_DIR="$home" sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage daily --json --offline | grep -q '"daily": \[\]'
+          ! ./bin/pronto-usage nope
       - name: Opt an app into pronto-probe, then refresh it keeping its own journeys
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
