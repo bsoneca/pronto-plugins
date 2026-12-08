@@ -1,8 +1,8 @@
-// What the factory ledger's cases call beyond factory/ledger.js itself (tests/unit/factory_ledger.cue, namespace `factoryrun`): records to rows, the
-// committed prices against the CUE's, and factory/ledger.ts importing a folder of fixture transcripts into a temporary database.
-import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf } from '../../factory/ledger.js';
-import { importAll, linesOf, open, rowsBetween, undated } from '../../factory/ledger.ts';
-import { summarise } from '../../factory/ledger.js';
+// What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
+// records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
+import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
+import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
+import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
 
@@ -84,7 +84,6 @@ export async function importRuns(files, change) {
     const out = [];
     for (const step of [null, null, change]) {
       if (step) {
-        // a rewritten file differs in size, so it is read again
         write(step);
         await new Promise((r) => setTimeout(r, 5));
       }
@@ -135,6 +134,122 @@ export async function importSeq(steps) {
       out.push({ read: read.read, unchanged: read.unchanged, failed: read.failed, requests: s.total.requests + dateless, undated: dateless, issues });
     }
     return out;
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Records attempts and transcript rows in a temporary SQLite ledger, then returns attemptsSummary and spendForCaps. */
+export async function attemptsRoundTrip(files, attempts, key, from, to) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-attempts-' });
+  const dbPath = `${dir}/ledger.sqlite`;
+  const projects = `${dir}/projects`;
+  try {
+    for (const f of files ?? []) {
+      const p = `${projects}/${f.path}`;
+      Deno.mkdirSync(p.slice(0, p.lastIndexOf('/')), { recursive: true });
+      Deno.writeTextFileSync(p, jsonl(f.records));
+    }
+    await importAll(projects, dbPath, null);
+    const db = open(dbPath);
+    for (const a of attempts ?? []) recordAttempt(db, a);
+    const forKey = attemptsForKey(db, key);
+    const summary = attemptsSummary(db, from, to);
+    const caps = spendForCaps(db, key, from, to);
+    db.close();
+    return { count: forKey.length, summary, caps };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Verifies `isReleaseHeld` against a real temporary `slot.ts`-format pool directory (slot-1/weight, queue/<ms>-<pid>, live vs dead pid). */
+export async function releasePoolCheck() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-pool-' });
+  const livePid = Deno.pid;
+  const deadPid = 999999;
+  try {
+    Deno.mkdirSync(`${dir}/slot-1`, { recursive: true });
+    Deno.mkdirSync(`${dir}/queue`, { recursive: true });
+
+    // Live release holder in slot-1/weight
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 6 prio=release`);
+    const liveHolder = await isReleaseHeld(dir);
+
+    // Dead release holder in slot-1/weight is ignored
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${deadPid} 6 prio=release`);
+    const deadHolder = await isReleaseHeld(dir);
+
+    // Live normal holder in slot-1/weight is not a release hold
+    Deno.writeTextFileSync(`${dir}/slot-1/weight`, `${livePid} 2 prio=normal`);
+    const normalHolder = await isReleaseHeld(dir);
+
+    // Live queued release ticket in queue/<ms>-<pid>
+    Deno.writeTextFileSync(`${dir}/queue/1700000000000-${livePid}`, `6 prio=release beside=1 release-cron`);
+    const liveQueue = await isReleaseHeld(dir);
+
+    return { liveHolder, deadHolder, normalHolder, liveQueue };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** Proves `prepareBaseBundle` fetches authoritative `origin/main` even when the caller checkout is on a feature branch with WIP and a stale local `main`. */
+export async function seedBundleUsesOriginMain() {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-base-' });
+  const env = {
+    ...Deno.env.toObject(),
+    GIT_AUTHOR_NAME: 'Dev',
+    GIT_AUTHOR_EMAIL: 'dev@example.test',
+    GIT_COMMITTER_NAME: 'Dev',
+    GIT_COMMITTER_EMAIL: 'dev@example.test',
+  };
+  const git = (cwd, args) => {
+    const o = new Deno.Command('git', { args: ['-C', cwd, ...args], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!o.success) throw new Error(`git ${args.join(' ')} failed: ${new TextDecoder().decode(o.stderr)}`);
+    return new TextDecoder().decode(o.stdout).trim();
+  };
+  try {
+    const origin = `${dir}/origin.git`;
+    const upstream = `${dir}/upstream`;
+    const caller = `${dir}/caller`;
+    const outTmp = `${dir}/out`;
+    const cloned = `${dir}/cloned`;
+    Deno.mkdirSync(origin, { recursive: true });
+    Deno.mkdirSync(outTmp, { recursive: true });
+    git(origin, ['init', '--bare', '-b', 'main']);
+
+    new Deno.Command('git', { args: ['clone', origin, upstream], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm1\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm1']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+
+    // Caller clones at M1 (local main stays stale at M1) and switches HEAD to an unrelated WIP branch
+    new Deno.Command('git', { args: ['clone', origin, caller], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    git(caller, ['checkout', '-b', 'wip/other']);
+    Deno.writeTextFileSync(`${caller}/wip.txt`, 'unrelated wip\n');
+    git(caller, ['add', 'wip.txt']);
+    git(caller, ['commit', '-m', 'unrelated wip']);
+
+    // Upstream advances origin/main to M2
+    Deno.writeTextFileSync(`${upstream}/base.txt`, 'm2\n');
+    git(upstream, ['add', 'base.txt']);
+    git(upstream, ['commit', '-m', 'm2']);
+    git(upstream, ['push', 'origin', 'HEAD:refs/heads/main']);
+    const m2Sha = git(upstream, ['rev-parse', 'HEAD']);
+
+    const bundlePath = `${outTmp}/main.bundle`;
+    const { baseSha } = await prepareBaseBundle(caller, bundlePath, outTmp);
+    const heads = new TextDecoder().decode(new Deno.Command('git', { args: ['bundle', 'list-heads', bundlePath], env, stdout: 'piped', stderr: 'piped' }).outputSync().stdout);
+    const hasBundleHead = /\bHEAD\b/.test(heads) && /\brefs\/heads\/main\b/.test(heads);
+    const cloneRes = new Deno.Command('git', { args: ['clone', '-b', 'main', bundlePath, cloned], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    if (!cloneRes.success) throw new Error(`git clone -b main failed: ${new TextDecoder().decode(cloneRes.stderr)}`);
+    git(cloned, ['checkout', '-B', 'pronto-1/test', 'main']);
+    const clonedHead = git(cloned, ['rev-parse', 'HEAD']);
+    let hasWip = true;
+    try { Deno.statSync(`${cloned}/wip.txt`); } catch { hasWip = false; }
+    return { matchesOriginMain: baseSha === m2Sha, clonedMatchesOriginMain: clonedHead === m2Sha, hasBundleHead, hasWip };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

@@ -1,0 +1,24 @@
+# Multi-arch Cloud Build for pronto-factory's job and gateway images (linux/arm64 + linux/amd64).
+# Run from the repository root:
+#   gcloud builds submit --config factory/sandbox/cloudbuild.yaml --substitutions=_REGISTRY=<artifact-registry-repo>,_TAG=<tag> .
+substitutions:
+  _REGISTRY: ""
+  _TAG: "latest"
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    id: setup-buildx
+    entrypoint: sh
+    args:
+      - -ceu
+      - |
+        test -n "${_REGISTRY}" || { echo "_REGISTRY substitution is required" >&2; exit 2; }
+        docker buildx create --name factory-builder --use --bootstrap
+        docker buildx build --platform linux/arm64,linux/amd64 \
+          -f factory/sandbox/Dockerfile \
+          -t "${_REGISTRY}/factory-job:${_TAG}" \
+          --push .
+        docker buildx build --platform linux/arm64,linux/amd64 \
+          -f factory/sandbox/gateway/Dockerfile \
+          -t "${_REGISTRY}/factory-gateway:${_TAG}" \
+          --push .

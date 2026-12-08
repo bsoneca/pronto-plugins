@@ -117,6 +117,16 @@ CREATE TABLE IF NOT EXISTS requests (
   list_nano INTEGER NOT NULL, price_from TEXT, branch TEXT, issue TEXT, rule TEXT NOT NULL, reason TEXT
 );
 CREATE INDEX IF NOT EXISTS requests_day ON requests (day);
+CREATE INDEX IF NOT EXISTS requests_session ON requests (session);
+CREATE TABLE IF NOT EXISTS attempts (
+  key TEXT NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL,
+  started TEXT NOT NULL, ended TEXT,
+  cap_usd REAL NOT NULL, claude_cost_usd REAL,
+  session TEXT, exit INTEGER, reason TEXT, pr INTEGER, head TEXT, pushed_head TEXT,
+  cpu_sec REAL, gib_sec REAL,
+  PRIMARY KEY (key, n, kind)
+);
+CREATE INDEX IF NOT EXISTS attempts_key ON attempts (key);
 `;
 
 /** The database file and the two files WAL mode keeps beside it, readable by the owner alone (they hold branch names and working folders). */
@@ -139,8 +149,106 @@ export function open(path: string): DatabaseSync {
     db.exec("ALTER TABLE files ADD COLUMN since TEXT");
     db.exec("DELETE FROM files");
   }
+  const attCols = (db.prepare("PRAGMA table_info(attempts)").all() as { name: string }[]).map((c) => c.name);
+  if (!attCols.includes("cpu_sec")) db.exec("ALTER TABLE attempts ADD COLUMN cpu_sec REAL");
+  if (!attCols.includes("gib_sec")) db.exec("ALTER TABLE attempts ADD COLUMN gib_sec REAL");
+  if (!attCols.includes("pushed_head")) db.exec("ALTER TABLE attempts ADD COLUMN pushed_head TEXT");
   lock(path);
   return db;
+}
+
+export interface AttemptRecord {
+  key: string;
+  n: number;
+  kind: "implement" | "fix" | "review";
+  started: string;
+  ended: string | null;
+  cap_usd: number;
+  claude_cost_usd: number | null;
+  session: string | null;
+  exit: number | null;
+  reason: string | null;
+  pr: number | null;
+  head: string | null;
+  pushed_head?: string | null;
+  cpu_sec?: number | null;
+  gib_sec?: number | null;
+}
+
+/** Inserts or updates one factory job attempt in the ledger database. */
+export function recordAttempt(db: DatabaseSync, a: AttemptRecord) {
+  db.prepare(
+    `INSERT INTO attempts (key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec)
+     VALUES (:key, :n, :kind, :started, :ended, :cap_usd, :claude_cost_usd, :session, :exit, :reason, :pr, :head, :pushed_head, :cpu_sec, :gib_sec)
+     ON CONFLICT(key, n, kind) DO UPDATE SET
+       started = excluded.started, ended = excluded.ended, cap_usd = excluded.cap_usd,
+       claude_cost_usd = excluded.claude_cost_usd, session = excluded.session, exit = excluded.exit,
+       reason = excluded.reason, pr = excluded.pr, head = excluded.head, pushed_head = excluded.pushed_head,
+       cpu_sec = excluded.cpu_sec, gib_sec = excluded.gib_sec`,
+  ).run({
+    key: a.key, n: a.n, kind: a.kind, started: a.started, ended: a.ended,
+    cap_usd: a.cap_usd, claude_cost_usd: a.claude_cost_usd, session: a.session,
+    exit: a.exit, reason: a.reason, pr: a.pr, head: a.head, pushed_head: a.pushed_head ?? null,
+    cpu_sec: a.cpu_sec ?? null, gib_sec: a.gib_sec ?? null,
+  });
+}
+
+/** Returns all recorded attempts for `key`, ordered by start time then attempt number. */
+export function attemptsForKey(db: DatabaseSync, key: string): AttemptRecord[] {
+  return db.prepare(
+    `SELECT key, n, kind, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec
+     FROM attempts WHERE key = ? ORDER BY started, n`,
+  ).all(key) as unknown as AttemptRecord[];
+}
+
+/** Joins `attempts` with transcript ledger totals per session for issue reporting and 5% cost comparison.
+ * Filters by America/Sao_Paulo day (`dayOf(started)`), matching the rest of the ledger. */
+export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
+  const rows = db.prepare(
+    `SELECT a.key, a.n, a.kind, a.started, a.ended, a.cap_usd, a.claude_cost_usd, a.session, a.exit, a.reason, a.pr, a.head, a.cpu_sec, a.gib_sec,
+            COALESCE((SELECT SUM(r.list_nano) FROM requests r WHERE r.session = a.session), 0) AS ledger_nano
+     FROM attempts a
+     ORDER BY a.key, a.n, a.kind`,
+  ).all() as Record<string, string | number | null>[];
+  return rows.filter((r) => {
+    const d = dayOf(r.started as string);
+    return d !== null && d >= from && d <= to;
+  }).map((r) => {
+    const ledgerUsd = Number(r.ledger_nano ?? 0) / 1e9;
+    const claudeUsd = r.claude_cost_usd === null ? null : Number(r.claude_cost_usd);
+    const denom = claudeUsd !== null ? Math.max(claudeUsd, ledgerUsd) : 0;
+    const diffRatio = claudeUsd !== null ? (denom === 0 ? 0 : Math.abs(claudeUsd - ledgerUsd) / denom) : null;
+    return {
+      key: r.key as string,
+      n: Number(r.n),
+      kind: r.kind as string,
+      started: r.started as string,
+      ended: r.ended as string | null,
+      capUsd: Number(r.cap_usd),
+      claudeCostUsd: claudeUsd,
+      ledgerCostUsd: ledgerUsd,
+      diffRatio,
+      within5Pct: diffRatio !== null ? diffRatio <= 0.05 : null,
+      session: r.session as string | null,
+      exit: r.exit === null ? null : Number(r.exit),
+      reason: r.reason as string | null,
+      pr: r.pr === null ? null : Number(r.pr),
+      head: r.head as string | null,
+      cpuSec: r.cpu_sec === null ? null : Number(r.cpu_sec),
+      gibSec: r.gib_sec === null ? null : Number(r.gib_sec),
+    };
+  });
+}
+
+/** Sums list value spent for a single issue (by issue attribution OR any attempt session recorded for that issue, without double-counting)
+ * and for the rolling 7-day window ending `today` (inclusive). */
+export function spendForCaps(db: DatabaseSync, key: string, weekFrom: string, today: string): { issueSpent: number; weekSpent: number } {
+  const iss = db.prepare(
+    `SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests
+     WHERE issue = ? OR session IN (SELECT session FROM attempts WHERE key = ? AND session IS NOT NULL)`,
+  ).get(key, key) as { n: number };
+  const wk = db.prepare("SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests WHERE day >= ? AND day <= ?").get(weekFrom, today) as { n: number };
+  return { issueSpent: Number(iss.n) / 1e9, weekSpent: Number(wk.n) / 1e9 };
 }
 
 /** How many requests have no timestamp: they belong to no day, so no report window holds them. */
@@ -334,6 +442,7 @@ export async function main(args: string[]): Promise<number> {
     return 2;
   }
   const dateless = undated(db);
+  const attempts = by === "issue" ? attemptsSummary(db, from, to) : [];
   db.close();
   let pr = null;
   if (rest.includes("--prs")) {
@@ -344,7 +453,7 @@ export async function main(args: string[]): Promise<number> {
     pr = { repos, ...perMergedPr(sum.total.listValue, sum.byIssue, prs) };
   }
   if (rest.includes("--json")) {
-    console.log(JSON.stringify({ from, to, ...sum, undated: dateless, prs: pr }, null, 2));
+    console.log(JSON.stringify({ from, to, ...sum, undated: dateless, attempts, prs: pr }, null, 2));
     return 0;
   }
   const t = sum.total;
@@ -359,6 +468,16 @@ export async function main(args: string[]): Promise<number> {
   if (issues.length) {
     console.log("\nper issue (top 10):");
     for (const i of issues) console.log(`${i.issue.padEnd(44)} ${money(i.listValue).padStart(13)}`);
+  }
+  if (attempts.length) {
+    console.log("\nattempts:");
+    for (const a of attempts) {
+      const c = a.claudeCostUsd === null ? "n/a" : money(a.claudeCostUsd);
+      const l = money(a.ledgerCostUsd);
+      const drift = a.diffRatio === null ? "" : ` (${(a.diffRatio * 100).toFixed(1)}% diff${a.within5Pct ? "" : " >5%"})`;
+      const prTxt = a.pr ? ` PR #${a.pr}` : "";
+      console.log(`${a.key} #${a.n} ${a.kind.padEnd(9)} exit=${a.exit ?? "?"} claude=${c} ledger=${l}${drift}${prTxt}`);
+    }
   }
   if (pr) {
     console.log(`\ncost per merged PR (${pr.repos.join(", ")}): all ${money(pr.total)} in the window over ${pr.merged} merged` + (pr.perPr === null ? ", no merged PR" : `, ${money(pr.perPr)} each`));
