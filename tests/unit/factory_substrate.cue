@@ -421,3 +421,7 @@ cases: {
 		{call: "factoryrun.secretDeleteSucceeded", args: [{}, "claude-oauth"], expect: false},
 	]}
 }
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Warning: no --token-file given; acting as the shared identity\nError: actor \"fb-x\" in atespace \"pronto-factory\" not found"}, "fb-x"], expect: true, why: "captured: kubectl ate delete egress-policy <missing>, exit 1"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Warning: no --token-file given\nError: rpc error: code = NotFound desc = Actor pronto-factory/fb-x not found"}, "fb-x"], expect: true, why: "captured: kubectl ate delete actor <missing>, exit 1"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: rpc error: code = NotFound desc = Actor pronto-factory/fb-other not found"}, "fb-x"], expect: false, why: "NotFound for another actor proves nothing"},
+		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-other\" in atespace \"pronto-factory\" not found"}, "fb-x"], expect: false},

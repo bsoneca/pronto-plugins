@@ -552,7 +552,14 @@ export function secretDeleteSucceeded(res, name = "") {
   if (res?.ok === true) return true;
   const err = String(res?.stderr ?? "");
   if (/has no egress policy/i.test(err)) return true;
-  return Boolean(name) && err.includes("(NotFound)") && err.includes(`"${name}"`);
+  if (!name) return false;
+  if (err.includes("(NotFound)") && err.includes(`"${name}"`)) return true;
+  // Live `kubectl ate delete` output for a missing object (Colima factory-spike, 2026-12-08):
+  //   egress-policy: `Error: actor "<name>" in atespace "<atespace>" not found`
+  //   actor:         `Error: rpc error: code = NotFound desc = Actor <atespace>/<name> not found`
+  const q = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^Error: actor "${q}" in atespace "[^"\\n]+" not found$`, "m").test(err) ||
+    new RegExp(`^Error: rpc error: code = NotFound desc = Actor [^\\s/]+/${q} not found$`, "m").test(err);
 }
 
 /** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
