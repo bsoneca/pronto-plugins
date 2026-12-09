@@ -188,17 +188,19 @@ cases: {
 	}
 	"a tenant's initdb waits for its managed roles, bounds the database, and runs a copy of the image's initdb directory without the statements only a superuser may run": {
 		_cmd: (_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]
+		// what bash runs (the kubelet reads `$$` as `$`)
+		_ran: strings.Replace(_cmd, "$$", "$", -1)
 		_got: close({
-			waits:       strings.Contains(_cmd, "want=6\n")
-			names:       strings.Contains(_cmd, "rolname IN ('electric','authenticator','anon','app_user','service','app')")
-			bounds:      strings.Contains(_cmd, "SET statement_timeout = '30s'") && strings.Contains(_cmd, "SET lock_timeout = '5s'") && strings.Contains(_cmd, "SET idle_in_transaction_session_timeout = '60s'")
-			waitFirst:   strings.Index(_cmd, "want=6") < strings.Index(_cmd, "set -euo pipefail")
-			copies:      strings.Contains(_cmd, "cp /docker-entrypoint-initdb.d/* \"$initdir\"/")
-			noPasswords: strings.Contains(_cmd, "rm -f \"$initdir\"/899_role_passwords.sh")
-			rolesOnly:   strings.Contains(_cmd, "\"$initdir\"/*_roles.sql")
-			unexpected:  strings.Contains(_cmd, "has a role statement only a superuser may run")
-			runsCopy:    strings.Contains(_cmd, "docker_process_init_files \"$initdir\"/*")
-			original:    strings.Contains(_cmd, "docker_process_init_files /docker-entrypoint-initdb.d/*")
+			waits:       strings.Contains(_ran, "want=6\n")
+			names:       strings.Contains(_ran, "rolname IN ('electric','authenticator','anon','app_user','service','app')")
+			bounds:      strings.Contains(_ran, "SET statement_timeout = '30s'") && strings.Contains(_ran, "SET lock_timeout = '5s'") && strings.Contains(_ran, "SET idle_in_transaction_session_timeout = '60s'")
+			waitFirst:   strings.Index(_ran, "want=6") < strings.Index(_ran, "set -euo pipefail")
+			copies:      strings.Contains(_ran, "cp /docker-entrypoint-initdb.d/* \"$initdir\"/")
+			noPasswords: strings.Contains(_ran, "rm -f \"$initdir\"/899_role_passwords.sh")
+			rolesOnly:   strings.Contains(_ran, "\"$initdir\"/*_roles.sql")
+			unexpected:  strings.Contains(_ran, "has a role statement only a superuser may run")
+			runsCopy:    strings.Contains(_ran, "docker_process_init_files \"$initdir\"/*")
+			original:    strings.Contains(_ran, "docker_process_init_files /docker-entrypoint-initdb.d/*")
 		})
 		_want: close({waits: true, names: true, bounds: true, waitFirst: true, copies: true, noPasswords: true, rolesOnly: true, unexpected: true, runsCopy: true, original: false})
 	}

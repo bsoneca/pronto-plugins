@@ -59,6 +59,8 @@ _initdbOf: {
 		metadata:   {name: "app-initdb", namespace: "app"}
 		spec: template: spec: containers: [{name: "initdb", image: "i", "command": command}]
 	}}).out.spec.template.spec.containers[0]
+	// what bash runs: the kubelet reads `$$` in a command as `$` (the engine doubles every `$`, #TuneInitdb)
+	ran: strings.Replace(out.command[2], "$$", "$", -1)
 }
 
 cases: {
@@ -79,7 +81,7 @@ cases: {
 	"the initdb Job waits for the database to take a connection before upstream's script, and nothing else of it changes": {
 		_job: [for o in (_tuned & {release: {}}).objects if o.kind == "Job" && o.metadata.name == "app-initdb" {o}][0]
 		_got: {
-			command: _job.spec.template.spec.containers[0].command
+			command: [for i, a in _job.spec.template.spec.containers[0].command {[if i == 2 {strings.Replace(a, "$$", "$", -1)}, a][0]}]
 			image:   _job.spec.template.spec.containers[0].image
 		}
 		_want: {
@@ -89,7 +91,7 @@ cases: {
 	}
 	"PRONTO-2251: the initdb Job replays the app's raw migrations after upstream's 005 to 008, on an already built database, before it ends": {
 		_script: "marker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
-		_got:    (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql", "780_turmas.sql"]}).out.command[2]
+		_got:    (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql", "780_turmas.sql"]}).ran
 		_want:   "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\nmarker=x\nif built; then\n  for f in 005_a.sql; do psql -f $f; done\n  for f in 680_flags.sql 780_turmas.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh\nfresh"
 	}
 	"an initdb container of an app with raw migrations carries the keys upstream renders and no others (the anchor check is not emitted, or a server dry run rejects the Job)": {
@@ -103,12 +105,25 @@ cases: {
 		_want:   true
 	}
 	"an app with no raw migrations gets upstream's script, only after the wait": {
-		_got:  (_initdbOf & {command: ["bash", "-c", "a\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
+		_got:  (_initdbOf & {command: ["bash", "-c", "a\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).ran
 		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\na\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
 	}
-	"the kubelet reads $$ in a command as $: the initdb script writes each $$ of its DO blocks as $$$$, and a lone $ as it is": {
-		_got:  (_initdbOf & {command: ["bash", "-c", "a\nDO $$\nBEGIN\nEND $$;\nx=$(seq 3) y=$z\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"]}).out.command[2]
-		_want: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\na\nDO $$$$\nBEGIN\nEND $$$$;\nx=$(seq 3) y=$z\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+	"the initdb script reaches bash byte for byte: the engine doubles every `$`, which the kubelet reads as one (upstream's DO $$ reached psql as DO $, aprende 2026-12-07)": {
+		_wait: "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $$(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+		_got:  (_initdbOf & {command: ["bash", "-c", "f() { psql \"$@\"; }\nDO $$ BEGIN PERFORM 1; END $$;"]}).out.command[2]
+		_want: _wait + "f() { psql \"$$@\"; }\nDO $$$$ BEGIN PERFORM 1; END $$$$;"
+	}
+	"a script upstream already doubled (bonisoft3/pronto#31) is doubled once, never twice: bash would read a $$ as its process id": {
+		_raw:     (_initdbOf & {command: ["bash", "-c", "f() { psql \"$@\"; }\nDO $$ BEGIN PERFORM 1; END $$;"]}).out.command[2]
+		_doubled: (_initdbOf & {command: ["bash", "-c", "f() { psql \"$$@\"; }\nDO $$$$ BEGIN PERFORM 1; END $$$$;"]}).out.command[2]
+		_got:     _doubled
+		_want:    _raw
+	}
+	"a doubled script still takes the raw migrations' replay before its anchor": {
+		_script: "marker=$$x\nif built; then\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+		_ran:    (_initdbOf & {command: ["bash", "-c", _script], replays: ["680_flags.sql"]}).ran
+		_got:    strings.Contains(_ran, "marker=$x\nif built; then\n  for f in 680_flags.sql; do\n") && !strings.Contains(_ran, "$$")
+		_want:   true
 	}
 	"scale sets the named Deployments' replicas and leaves the rest as upstream renders them": {
 		_got:  (_tuned & {release: scale: {"app-crud": {replicas: 3, preview: 2}, "app-caddy": {replicas: 2}}}).replicas
