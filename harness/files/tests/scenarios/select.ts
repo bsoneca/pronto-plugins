@@ -406,11 +406,12 @@ function changedFiles(root: string): string[] | null {
 }
 
 // How select() runs (PRONTO-3381), decided on plain facts: "gate" is the by-hand and rehearsal selection as always (INTEGRATE_LOCAL_DRIVERS=all
-// or SCENARIOS_REUSE, on a local door); "ledger" is a release pass that names a rehearsal ledger (SCENARIOS_LEDGER with its commit and
+// or SCENARIOS_REUSE, on a local door); "ledger" is a release pass on a local door that names a rehearsal ledger (SCENARIOS_LEDGER with its commit and
 // rehearsal) and nothing else: it observes what each scenario served and writes the ledger, and selects nothing, skips nothing, and writes none
 // of the by-hand per-scenario records; "off" is a no-op. Where both apply, "gate" is the mode and the ledger is written beside it.
 export function selectMode(i: { local: boolean; drivers?: string; reuse?: string; ledger?: string; ledgerCommit?: string; ledgerRehearsal?: string }): "off" | "gate" | "ledger" {
-  if ((i.drivers === "all" && i.local) || (!!i.reuse && i.local)) return "gate";
+  if (!i.local) return "off";
+  if (i.drivers === "all" || !!i.reuse) return "gate";
   return i.ledger && i.ledgerCommit && i.ledgerRehearsal ? "ledger" : "off";
 }
 
@@ -517,7 +518,7 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
   const envNow = env();
   const declaredNow = declaredOf(declared());
   for (const s of scenarios) {
-    const l = last(s);
+    const l = byHand ? last(s) : null;
     if (!all && l?.key === keyOf(s)) {
       cached.push(s);
       console.log(`- ${s.id}: cached, it was green on these inputs at ${l.at} (SCENARIOS_ALL=1 runs it)`);

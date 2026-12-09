@@ -133,7 +133,8 @@ cases: {
 		{call: "harness.modeOf", args: [{ledger: "/l", ledgerRehearsal: "r"}], expect: "off"},
 		{call: "harness.modeOf", args: [{}], expect: "off"},
 		{call: "harness.modeOf", args: [{local: false, drivers: "all"}], expect: "off", why: "a deployed door is never selected"},
-		{call: "harness.modeOf", args: [{local: false, ledger: "/l", ledgerCommit: "c", ledgerRehearsal: "r"}], expect: "ledger", why: "the ledger of a release pass does not depend on the door"},
+		{call: "harness.modeOf", args: [{local: false, ledger: "/l", ledgerCommit: "c", ledgerRehearsal: "r"}], expect: "off", why: "a deployed door: no ledger either"},
+		{call: "harness.modeOf", args: [{local: false, reuse: "1"}], expect: "off"},
 	]}
 	"ledger mode: a release pass under SCENARIOS_ALL with no drivers writes the green ids' ledger, drops the failed, skips nothing and writes no by-hand record": {suite: "harness", steps: [
 		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a", "b"], ["b"]]},
