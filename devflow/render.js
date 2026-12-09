@@ -2,7 +2,7 @@
 // bsoneca/pronto's AGENTS.md (`workflowMd`), the check that every quoted source is still in its file
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
-import { flowVerdict, plural, timeOf, unreadOf } from "./flow.js";
+import { flowVerdict, guardText, plural, timeOf, unreadOf } from "./flow.js";
 import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
@@ -257,6 +257,45 @@ export function workflowFull(w) {
     MD_END,
   ];
   return wrap(lines);
+}
+
+const GENERATED_DIAGRAM = "<!-- Generated from pronto-plugins devflow/workflow_pr.json by `pronto-devflow workflow --diagram` (deno run -A devflow/workflow_cli.ts --diagram > devflow/pr-machine.md). Not edited by hand. -->";
+/** The steps every open state carries from the step facts (workflow_pr.cue `_prSteps`): drawn once, not under each state. */
+const STEP_FACTS = ["retitle", "run-scenarios", "add-cases"];
+/** A label for a quoted mermaid node: `#` first, then each character mermaid reads as syntax, as its entity code. */
+const mm = (t) => String(t).replace(/#/g, "#35;").replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;").replace(/\|/g, "#124;").replace(/\{/g, "#123;").replace(/\}/g, "#125;");
+
+/** The PR machine as a mermaid flowchart (devflow/pr-machine.md; `--diagram`), from its JSON alone: a state is the first whose guard holds, so the
+ * decision chain `facts of the head -> one diamond per state, in order -> yes: the state, no: the next diamond`, the last state reached directly;
+ * each state a node of its name and actor, classed by actor, with a note node of its steps (the step facts' steps once, in a note of their own),
+ * and a block of the `before` duties. Node ids: `s<i>` state, `d<i>` its diamond, `n<i>` its note. */
+export function prDiagram(m) {
+  const states = m.states;
+  const actors = [...new Set(states.map((s) => s.actor))];
+  const L = ["```mermaid", "flowchart TD", '  start(["facts of the head"])'];
+  states.forEach((s, i) => {
+    const last = i === states.length - 1;
+    const from = i === 0 ? "start" : `d${i - 1}`;
+    if (!last) {
+      L.push(`  ${from}${i === 0 ? "" : " -- no -->"}${i === 0 ? " --> " : " "}d${i}{"${mm(s.when.map(guardText).join(" | "))}"}`);
+      L.push(`  d${i} -- yes --> s${i}`);
+    } else L.push(`  ${from} -- no --> s${i}`);
+    L.push(`  s${i}["${mm(s.name)}<br/>${mm(s.actor)}"]:::${s.actor}`);
+    const steps = (s.steps ?? []).filter((x) => !STEP_FACTS.includes(x.name)).map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name));
+    if (steps.length) {
+      L.push(`  n${i}["${steps.map(mm).join("<br/>")}"]:::note`);
+      L.push(`  s${i} -.- n${i}`);
+    }
+  });
+  L.push(`  steps["any open state: ${mm(STEP_FACTS.join(", "))}"]:::note`);
+  L.push(`  before["before merge, report only:<br/>${m.before.map((b) => mm(b.name)).join("<br/>")}"]:::note`);
+  const colour = { agent: "#dbeafe,#1d4ed8", lead: "#ede9fe,#6d28d9", owner: "#fee2e2,#b91c1c", automerge: "#dcfce7,#15803d", none: "#f3f4f6,#6b7280" };
+  for (const a of actors) {
+    const [fill, stroke] = (colour[a] ?? colour.none).split(",");
+    L.push(`  classDef ${a} fill:${fill},stroke:${stroke},color:#111`);
+  }
+  L.push("  classDef note fill:#fff,stroke:#9ca3af,color:#374151,font-size:12px", "```");
+  return wrap(["# The PR machine", "", GENERATED_DIAGRAM, "", "A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by whose move it is.", "", ...L]);
 }
 
 /** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */

@@ -1,20 +1,23 @@
 // The workflow's renderings (devflow/render.js), needing no board and no token:
 //   workflow_cli.ts --md                          the compact section of bsoneca/pronto's AGENTS.md, generated from workflow.json
 //   workflow_cli.ts --full                        the whole section: every state, step, actor, guard and source (devflow/workflow.md)
+//   workflow_cli.ts --diagram                     the PR machine as a mermaid flowchart, generated from workflow_pr.json (devflow/pr-machine.md)
 //   workflow_cli.ts --check-md <pronto-checkout>  exit 1 unless the block between its markers in <checkout>/AGENTS.md is --md's output
 //   workflow_cli.ts --check-quotes <pronto-checkout>  every `pronto:<path>` quote is in <checkout>/<path>, every other in this repository; the missing are printed, exit 1 if any
-import { workflowJson } from "./flow.js";
+import { prMachine, workflowJson } from "./flow.js";
 import { fileURLToPath } from "node:url";
-import { blockOf, MD_BEGIN, pathOk, quotesMissing, quotesOf, workflowFull, workflowMd } from "./render.js";
+import { blockOf, MD_BEGIN, pathOk, prDiagram, quotesMissing, quotesOf, workflowFull, workflowMd } from "./render.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const [mode, checkout] = Deno.args;
 const usage = () => {
-  console.error("usage: workflow --md | --full | --check-md <pronto-checkout> | --check-quotes <pronto-checkout>");
+  console.error("usage: workflow --md | --full | --diagram | --check-md <pronto-checkout> | --check-quotes <pronto-checkout>");
   Deno.exit(2);
 };
 const md = workflowMd(workflowJson());
-if ((mode === "--md" || mode === "--full") && !checkout) {
+if (mode === "--diagram" && !checkout) {
+  await Deno.stdout.write(new TextEncoder().encode(prDiagram(prMachine())));
+} else if ((mode === "--md" || mode === "--full") && !checkout) {
   await Deno.stdout.write(new TextEncoder().encode(mode === "--full" ? workflowFull(workflowJson()) : md));
 } else if (mode === "--check-md" && checkout) {
   let text: string;

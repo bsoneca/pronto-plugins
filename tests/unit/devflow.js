@@ -25,7 +25,7 @@ import { marksOf } from '../../devflow/replay.js';
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -364,6 +364,39 @@ export function workflowJsonSame(exported) {
 export function workflowMdDrift() {
   const file = Deno.readTextFileSync(new URL('../../devflow/workflow.md', import.meta.url));
   return { same: file === workflowFull(workflowJson()) };
+}
+
+/** Whether devflow/pr-machine.md is what `prDiagram` renders from the PR machine (workflow_pr.json). */
+export function prDiagramDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/pr-machine.md', import.meta.url));
+  return { same: file === prDiagram(prMachine()) };
+}
+
+/** The mermaid of the PR machine against its states: one `s<i>` node for each state, in order, named and classed by its actor; the chain of diamonds `d<i>` in the
+ * same order (the first from `start`, each next from the one before on `no`, the last state straight from the last diamond on `no`); and its guards' text. */
+export function prDiagramShape() {
+  const m = prMachine();
+  const text = prDiagram(m);
+  const lines = text.split('\n');
+  const n = m.states.length;
+  const nodes = m.states.map((s, i) => lines.some((l) => l.startsWith(`  s${i}["`) && l.includes(`${s.name}<br/>${s.actor}"]:::${s.actor}`)));
+  const chain = lines.filter((l) => /^  (start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
+  const yes = lines.filter((l) => / -- yes --> s\d+$/.test(l)).map((l) => l.trim());
+  const last = lines.filter((l) => l.includes(` -- no --> s${n - 1}`));
+  const fences = lines.filter((l) => l === '```mermaid' || l === '```').length;
+  return {
+    states: n,
+    allNodes: nodes.every(Boolean),
+    nodeLines: lines.filter((l) => /^  s\d+\["/.test(l)).length,
+    chain: chain.join(','),
+    wantChain: Array.from({ length: n - 1 }, (_, i) => `d${i}`).join(','),
+    yes: yes.length === n - 1 && yes.every((l, i) => l === `d${i} -- yes --> s${i}`),
+    last: last.length === 1 && last[0].trim() === `d${n - 2} -- no --> s${n - 1}`,
+    fences,
+    heading: lines.includes('flowchart TD'),
+    noStepFactsUnderStates: !lines.some((l) => /^  n\d+\[/.test(l) && /retitle|run-scenarios|add-cases/.test(l)),
+    stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
+  };
 }
 
 /** The compact section against the machines: its words; the exact `States:` line of each machine; and, inside each
