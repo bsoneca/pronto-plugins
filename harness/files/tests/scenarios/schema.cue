@@ -33,7 +33,7 @@ deployedParallel: int & >=parallel | *parallel
 // once per scenario a week (a marker in ~/.cache/pronto/flakes); FLAKES_FILE=0 files nothing.
 // The pin is also the schema the board reads the repository's devflow/devflow.cue with: a devflow.cue newer than the
 // pinned schema (the architect seat, against 17630bc5) fails `cue export`, so the filing fails (PRONTO-765). Move the pin
-// whenever devflow/schema.cue changes (tests/unit/machine.cue holds this pin at the schema this repository has).
+// whenever devflow/schema.cue changes (tests/unit/machine.cue holds this pin at the schema main has, so move it in the pull request after the one that changed the schema).
 flakes: {
 	app?:     string
 	priority: "P0" | "P1" | *"P2" | "P3"
