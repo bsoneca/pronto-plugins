@@ -1373,7 +1373,7 @@
         {
             "name": "opus-review",
             "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
-            "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge",
+            "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent posts the marker before it arms the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "the Opus marker is reported by status, not enforced by automerge"
@@ -1432,7 +1432,7 @@
         {
             "name": "auto-merge-unarmed",
             "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base",
-            "short": "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on one held for that label, a fork or the gate's files",
+            "short": "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on a held one, a fork or the gate's files",
             "src": {
                 "owner": "2026-12-05",
                 "says": "agents can trigger auto merge"
@@ -1490,7 +1490,7 @@
     "forbid": [
         {
             "says": "admin-merge unless a held guard holds: the owner's own pull request touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
-            "short": "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes recorded for this head; either way ci and gate success, base main, Opus code and security passes",
+            "short": "admin-merge unless a held guard holds: the owner's own PR touching only .github/, or a held one with the owner's yes recorded for this head; ci and gate success, base main, Opus code and security passes",
             "src": {
                 "file": "pronto:docs/history/agent-rules.md",
                 "quote": "An agent never merges by hand with `--admin`, not even while"

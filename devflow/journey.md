@@ -54,6 +54,26 @@ stateDiagram-v2
     Lane_blocked --> Lane_idle
     Lane_stuck --> Lane_implementing
     Lane_stuck --> Lane_prRed
+    state Lane_implementing {
+      [*] --> Lane_implementing_branch
+      state "branch" as Lane_implementing_branch
+      state "design" as Lane_implementing_design
+      state "build" as Lane_implementing_build
+      state "local-gate" as Lane_implementing_local_gate
+      state "open-draft" as Lane_implementing_open_draft
+      state "pre-review" as Lane_implementing_pre_review
+      state "ready" as Lane_implementing_ready
+      Lane_implementing_branch --> Lane_implementing_design
+      Lane_implementing_branch --> Lane_implementing_build
+      Lane_implementing_design --> Lane_implementing_build
+      Lane_implementing_build --> Lane_implementing_local_gate
+      Lane_implementing_local_gate --> Lane_implementing_open_draft
+      Lane_implementing_local_gate --> Lane_implementing_build
+      Lane_implementing_open_draft --> Lane_implementing_pre_review
+      Lane_implementing_pre_review --> Lane_implementing_ready
+      Lane_implementing_pre_review --> Lane_implementing_build
+      Lane_implementing_ready --> [*]
+    }
   }
   state "Pull request" as PullRequest
   note right of PullRequest

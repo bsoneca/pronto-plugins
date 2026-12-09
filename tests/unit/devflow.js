@@ -408,6 +408,31 @@ export function journeyDrift() {
   return { same: file === journeyDiagram(workflowJson()) };
 }
 
+/** The `implementing` sub-machine of the lane: its step names in order, each step's actor, `when` and source present, every `next` a step, the steps in --full, the compact line, and the journey's inner states and edges. */
+export function implementingSteps() {
+  const w = workflowJson();
+  const st = w.lane.states.implementing;
+  const names = Object.keys(st.steps);
+  const j = journeyDiagram(w).split('\n');
+  const full = workflowFull(w);
+  const compact = workflowMd(w);
+  const idOf = (n) => `Lane_implementing_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  return {
+    order: names.join(','),
+    noSrc: names.filter((n) => !st.steps[n].src || !(st.steps[n].src.quote ?? st.steps[n].src.says)).length,
+    noActor: names.filter((n) => !st.steps[n].actor || !st.steps[n].when).length,
+    badNext: names.filter((n) => st.steps[n].next.some((x) => !names.includes(x))).length,
+    exits: st.stepExits.join(','),
+    inFull: names.filter((n) => !full.includes(`**${n}** (`)).length,
+    compactLine: compact.includes(`Implementing steps: ${names.join(', ')};`),
+    journeyStates: names.filter((n) => !j.includes(`      state "${n}" as ${idOf(n)}`)).length,
+    journeyEdges: names.flatMap((n) => st.steps[n].next.map((x) => `      ${idOf(n)} --> ${idOf(x)}`)).filter((l) => !j.includes(l)).length,
+    journeyEntry: j.includes(`      [*] --> ${idOf(names[0])}`),
+    journeyExit: names.filter((n) => st.steps[n].next.length === 0).every((n) => j.includes(`      ${idOf(n)} --> [*]`)) && j.filter((l) => l.endsWith(' --> [*]') && l.startsWith('      Lane_implementing_')).length === 1,
+    journeyComposite: j.includes('    state Lane_implementing {'),
+  };
+}
+
 /** The journey against workflow.json: a state for each issue state (the machine's `issue.moves` states and ends), each of the three done kinds named in the legend and on a transition into
  * `done`, a state for each lane and release state, the pull request one state with a note of its guards in order and no inner arrow, one transition for each pair, `done` the only state to the end, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
 export function journeyShape() {
