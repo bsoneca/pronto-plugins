@@ -47,15 +47,61 @@ export function buildPrTitle(key, title, extraSecrets = []) {
   return redactSecrets(`${key}: ${String(title ?? "").replace(/\s+/g, " ").trim()}`, extraSecrets);
 }
 
-/** A ready PR held by `no-automerge`: never `--draft`, never `--auto`.
+/** A DRAFT PR held by `no-automerge`: never ready, never `--auto`. A ready PR would make pronto's gate.yml run Actor 1's code
+ * (`./saytw generate/lint/test`) on the owner's self-hosted runners, outside gVisor; a reviewer marks it ready after reading the diff.
  * @param {string} repo @param {string} branch @param {string} title @param {string} bodyFile */
 export function prCreateArgs(repo, branch, title, bodyFile) {
-  return ["pr", "create", "-R", repo, "--base", "main", "--head", branch, "--title", title, "--body-file", bodyFile, "--label", "no-automerge"];
+  return ["pr", "create", "-R", repo, "--draft", "--base", "main", "--head", branch, "--title", title, "--body-file", bodyFile, "--label", "no-automerge"];
 }
 
 /** @param {string} repo @param {number} pr @param {string} bodyFile */
 export function prEditArgs(repo, pr, bodyFile) {
   return ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile];
+}
+
+/** Update path, step 1: turn auto-merge off (a "not enabled" failure is fine).
+ * @param {string} repo @param {number} pr */
+export function prDisableAutoArgs(repo, pr) {
+  return ["pr", "merge", String(pr), "-R", repo, "--disable-auto"];
+}
+
+/** Update path, step 2: the hold label (a failure is fatal).
+ * @param {string} repo @param {number} pr */
+export function prHoldLabelArgs(repo, pr) {
+  return ["pr", "edit", String(pr), "-R", repo, "--add-label", "no-automerge"];
+}
+
+/** Update path, step 3: back to draft (an "already a draft" failure is fine).
+ * @param {string} repo @param {number} pr */
+export function prUndoReadyArgs(repo, pr) {
+  return ["pr", "ready", String(pr), "-R", repo, "--undo"];
+}
+
+/** Reads the hold state back.
+ * @param {string} repo @param {number} pr */
+export function prViewHeldArgs(repo, pr) {
+  return ["pr", "view", String(pr), "-R", repo, "--json", "isDraft,labels,autoMergeRequest"];
+}
+
+/** Whether `gh pr view --json isDraft,labels,autoMergeRequest` output shows the PR held: a draft, labelled `no-automerge`, no auto-merge request.
+ * Anything unparseable is not held.
+ * @param {string} json @returns {{ held: boolean, reason: string|null }} */
+export function checkPrHeld(json) {
+  let v;
+  try { v = JSON.parse(json); } catch { return { held: false, reason: "PR state unreadable" }; }
+  const miss = [];
+  if (v?.isDraft !== true) miss.push("not a draft");
+  if (!Array.isArray(v?.labels) || !v.labels.some((l) => l?.name === "no-automerge")) miss.push("no no-automerge label");
+  if (v?.autoMergeRequest !== null && v?.autoMergeRequest !== undefined) miss.push("auto-merge requested");
+  return miss.length ? { held: false, reason: `PR not held (${miss.join(", ")})` } : { held: true, reason: null };
+}
+
+/** `git -c` options that clear every inherited credential helper (global and github.com-scoped), then, without a Keychain token,
+ * add gh's helper. With a token the askpass env supplies it and no helper is added.
+ * @param {boolean} keychainToken */
+export function credentialArgs(keychainToken) {
+  const clear = ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="];
+  return keychainToken ? clear : [...clear, "-c", "credential.helper=!gh auth git-credential"];
 }
 
 const cell = (s) => String(s).replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
@@ -76,8 +122,8 @@ export function buildPrBody(o, extraSecrets = []) {
     "|---|---|---|",
     ...rows,
     "",
-    `Verified in a gVisor actor with no egress${o.isolation === false ? " (isolation NOT proven)" : ", isolation probes passed"}.`,
-    "Held by `no-automerge`: remove the label after the Opus review.",
+    `Actor 2 reported these results from a gVisor actor with no egress${o.isolation === false ? " (isolation NOT proven)" : ", isolation probes passed"}.`,
+    "Held: draft + `no-automerge`; mark ready only after reading the diff — ready runs this code on the owner's runners.",
     "",
     "Co-Authored-By: Claude <noreply@anthropic.com>",
   ].filter((l, i, a) => l !== "" || a[i - 1] !== "");

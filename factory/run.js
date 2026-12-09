@@ -133,10 +133,10 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
 
 /** Everything under pronto's `tools/factory/` that builds or launches the factory gate (CUE sources and module, the verb config,
  * the target script, the saytw launcher, sayt and mise config; the repo-root mise config too, which mise reads as a parent of the gate), matched case-insensitively on the repo-relative path. */
-const GATE_PATH = /^(?:tools\/factory\/(?:[^/]+\.cue|cue\.mod\/.*|config\.json|target\.[jt]s|saytw|\.say\.[^/]+|\.?mise(?:\.local)?\.toml|\.config\/mise\.toml|\.tool-versions)|\.?mise(?:\.local)?\.toml|\.tool-versions)$/i;
+const GATE_PATH = /^(?:tools\/factory\/(?:[^/]+\.cue|cue\.mod\/.*|config\.json|target\.[jt]s|saytw|\.say\.[^/]+|\.?mise(?:\.local)?\.toml|\.config\/mise\.toml|\.tool-versions)|\.?mise(?:\.local)?\.toml|\.tool-versions|apps\/[^/]+\/(?:saytw(?:\.ps1)?|\.say\.[^/]+|\.?mise(?:\.local)?\.toml|mise[^/]*\.lock|\.config\/mise\.toml|\.tool-versions|cue\.mod\/.*))$/i;
 
 /** Publish gate (step 5): refuses any change under `.github/`, any scanner config/ignore file (`.gitleaksignore`, `.gitleaks.toml`),
- * the factory's own gate (`tools/factory/*.cue`, `cue.mod/`, `config.json`, `target.ts|js`, `saytw`, `.say.*`, mise config and `.tool-versions`, also at the repo root: they supply
+ * the factory's own gate (`tools/factory/*.cue`, `cue.mod/`, `config.json`, `target.ts|js`, `saytw`, `.say.*`, mise config and `.tool-versions`, also at the repo root and in an app's folder (`apps/<app>/saytw`, `saytw.ps1`, `.say.*`, mise config and lock, `.tool-versions`, `cue.mod/`): they supply
  * the verify verbs and launch the gate of later runs, so a run must not edit its own future gate), any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch.
  * @param {{ changedFiles?: string[], secretFindings?: number, existingPr?: number | null }} opts
  */

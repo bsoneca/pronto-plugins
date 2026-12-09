@@ -50,22 +50,44 @@ cases: {
 		{call: "factoryrun.pushArgs", args: ["/x", "https://github.com/o/r.git", _pubBranch, "refs/heads/main:"], throws: "refusing a lease"},
 		{call: "factoryrun.pushArgs", args: ["/x", "https://github.com/o/r.git", _pubBranch, "refs/heads/\(_pubBranch):not-a-sha"], throws: "refusing a lease"},
 	]}
-	"factory publish: prCreateArgs opens a ready PR on main held by no-automerge, never a draft, --auto or a merge": {suite: "factory", steps: [
-		{call: "factoryrun.publishArgsAudit", args: [_pubBranch, "refs/heads/\(_pubBranch):"], holds: {draft: false, auto: false, merge: false, labelPair: "no-automerge", base: "main"}},
+	"factory publish: prCreateArgs opens a DRAFT PR on main held by no-automerge, never --auto or a merge": {suite: "factory", steps: [
+		{call: "factoryrun.publishArgsAudit", args: [_pubBranch, "refs/heads/\(_pubBranch):"], holds: {draft: true, auto: false, merge: false, labelPair: "no-automerge", base: "main"}},
 		{call: "factoryrun.prEditArgs", args: ["o/r", 7, "/x/body.md"], expect: ["pr", "edit", "7", "-R", "o/r", "--body-file", "/x/body.md"]},
+	]}
+	"factory publish: the update path re-holds with disable-auto, the label and back to draft, then reads the hold back": {suite: "factory", steps: [
+		{call: "factoryrun.prDisableAutoArgs", args: ["o/r", 7], expect: ["pr", "merge", "7", "-R", "o/r", "--disable-auto"]},
+		{call: "factoryrun.prHoldLabelArgs", args: ["o/r", 7], expect: ["pr", "edit", "7", "-R", "o/r", "--add-label", "no-automerge"]},
+		{call: "factoryrun.prUndoReadyArgs", args: ["o/r", 7], expect: ["pr", "ready", "7", "-R", "o/r", "--undo"]},
+		{call: "factoryrun.prViewHeldArgs", args: ["o/r", 7], expect: ["pr", "view", "7", "-R", "o/r", "--json", "isDraft,labels,autoMergeRequest"]},
+	]}
+	"factory publish: checkPrHeld passes only a labelled draft with no auto-merge request": {suite: "factory", steps: [
+		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":true,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":null}"], expect: {held: true, reason: null}},
+		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":false,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":null}"], holds: {held: false}},
+		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":true,\"labels\":[],\"autoMergeRequest\":null}"], holds: {held: false}},
+		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":true,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":{\"enabledBy\":{}}}"], holds: {held: false}},
+		{call: "factoryrun.checkPrHeld", args: ["not json"], holds: {held: false}},
+		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":false,\"labels\":[],\"autoMergeRequest\":null}"]},
+		{get: "reason", matches: "^PR not held"},
+	]}
+	"factory publish: credentialArgs clears every inherited helper, and adds gh's only without a Keychain token": {suite: "factory", steps: [
+		{call: "factoryrun.credentialArgs", args: [true], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="]},
+		{call: "factoryrun.credentialArgs", args: [false], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper=", "-c", "credential.helper=!gh auth git-credential"]},
 	]}
 	"factory publish: buildPrBody lists every gate step with exit and duration, the head and the hold, and redacts a token": {suite: "factory", steps: [
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", attempt: 2, base: _pubBranch, head: _pubSha, isolation: true, steps: [
 			{name: "./saytw generate", code: 0, durationMs: 76500},
 			{name: "UNIT_ALL=1 ./saytw test | tee \(_pubToken)", code: 0, durationMs: 287000},
 			{name: "git rev-parse HEAD (= verified head)", code: 0, durationMs: 900},
-		]}], matches: "^(?!.*sk-ant-)[\\s\\S]*$", why: "the placeholder token is never in the body"},
+		]}, [_pubToken]], matches: "^(?![\\s\\S]*sk-ant-)[\\s\\S]*$", why: "the token reaches the body through a step name; the secret list holds it"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "./saytw lint", code: 0, durationMs: 29800}, {name: "./saytw test", code: 0, durationMs: 287000}]}], matches: "`\\./saytw lint` \\| 0 \\| 29\\.8 s"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "./saytw lint", code: 0, durationMs: 29800}, {name: "./saytw test", code: 0, durationMs: 287000}]}], matches: "`\\./saytw test` \\| 0 \\| 287\\.0 s"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: _pubSha},
-		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "no-automerge"},
-		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "x", code: 0}]}, ["a-literal-secret"]], matches: "^(?!.*a-literal)[\\s\\S]*$"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "Held: draft \\+ `no-automerge`; mark ready only after reading the diff"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "Actor 2 reported"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "^(?![\\s\\S]*Verified in)[\\s\\S]*$"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "x", code: 0}]}, ["a-literal-secret"]], matches: "^(?![\\s\\S]*a-literal)[\\s\\S]*$"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "echo a-literal-secret", code: 0}]}, ["a-literal-secret"]], matches: "\\[REDACTED\\]"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "echo a-literal-secret", code: 0}]}, ["a-literal-secret"]], matches: "^(?![\\s\\S]*a-literal)[\\s\\S]*$", why: "the secret sits in a step name, where it reaches the body"},
 	]}
 	"factory publish: buildPrTitle starts with the key and redacts a token": {suite: "factory", steps: [
 		{call: "factoryrun.buildPrTitle", args: ["PP-12", "Add the thing"], expect: "PP-12: Add the thing"},

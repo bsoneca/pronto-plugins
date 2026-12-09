@@ -2,7 +2,10 @@
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
-import { buildPrBody, buildPrTitle, parseGithubRemote, planPublish, prCreateArgs, prEditArgs, pushArgs } from '../../factory/publish.js';
+import {
+  buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
+  prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs,
+} from '../../factory/publish.js';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
@@ -31,6 +34,12 @@ import {
 export {
   buildPrBody,
   buildPrTitle,
+  checkPrHeld,
+  credentialArgs,
+  prDisableAutoArgs,
+  prHoldLabelArgs,
+  prUndoReadyArgs,
+  prViewHeldArgs,
   parseGithubRemote,
   planPublish,
   prCreateArgs,

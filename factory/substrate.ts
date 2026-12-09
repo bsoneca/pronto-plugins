@@ -1150,13 +1150,16 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 2;
   }
   // Its own deadline, starting when Actor 2 is created: a long Claude run must not cut the real gate short.
+  // The deadline is at least the sum of the gate steps' timeouts plus 10 min; --verify-timeout-min can only raise it.
   const verifyTimeoutStr = flag(args, "--verify-timeout-min");
-  const verifyTimeoutMin = verifyTimeoutStr !== null ? Number(verifyTimeoutStr) : 45;
-  if (!Number.isFinite(verifyTimeoutMin) || verifyTimeoutMin <= 0) {
+  const verifyTimeoutFlagMin = verifyTimeoutStr !== null ? Number(verifyTimeoutStr) : 0;
+  if (!Number.isFinite(verifyTimeoutFlagMin) || (verifyTimeoutStr !== null && verifyTimeoutFlagMin <= 0)) {
     console.error(`invalid --verify-timeout-min value: ${verifyTimeoutStr}`);
     return 2;
   }
-  const noPublish = args.includes("--no-publish");
+  // A run from the working tree's HEAD has no origin/main base to open a PR against: --from-head never publishes.
+  const noPublish = args.includes("--no-publish") || fromHead;
+  if (fromHead && !args.includes("--no-publish")) console.error("--from-head implies --no-publish: nothing is pushed and no PR is opened");
 
   // 1. Admission & host safety
   const loaded = await loadUnifiedConfig();
@@ -1304,20 +1307,32 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let proxyA: ProxyHandle | null = null;
   let proxyB: ProxyHandle | null = null;
 
-  const evictionAbort = new AbortController();
+  // One AbortController per phase (implement, post-processing, verify): a deadline that fires in one never dooms the next.
+  // Eviction and signals are sticky: they abort the live phase and every later one.
+  let phase = new AbortController();
+  let stickyAbort: string | null = null;
+  const abortLive = (why: string, sticky: boolean) => {
+    if (sticky) stickyAbort ??= why;
+    phase.abort(why);
+  };
+  const newPhase = (): void => {
+    phase = new AbortController();
+    if (stickyAbort !== null) phase.abort(stickyAbort);
+  };
+  const POST_BUDGET_MIN = 15;
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
   let deadlineMs = Date.now() + timeoutMin * 60_000;
   let deadlineMin = timeoutMin;
   const watcher = setInterval(async () => {
     if (Date.now() > deadlineMs) {
-      evictionAbort.abort(`timeout after ${deadlineMin} min`);
+      abortLive(`timeout after ${deadlineMin} min`, false);
       return;
     }
     const m = await readMacMemory();
     if (m.freeMemFrac !== null && m.swapGB !== null) {
       samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
       const ev = shouldEvict(samples, cfg.evict);
-      if (ev.evict) evictionAbort.abort(`evicted: ${ev.reason}`);
+      if (ev.evict) abortLive(`evicted: ${ev.reason}`, true);
     }
   }, 5000);
 
@@ -1368,7 +1383,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const sigHandler = () => {
     if (finalizing || attemptRecorded) return;
     attemptRecorded = true;
-    evictionAbort.abort("interrupted");
+    abortLive("interrupted", true);
     // Its own outcome: the main path may set exitCode (even 0) while the teardown waits, and must not change what the signal records.
     let sigExit = 7;
     let sigReason = "interrupted";
@@ -1431,7 +1446,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       ].join(" && "),
       cwd: "/work",
       timeoutMs: 120_000,
-    }, { abortSignal: evictionAbort.signal });
+    }, { abortSignal: phase.signal });
     if (initGit.code !== 0) {
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
@@ -1443,8 +1458,12 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       cwd: "/work/repo",
       stdin: brief,
       timeoutMs: timeoutMin * 60_000,
-    }, { abortSignal: evictionAbort.signal });
+    }, { abortSignal: phase.signal });
 
+    // The implement deadline stops counting here: transcript extraction, import, bundle export, gitleaks and teardown get their own budget.
+    newPhase();
+    deadlineMs = Date.now() + POST_BUDGET_MIN * 60_000;
+    deadlineMin = POST_BUDGET_MIN;
     const parsed = parseClaudeResult(claudeProc.stdout, claudeProc.code ?? 1);
     exitCode = parsed.exit;
     reason = parsed.reason;
@@ -1593,6 +1612,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     secretProvisioned = false;
 
     // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
+    const stepsMin = wf.steps.reduce((sum, st) => sum + st.timeoutMs, 0) / 60_000 + 10;
+    const verifyTimeoutMin = Math.max(verifyTimeoutFlagMin, stepsMin);
+    newPhase();
     deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
     deadlineMin = verifyTimeoutMin;
     await track(() => createAndResumeActor({
@@ -1633,7 +1655,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       command: setupCmd,
       cwd: "/work",
       timeoutMs: 120_000,
-    }, { abortSignal: evictionAbort.signal });
+    }, { abortSignal: phase.signal });
     if (setupB.code !== 0) {
       exitCode = 6;
       reason = `Actor 2 git clone failed: ${setupB.stderr}`;
@@ -1649,7 +1671,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         command: `export DENO_NO_UPDATE_CHECK=1; ${envPrefix}${step.cmd}`,
         cwd: "/work/repo",
         timeoutMs: step.timeoutMs,
-      }, { abortSignal: evictionAbort.signal });
+      }, { abortSignal: phase.signal });
       stepResults.push({ name: step.cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr, durationMs: Date.now() - t0 });
       if (r.code !== 0) break;
     }
@@ -1657,7 +1679,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     let actor2Head: string | null = null;
     if (headSha !== null && stepResults.every((s) => s.ok)) {
       const t0 = Date.now();
-      const hr = await actorRunProcess(proxyB.url, { command: "git rev-parse HEAD", cwd: "/work/repo", timeoutMs: 60_000 }, { abortSignal: evictionAbort.signal });
+      const hr = await actorRunProcess(proxyB.url, { command: "git rev-parse HEAD", cwd: "/work/repo", timeoutMs: 60_000 }, { abortSignal: phase.signal });
       actor2Head = hr.code === 0 ? hr.stdout.trim() : null;
       const same = actor2Head === headSha;
       stepResults.push({ name: "git rev-parse HEAD (= verified head)", ok: same, code: same ? 0 : 1, stderr: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, durationMs: Date.now() - t0 });
@@ -1685,14 +1707,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (verifyClone && headSha && actor2Head === headSha) {
       const pub = await publishVerified({
         repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
-        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken,
+        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, onPushed: (h) => { pushedHead = h; },
         body: {
           attempt: attemptN, base: slugBranch, isolation: isoSummary.passed, costUsd, ledgerCostUsd, model,
           steps: stepResults.map((s) => ({ name: s.name, code: s.code, durationMs: s.durationMs })),
         },
       });
       prNumber = pub.pr;
-      pushedHead = pub.pushedHead;
+      pushedHead = pub.pushedHead ?? pushedHead;
       published = pub.published;
       if (!pub.ok) {
         exitCode = 8;
@@ -1724,9 +1746,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }, null, 2);
     return 0;
   } catch (err) {
-    if (evictionAbort.signal.aborted) {
+    if (phase.signal.aborted) {
       exitCode = 7;
-      reason = String(evictionAbort.signal.reason ?? "evicted or timed out");
+      reason = String(phase.signal.reason ?? "evicted or timed out");
     } else {
       exitCode = exitCode === 0 ? 6 : exitCode;
       reason = (err as Error).message;
@@ -1792,7 +1814,7 @@ export async function main(args: string[]): Promise<number> {
   if (verb === "run") {
     const [key, ...runRest] = rest;
     if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
-      console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit] [--timeout-min <n>] [--verify-timeout-min <n>] [--no-publish]");
+      console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit] [--timeout-min <n>] [--verify-timeout-min <n>] [--from-head] [--no-publish]");
       return 2;
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));

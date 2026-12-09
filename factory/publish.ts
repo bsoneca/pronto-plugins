@@ -2,10 +2,15 @@
 // origin and opens or updates the PR. Decisions and argument lists are pure in factory/publish.js.
 import { join } from "node:path";
 import { redactSecrets } from "./run.js";
-import { buildPrBody, buildPrTitle, parseGithubRemote, planPublish, prCreateArgs, prEditArgs, pushArgs } from "./publish.js";
+import {
+  buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
+  prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs,
+} from "./publish.js";
+import { childEnvFrom } from "./substrate.js";
 
-async function run(cmd: string, args: string[], env?: Record<string, string>) {
-  const out = await new Deno.Command(cmd, { args, env, stdin: "null", stdout: "piped", stderr: "piped" }).output();
+// Only the allow-listed environment (PATH, HOME, proxies, XDG dirs…) reaches git, gh and security: never the controller's tokens.
+async function run(cmd: string, args: string[], env: Record<string, string> = childEnvFrom((n) => Deno.env.get(n))) {
+  const out = await new Deno.Command(cmd, { args, env, clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped" }).output();
   const dec = new TextDecoder();
   return { ok: out.success, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
 }
@@ -18,6 +23,8 @@ export type PublishResult = { ok: boolean; published: boolean; action: string; p
 export async function publishVerified(o: {
   repoDir: string; verifyClone: string; key: string; title: string; branch: string; verifiedHead: string; actor2Head: string | null;
   lastPushedHead: string | null; noPublish: boolean; claudeToken: string;
+  /** Called right after a successful push, so a later failure or a signal still records the pushed head. */
+  onPushed?: (head: string) => void;
   body: { attempt: number; base?: string; steps: { name: string; code: number; durationMs?: number }[]; isolation: boolean; costUsd: number | null; ledgerCostUsd: number | null; model: string | null };
 }): Promise<PublishResult> {
   const fail = (reason: string, pr: number | null = null, pushedHead: string | null = null): PublishResult =>
@@ -32,8 +39,8 @@ export async function publishVerified(o: {
     // Credentials: the factory token from the Keychain when its item exists, else gh's own credential helper (no token read here).
     const service = Deno.env.get("PRONTO_FACTORY_GIT_KEYCHAIN") ?? `pronto-factory-gh-${ghRepo.replace("/", "-")}`;
     const kc = await run("security", ["find-generic-password", "-s", service, "-w"]).catch(() => ({ ok: false, stdout: "", stderr: "" }));
-    const env: Record<string, string> = { ...Deno.env.toObject(), GIT_TERMINAL_PROMPT: "0" };
-    let credArgs = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
+    const env: Record<string, string> = childEnvFrom((n) => Deno.env.get(n), { GIT_TERMINAL_PROMPT: "0" });
+    let credArgs = credentialArgs(false);
     let url = `https://github.com/${ghRepo}.git`;
     let secrets = [o.claudeToken];
     if (kc.ok && kc.stdout.trim()) {
@@ -42,7 +49,7 @@ export async function publishVerified(o: {
       env.GIT_ASKPASS = askpass;
       env.PRONTO_FACTORY_ASKPASS_TOKEN = kc.stdout.trim();
       env.GH_TOKEN = kc.stdout.trim();
-      credArgs = [];
+      credArgs = credentialArgs(true);
       url = `https://x-access-token@github.com/${ghRepo}.git`;
       secrets = [...secrets, kc.stdout.trim()];
     }
@@ -64,9 +71,20 @@ export async function publishVerified(o: {
     });
     if (plan.action === "refuse") return fail(plan.reason ?? "refused", existingPr);
 
+    // An open PR is re-held before any push: an earlier ready or auto-merging PR would otherwise run the new head on the owner's runners.
+    if (existingPr !== null) {
+      const da = await run("gh", prDisableAutoArgs(ghRepo, existingPr), env);
+      if (!da.ok && !/not enabled|not.*auto.?merge|auto-merge is not/i.test(da.stderr)) return fail(`gh pr merge --disable-auto failed: ${scrub(da.stderr.trim())}`, existingPr);
+      const lb = await run("gh", prHoldLabelArgs(ghRepo, existingPr), env);
+      if (!lb.ok) return fail(`gh pr edit --add-label failed: ${scrub(lb.stderr.trim())}`, existingPr);
+      const un = await run("gh", prUndoReadyArgs(ghRepo, existingPr), env);
+      if (!un.ok && !/already.*draft|is a draft/i.test(un.stderr)) return fail(`gh pr ready --undo failed: ${scrub(un.stderr.trim())}`, existingPr);
+    }
+
     if (plan.push) {
       const push = await run("git", pushArgs(o.verifyClone, url, o.branch, plan.lease!, credArgs), env);
       if (!push.ok) return fail(`git push failed: ${scrub(push.stderr.trim())}`, existingPr);
+      o.onPushed?.(o.verifiedHead);
     }
     const bodyFile = join(tmp, "body.md");
     Deno.writeTextFileSync(bodyFile, buildPrBody({ key: o.key, head: o.verifiedHead, ...o.body }, secrets));
@@ -80,6 +98,10 @@ export async function publishVerified(o: {
       const m = /\/pull\/(\d+)/.exec(cr.stdout);
       pr = m ? Number(m[1]) : null;
     }
+    if (pr === null) return fail("PR not held (number unknown)", null, o.verifiedHead);
+    const view = await run("gh", prViewHeldArgs(ghRepo, pr), env);
+    const held = view.ok ? checkPrHeld(view.stdout) : { held: false, reason: `PR state unreadable: ${scrub(view.stderr.trim())}` };
+    if (!held.held) return fail(held.reason ?? "PR not held", pr, o.verifiedHead);
     return { ok: true, published: true, action: plan.action, pr, pushedHead: o.verifiedHead, reason: null };
   } catch (e) {
     return fail((e as Error).message);
