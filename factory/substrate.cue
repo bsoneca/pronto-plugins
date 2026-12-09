@@ -148,6 +148,12 @@ import "strings"
 		blockedTargets:           [#BlockedTarget, ...#BlockedTarget]
 	}
 
+	// The implement actor's `claude --model`: code runs on Sonnet (owner rule); `--model` picks another of `allowed`.
+	implementModel: {
+		default: allowed[0]
+		allowed: [string & =~"^[a-z0-9-]+$", ...string & =~"^[a-z0-9-]+$"]
+	}
+
 	// Only this repo's own gate; pronto's verbs come from its tools/factory/config.json at the trusted base commit.
 	workflows: {
 		"pronto-plugins": [string, ...string]
@@ -353,6 +359,8 @@ substrate: #Substrate & {
 			{name: "metadata-imds", host: "169.254.169.254", port: 80, proto: "tcp"},
 		]
 	}
+
+	implementModel: allowed: ["sonnet", "opus", "haiku"]
 
 	workflows: {
 		"pronto-plugins": [

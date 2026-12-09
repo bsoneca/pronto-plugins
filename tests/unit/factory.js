@@ -1,7 +1,7 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
-import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, spendForCaps, undated } from '../../factory/ledger.ts';
+import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
@@ -22,6 +22,7 @@ import {
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
+  resolveImplementModel,
   substrate as substrateConfig,
   workerPoolManifest,
 } from '../../factory/substrate.js';
@@ -43,6 +44,7 @@ export {
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
+  resolveImplementModel,
   workerPoolManifest,
 };
 
@@ -201,8 +203,9 @@ export async function attemptsRoundTrip(files, attempts, key, from, to) {
     const forKey = attemptsForKey(db, key);
     const summary = attemptsSummary(db, from, to);
     const caps = spendForCaps(db, key, from, to);
+    const sessionUsd = Object.fromEntries((attempts ?? []).filter((a) => a.session).map((a) => [a.session, sessionListUsd(db, a.session)]));
     db.close();
-    return { count: forKey.length, summary, caps };
+    return { count: forKey.length, summary, caps, sessionUsd };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

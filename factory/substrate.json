@@ -261,6 +261,14 @@
             }
         ]
     },
+    "implementModel": {
+        "default": "sonnet",
+        "allowed": [
+            "sonnet",
+            "opus",
+            "haiku"
+        ]
+    },
     "workflows": {
         "pronto-plugins": [
             "cue vet -c ./factory",

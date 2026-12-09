@@ -675,3 +675,13 @@ export function capTranscriptEntries(entries, cap = TRANSCRIPT_CAP) {
   if (bytes > cap.maxBytes) return { ok: false, reason: `${bytes} bytes exceed ${cap.maxBytes}` };
   return { ok: true, reason: null };
 }
+
+/** The implement actor's `claude --model`: substrate.implementModel's default (Sonnet) unless `--model` names another allowed one. */
+export function resolveImplementModel(cliModel, substrateCfg = substrate) {
+  const m = substrateCfg.implementModel;
+  if (cliModel === null || cliModel === undefined) return m.default;
+  if (!m.allowed.includes(cliModel)) {
+    throw new Error(`--model ${cliModel} is not one of ${m.allowed.join(", ")}`);
+  }
+  return cliModel;
+}

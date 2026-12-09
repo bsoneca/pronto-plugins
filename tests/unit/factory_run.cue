@@ -146,6 +146,28 @@ cases: {
 		]},
 		{get: "summary.0", holds: {key: "PRONTO-900", ledgerCostUsd: 6, within5Pct: true, pr: 55, cpuSec: 42.5, gibSec: 120}},
 	]}
+	"factory run: a message streamed as several records is priced once, so a run's ledger total equals Claude's (PRONTO-944: 52 records, 21 messages)": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[{path: "factory-PRONTO-901-1/-work-repo/s-2.jsonl", records: [
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:00Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:01Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:02Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+			]}],
+			[{key: "PRONTO-901", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 0.500501, session: "s-2", exit: 0, reason: null, pr: null, head: _factorySha}],
+			"PRONTO-901", "2026-12-01", "2026-12-07",
+		]},
+		{get: "sessionUsd.s-2", expect: 0.500501, why: "one message: 10 x $0.10 + 1M x $0.50 + 50k x $0.01 per million, not three times that"},
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[{path: "factory-PRONTO-901-1/-work-repo/s-2.jsonl", records: [
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:00Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:01Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:02Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+			]}],
+			[{key: "PRONTO-901", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 0.500501, session: "s-2", exit: 0, reason: null, pr: null, head: _factorySha}],
+			"PRONTO-901", "2026-12-01", "2026-12-07",
+		]},
+		{get: "summary.0", holds: {ledgerCostUsd: 0.500501, within5Pct: true}},
+	]}
 	"factory run: an attempt with no session and exit 7 is still charged by its transcript folder": {suite: "factory", steps: [
 		{call: "factoryrun.attemptsRoundTrip", args: [
 			[_capsFile & {path: "factory-PRONTO-900-1/p/x.jsonl", sid: "gone", mid: "m1", ts: "2026-12-05T15:00:00Z"}],

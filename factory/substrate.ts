@@ -4,7 +4,7 @@
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
 import { dayOf } from "./ledger.js";
-import { attemptsForKey, importAll, open, recordAttempt, spendForCaps } from "./ledger.ts";
+import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps } from "./ledger.ts";
 import {
   buildBrief,
   branchName,
@@ -34,6 +34,7 @@ import {
   classifyUdpResult,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
+  resolveImplementModel,
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
@@ -1130,7 +1131,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
   const cliTitle = flag(args, "--title");
   const cliDesc = flag(args, "--description");
-  const model = flag(args, "--model") ?? "haiku";
+  let model: string;
+  try {
+    model = resolveImplementModel(flag(args, "--model"));
+  } catch (err) {
+    console.error((err as Error).message);
+    return 2;
+  }
   const dryAdmit = args.includes("--dry-admit");
   const fromHead = args.includes("--from-head");
   const requestedTargets = flags(args, "--target");
@@ -1276,6 +1283,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let exitCode = 6;
   let reason: string | null = null;
   let costUsd: number | null = null;
+  let ledgerCostUsd: number | null = null;
   let session: string | null = null;
   let headSha: string | null = null;
   let secretProvisioned = false;
@@ -1429,6 +1437,17 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     session = parsed.session;
 
     await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir).catch(() => {});
+    // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
+    // and the run reports the ledger's list price beside Claude's own figure (they differ only if one of them is wrong).
+    try {
+      await importAll(projectsDir, dbPath, null);
+      if (session) {
+        const ldb = open(dbPath);
+        try { ledgerCostUsd = sessionListUsd(ldb, session); } finally { ldb.close(); }
+      }
+    } catch (e) {
+      console.error(`ledger import after the run failed: ${(e as Error).message}`);
+    }
 
     if (exitCode !== 0) {
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason: reason ?? "claude failed" }), [claudeToken]));
@@ -1642,6 +1661,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       attempt: attemptN,
       exit: exitCode,
       costUsd,
+      ledgerCostUsd,
       session,
       head: headSha,
       changedFiles,
