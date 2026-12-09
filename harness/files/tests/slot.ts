@@ -297,14 +297,25 @@ export const layout = (compose: string, n: number) => {
   const base = doorOf(n);
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
-  // A literal port moves only where a process reads it (`PORT=N`, `--port N`), and then everywhere it appears (its probe, its url). A port that only a probe or a url names
-  // (`127.0.0.1:N`, `bayt microcheck ... --port N`) is one no process of the file carries (bayt keeps a port without `env` as it is, a service that fixes its own listens on
-  // it whatever the slot): moved, its probe would watch a port nothing binds.
-  const carried = compose.split("\n").filter((l) => !l.includes("bayt microcheck")).join("\n");
+  // A literal port moves only where a process reads it, and then everywhere it appears (its probe, its url): `PORT=N` (a whole word or a `_PORT` suffix), `ADDR=` and `LISTEN=` (with a
+  // host before the port or not), a flag `--port N`, `--port=N`, `--db.port N` (not `--import`, `--export` or `--report`), in an argv list or in a flow sequence. A port that only a probe or
+  // a url names (`127.0.0.1:N`, a readiness or liveness probe, however its command is folded) is one no process of the file carries: bayt keeps a port without `env` as it is, and a service that
+  // fixes its own listens on it whatever the slot, so moved, its probe would watch a port nothing binds. Those it leaves are `fixed`: the claim refuses a slot while one answers.
+  const probes: string[] = [];
+  const read = compose.split("\n").filter((l) => !l.includes("bayt microcheck") || (probes.push(l), false)).join("\n")
+    .replace(/^( *)(?:readiness|liveness)_probe:[^\n]*(?:\n(?:\1 +[^\n]*|[ ]*))*/gm, (b) => (probes.push(b), ""));
+  const num = "([0-9]{4,5})\\b";
+  const flag = "--(?:[a-z.-]*[.-])?port";
   const literals = [...new Set([
-    ...carried.matchAll(/[A-Z_]*PORT=([0-9]{4,5})\b/g),
-    ...carried.matchAll(/--[a-z-]*port ([0-9]{4,5})\b/g),
+    ...read.matchAll(new RegExp(`(?<![A-Za-z0-9])(?:[A-Z0-9_]*_)?(?:PORT|ADDR|LISTEN)=(?:[\\w.]+:)?${num}`, "g")),
+    ...read.matchAll(new RegExp(`${flag}(?:=|[ ]+|"?,[ ]*"?)"?${num}`, "g")),
+    ...read.matchAll(new RegExp(`^[ ]*-[ ]*"?${flag}"?[ ]*\\n[ ]*-[ ]*"?${num}`, "gm")),
   ].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  const named = new Set([
+    ...compose.matchAll(/(?:localhost|127\.0\.0\.1):([0-9]{4,5})\b/g),
+    ...probes.join("\n").matchAll(/--[a-z-]*port[= ]+([0-9]{4,5})\b/g),
+  ].map((m) => Number(m[1])));
+  const fixed = [...named].filter((p) => !literals.includes(p)).sort((a, b) => a - b);
   if (1 + vars.length + literals.length > 100) throw new Error("more than 100 ports in .bayt/process-compose.yaml");
   const ports: Record<string, number> = Object.fromEntries(doors.map((v) => [v, base]));
   vars.forEach((v, i) => ports[v] = base + 1 + i);
@@ -312,7 +323,7 @@ export const layout = (compose: string, n: number) => {
   const text = compose
     .replace(new RegExp(`\\b(${literals.join("|") || "$^"})\\b`, "g"), (p) => String(moved.get(Number(p))))
     .replace(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g, (m, v) => ports[v] ? `\${${v}:-${ports[v]}}` : m);
-  return { door: base, ports, moved, text };
+  return { door: base, ports, moved, text, fixed };
 };
 
 // The PATH the children get, with mise on it: their commands run through `mise exec`, and without
@@ -1216,6 +1227,13 @@ const listening = async (door: number, open: number[]) => {
   return named.length ? named : open.map((port) => ({ port, pid: 0, command: "?" }));
 };
 
+// Which of an app's own fixed ports (layout's `fixed`) answer: another stack of the app is up on them. `answered` is `answers` unless a caller gives its own.
+export const fixedHeld = async (fixed: number[], answered: (port: number) => Promise<boolean> = answers): Promise<number[]> => {
+  const held: number[] = [];
+  for (const p of fixed) if (await answered(p)) held.push(p);
+  return held;
+};
+
 // The pool's own lock, held only while a slot is chosen; one older than a minute is a crashed
 // chooser's.
 // Only another chooser holding it is waited for; a lock that cannot be made (a full or read-only disk, a missing pool) fails loudly.
@@ -1551,7 +1569,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       const poolForeign = weight > 0 ? foreign : olderOrdinary ? await foreignHold() : undefined;
       const poolBeside = poolBesideOf(weight, release, hold, olderOrdinary, beside, releasing.length, waitingRelease.length,
         !!poolForeign, () => load1(), holdLoad);
-      const held_ = heldByRelease(hold, weight, release);
+      const taken = heldByRelease(hold, weight, release);
       const memHeld = holders.reduce((n, h) => n + h.mem, 0), coresHeld = holders.reduce((n, h) => n + h.cores, 0);
       // The tickets this claim waits behind, in order, nested or not: all of the older ones but a weighted cue
       // ticket (`-w`) blocked on cores, which waits for cores a holder above a nested claim may keep (PRONTO-761,
@@ -1596,7 +1614,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
       const loadNote = releasing.length && !waitingRelease.length && !foreign ? ` (admitted beside it while load1 < ${holdLoad} and the weight fits: STACK_HOLD_LOAD)` : "";
       // Only a wait the other pool's releases cause resets the deadline: this pool alone would admit, with them it does not.
       const foreignWaits = other.held + other.ahead > 0 && admits(used, weight, ahead0, budget) && !admits(usedAdm, weight, ahead, budget);
-      const why = (s: string) => ({ why: held_ ? `held: a release (${blocker.what}, pid ${blocker.pid}) ${releasing.length ? "holds the machine" : "waits for it"}${loadNote}: ${where}: ${s}` : `${where}: ${s}`, ahead: older.length, coresAhead: coresOlder.length, used: usedAdm, memHeld, held: held_ || foreignWaits });
+      const why = (s: string) => ({ why: taken ? `held: a release (${blocker.what}, pid ${blocker.pid}) ${releasing.length ? "holds the machine" : "waits for it"}${loadNote}: ${where}: ${s}` : `${where}: ${s}`, ahead: older.length, coresAhead: coresOlder.length, used: usedAdm, memHeld, held: taken || foreignWaits });
       // A nested claim does not pass a top-level ticket that has waited over CUE_HEAD_WAIT at the head of the cue line (PRONTO-775).
       const barrier = nestedBarrier(agedHead(inLine, Date.now(), cueHeadWaitMs, memHeld, coresHeld, cueMem, cueCores), nested,
         Math.max(0, ...holders.filter((h) => live.includes(h.pid)).map((h) => h.weight)));
@@ -1650,7 +1668,7 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         let held: number;
         try { held = await holder(`slot-${n}`); } catch (err) { busy.push(`${n}: ${(err as Error).message}`); continue; }
         if (await alive(held)) { busy.push(`${n} held by ${held}`); continue; }
-        const { door, ports, moved, text } = layout(compose, n);
+        const { door, ports, moved, text, fixed } = layout(compose, n);
         // Every port of the slot's range, not only the ones this app's stack derives: a stack another
         // app left behind (a live postgres on its database port, its door long gone) blocks whatever
         // lands on that slot next (slot 1's :33005 from 2026-11-06 on, PRONTO-40, PRONTO-41). The
@@ -1658,6 +1676,9 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         const open = await answering(door);
         for (const p of new Set([...Object.values(ports), ...moved.values()])) if ((p < door || p > door + 99) && await answers(p)) open.push(p);
         if (open.length) { busy.push(`${n}'s ports answer, a stack not down: ${holdersOf(await listening(door, open))}`); continue; }
+        // A port the app's own services fix (a probe or a url names it, no process of the file reads it) is not the slot's to move: a stack that answers there is another's, which this one's probe would pass against.
+        const taken = await fixedHeld(fixed);
+        if (taken.length) { busy.push(`${n}: the app's own fixed ports answer, another stack of it is up: ${holdersOf(await listening(door, taken))}`); continue; }
         const dir = `${pool}/slot-${n}`;
         await Deno.mkdir(dir, { recursive: true, mode: 0o755 });
         if (Deno.build.os !== "windows" && !dirTrust(Deno.lstatSync(dir), Deno.uid())) { busy.push(`${n}'s record is not a directory only this account can write: left alone`); continue; }

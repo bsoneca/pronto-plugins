@@ -1043,3 +1043,50 @@ cases: "a slot moves a port a process reads, wherever it appears, and leaves a f
 		{use: "l", matches: "\\$\\{DATABASE_PG_PORT:-33001\\}", why: "a port variable moves by name, as before"},
 	]
 }
+
+// What counts as a process reading a port (a slot moves only those), and what is only named by a probe or a url (the app's fixed ports).
+_readers: """
+	    entrypoint: [srv, --port=9000]
+	    entrypoint: [srv, --db.port 9001]
+	    entrypoint: [srv, "--port", "9006"]
+	    entrypoint:
+	    - srv
+	    - --port
+	    - "9002"
+	    environment:
+	    - LISTEN_ADDR=127.0.0.1:9003
+	    - SRV_PORT=9004
+	    - PORT=9005
+	"""
+_notReaders: """
+	    entrypoint: [x, --import 12345, --export 12346, --report 12347]
+	    environment:
+	    - TRANSPORT=4317
+	    - SUPPORT=4318
+	"""
+cases: "a slot moves a port a flag, an argv list, PORT=, ADDR= or LISTEN= gives a process, in every spelling": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_readers, 1], expect: {"9000": 33001, "9001": 33002, "9002": 33003, "9003": 33004, "9004": 33005, "9005": 33006, "9006": 33007}},
+	]
+}
+cases: "a slot keeps what only looks like a port flag or variable: --import, --export, --report, TRANSPORT=": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_notReaders, 1], expect: {}},
+		{call: "harness.layoutFixed", args: [_notReaders, 1], expect: []},
+	]
+}
+cases: "a probe's command, folded over lines or not, names no port a process reads, and the ports left are the app's fixed ones": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose + "\n  folded:\n    readiness_probe:\n      exec:\n        command: >-\n          bayt microcheck portcheck\n          --port 8688\n      period_seconds: 1\n    entrypoint: [srv]\n", 1], expect: {"24706": 33002}, why: "the folded --port is the probe's, not a process's"},
+		{call: "harness.layoutFixed", args: [_slotCompose, 1], expect: [8686, 8700], why: "the lake's and Vector's, which a stack of the app holds whatever its slot"},
+	]
+}
+cases: "a claim finds an app's fixed port held when something answers on it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.fixedAnswering", expect: true, why: "the listening port is held, the free one is not"},
+	]
+}
