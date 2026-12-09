@@ -594,10 +594,28 @@ _prViews: {
 		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
 		facts: {prereviewed: true}
 	}
-	"prereviewed: a collaborator's marker for an earlier head of the pull request still counts": {
+	"prereviewed: a marker for an earlier commit of the pull request is not a pass for this head": {
 		opts: _prOpts
 		head: "abcdef01"
 		view: _clean & {commits: [{oid: _sha2, committedDate: "2026-12-04T09:00:00Z"}], comments: [{body: "<!-- codex-pre: \(_sha2) practices=pass security=pass -->", author: {login: "agent"}, authorAssociation: "COLLABORATOR", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: the newest marker for the head decides: a later block revokes an earlier pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=block security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:40:00Z", updatedAt: "2026-12-04T10:40:00Z"},
+		]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: a later pass after an earlier block passes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha) practices=block security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:40:00Z", updatedAt: "2026-12-04T10:40:00Z"},
+		]}
 		facts: {prereviewed: true}
 	}
 	"prereviewed: a stranger's marker is ignored": {
@@ -606,7 +624,7 @@ _prViews: {
 		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
 		facts: {prereviewed: false}
 	}
-	"prereviewed: a marker for a sha that is no commit of the pull request, or one that did not pass, is ignored": {
+	"prereviewed: a marker for another sha, or one that did not pass, is ignored": {
 		opts: _prOpts
 		head: "abcdef01"
 		view: _clean & {comments: [

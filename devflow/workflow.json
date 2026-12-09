@@ -1341,7 +1341,7 @@
             },
             {
                 "name": "codex-strict",
-                "says": "a Codex review failed this head and the pull request touches .github/: ci keeps it at round 1, so every P1 blocks on every push",
+                "says": "a Codex P1 on a PR that touches .github/: in bsoneca/pronto ci keeps it at round 1, so every P1 blocks on every push",
                 "src": {
                     "owner": "2026-12-09",
                     "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
@@ -2087,7 +2087,7 @@
             },
             {
                 "name": "pre-review",
-                "says": "no codex-pre marker from the owner, a member or a collaborator for a head of this pull request: the agent runs an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and posts <!-- codex-pre: <head sha40> practices=pass security=pass -->; status reports it, nothing blocks the merge",
+                "says": "no passing codex-pre marker for this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent runs an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and posts <!-- codex-pre: <head sha40> practices=pass security=pass -->; status reports it, nothing blocks the merge",
                 "short": "no codex-pre marker (an Opus pass with pronto's Codex prompts): status reports it, nothing blocks the merge",
                 "src": {
                     "owner": "2026-12-09",

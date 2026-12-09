@@ -156,7 +156,8 @@ export function historyLines(events: HistoryEvent[], at: Date | string | number)
   const ev = events.filter((e) => Number.isFinite(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const rows = ev.map((e, i) => {
     const end = i + 1 < ev.length ? Date.parse(ev[i + 1].at) : now.getTime();
-    const round = e.to.startsWith("codex-") && typeof e.facts?.round === "number" && e.facts.round > 0 ? `  round ${e.facts.round}` : "";
+    const reviews = e.to.startsWith("codex-") && typeof e.facts?.reviews === "number" && e.facts.reviews > 0 ? `  reviews ${e.facts.reviews}` : "";
+    const round = reviews || (e.to.startsWith("codex-") && typeof e.facts?.round === "number" && e.facts.round > 0 ? `  round ${e.facts.round}` : "");
     const unknown = e.unknown?.length ? `  (${e.unknown.map(safe).join(", ")} unknown)` : "";
     return `  ${brt(e.at)}  ${`${safe(e.to)}${e.unknown?.length ? "?" : ""}`.padEnd(13)}${dur(end - Date.parse(e.at))}${i + 1 < ev.length ? "" : " (now)"}  ${safe(e.src.kind)}${e.src.ref ? ` ${safe(e.src.ref)}` : ""}${round}${unknown}`;
   });

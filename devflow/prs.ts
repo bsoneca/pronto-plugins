@@ -52,7 +52,8 @@ export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date 
   const q = "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){comments(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{databaseId author{login} userContentEdits(first:100){nodes{diff}}}}}}}";
   const h = await gh(["api", "graphql", "--paginate", "-f", `query=${q}`, "-f", `o=${o}`, "-f", `r=${name}`, "-F", `n=${n}`, "--jq", '.data.repository.pullRequest.comments.nodes[] | select(.author.login == "github-actions") | {id: .databaseId, edits: [.userContentEdits.nodes[]?.diff]}']);
   const edits = new Map<number, string[]>();
-  if (h.ok) {
+  if (!h.ok) console.error(`gh api graphql ${repo}#${n} comment edits: ${h.err.trim().split("\n")[0] || "failed"}; reviews is read from the current comment bodies`);
+  else {
     for (const l of h.out.split("\n").filter((x) => x.trim())) {
       try {
         const e = JSON.parse(l);

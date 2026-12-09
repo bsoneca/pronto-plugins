@@ -271,6 +271,8 @@ export function prReplay(timeline, machine = prMachine(), opts = {}) {
     for (const [fact, from] of [["held", since.held], ["opusCode", since.opus], ["opusSecurity", since.opus], ["ownerYes", since.ownerYes], ["round", since.codexState], ["p2Unfiled", since.p2]]) if (t < from) unknown.add(fact);
     if (r.gap) ["round", "p2Unfiled"].forEach((f) => unknown.add(f));
     if (r.head !== tl.head) ["ownerOnlyGithub", "githubTouched"].forEach((f) => unknown.add(f));
+    // A file list cut short (fewer listed than changed) with no listed path under .github/ cannot say that none is.
+    if (tl.files && tl.files.hashes.length < tl.files.total && !tl.files.under.some((u) => u.github)) unknown.add("githubTouched");
     // The heads Codex reviewed need the comments' edit history, and a codex-pre marker is no line the log keeps: neither is known for any instant.
     ["reviews", "prereviewed"].forEach((f) => unknown.add(f));
     // The step facts read a title, a body and a diff, which the log never keeps: none is known for any instant.

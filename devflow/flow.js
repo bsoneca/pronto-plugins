@@ -1875,7 +1875,7 @@ export function flagsWithoutCases(diff) {
  * ones (`comment.edits`, strings: prs.ts reads them from GraphQL `userContentEdits`; none given reads the current bodies alone), and
  * at least `round`: ci keeps `round` at 1 for a pull request that touches .github/. `githubTouched`: a changed file, in `view.files` or the
  * diff, is under .github/. `prereviewed`: a `<!-- codex-pre: <sha40> practices=pass security=pass -->` of the owner, a member or a collaborator
- * for the head or any commit of the pull request.
+ * for the head, the newest deciding (an older commit's marker is no pass).
  * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed.
  * The step facts (they add a next step to whatever state the pull request is in, none guards a state; read from
  * `view.title`, `view.body` and `view.diff`, the pull request's files as REST gives them `[{filename, status, patch}]`;
@@ -1939,9 +1939,9 @@ export function prFactsOf(view, opts) {
   // Reviews: the distinct heads of the bot's codex-state markers, in the bodies a comment had (`edits`: its earlier bodies, from GraphQL `userContentEdits`; absent when they could not be read) and has. `round` is the floor.
   const reviewed = new Set(bots.flatMap((c) => [c.body, ...c.edits].flatMap((b) => [...b.matchAll(CODEX_HEAD_RE)].map((m) => m[1].toLowerCase()))));
   const reviews = Math.max(reviewed.size, ...rounds, 0);
-  // Pre-review: a trusted comment's codex-pre marker passing both for a head of this pull request (its commits, or the head).
-  const mine = new Set([headFull, ...(view.commits ?? []).map((k) => String(k.oid ?? ""))].filter((h) => /^[0-9a-f]{40}$/i.test(h)).map((h) => h.toLowerCase()));
-  const prereviewed = trusted.some((c) => [...c.body.matchAll(CODEX_PRE_RE)].some((m) => mine.has(m[1]) && m[2] === "pass" && m[3] === "pass"));
+  // Pre-review: the newest trusted codex-pre marker for this head decides (as opus-review does), so a later block revokes.
+  const pre = trusted.flatMap((c) => [...c.body.matchAll(CODEX_PRE_RE)]).filter((m) => m[1] === headFull).at(-1);
+  const prereviewed = pre?.[2] === "pass" && pre?.[3] === "pass";
   const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));
   const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);

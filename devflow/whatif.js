@@ -402,13 +402,15 @@ export function roundsWhatIf(prEvents, n) {
   for (const [id, xs] of by) {
     const es = xs.sort((a, b) => toMs(a.e.at) - toMs(b.e.at) || a.i - b.i).map((x) => x.e);
     const fixes = es.map((_, i) => i).filter((i) => ["codex-fix", "codex-triage", "codex-strict"].includes(es[i].to));
-    if (fixes.some((i) => es[i].unknown?.includes("round") || !Number.isInteger(es[i].facts?.round))) {
+    // The count of reviews when an event has it (a pull request that touches .github/ stays at round 1), else the round, as flow.js's rounds metric reads it.
+    const roundOf = (e) => (Number.isInteger(e.facts?.reviews) ? e.facts.reviews : e.facts?.round);
+    if (fixes.some((i) => es[i].unknown?.includes("round") || !Number.isInteger(roundOf(es[i])))) {
       bounds.unknownRound++;
       continue;
     }
     const drop = new Set();
     for (const i of fixes) {
-      if (es[i].facts.round <= n || i === 0 || i + 1 >= es.length) continue;
+      if (roundOf(es[i]) <= n || i === 0 || i + 1 >= es.length) continue;
       drop.add(i);
       if (es[i + 1].to === "checking" && i + 2 < es.length) {
         drop.add(i + 1);
