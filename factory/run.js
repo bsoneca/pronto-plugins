@@ -331,6 +331,7 @@ export function buildBrief(issue, rulesText = "") {
     issue.description ? `Description:\n${issue.description}` : "",
     issue.acceptance ? `Acceptance:\n${issue.acceptance}` : "",
     rulesText ? `Repository rules:\n${rulesText}` : "",
+    "Before you commit, in the app's folder you changed: run `./saytw generate`, `git add` everything it wrote, then run `./saytw lint` and `./saytw test`, and fix what they report. The verifier runs the same steps and fails on a generated file you did not stage.",
     "Commit your changes on the current branch before finishing. Never touch .github/ files or commit secrets.",
   ].filter(Boolean);
   return lines.join("\n\n");

@@ -14,6 +14,7 @@ import {
   effectiveCap,
   gitleaksConfigWithFactoryRules,
   hasReleaseHold,
+  lastPushedHead,
   parseClaudeResult,
   redactSecrets,
   shouldEvict,
@@ -41,6 +42,7 @@ import {
   substrate as substrateCfg,
   workerPoolManifest,
 } from "./substrate.js";
+import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
 
 const HOME = Deno.env.get("HOME") ?? "";
@@ -1142,11 +1144,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const fromHead = args.includes("--from-head");
   const requestedTargets = flags(args, "--target");
   const timeoutStr = flag(args, "--timeout-min");
-  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : 30;
+  const timeoutMin = timeoutStr !== null ? Number(timeoutStr) : 45;
   if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
     console.error(`invalid --timeout-min value: ${timeoutStr}`);
     return 2;
   }
+  // Its own deadline, starting when Actor 2 is created: a long Claude run must not cut the real gate short.
+  const verifyTimeoutStr = flag(args, "--verify-timeout-min");
+  const verifyTimeoutMin = verifyTimeoutStr !== null ? Number(verifyTimeoutStr) : 45;
+  if (!Number.isFinite(verifyTimeoutMin) || verifyTimeoutMin <= 0) {
+    console.error(`invalid --verify-timeout-min value: ${verifyTimeoutStr}`);
+    return 2;
+  }
+  const noPublish = args.includes("--no-publish");
 
   // 1. Admission & host safety
   const loaded = await loadUnifiedConfig();
@@ -1286,16 +1296,21 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let ledgerCostUsd: number | null = null;
   let session: string | null = null;
   let headSha: string | null = null;
+  let prNumber: number | null = null;
+  let pushedHead: string | null = null;
+  let verifyClone: string | null = null;
+  let published = false;
   let secretProvisioned = false;
   let proxyA: ProxyHandle | null = null;
   let proxyB: ProxyHandle | null = null;
 
   const evictionAbort = new AbortController();
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
-  const deadlineMs = Date.now() + timeoutMin * 60_000;
+  let deadlineMs = Date.now() + timeoutMin * 60_000;
+  let deadlineMin = timeoutMin;
   const watcher = setInterval(async () => {
     if (Date.now() > deadlineMs) {
-      evictionAbort.abort(`timeout after ${timeoutMin} min`);
+      evictionAbort.abort(`timeout after ${deadlineMin} min`);
       return;
     }
     const m = await readMacMemory();
@@ -1368,7 +1383,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         recordAttempt(rdb, {
           key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
           cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
-          reason: redactSecrets(sigReason, [claudeToken]), pr: null, head: headSha, pushed_head: null,
+          reason: redactSecrets(sigReason, [claudeToken]), pr: prNumber, head: headSha, pushed_head: pushedHead,
         });
         rdb.close();
       } catch { /* best effort */ }
@@ -1501,7 +1516,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         return exitCode;
       }
 
-      const verifyClone = join(tmpDir, "verify-clone");
+      verifyClone = join(tmpDir, "verify-clone");
       const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone]);
       if (!cl.ok) {
         exitCode = 8;
@@ -1578,6 +1593,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     secretProvisioned = false;
 
     // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
+    deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
+    deadlineMin = verifyTimeoutMin;
     await track(() => createAndResumeActor({
       transport,
       profile,
@@ -1624,15 +1641,26 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    const stepResults: { name: string; ok: boolean; code: number; stderr: string }[] = [];
-    for (const cmd of wf.commands) {
+    const stepResults: { name: string; ok: boolean; code: number; stderr: string; durationMs: number }[] = [];
+    for (const step of wf.steps) {
+      const envPrefix = Object.entries(step.env as Record<string, string>).map(([k, v]) => `export ${k}=${shellQuote(v)}; `).join("");
+      const t0 = Date.now();
       const r = await actorRunProcess(proxyB.url, {
-        command: `export DENO_NO_UPDATE_CHECK=1; ${cmd}`,
+        command: `export DENO_NO_UPDATE_CHECK=1; ${envPrefix}${step.cmd}`,
         cwd: "/work/repo",
-        timeoutMs: 600_000,
+        timeoutMs: step.timeoutMs,
       }, { abortSignal: evictionAbort.signal });
-      stepResults.push({ name: cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr });
+      stepResults.push({ name: step.cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr, durationMs: Date.now() - t0 });
       if (r.code !== 0) break;
+    }
+    // The head Actor 2 verified is the head the controller publishes: one more step, checked against the controller's own rev-parse.
+    let actor2Head: string | null = null;
+    if (headSha !== null && stepResults.every((s) => s.ok)) {
+      const t0 = Date.now();
+      const hr = await actorRunProcess(proxyB.url, { command: "git rev-parse HEAD", cwd: "/work/repo", timeoutMs: 60_000 }, { abortSignal: evictionAbort.signal });
+      actor2Head = hr.code === 0 ? hr.stdout.trim() : null;
+      const same = actor2Head === headSha;
+      stepResults.push({ name: "git rev-parse HEAD (= verified head)", ok: same, code: same ? 0 : 1, stderr: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, durationMs: Date.now() - t0 });
     }
     const wfSummary = evaluateWorkflowRun(stepResults);
     const isoSummary = await runIsolationProbeSuite(proxyB.url);
@@ -1653,6 +1681,27 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
+    // Publish (outside the sandbox, after verify): push the verified head from the controller's clone and open or update the PR.
+    if (verifyClone && headSha && actor2Head === headSha) {
+      const pub = await publishVerified({
+        repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
+        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken,
+        body: {
+          attempt: attemptN, base: slugBranch, isolation: isoSummary.passed, costUsd, ledgerCostUsd, model,
+          steps: stepResults.map((s) => ({ name: s.name, code: s.code, durationMs: s.durationMs })),
+        },
+      });
+      prNumber = pub.pr;
+      pushedHead = pub.pushedHead;
+      published = pub.published;
+      if (!pub.ok) {
+        exitCode = 8;
+        reason = pub.reason;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, head: headSha }), [claudeToken]));
+        return exitCode;
+      }
+    }
+
     exitCode = 0;
     reason = null;
     fin.stdout = JSON.stringify({
@@ -1664,6 +1713,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       ledgerCostUsd,
       session,
       head: headSha,
+      pr: prNumber,
+      pushedHead,
+      published,
+      steps: stepResults.map((s) => ({ name: s.name, exit: s.code, durationMs: s.durationMs })),
       changedFiles,
       placement,
       workflow: wfSummary,
@@ -1708,9 +1761,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
             session,
             exit: exitCode,
             reason: reason ? redactSecrets(reason, [claudeToken]) : null,
-            pr: null,
+            pr: prNumber,
             head: headSha,
-            pushed_head: null,
+            pushed_head: pushedHead,
           });
           rdb.close();
         } catch (e) {
@@ -1739,7 +1792,7 @@ export async function main(args: string[]): Promise<number> {
   if (verb === "run") {
     const [key, ...runRest] = rest;
     if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
-      console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit]");
+      console.error("usage: pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <t>] [--description <d>] [--dry-admit] [--timeout-min <n>] [--verify-timeout-min <n>] [--no-publish]");
       return 2;
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));

@@ -1,0 +1,85 @@
+// Publish step of the factory (gap 4): the pure decisions and argument lists for pushing a verified branch and opening its PR
+// from the controller, outside the sandbox. Effects live in factory/publish.ts; tests in tests/unit/factory_publish.cue.
+import { redactSecrets } from "./run.js";
+
+/** `owner/repo` of a GitHub remote url (https or ssh), or null.
+ * @param {string} url */
+export function parseGithubRemote(url) {
+  const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** What to do with a verified branch.
+ * - skip: `--no-publish`; refuse: a branch that is not `<key>/…`, or Actor 2 did not verify the head; noop: origin already has the head;
+ * - create: origin has no such branch (the lease is empty: the push fails if one appears meanwhile);
+ * - update: origin's head is the one the factory last pushed (the lease names it); otherwise refuse (someone else's branch).
+ * `push` says whether a push is needed.
+ * @param {{ branch: string, key: string, verifiedHead: string|null, actor2Head: string|null, remoteHead: string|null, lastPushedHead: string|null, existingPr?: number|null, noPublish?: boolean }} o */
+export function planPublish(o) {
+  const { branch, key, verifiedHead, actor2Head, remoteHead, lastPushedHead } = o;
+  const ref = `refs/heads/${branch}`;
+  const no = (action, reason) => ({ action, lease: null, reason, push: false });
+  if (o.noPublish) return no("skip", "--no-publish");
+  if (typeof branch !== "string" || branch === "main" || !new RegExp(`^${String(key).toLowerCase()}/[^\\s+:]+$`).test(branch)) {
+    return no("refuse", `branch ${branch} is not ${String(key).toLowerCase()}/…`);
+  }
+  if (!verifiedHead || actor2Head !== verifiedHead) return no("refuse", `Actor 2 verified ${actor2Head ?? "no head"}, not ${verifiedHead ?? "the verified head"}`);
+  if (remoteHead === null || remoteHead === undefined) return { action: "create", lease: `${ref}:`, reason: null, push: true };
+  if (remoteHead === verifiedHead) return { action: "noop", lease: null, reason: null, push: false };
+  if (lastPushedHead && remoteHead === lastPushedHead) return { action: "update", lease: `${ref}:${lastPushedHead}`, reason: null, push: true };
+  return no("refuse", `origin/${branch} exists at ${remoteHead} and was not pushed by the factory`);
+}
+
+/** `git push` arguments: only `--force-with-lease=<lease>`, one plain refspec for the branch; never a force, a `+` refspec or main.
+ * `credArgs` are `-c` options placed before the verb.
+ * @param {string} dir @param {string} url @param {string} branch @param {string} lease @param {string[]} [credArgs] */
+export function pushArgs(dir, url, branch, lease, credArgs = []) {
+  if (branch === "main" || /^[+:]|\s/.test(branch)) throw new Error(`refusing to push branch ${branch}`);
+  if (lease !== `refs/heads/${branch}:` && !new RegExp(`^refs/heads/${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:[0-9a-f]{40}$`).test(lease)) {
+    throw new Error(`refusing a lease that is not for refs/heads/${branch}: ${lease}`);
+  }
+  return ["-C", dir, "-c", "core.hooksPath=/dev/null", ...credArgs, "push", `--force-with-lease=${lease}`, url, `refs/heads/${branch}:refs/heads/${branch}`];
+}
+
+/** `<KEY>: <title>`, redacted.
+ * @param {string} key @param {string} title @param {string[]} [extraSecrets] */
+export function buildPrTitle(key, title, extraSecrets = []) {
+  return redactSecrets(`${key}: ${String(title ?? "").replace(/\s+/g, " ").trim()}`, extraSecrets);
+}
+
+/** A ready PR held by `no-automerge`: never `--draft`, never `--auto`.
+ * @param {string} repo @param {string} branch @param {string} title @param {string} bodyFile */
+export function prCreateArgs(repo, branch, title, bodyFile) {
+  return ["pr", "create", "-R", repo, "--base", "main", "--head", branch, "--title", title, "--body-file", bodyFile, "--label", "no-automerge"];
+}
+
+/** @param {string} repo @param {number} pr @param {string} bodyFile */
+export function prEditArgs(repo, pr, bodyFile) {
+  return ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile];
+}
+
+const cell = (s) => String(s).replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
+
+/** The PR body: each gate step with its exit and duration, the head, what verified it, the hold; redacted.
+ * @param {{ key: string, attempt?: number, base?: string, head: string, steps: {name: string, code: number, durationMs?: number}[], isolation?: boolean, costUsd?: number|null, ledgerCostUsd?: number|null, model?: string|null }} o
+ * @param {string[]} [extraSecrets] */
+export function buildPrBody(o, extraSecrets = []) {
+  const rows = (o.steps ?? []).map((s) => `| \`${cell(s.name)}\` | ${s.code} | ${s.durationMs === undefined ? "n/a" : `${(s.durationMs / 1000).toFixed(1)} s`} |`);
+  const lines = [
+    `Automated factory run for ${o.key}${o.attempt ? ` (attempt ${o.attempt})` : ""}.`,
+    "",
+    `Head: \`${o.head}\`${o.base ? ` on \`${o.base}\`` : ""}`,
+    o.model ? `Model: ${o.model}` : "",
+    o.costUsd !== null && o.costUsd !== undefined ? `Cost: $${Number(o.costUsd).toFixed(2)} (Claude)${o.ledgerCostUsd !== null && o.ledgerCostUsd !== undefined ? `, $${Number(o.ledgerCostUsd).toFixed(2)} (ledger)` : ""}` : "",
+    "",
+    "| Gate step | Exit | Duration |",
+    "|---|---|---|",
+    ...rows,
+    "",
+    `Verified in a gVisor actor with no egress${o.isolation === false ? " (isolation NOT proven)" : ", isolation probes passed"}.`,
+    "Held by `no-automerge`: remove the label after the Opus review.",
+    "",
+    "Co-Authored-By: Claude <noreply@anthropic.com>",
+  ].filter((l, i, a) => l !== "" || a[i - 1] !== "");
+  return redactSecrets(lines.join("\n"), extraSecrets);
+}

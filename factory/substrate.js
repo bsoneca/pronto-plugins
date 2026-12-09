@@ -434,9 +434,14 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   };
 }
 
-/** Builds deterministic Sayt/gate workflow commands for a target repository.
+const DEFAULT_STEP_TIMEOUT_SEC = 600;
+const STEP_ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const SECRET_IN_ENV = /sk-ant-|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_/;
+
+/** Builds deterministic Sayt/gate workflow commands for a target repository, as `commands` and as `steps` (`{cmd, timeoutMs, env}`:
+ * a target's optional `timeoutSec`, default 600, and `env`, names `^[A-Z_][A-Z0-9_]*$` and values with no token in them).
  * @param {string} repoKind
- * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[] }> } }} [opts]
+ * @param {{ includeBrawlChess?: boolean, targets?: string[], targetConfig?: { admittedTargets?: Array<{ path: string, admitted?: boolean, fromRoot?: boolean, verbs?: string[], timeoutSec?: number, env?: Record<string, string> }> } }} [opts]
  */
 export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   const norm = String(repoKind ?? "").replace(/^bsoneca\//, "");
@@ -445,6 +450,7 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
     return {
       repoKind: "pronto-plugins",
       commands: cmds,
+      steps: cmds.map((cmd) => ({ cmd, timeoutMs: DEFAULT_STEP_TIMEOUT_SEC * 1000, env: {} })),
       script: [
         "set -eu",
         "export DENO_NO_UPDATE_CHECK=1",
@@ -472,15 +478,27 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
       picked.push(...admitted.filter((a) => opts.includeBrawlChess !== false || a.path !== "apps/brawl-chess"));
     }
     const cmds = [];
+    const steps = [];
     for (const t of picked) {
+      const timeoutSec = t.timeoutSec === undefined ? DEFAULT_STEP_TIMEOUT_SEC : t.timeoutSec;
+      if (!Number.isFinite(timeoutSec) || timeoutSec <= 0) throw new Error(`invalid timeoutSec for ${t.path}: ${timeoutSec}`);
+      const env = {};
+      for (const [name, value] of Object.entries(t.env ?? {})) {
+        if (!STEP_ENV_NAME.test(name)) throw new Error(`invalid env name for ${t.path}: ${name}`);
+        if (typeof value !== "string" || SECRET_IN_ENV.test(value)) throw new Error(`invalid env value for ${t.path}: ${name}`);
+        env[name] = value;
+      }
       for (const v of Array.isArray(t.verbs) ? t.verbs : []) {
         // The same placement rule as pronto's tools/factory/target.js buildTargetGateCommands.
-        cmds.push(t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`);
+        const cmd = t.fromRoot || v.startsWith("(") || v.includes(t.path) ? v : `(cd ${t.path} && ${v})`;
+        cmds.push(cmd);
+        steps.push({ cmd, timeoutMs: timeoutSec * 1000, env: { ...env } });
       }
     }
     return {
       repoKind: "pronto",
       commands: cmds,
+      steps,
       script: [
         "set -eu",
         "export DENO_NO_UPDATE_CHECK=1",
