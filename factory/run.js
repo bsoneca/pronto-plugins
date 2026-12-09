@@ -86,6 +86,20 @@ export function shouldEvict(samples, evictCfg) {
   return { evict: false, pressureSeconds, reason: null };
 }
 
+/** Whether a Claude credential that expires at `expiresAtMs` (epoch ms, absent for a long-lived token) still holds for a run that needs it `marginMs` from `nowMs`.
+ *  The reason names only the item and the times, never the token. */
+export function checkClaudeTokenExpiry(item, expiresAtMs, nowMs, marginMs) {
+  if (typeof expiresAtMs !== "number" || !Number.isFinite(expiresAtMs)) return { ok: true, reason: null };
+  const remedy = "store a long-lived token from `claude setup-token` in the Keychain item 'pronto-factory-claude-token', or refresh the CLI's credential (open `claude` once)";
+  if (expiresAtMs <= nowMs) {
+    return { ok: false, reason: `Claude token in Keychain item '${item}' expired at ${new Date(expiresAtMs).toISOString()}: ${remedy}` };
+  }
+  if (expiresAtMs < nowMs + marginMs) {
+    return { ok: false, reason: `Claude token in Keychain item '${item}' expires at ${new Date(expiresAtMs).toISOString()}, before the run can end (${Math.ceil(marginMs / 60000)} min): ${remedy}` };
+  }
+  return { ok: true, reason: null };
+}
+
 /** Parses `claude -p --output-format json` stdout into a structured outcome and factory exit code:
  *   0 = success, 5 = budget cap reached, 6 = Claude error. */
 export function parseClaudeResult(stdoutText, processExit = 0) {
@@ -126,7 +140,9 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
     return { exit: 5, reason: subtype, costUsd, session, subtype, text };
   }
   if (isError || processExit !== 0) {
-    return { exit: 6, reason: subtype ?? `claude exited ${processExit}`, costUsd, session, subtype, text };
+    // A claude error's subtype is often just "success"; the result text carries the cause (e.g. a 401).
+    const detail = text ? redactSecrets(text.trim()).slice(0, 300) : "";
+    return { exit: 6, reason: detail ? `claude error: ${detail}` : subtype ?? `claude exited ${processExit}`, costUsd, session, subtype, text };
   }
   return { exit: 0, reason: null, costUsd, session, subtype, text };
 }

@@ -775,7 +775,7 @@ export async function executeJob(mode: "implement" | "fix", key: string, args: s
     Deno.removeSync(tmpDir, { recursive: true });
   }
 
-  console.log(JSON.stringify({ key, mode, attempt: attemptN, exit: exitCode, reason, costUsd, session, pr: prNumber, head: headSha, cpuSec, gibSec }, null, 2));
+  console.log(JSON.stringify({ key, mode, attempt: attemptN, exit: exitCode, reason: reason ? redactSecrets(reason, [claudeToken]) : null, costUsd, session, pr: prNumber, head: headSha, cpuSec, gibSec }, null, 2));
   return exitCode;
 }
 
