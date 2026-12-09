@@ -52,6 +52,15 @@ cases: {
 		{call: "harness.plan", args: [{changed: {b1: ["apps/x/raw-migrations/1.sql"]}}], expect: {run: _rhAll, skip: [], full: "apps/x/raw-migrations/1.sql is a database migration"}, why: "under any folder"},
 		{call: "harness.plan", args: [{changed: {b1: ["db/m/1.sql"]}, migrations: ["db/m/"]}], expect: {run: _rhAll, skip: [], full: "db/m/1.sql is a database migration"}, why: "the prefixes can be given"},
 		{call: "harness.plan", args: [{changed: {b1: ["raw-migrations/1.sql"]}, migrations: ["db/m/"]}], expect: {run: _rhAll, skip: [], full: null}, why: "given, the list is the list (the file is then unattributed)"},
+		{call: "harness.whyOf", args: [{changed: {b1: ["raw-migrations/1.sql"]}, migrations: ["db/m/"]}, "a"], expect: "raw-migrations/1.sql is SQL that cannot be read", why: "judged as any other file: SQL nobody gave"},
+		{call: "harness.plan", args: [{changed: {b1: ["services/database/sql/011_x.sql"]}}], expect: {run: _rhAll, skip: [], full: "services/database/sql/011_x.sql is a database migration"}, why: "Studio's raw migrations"},
+		{call: "harness.plan", args: [{changed: {b1: ["services/database/pgroll/1.json"]}}], expect: {run: _rhAll, skip: [], full: "services/database/pgroll/1.json is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: ["flags/flags.sql"]}, migrations: ["flags/flags.sql"]}], expect: {run: _rhAll, skip: [], full: "flags/flags.sql is a database migration"}, why: "a declared file entry"},
+		{call: "harness.plan", args: [{changed: {b1: ["flags/flags.sql.md"]}, migrations: ["flags/flags.sql"]}], expect: {run: [], skip: _rhAll, full: null}, why: "a file entry matches exactly"},
+		{call: "harness.plan", args: [{changed: {b1: ["db/m/1.sql"]}, migrations: ["^db/m"]}], expect: {run: _rhAll, skip: [], full: "db/m/1.sql is a database migration"}, why: "a leading ^ is dropped, a folder gets its slash"},
+		{call: "harness.plan", args: [{changed: {b1: ["db/mx/1.sql"]}, migrations: ["/db/m"]}], expect: {run: _rhAll, skip: [], full: null}, why: "a leading / is dropped; db/m is not db/mx"},
+		{call: "harness.plan", args: [{changed: {b1: ["xraw-migrations/a.sql", "raw-migrations.md"]}}], expect: {run: _rhAll, skip: [], full: null}, why: "near misses are no migration (unattributed files run, no full)"},
+		{call: "harness.plan", args: [{changed: {b1: ["../other/raw-migrations/x.sql"]}}], expect: {run: [], skip: _rhAll, full: null}, why: "a sibling app's migration is not this app's"},
 		{call: "harness.plan", args: [{changed: {b1: ["flags_spec.cue"]}}], expect: {run: _rhAll, skip: [], full: "flags_spec.cue holds the flags"}},
 		{call: "harness.plan", args: [{changed: {b1: ["flags/flags.json"]}}], expect: {run: _rhAll, skip: [], full: "flags/flags.json holds the flags"}},
 		{call: "harness.plan", args: [{changed: {b1: ["../../mise.lock"]}}], expect: {run: _rhAll, skip: [], full: "../../mise.lock is outside the app"}},
@@ -206,6 +215,12 @@ cases: {
 	]}
 	"the steps hash is the sha-256 of the scenario's JSON": {suite: "harness", steps: [
 		{call: "harness.stepsOf", args: [{id: "a"}], expect: "8489a5deb454a360345c7868bca8672de92b446caf3d3b014af6a56e3d549d30"},
+	]}
+	"migrationDirs: the defaults, and what the app declares in .pronto/check-inputs.json": {suite: "harness", steps: [
+		{call: "harness.migrationDirsOf", args: [null], expect: [".pronto/database/migrations/", ".pronto/database/pgroll/", "raw-migrations/", "services/database/migrations/", "services/database/pgroll/", "services/database/sql/"], why: "no file declares nothing"},
+		{call: "harness.migrationDirsOf", args: ["{not json"], expect: [".pronto/database/migrations/", ".pronto/database/pgroll/", "raw-migrations/", "services/database/migrations/", "services/database/pgroll/", "services/database/sql/"], why: "a malformed file declares nothing"},
+		{call: "harness.migrationDirsOf", args: [#"{"rawMigrations": [{"src": "sql/009.sql"}, {"src": "flags/flags.sql"}, {"src": "raw-migrations/1.sql"}, {"src": "../x/y.sql"}, {"src": "services/database/sql/2.sql"}, {"name": "no src"}, {"src": 3}]}"#], expect: [".pronto/database/migrations/", ".pronto/database/pgroll/", "flags/flags.sql", "raw-migrations/", "raw-migrations/1.sql", "services/database/migrations/", "services/database/pgroll/", "services/database/sql/", "services/database/sql/2.sql", "sql/", "sql/009.sql"], why: "each src exactly, the folder of one named sql or *migrations whole (flags/ is not), a sibling's and a malformed entry left out"},
+		{call: "harness.migrationDirsOf", args: [#"{"rawMigrations": "no"}"#], expect: [".pronto/database/migrations/", ".pronto/database/pgroll/", "raw-migrations/", "services/database/migrations/", "services/database/pgroll/", "services/database/sql/"]},
 	]}
 	"ONLY: unset runs every scenario, an absent id fails, ONLY_ABSENT=pass says it and goes on": {suite: "harness", steps: [
 		{call: "harness.onlyOf", args: [null, ["a", "b"], false], expect: {only: null, absent: [], fail: false}},

@@ -254,6 +254,39 @@ export function ledgerDecision(i: { commit?: string; rehearsal?: string; head: s
   return { write: skipped ? [] : i.ran.filter((id) => !i.failed.includes(id)), remove, skipped };
 }
 
+// Where apps keep migrations (relative to the app): aprende's services/database/migrations/, Studio's services/database/sql/, upstream 1.36's raw-migrations/
+// and .pronto/database/{migrations,pgroll}/, services/database/pgroll/. A change in any runs every scenario (rehearsalPlan).
+export const defaultMigrationDirs = ["services/database/migrations/", "services/database/sql/", "services/database/pgroll/", "raw-migrations/", ".pronto/database/migrations/", ".pronto/database/pgroll/"];
+// The defaults and what the app declares: `.pronto/check-inputs.json`'s rawMigrations[].src (files, each exactly; and the folder of one named `sql` or `*migrations`, whole,
+// so a new file there counts). A missing or malformed file declares nothing.
+export function migrationDirs(root: string): string[] {
+  const out = new Set(defaultMigrationDirs);
+  try {
+    const raw = JSON.parse(Deno.readTextFileSync(join(root, ".pronto", "check-inputs.json")))?.rawMigrations;
+    for (const m of Array.isArray(raw) ? raw : []) {
+      const src = typeof m?.src === "string" ? m.src.replace(/^\.?\//, "") : "";
+      if (!src || src.startsWith("../") || src.startsWith("/")) continue;
+      out.add(src);
+      const dir = dirname(src);
+      if (dir !== "." && /(^|\/)(sql|[^/]*migrations)$/.test(dir)) out.add(`${dir}/`);
+    }
+  } catch { /* declares nothing */ }
+  return [...out].sort();
+}
+// A matcher for those entries: a folder (an entry ending in `/`, or with no extension: one is added) matches what is under it at the app's top or under any folder; a file
+// entry (it has an extension) matches that file exactly. A leading `^` or `/` is dropped; the rest is literal.
+export function migrationMatcher(entries: string[]): (f: string) => boolean {
+  const dirs: string[] = [], files: string[] = [];
+  for (const e0 of entries) {
+    const e = e0.replace(/^[\^/]+/, "");
+    if (!e) continue;
+    if (e.endsWith("/")) dirs.push(e);
+    else if (/\.[^/]+$/.test(e)) files.push(e);
+    else dirs.push(`${e}/`);
+  }
+  return (f) => dirs.some((d) => f.startsWith(d) || f.includes(`/${d}`)) || files.some((x) => f === x || f.endsWith(`/${x}`));
+}
+
 // A rehearsal's plan, computed from plain data (no git, no file system): which scenarios a change since each one's last green
 // rehearsal can reach, and which must run whatever the change.
 //   scenarios  the app's scenarios, with the markers the runner knows: `production`, `slow`, `kill` (a failover or kill scenario);
@@ -280,6 +313,7 @@ export type PlanInput = {
   sql?: Record<string, string> | null;
   assetsNow?: Record<string, string> | null;
   flagFiles?: string[];
+  // Where the app keeps migrations: folders (a trailing `/` is added) and exact files (`flags/flags.sql`), relative to the app, replacing the defaults; the caller passes migrationDirs(root). A sibling app's (`../`) are not this app's.
   migrations?: string[];
   greenRehearsals: string[];
   lastFull: { at: string | null; releases: number };
@@ -290,8 +324,7 @@ export type PlanInput = {
 export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
   const ids = i.scenarios.map((s) => s.id);
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
-  // Every place an app keeps migrations: the raw SQL of services/database (aprende's) and raw-migrations/ (upstream 1.36's), the migrations and pgroll folders under .pronto/database/.
-  const migrationDirs = i.migrations ?? ["services/database/migrations/", "raw-migrations/", ".pronto/database/migrations/", ".pronto/database/pgroll/"];
+  const isMigration = migrationMatcher(i.migrations ?? defaultMigrationDirs);
   const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
   // A record counts only when its rehearsal is one the caller says was green: any other, or a list not given, is as none.
@@ -307,7 +340,7 @@ export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; fu
   const files = new Set<string>();
   for (const s of has) { const r = i.records[s.id]!; if (i.ancestor[r.commit] && i.changed[r.commit]) for (const f of i.changed[r.commit]!) files.add(f); }
   for (const f of [...files].sort()) {
-    if (migrationDirs.some((d) => f.startsWith(d) || f.includes(`/${d}`))) return everyRun(`${f} is a database migration`);
+    if (!f.startsWith("../") && isMigration(f)) return everyRun(`${f} is a database migration`);
     if (isFlags(f)) return everyRun(`${f} holds the flags`);
     if (f.startsWith("../") && outsideConcerns(f, i.outside) !== null) return everyRun(`${f} is outside the app`);
   }

@@ -584,3 +584,12 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     await Deno.remove(dir, { recursive: true });
   }
 }
+import { migrationDirs as migDirs } from "../../harness/files/tests/scenarios/select.ts";
+// migrationDirs on an app folder holding `.pronto/check-inputs.json` with `text` (null: no file).
+export async function migrationDirsOf(text) {
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  try {
+    if (text !== null) { await Deno.mkdir(`${dir}/.pronto`); await Deno.writeTextFile(`${dir}/.pronto/check-inputs.json`, text); }
+    return migDirs(dir);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
