@@ -76,3 +76,7 @@ cases: {
 		{call: "cron.wrapEnv", args: [{REHEARSE_SELECT: "shadow", HOME: "/h"}], expect: {REHEARSE_SELECT: "shadow"}, why: "the keyless wrapper passes it on"},
 	]}
 }
+
+cases: "the rehearsal's env drops the runner's ledger and selection variables a shell left": {suite: "cron", steps: [
+	{call: "cron.rehearsalEnv", args: [{A: "1", SCENARIOS_LEDGER: "/l", SCENARIOS_LEDGER_COMMIT: "c", SCENARIOS_LEDGER_REHEARSAL: "r", SCENARIOS_REUSE: "1", SCENARIOS_BASE: "b", ONLY_ABSENT: "pass"}, null, true, "def456"], expect: {A: "1", REHEARSE_COMMIT: "def456"}, why: "the rehearse command sets what it wants, inside the child"},
+]}

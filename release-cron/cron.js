@@ -511,9 +511,10 @@ export const evidenceOf = (rehearsals, strict = false) => strict || rehearsals.s
 // itself where it wants them), never a left-over of the shell that started the run.
 // REHEARSE_SELECT (PRONTO-3381) is rehearsal.select: "shadow" makes the rehearse command compute and log which scenarios it would skip while it still
 // runs every one. "on" is accepted by the schema but is "shadow" here until the follow-up that lets a selection skip; "off" sets nothing
-// (and an inherited value is dropped like the others).
+// (and an inherited value is dropped like the others). So are the scenario runner's SCENARIOS_LEDGER*, SCENARIOS_REUSE, SCENARIOS_BASE and ONLY_ABSENT: the rehearse
+// command sets them itself, inside the child, never a left-over of the shell.
 export const rehearsalEnv = (env, live, isCommandTarget, rehearsed, select = "off") => {
-  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, REHEARSE_SELECT: ______, ...rest } = env;
+  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, REHEARSE_SELECT: ______, SCENARIOS_LEDGER: _______, SCENARIOS_LEDGER_COMMIT: ________, SCENARIOS_LEDGER_REHEARSAL: _________, SCENARIOS_REUSE: __________, SCENARIOS_BASE: ___________, ONLY_ABSENT: ____________, ...rest } = env;
   return { ...rest, ...(isCommandTarget && live ? { REHEARSE_LIVE: live } : {}), ...(rehearsed ? { REHEARSE_COMMIT: rehearsed } : {}), ...(select === "shadow" || select === "on" ? { REHEARSE_SELECT: "shadow" } : {}) };
 };
 // The rehearsal child as started: the whole environment is supplied (rehearsalEnv removed the stale keys from it), so nothing the parent has is inherited

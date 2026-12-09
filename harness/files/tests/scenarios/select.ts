@@ -230,11 +230,29 @@ export function fileConcern(f: string, served: string[], c: Concern): null | { c
 }
 
 // What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
-// written only when the caller names the folder (SCENARIOS_LEDGER) and the commit (SCENARIOS_LEDGER_COMMIT), and by the one run
-// that knows the pass was green: a scenario not run keeps its older record. `tree` is the key of the files it ran on,
-// `rehearsal` the rehearsal record's queued time or id (SCENARIOS_LEDGER_REHEARSAL), the rest what the diff records.
+// written only when the caller names the folder (SCENARIOS_LEDGER), the commit (SCENARIOS_LEDGER_COMMIT) and the rehearsal
+// (SCENARIOS_LEDGER_REHEARSAL, its queued time or id): the rehearse command sets them itself, inside the child, on the LAST slowed pass
+// alone, so a record's `env` comes from one pass. A scenario not run keeps its older record; one that failed loses it. `tree` is the key
+// of the files it ran on. The caller of rehearsalPlan lists (`greenRehearsals`) only the rehearsals whose verdict was green: a record of
+// any other counts as none.
 export type LedgerRecord = { commit: string; tree: string; rehearsal: string; env: string; steps: string; served: string[]; assets: Record<string, string> };
-export const ledgerPath = (dir: string, id: string) => join(dir, `${id}.json`);
+export const ledgerPath = (dir: string, id: string) => {
+  if (!/^[A-Za-z0-9._-]+$/.test(id) || id.includes("..")) throw new Error(`not a scenario id for the ledger: ${id}`);
+  return join(dir, `${id}.json`);
+};
+// What commit() does with the ledger, as a decision on plain facts: `remove` the failed ids' records (always), `write` the ids that ran green
+// (only when nothing below objects), `skipped` why none is written, else null. `head` is git's HEAD of the app (null: unknown), `clean` whether
+// the app folder holds no uncommitted or untracked change, `treeSame` whether the tree is the one the run started from.
+export function ledgerDecision(i: { commit?: string; rehearsal?: string; head: string | null; clean: boolean; treeSame: boolean; ran: string[]; failed: string[] }): { write: string[]; remove: string[]; skipped: string | null } {
+  const remove = [...i.failed];
+  const skipped = !i.commit ? "SCENARIOS_LEDGER_COMMIT is not set"
+    : !i.rehearsal ? "SCENARIOS_LEDGER_REHEARSAL is not set"
+    : i.head !== i.commit ? "HEAD is not SCENARIOS_LEDGER_COMMIT"
+    : !i.clean ? "the app folder has uncommitted or untracked changes"
+    : !i.treeSame ? "the tree changed during the run"
+    : null;
+  return { write: skipped ? [] : i.ran.filter((id) => !i.failed.includes(id)), remove, skipped };
+}
 
 // A rehearsal's plan, computed from plain data (no git, no file system): which scenarios a change since each one's last green
 // rehearsal can reach, and which must run whatever the change.
@@ -262,6 +280,7 @@ export type PlanInput = {
   sql?: Record<string, string> | null;
   assetsNow?: Record<string, string> | null;
   flagFiles?: string[];
+  greenRehearsals?: string[];
   lastFull: { at: string | null; releases: number };
   fullEvery?: { hours: number; releases: number };
   forceFull?: boolean;
@@ -270,12 +289,15 @@ export type PlanInput = {
 export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
   const ids = i.scenarios.map((s) => s.id);
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
-  const flagFiles = i.flagFiles ?? ["flags_spec.cue", "flags/flags.json"];
+  const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
-  const has = i.scenarios.filter((s) => i.records[s.id]);
+  // A record counts when its rehearsal is one the caller says was green (when it lists them): any other is as none.
+  const counts = (id: string) => { const r = i.records[id]; return !!r && (!i.greenRehearsals || (r.rehearsal !== "" && i.greenRehearsals.includes(r.rehearsal))); };
+  const has = i.scenarios.filter((s) => counts(s.id));
   // 1. Whole-rehearsal reasons.
   if (i.forceFull) return everyRun("REHEARSE_FULL is set");
   const age = i.lastFull.at === null ? Infinity : (new Date(i.now).getTime() - new Date(i.lastFull.at).getTime()) / 3_600_000;
+  if (i.lastFull.at !== null && !(age >= 0)) return everyRun("the last full rehearsal is dated in the future");
   if (!(age <= everyEvery.hours)) return everyRun(i.lastFull.at === null ? "no full rehearsal on record" : `the last full rehearsal is older than ${everyEvery.hours} h`);
   if (i.lastFull.releases >= everyEvery.releases) return everyRun(`${i.lastFull.releases} releases since the last full rehearsal (every ${everyEvery.releases})`);
   if (has.some((s) => i.records[s.id]!.env !== i.env)) return everyRun("the runner, schema, SLOW, Deno or shared scenario CUE is not as at a record's rehearsal");
@@ -283,7 +305,7 @@ export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; fu
   for (const s of has) { const r = i.records[s.id]!; if (i.ancestor[r.commit] && i.changed[r.commit]) for (const f of i.changed[r.commit]!) files.add(f); }
   for (const f of [...files].sort()) {
     if (/(^|\/)services\/database\/migrations\//.test(f)) return everyRun(`${f} is a database migration`);
-    if (flagFiles.includes(f)) return everyRun(`${f} holds the flags`);
+    if (isFlags(f)) return everyRun(`${f} holds the flags`);
     if (f.startsWith("../") && outsideConcerns(f, i.outside) !== null) return everyRun(`${f} is outside the app`);
   }
   // 2. Per scenario.
@@ -295,13 +317,13 @@ export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; fu
     if (s.production) return "it is a production scenario";
     if (s.slow) return "it is a slow scenario";
     if (s.kill || killNames.has(s.id)) return "it kills or fails over a service";
-    const r = i.records[s.id];
+    const r = counts(s.id) ? i.records[s.id]! : null;
     if (!r) return "it has no record of a green rehearsal";
     if (i.steps[s.id] !== r.steps) return "its steps changed";
-    if (i.tree !== undefined && r.tree === i.tree) return null;
-    if (!i.ancestor[r.commit]) return `its record's commit ${r.commit.slice(0, 8)} is not an ancestor of HEAD`;
+    if (!i.ancestor[r.commit]) return `its record's commit ${String(r.commit).slice(0, 8)} is not an ancestor of HEAD`;
     const list = i.changed[r.commit];
     if (!list) return "git cannot say what changed since its record";
+    if (i.tree !== undefined && r.tree === i.tree) return null;
     const clientFiles: string[] = [];
     for (const f of list) {
       const c = fileConcern(f, r.served ?? [], { reads: i.outside, live: i.live, inert: i.inert, client: i.client, derived: i.derived, sql });
@@ -533,20 +555,27 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     // run started from.
     commit(ran: string[], failed: string[]) {
       for (const id of failed) try { Deno.removeSync(recordOf(id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
-      if (tree() !== before) { console.log("scenarios: the tree changed during the run: no scenario is recorded green"); return; }
+      // A rehearsal's ledger (rehearsalPlan): a failed scenario loses its record at once, before any other check; a green one is written only
+      // when ledgerDecision allows (the folder, commit and rehearsal named, HEAD that commit, the app folder clean, the tree unchanged).
+      const dir = Deno.env.get("SCENARIOS_LEDGER");
+      const treeSame = tree() === before;
+      const plan = dir ? ledgerDecision({ commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL"), head: git(root, "rev-parse", "HEAD")?.trim() ?? null, clean: git(root, "status", "--porcelain", "-uall", "--", ".")?.trim() === "", treeSame, ran, failed }) : null;
+      if (dir && plan) {
+        for (const id of plan.remove) try { Deno.removeSync(ledgerPath(dir, id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+        if (plan.skipped) console.log(`scenarios: the rehearsal ledger is not written: ${plan.skipped}`);
+      }
+      if (!treeSame) { console.log("scenarios: the tree changed during the run: no scenario is recorded green"); return; }
       Deno.mkdirSync(ledger, { recursive: true });
       for (const s of scenarios.filter((x) => ran.includes(x.id))) {
         const o = seen(s.id);
         const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
         Deno.writeTextFileSync(recordOf(s.id), JSON.stringify(rec));
       }
-      // A rehearsal's ledger (rehearsalPlan): only where the caller names its folder and the commit, once the pass is known green.
-      const dir = Deno.env.get("SCENARIOS_LEDGER"), commit = Deno.env.get("SCENARIOS_LEDGER_COMMIT");
-      if (dir && commit) {
+      if (dir && plan && plan.write.length) {
         Deno.mkdirSync(dir, { recursive: true });
-        for (const s of scenarios.filter((x) => ran.includes(x.id) && !failed.includes(x.id))) {
+        for (const s of scenarios.filter((x) => plan.write.includes(x.id))) {
           const o = seen(s.id);
-          const rec: LedgerRecord = { commit, tree: before, rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") ?? "", env: envNow, steps: stepsOf(s), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
+          const rec: LedgerRecord = { commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT")!, tree: before, rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL")!, env: envNow, steps: stepsOf(s), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
           const path = ledgerPath(dir, s.id);
           Deno.writeTextFileSync(`${path}.tmp`, JSON.stringify(rec));
           Deno.renameSync(`${path}.tmp`, path);

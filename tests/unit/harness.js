@@ -534,3 +534,8 @@ export const plan = (over = {}) => {
 // One scenario's reason, as a string.
 export const whyOf = (over, id) => planAll(over).why[id];
 export const onlyOf = (raw, known, absentPass) => onlySel(raw ?? undefined, known, absentPass);
+import { ledgerDecision, ledgerPath, fileConcern } from "../../harness/files/tests/scenarios/select.ts";
+export const ledgerPlan = (i) => ledgerDecision({ head: "c1", clean: true, treeSame: true, ran: [], failed: [], ...i });
+export const ledgerPathOf = (dir, id) => { try { return ledgerPath(dir, id); } catch (e) { return `refused: ${e.message}`; } };
+// The by-hand diff's per-file rule (select()'s skippable asks it) with no SQL files and no app facts.
+export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql: () => null, ...c });
