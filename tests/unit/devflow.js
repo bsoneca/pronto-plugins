@@ -381,21 +381,21 @@ export function prDiagramShape() {
   const n = m.states.length;
   const esc = (x) => x.replace(/#/g, '#35;').replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\|/g, '#124;').replace(/\{/g, '#123;').replace(/\}/g, '#125;');
   const nodes = m.states.map((s, i) => lines.some((l) => l.startsWith(`  s${i}["`) && l.includes(`${s.name}<br/>${s.actor}"]:::${s.actor}`)));
-  const chain = lines.filter((l) => /^  (start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
+  const chain = lines.filter((l) => /^ {2}(start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
   const yes = lines.filter((l) => / -- yes --> s\d+$/.test(l)).map((l) => l.trim());
   const last = lines.filter((l) => l.includes(` -- no --> s${n - 1}`));
   const fences = lines.filter((l) => l === '```mermaid' || l === '```').length;
   return {
     states: n,
     allNodes: nodes.every(Boolean),
-    nodeLines: lines.filter((l) => /^  s\d+\["/.test(l)).length,
+    nodeLines: lines.filter((l) => /^ {2}s\d+\["/.test(l)).length,
     chain: chain.join(','),
     wantChain: Array.from({ length: n - 1 }, (_, i) => `d${i}`).join(','),
     yes: yes.length === n - 1 && yes.every((l, i) => l === `d${i} -- yes --> s${i}`),
     last: last.length === 1 && last[0].trim() === `d${n - 2} -- no --> s${n - 1}`,
     fences,
     heading: lines.includes('flowchart TD'),
-    noStepFactsUnderStates: !lines.some((l) => /^  n\d+\[/.test(l) && m.stepFacts.some((f) => l.split('"')[1].split('<br/>').some((x) => x.split(' ')[0] === f))),
+    noStepFactsUnderStates: !lines.some((l) => /^ {2}n\d+\[/.test(l) && m.stepFacts.some((f) => l.split('"')[1].split('<br/>').some((x) => x.split(' ')[0] === f))),
     stepFactsNote: lines.includes(`  steps["any open state: ${m.stepFacts.join(', ')}"]:::note`),
     guards: m.states.slice(0, -1).every((s, i) => lines.some((l) => l.startsWith(`  ${i === 0 ? 'start --> ' : `d${i - 1} -- no --> `}d${i}{`) && l.endsWith(`{"${esc(s.when.map(guardText).join(' | '))}"}`))),
     stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
