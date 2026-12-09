@@ -460,7 +460,12 @@ import { layout as slotLayout } from "../../harness/files/tests/slot.ts";
 export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose, n).moved);
 export const layoutText = (compose, n) => slotLayout(compose, n).text;
 export const layoutFixed = (compose, n) => slotLayout(compose, n).fixed;
-import { fixedHeld } from "../../harness/files/tests/slot.ts";
+import { fixedHeld, listeningOn } from "../../harness/files/tests/slot.ts";
+// Whether the holder lookup by exact port names the one port asked, whatever else listens (lsof and ps may be missing: then it is the port alone).
+export async function holderByPort() {
+  const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  try { const r = await listeningOn([up.addr.port]); return r.length === 1 && r[0].port === up.addr.port; } finally { up.close(); }
+}
 // Whether a claim finds held the listening one of a listening port and a free one, and only it: a stack of the app is up on the first.
 export async function fixedAnswering() {
   const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });

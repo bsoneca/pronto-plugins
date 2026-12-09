@@ -307,13 +307,15 @@ export const layout = (compose: string, n: number) => {
   const num = "([0-9]{4,5})\\b";
   const flag = "--(?:[a-z.-]*[.-])?port";
   const literals = [...new Set([
-    ...read.matchAll(new RegExp(`(?<![A-Za-z0-9])(?:[A-Z0-9_]*_)?(?:PORT|ADDR|LISTEN)=(?:[\\w.]+:)?${num}`, "g")),
-    ...read.matchAll(new RegExp(`${flag}(?:=|[ ]+|"?,[ ]*"?)"?${num}`, "g")),
-    ...read.matchAll(new RegExp(`^[ ]*-[ ]*"?${flag}"?[ ]*\\n[ ]*-[ ]*"?${num}`, "gm")),
+    ...read.matchAll(new RegExp(`(?<![A-Za-z0-9])(?:[A-Z0-9_]*_)?(?:PORT|ADDR|LISTEN)=(?:(?:\\[[0-9a-f:.]*\\]|[\\w.]*):)?${num}`, "g")),
+    ...read.matchAll(new RegExp(`${flag}(?:=|[ ]+|["']?,[ ]*["']?)["']?${num}`, "g")),
+    ...read.matchAll(new RegExp(`^[ ]*-[ ]*["']?${flag}["']?[ ]*\\n[ ]*-[ ]*["']?${num}`, "gm")),
   ].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  // Fixed: a port a probe of this file checks. A port only a url names (a machine's own service the app reaches) is not the app's to hold.
+  const checked = probes.join("\n");
   const named = new Set([
-    ...compose.matchAll(/(?:localhost|127\.0\.0\.1):([0-9]{4,5})\b/g),
-    ...probes.join("\n").matchAll(/--[a-z-]*port[= ]+([0-9]{4,5})\b/g),
+    ...checked.matchAll(/(?:localhost|127\.0\.0\.1):([0-9]{4,5})\b/g),
+    ...checked.matchAll(/--[a-z-]*port[= ]+([0-9]{4,5})\b/g),
   ].map((m) => Number(m[1])));
   const fixed = [...named].filter((p) => !literals.includes(p)).sort((a, b) => a - b);
   if (1 + vars.length + literals.length > 100) throw new Error("more than 100 ports in .bayt/process-compose.yaml");
@@ -1214,17 +1216,29 @@ const answering = async (door: number) => {
 };
 // What listens in the range from `door`, named: its command, pid and parent (`under`). Without lsof or
 // ps (a sandbox), the ports alone.
-const listening = async (door: number, open: number[]) => {
-  const run = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output()
-    .then((o) => new TextDecoder().decode(o.stdout), () => "");
-  const ls = listenersIn(await run("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]), door, door + 99);
+const runOut = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdout: "piped", stderr: "null" }).output()
+  .then((o) => new TextDecoder().decode(o.stdout), () => "");
+const nameListeners = async (ls: ReturnType<typeof listenersIn>) => {
   const named = [];
   for (const l of ls) {
-    const [ppid] = (await run("ps", ["-o", "ppid=", "-p", String(l.pid)])).trim().split(/\s+/);
-    const parent = Number(ppid) > 1 ? exeName(await run("ps", ["-o", "comm=", "-p", ppid])) : "";
+    const [ppid] = (await runOut("ps", ["-o", "ppid=", "-p", String(l.pid)])).trim().split(/\s+/);
+    const parent = Number(ppid) > 1 ? exeName(await runOut("ps", ["-o", "comm=", "-p", ppid])) : "";
     named.push({ ...l, under: parent ? `${ppid} ${parent}` : "" });
   }
+  return named;
+};
+const listening = async (door: number, open: number[]) => {
+  const named = await nameListeners(listenersIn(await runOut("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]), door, door + 99));
   return named.length ? named : open.map((port) => ({ port, pid: 0, command: "?" }));
+};
+// Who listens on exactly these ports, by port (not by a slot's range): lsof for each, then its command and parent. A port nothing names is shown by its number.
+export const listeningOn = async (ports: number[]) => {
+  const out = [];
+  for (const p of ports) {
+    const named = await nameListeners(listenersIn(await runOut("lsof", ["-nP", `-iTCP:${p}`, "-sTCP:LISTEN", "-Fpcn"]), p, p));
+    out.push(...(named.length ? named : [{ port: p, pid: 0, command: "?" }]));
+  }
+  return out;
 };
 
 // Which of an app's own fixed ports (layout's `fixed`) answer: another stack of the app is up on them. `answered` is `answers` unless a caller gives its own.
@@ -1662,6 +1676,10 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         await Deno.writeTextFile(`${dir}/owner`, `${pid} ${new Date().toISOString()} ${what} (weight ${weight}${mem > 0 ? `, cue memory ${mem} GB` : ""})\n`);
         return { n: 0, dir, door: 0, ports: {}, text: "", free: 0 };
       }
+      // The ports the app's own services fix (a probe of its file checks them, no process of it reads them) are the same in every slot, so they are asked once: a stack of the app that
+      // answers on one is another's, and this one's probe would pass against it. One refusal, naming what listens on those ports.
+      const fixedUp = await fixedHeld(layout(compose, asked || 1).fixed);
+      if (fixedUp.length) return why(`the app's own fixed ports answer, another stack of it is up: ${holdersOf(await listeningOn(fixedUp))}`);
       const busy: string[] = [];
       for (const n of asked ? [asked] : Array.from({ length: stackPorts().slots }, (_, i) => i + 1)) {
         if (n > stackPorts().slots) { busy.push(`${n} is beyond STACK_SLOTS (${stackPorts().slots})`); continue; }
@@ -1677,8 +1695,6 @@ export async function claim(pid = Deno.pid, what = defaultWhat(Deno.args), weigh
         for (const p of new Set([...Object.values(ports), ...moved.values()])) if ((p < door || p > door + 99) && await answers(p)) open.push(p);
         if (open.length) { busy.push(`${n}'s ports answer, a stack not down: ${holdersOf(await listening(door, open))}`); continue; }
         // A port the app's own services fix (a probe or a url names it, no process of the file reads it) is not the slot's to move: a stack that answers there is another's, which this one's probe would pass against.
-        const taken = await fixedHeld(fixed);
-        if (taken.length) { busy.push(`${n}: the app's own fixed ports answer, another stack of it is up: ${holdersOf(await listening(door, taken))}`); continue; }
         const dir = `${pool}/slot-${n}`;
         await Deno.mkdir(dir, { recursive: true, mode: 0o755 });
         if (Deno.build.os !== "windows" && !dirTrust(Deno.lstatSync(dir), Deno.uid())) { busy.push(`${n}'s record is not a directory only this account can write: left alone`); continue; }

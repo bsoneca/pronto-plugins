@@ -1090,3 +1090,41 @@ cases: "a claim finds an app's fixed port held when something answers on it": {
 		{call: "harness.fixedAnswering", expect: true, why: "the listening port is held, the free one is not"},
 	]
 }
+
+// Only a port a probe checks is the app's fixed one: a url a process reads (a machine's own service) is left alone, and never blocks a claim.
+_urlOnly: _slotCompose + """
+
+	  app:
+	    environment:
+	    - OLLAMA=http://127.0.0.1:11434
+	"""
+cases: "a url alone leaves a port out of the app's fixed ports; a probe's port is in": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutFixed", args: [_urlOnly, 1], expect: [8686, 8700]},
+		{call: "harness.layoutMoved", args: [_urlOnly, 1], expect: {"24706": 33002}},
+	]
+}
+// The other spellings: single-quoted argv items, and a *_ADDR with no host.
+_quoted: """
+	    entrypoint:
+	    - srv
+	    - '--port'
+	    - '9010'
+	    entrypoint: [srv, '--db.port', '9011']
+	    environment:
+	    - HTTP_ADDR=:9003
+	    - GRPC_ADDR=[::1]:9012
+	"""
+cases: "a slot moves a port given as a single-quoted argv item or by an ADDR with no host": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_quoted, 1], expect: {"9003": 33001, "9010": 33002, "9011": 33003, "9012": 33004}},
+	]
+}
+cases: "a held fixed port is named by its own port, not through a slot's range": {
+	suite: "harness"
+	steps: [
+		{call: "harness.holderByPort", expect: true},
+	]
+}
