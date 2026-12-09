@@ -3,7 +3,7 @@
 #   usage: pronto-context.sh <pronto-checkout> <out-dir>
 # It exports refs/remotes/origin/main of the checkout with `git archive`, never the working tree, so no .git, no
 # uncommitted file, no .env*, key, .claude, .omc or .codex folder can come along. The app's folder and the small
-# folders its gate reads are kept; the rest of the repository (parked/, forks/ and the other apps) is not sent.
+# folders its gate reads are kept (apps/studio too: a unit suite runs its release-cron); the rest of the repository (parked/, forks/ and the other apps) is not sent.
 # Sops-encrypted secrets files are left out too: the gate never decrypts them.
 set -euo pipefail
 
@@ -25,7 +25,7 @@ git -C "$checkout" rev-parse --verify --quiet "$ref^{commit}" >/dev/null \
   || { echo "pronto-context.sh: $ref not found in $checkout (git fetch origin main)" >&2; exit 2; }
 
 git -C "$checkout" archive "$ref" -- \
-  apps/brawl-chess tools docs services infra devflow \
+  apps/brawl-chess apps/studio tools docs services infra devflow \
   .gitattributes .gitignore .gitleaks.toml AGENTS.md CLAUDE.md README.md \
   ':(exclude,glob)**/.claude/**' ':(exclude,glob)**/.omc/**' ':(exclude,glob)**/.codex/**' \
   ':(exclude,glob)**/.env' ':(exclude,glob)**/.env.*' ':(exclude,glob)**/*.enc.yaml' \

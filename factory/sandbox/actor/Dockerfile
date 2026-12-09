@@ -133,6 +133,40 @@ RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
 
 COPY --chown=dev:dev factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
 
+# vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
+# settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
+ARG VECTOR_VERSION=0.59.0
+RUN case "${VECTOR_VERSION}/${TARGETARCH}" in \
+      0.59.0/arm64) V_ARCH=aarch64-unknown-linux-gnu; V_SHA=644f4db7d158b8ceaed05427599d0706ca59428b263fed985232d379ff89ca46 ;; \
+      0.59.0/amd64) V_ARCH=x86_64-unknown-linux-gnu; V_SHA=fb15878d1cd68445e0658792a8fa7ccf02ae8a353c6cc5d6fe867b171993e19f ;; \
+      *) echo "no committed sha256 for vector ${VECTOR_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://github.com/vectordotdev/vector/releases/download/v${VECTOR_VERSION}/vector-${VECTOR_VERSION}-${V_ARCH}.tar.gz" -o /tmp/vector.tar.gz \
+  && echo "${V_SHA}  /tmp/vector.tar.gz" | sha256sum -c - \
+  && mkdir /tmp/vector && tar -xzf /tmp/vector.tar.gz -C /tmp/vector --no-same-owner \
+  && install -m 0755 "$(find /tmp/vector -type f -path '*/bin/vector' | head -1)" /usr/local/bin/vector \
+  && rm -rf /tmp/vector /tmp/vector.tar.gz \
+  && vector --version
+
+# The docker CLI and its compose plugin, for test's schema suite: node/render.nu renders the node with `docker compose config`, which
+# reads YAML and needs no daemon (there is none in an actor). Aqua-backend tools in the app's config like vector, so installed here at
+# the app's versions with its mise.lock checksums; render.nu finds `docker-compose` on PATH and links it into a docker config of its own.
+ARG DOCKER_CLI_VERSION=29.9.3
+ARG DOCKER_COMPOSE_VERSION=5.8.0
+RUN case "${DOCKER_CLI_VERSION}/${DOCKER_COMPOSE_VERSION}/${TARGETARCH}" in \
+      29.9.3/5.8.0/arm64) D_ARCH=aarch64; D_SHA=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2; C_SHA=1a9c918b2fb49b9c87f0018c64b5abd0d30715155e98dc939779fbaee6c414d3 ;; \
+      29.9.3/5.8.0/amd64) D_ARCH=x86_64; D_SHA=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973; C_SHA=b8840f5008c447f41fce0a57ae3adeab42c89b1eb6e6012524bcabbfb4ffbaf6 ;; \
+      *) echo "no committed sha256 for docker ${DOCKER_CLI_VERSION} / compose ${DOCKER_COMPOSE_VERSION} / ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://download.docker.com/linux/static/stable/${D_ARCH}/docker-${DOCKER_CLI_VERSION}.tgz" -o /tmp/docker.tgz \
+  && echo "${D_SHA}  /tmp/docker.tgz" | sha256sum -c - \
+  && tar -xzf /tmp/docker.tgz -C /usr/local/bin --strip-components=1 --no-same-owner docker/docker \
+  && curl -fsSL "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-linux-${D_ARCH}" -o /tmp/docker-compose \
+  && echo "${C_SHA}  /tmp/docker-compose" | sha256sum -c - \
+  && install -m 0755 /tmp/docker-compose /usr/local/bin/docker-compose \
+  && rm -f /tmp/docker.tgz /tmp/docker-compose \
+  && docker --version && docker-compose version
+
 USER dev
 WORKDIR /work
 ENV HOME=/home/dev \
@@ -145,7 +179,6 @@ ENV HOME=/home/dev \
     CUE_CACHE=/home/dev/.cache/cue \
     CLAUDE_CONFIG_DIR=/work/claude \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
-    CUE=/usr/local/bin/cue \
     GIT_AUTHOR_NAME=pronto-factory \
     GIT_AUTHOR_EMAIL=factory@pronto.invalid \
     GIT_COMMITTER_NAME=pronto-factory \
@@ -193,6 +226,15 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
   && cd /work \
   && rm -rf /tmp/cue-warm
 
+# No CUE=... here: pronto's generators honour $CUE over PATH, and a pinned 0.16.1 there made `./saytw generate` refuse the app's
+# language v0.18.0 (PRONTO-944's stale generated files). Under `mise x` the app's cue (0.18.0, from its lock) is first on PATH;
+# this repo's tests/unit.ts takes `cue` from PATH when $CUE is unset.
+# Tools in the app's mise config that cannot install here and that generate, lint and test never run: the aqua backend is
+# disabled by the app's own settings (docker, kubectl, sops, crane, vector: integrate/launch/release only), and pronto-csharp
+# (Unity) has no linux build in the lock. Without this, `./saytw generate`'s `bayt:setup` (a plain `mise install`) fails on a
+# fresh clone. Set for the whole image so the warm step, the offline proof and the actors agree.
+ENV MISE_DISABLE_TOOLS=aqua:docker/buildx,aqua:docker/cli,aqua:docker/compose,aqua:getsops/sops,aqua:google/go-containerregistry,aqua:kubernetes/kubernetes/kubectl,aqua:vectordotdev/vector,github:bsoneca/pronto-csharp
+
 # Warm the toolchain by running the real brawl-chess gate once, with network, on a throwaway copy of the pronto context
 # (BuildKit `--build-context pronto=<dir>`, a git archive of origin/main made by pronto-context.sh): the copy lives in /tmp inside
 # this one RUN and is deleted at its end, so only the caches stay in the layer: the mise installs and downloads, the sayt cache
@@ -206,10 +248,10 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
     && cd apps/brawl-chess \
     && export MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-warm \
+    && GATE_TOOLS="github:bonisoft3/sayt github:bonisoft3/pronto github:bonisoft3/omnishell github:bonisoft3/mecha github:bonisoft3/bayt github:cue-lang/cue github:denoland/deno github:go-task/task github:nushell/nushell github:caddyserver/caddy" \
     && mise install \
-      'github:bonisoft3/sayt' 'github:bonisoft3/pronto' 'github:bonisoft3/omnishell' 'github:bonisoft3/mecha' \
-      'github:bonisoft3/bayt' 'github:cue-lang/cue' 'github:denoland/deno' 'github:go-task/task' \
-      'github:nushell/nushell' 'github:caddyserver/caddy' \
+    && for t in $GATE_TOOLS; do mise where "$t" >/dev/null || { echo "gate tool $t is not installed" >&2; exit 1; }; done \
+    && export MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false \
     && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     && cd / && rm -rf /tmp/pronto-warm
