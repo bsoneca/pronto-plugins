@@ -414,10 +414,10 @@ export function journeyShape() {
   const w = workflowJson();
   const text = journeyDiagram(w);
   const lines = text.split('\n');
-  const fence = lines.filter((l) => l === '```mermaid' || l === '```').length;
   const has = (l) => lines.includes(l);
-  const issueStates = ['backlog', 'refine', 'ready', 'implementing', 'review', 'merged', 'live', 'done'];
   const idOf = (p, n) => `${p}_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  const comps = w.journey.composites;
+  const inner = (c) => (c.machine && !Array.isArray(w[c.machine].states) ? Object.keys(w[c.machine].states) : []);
   const broken = JSON.parse(JSON.stringify(w));
   delete broken.release.states;
   let threw = false;
@@ -426,21 +426,26 @@ export function journeyShape() {
   } catch (e) {
     threw = /release\.states/.test(e.message);
   }
-  const intoDone = lines.filter((l) => / --> i_done: /.test(l)).join('\n');
+  const edgeLines = lines.filter((l) => /^ {2}\w+ --> \w+: /.test(l));
+  const intoDone = edgeLines.filter((l) => / --> i_done: /.test(l));
+  const ids = lines.filter((l) => /^ *state "/.test(l)).map((l) => /as (\w+)$/.exec(l)[1]);
+  const kindLabel = (k) => w.issue.doneKinds[k] && (k === 'flip' ? 'flipped' : `${k === 'merge' ? 'merged' : 'released'} (${k})`);
   return {
-    fences: fence,
+    fences: lines.filter((l) => l === '```mermaid' || l === '```').length,
     stateDiagram: has('stateDiagram-v2'),
-    issueStates: issueStates.filter((n) => !lines.some((l) => l.trim() === `state "${n}" as i_${n}`)),
-    doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.includes(k) && k !== 'flip'),
-    flipEnds: intoDone.includes('flipped'),
-    laneMissing: Object.keys(w.lane.states).filter((n) => !has(`    state "${n}" as ${idOf('lane', n)}`)),
-    prNote: lines.includes(`    guards, first that holds: ${w.pr.states.map((s) => s.name).join(', ')}`) && lines.includes('    detail: pr-machine.md'),
-    prInner: lines.filter((l) => /pr_/.test(l)).length,
-    oneEdgePerPair: lines.filter((l) => /^  \w+ --> \w+: /.test(l)).length === new Set(lines.filter((l) => /^  \w+ --> \w+: /.test(l)).map((l) => l.split(': ')[0])).size,
-    flipOut: lines.filter((l) => /^  Flip --> /.test(l)),
-    doneOut: lines.filter((l) => /^  i_done --> /.test(l)),
-    releaseMissing: Object.keys(w.release.states).filter((n) => !has(`    state "${n}" as ${idOf('rel', n)}`)),
-    releaseEdges: Object.entries(w.release.states).flatMap(([n, s]) => (s.next ?? []).map((m) => `    ${idOf('rel', n)} --> ${idOf('rel', m)}`)).filter((l) => !has(l)),
+    issueStates: w.issue.roles.filter((n) => !has(`  state "${n}" as i_${n}`)),
+    doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.some((l) => l.split(': ')[1].split(' / ').includes(kindLabel(k)))),
+    flipEnds: intoDone.some((l) => l.includes('flipped')),
+    innerMissing: comps.flatMap((c) => inner(c).filter((n) => !has(`    state "${n}" as ${idOf(c.id, n)}`))),
+    innerEdges: comps.flatMap((c) => inner(c).flatMap((n) => (w[c.machine].states[n].next ?? []).map((m) => `    ${idOf(c.id, n)} --> ${idOf(c.id, m)}`))).filter((l) => !has(l)),
+    idsUnique: ids.length === new Set(ids).size,
+    compMissing: comps.filter((c) => !has(`  state "${c.label}" as ${c.id}`)).map((c) => c.id),
+    prNote: w.pr.states.length > 0 && has(`    guards, first that holds: ${w.pr.states.map((s) => s.name).join(', ')}`) && has('    detail: pr-machine.md'),
+    prInner: lines.filter((l) => /PullRequest_/.test(l)).length,
+    boardMoves: w.journey.boardMoves.filter((m) => !lines.some((l) => l.endsWith(`i_${m.from} --> i_${m.to}: ${m.says}`))).length,
+    oneEdgePerPair: edgeLines.length - new Set(edgeLines.map((l) => l.split(': ')[0])).size === 0,
+    flipOut: lines.filter((l) => /^ {2}Flip --> /.test(l)),
+    doneOut: lines.filter((l) => /^ {2}i_done --> /.test(l)),
     links: w.journey.links.length,
     linksMissing: w.journey.links.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
     threw,

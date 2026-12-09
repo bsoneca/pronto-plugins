@@ -299,58 +299,61 @@ export function prDiagram(m) {
 const GENERATED_JOURNEY = "<!-- Generated from pronto-plugins devflow/workflow.json by `pronto-devflow workflow --journey` (deno run -A devflow/workflow_cli.ts --journey > devflow/journey.md). Not edited by hand. -->";
 const at = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
 
-/** The whole path of a piece of work as a mermaid state diagram (devflow/journey.md; `--journey`), from workflow.json alone: the issue's states in `ORDER`; one transition for each
- * (from, to) pair of `issue.moves`, labelled by its events (an event that differs by done kind carries the kinds), the states that agree on everything being one composite `Working`;
- * the lane, release and flag flip as composite states and the pull request as one state noting its guards in order, entered and left by `journey.links` (the CUE says which keys each relies on,
- * and this throws when one is gone). Ids: `i_<state>` issue, `lane_`, `rel_`. */
+/** The whole path of a piece of work as a mermaid state diagram (devflow/journey.md; `--journey`), from workflow.json alone: the issue's states (`issue.roles`); the board's moves up to a pull request
+ * (`journey.boardMoves`); one transition for each (from, to) pair of `issue.moves`, labelled by its events (an event that differs by done kind carries the kinds), the states that agree on everything
+ * being one composite `Working`; each of `journey.composites` as a composite state (its machine's states and `next`) or, for a list of guarded states, one state noting them in order, entered and
+ * left by `journey.links` (the CUE says which keys each relies on, and this throws when one is gone). Ids: `i_<state>` issue, `<composite id>_<state>` inside a composite. */
 export function journeyDiagram(w) {
   for (const l of w.journey.links) for (const k of l.keys) if (at(w, k) === undefined) throw new Error(`journey: ${k} (used by the link ${l.from} -> ${l.to}) is not in workflow.json`);
   const id = (p, n) => `${p}_${String(n).replace(/[^A-Za-z0-9]/g, "_")}`;
-  const { moves, doneKinds } = w.issue;
+  const { moves, doneKinds, roles } = w.issue;
   const kinds = w.issue.dones;
   const out = (st) => Object.fromEntries(Object.entries(moves).filter(([, f]) => f[st]).map(([e, f]) => [e, f[st]]));
   const sig = (st) => JSON.stringify(out(st));
   const group = [];
-  for (const st of ORDER) {
+  for (const st of roles) {
     if (!Object.keys(out(st)).length || (group.length && sig(st) !== sig(group[0]))) break;
     group.push(st);
   }
   const node = (st) => id("i", st);
   const comps = w.journey.composites;
-  const end = (n) => (comps.includes(n) ? n : node(n));
-  const L = ["```mermaid", "stateDiagram-v2", "  direction TB", ...ORDER.map((x) => `  state "${mm(x)}" as ${node(x)}`), `  [*] --> ${node(ORDER[0])}`];
-  L.push("  state Working {", ...group.slice(1).map((x, i) => `    ${node(group[i])} --> ${node(x)}`), "  }");
+  const end = (n) => (comps.some((c) => c.id === n) ? n : node(n));
+  const board = w.journey.boardMoves;
+  const inGroup = (m) => group.includes(m.from) && group.includes(m.to);
+  const L = ["```mermaid", "stateDiagram-v2", "  direction TB", ...roles.map((x) => `  state "${mm(x)}" as ${node(x)}`), `  [*] --> ${node(roles[0])}`];
+  L.push("  state Working {", ...board.filter(inGroup).map((m) => `    ${node(m.from)} --> ${node(m.to)}: ${mm(m.says)}`), "  }");
+  for (const m of board.filter((m) => !inGroup(m))) L.push(`  ${group.includes(m.from) ? "Working" : node(m.from)} --> ${node(m.to)}: ${mm(m.says)}`);
   const edges = new Map();
-  for (const st of ORDER) {
+  for (const st of roles) {
     if (group.includes(st) && st !== group[0]) continue;
-    const src = group.includes(st) ? "Working" : node(st);
     for (const [ev, byKind] of Object.entries(out(st))) {
       const to = {};
       for (const [k, t] of Object.entries(byKind)) (to[t] ??= []).push(k);
       for (const [t, ks] of Object.entries(to)) {
-        const key = `${src} --> ${node(t)}`;
-        if (!edges.has(key)) edges.set(key, []);
-        edges.get(key).push(kinds.every((k) => ks.includes(k)) ? ev : `${ev} (${kinds.filter((k) => ks.includes(k)).join(", ")})`);
+        const key = `${st}\u0000${t}`;
+        if (!edges.has(key)) edges.set(key, { from: st, to: t, evs: [] });
+        edges.get(key).evs.push(kinds.every((k) => ks.includes(k)) ? ev : `${ev} (${kinds.filter((k) => ks.includes(k)).join(", ")})`);
       }
     }
   }
-  const back = (e) => ORDER.indexOf(e.split(" --> ")[1].slice(2)) < ORDER.indexOf(e.split(" --> ")[0].slice(2));
-  for (const [e, evs] of edges) if (!back(e)) L.push(`  ${e}: ${mm(evs.join(" / "))}`);
-  const named = (names) => names.map((n) => `    state "${mm(n)}" as ${id(names === laneNames ? "lane" : "rel", n)}`);
-  const laneNames = Object.keys(w.lane.states);
-  const relNames = Object.keys(w.release.states);
-  const inside = (names, prefix, states) => [...named(names), ...names.flatMap((n) => (states[n].next ?? []).map((m) => `    ${id(prefix, n)} --> ${id(prefix, m)}`))];
-  L.push('  state "Lane" as Lane', "  state Lane {", ...inside(laneNames, "lane", w.lane.states), "  }");
-  L.push('  state "Pull request" as PullRequest', "  note right of PullRequest", `    guards, first that holds: ${w.pr.states.map((s) => mm(s.name)).join(", ")}`, "    detail: pr-machine.md", "  end note");
-  L.push('  state "Release" as Release', "  state Release {", ...inside(relNames, "rel", w.release.states), "  }");
-  L.push('  state "Flag flip" as Flip');
+  const back = (e) => roles.indexOf(e.to) < roles.indexOf(e.from);
+  const arrow = (e) => `${group.includes(e.from) ? "Working" : node(e.from)} --> ${node(e.to)}: ${mm(e.evs.join(" / "))}`;
+  for (const e of edges.values()) if (!back(e)) L.push(`  ${arrow(e)}`);
+  for (const c of comps) {
+    const m = c.machine ? w[c.machine].states : undefined;
+    L.push(`  state "${mm(c.label)}" as ${c.id}`);
+    if (Array.isArray(m)) L.push(`  note right of ${c.id}`, `    guards, first that holds: ${m.map((s) => mm(s.name)).join(", ")}`, ...(c.detail ? [`    detail: ${mm(c.detail)}`] : []), "  end note");
+    else if (m) {
+      const names = Object.keys(m);
+      L.push(`  state ${c.id} {`, ...names.map((n) => `    state "${mm(n)}" as ${id(c.id, n)}`), ...names.flatMap((n) => (m[n].next ?? []).map((x) => `    ${id(c.id, n)} --> ${id(c.id, x)}`)), "  }");
+    }
+  }
   for (const l of w.journey.links) L.push(`  ${end(l.from)} --> ${end(l.to)}: ${mm(l.says)}`);
   // a move back up the spine (closed, rolledback) closes a cycle, which the layout answers by putting `done` above `live`: closed stays a transition, a move out of `done` is its note
-  for (const [e, evs] of edges) {
+  for (const e of edges.values()) {
     if (!back(e)) continue;
-    const [f, t] = e.split(" --> ");
-    if (f === node("done")) L.push(`  note right of ${f}`, `    ${mm(evs.join(" / "))}: back to ${t.slice(2)}`, "  end note");
-    else L.push(`  ${e}: ${mm(evs.join(" / "))}`);
+    if (e.from === "done") L.push(`  note right of ${node(e.from)}`, `    ${mm(e.evs.join(" / "))}: back to ${mm(e.to)}`, "  end note");
+    else L.push(`  ${arrow(e)}`);
   }
   L.push(`  ${node("done")} --> [*]`, "```");
   const legend = Object.entries(doneKinds).map(([k, d]) => `- **${k}**: ${d.says}`);

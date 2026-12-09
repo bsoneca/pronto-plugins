@@ -22,9 +22,9 @@ stateDiagram-v2
   state "done" as i_done
   [*] --> i_backlog
   state Working {
-    i_backlog --> i_refine
-    i_refine --> i_ready
-    i_ready --> i_implementing
+    i_backlog --> i_refine: the lead refines it
+    i_refine --> i_ready: objective and acceptance written
+    i_ready --> i_implementing: a lane pulls it
   }
   Working --> i_review: opened / reopened / ready_for_review
   Working --> i_merged: merged (flip, release)
@@ -36,24 +36,24 @@ stateDiagram-v2
   i_live --> i_done: merged (merge) / released (release) / flipped
   state "Lane" as Lane
   state Lane {
-    state "idle" as lane_idle
-    state "implementing" as lane_implementing
-    state "prWaiting" as lane_prWaiting
-    state "prRed" as lane_prRed
-    state "blocked" as lane_blocked
-    state "stuck" as lane_stuck
-    lane_idle --> lane_implementing
-    lane_implementing --> lane_prWaiting
-    lane_implementing --> lane_blocked
-    lane_implementing --> lane_stuck
-    lane_prWaiting --> lane_prRed
-    lane_prWaiting --> lane_implementing
-    lane_prWaiting --> lane_prWaiting
-    lane_prRed --> lane_prWaiting
-    lane_prRed --> lane_implementing
-    lane_blocked --> lane_idle
-    lane_stuck --> lane_implementing
-    lane_stuck --> lane_prRed
+    state "idle" as Lane_idle
+    state "implementing" as Lane_implementing
+    state "prWaiting" as Lane_prWaiting
+    state "prRed" as Lane_prRed
+    state "blocked" as Lane_blocked
+    state "stuck" as Lane_stuck
+    Lane_idle --> Lane_implementing
+    Lane_implementing --> Lane_prWaiting
+    Lane_implementing --> Lane_blocked
+    Lane_implementing --> Lane_stuck
+    Lane_prWaiting --> Lane_prRed
+    Lane_prWaiting --> Lane_implementing
+    Lane_prWaiting --> Lane_prWaiting
+    Lane_prRed --> Lane_prWaiting
+    Lane_prRed --> Lane_implementing
+    Lane_blocked --> Lane_idle
+    Lane_stuck --> Lane_implementing
+    Lane_stuck --> Lane_prRed
   }
   state "Pull request" as PullRequest
   note right of PullRequest
@@ -62,28 +62,28 @@ stateDiagram-v2
   end note
   state "Release" as Release
   state Release {
-    state "waiting-gap" as rel_waiting_gap
-    state "fetching" as rel_fetching
-    state "rehearsing" as rel_rehearsing
-    state "releasing" as rel_releasing
-    state "released" as rel_released
-    state "failed" as rel_failed
-    state "paused" as rel_paused
-    rel_waiting_gap --> rel_fetching
-    rel_waiting_gap --> rel_paused
-    rel_fetching --> rel_rehearsing
-    rel_fetching --> rel_failed
-    rel_fetching --> rel_waiting_gap
-    rel_fetching --> rel_fetching
-    rel_rehearsing --> rel_releasing
-    rel_rehearsing --> rel_failed
-    rel_releasing --> rel_released
-    rel_releasing --> rel_failed
-    rel_released --> rel_waiting_gap
-    rel_failed --> rel_waiting_gap
-    rel_failed --> rel_fetching
-    rel_paused --> rel_waiting_gap
-    rel_paused --> rel_fetching
+    state "waiting-gap" as Release_waiting_gap
+    state "fetching" as Release_fetching
+    state "rehearsing" as Release_rehearsing
+    state "releasing" as Release_releasing
+    state "released" as Release_released
+    state "failed" as Release_failed
+    state "paused" as Release_paused
+    Release_waiting_gap --> Release_fetching
+    Release_waiting_gap --> Release_paused
+    Release_fetching --> Release_rehearsing
+    Release_fetching --> Release_failed
+    Release_fetching --> Release_waiting_gap
+    Release_fetching --> Release_fetching
+    Release_rehearsing --> Release_releasing
+    Release_rehearsing --> Release_failed
+    Release_releasing --> Release_released
+    Release_releasing --> Release_failed
+    Release_released --> Release_waiting_gap
+    Release_failed --> Release_waiting_gap
+    Release_failed --> Release_fetching
+    Release_paused --> Release_waiting_gap
+    Release_paused --> Release_fetching
   }
   state "Flag flip" as Flip
   i_ready --> Lane: the session pulls the issue

@@ -520,10 +520,26 @@
     },
     "journey": {
         "composites": [
-            "Lane",
-            "PullRequest",
-            "Release",
-            "Flip"
+            {
+                "id": "Lane",
+                "label": "Lane",
+                "machine": "lane"
+            },
+            {
+                "id": "PullRequest",
+                "label": "Pull request",
+                "machine": "pr",
+                "detail": "pr-machine.md"
+            },
+            {
+                "id": "Release",
+                "label": "Release",
+                "machine": "release"
+            },
+            {
+                "id": "Flip",
+                "label": "Flag flip"
+            }
         ],
         "links": [
             {
@@ -597,6 +613,35 @@
                     "issue.moves.flipped.live",
                     "issue.dones"
                 ]
+            }
+        ],
+        "boardMoves": [
+            {
+                "from": "backlog",
+                "to": "refine",
+                "says": "the lead refines it",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "the lead refines Backlog issues into Ready ones in value order"
+                }
+            },
+            {
+                "from": "refine",
+                "to": "ready",
+                "says": "objective and acceptance written",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "refined: objective, acceptance, flag name and app written down"
+                }
+            },
+            {
+                "from": "ready",
+                "to": "implementing",
+                "says": "a lane pulls it",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "an issue is in the queue from the moment it moves into Ready"
+                }
             }
         ]
     },
