@@ -26,12 +26,20 @@
 import * as rules from "./plan.js";
 // Where pronto wrote the baseline's SQL, on either layout of the pronto that wrote the app (common/layout.ts, written
 // into the app as pronto/layout.ts).
-import { migrationsDir } from "../common/layout.ts";
+import { migrationsDir, rawMigrationPath } from "../common/layout.ts";
 
 const PROTO = "schema/entities.proto";
 const FACTS = ".pronto/check-inputs.json";
-const MACHINES = `${migrationsDir()}/010_machines.sql`;
-const TABLES = `${migrationsDir()}/005_create_tables.sql`;
+// A baseline file a raw migration replaces is not emitted on the .pronto/ layout: it is read at the raw migration's src.
+const baseline = (file: string) => {
+  try {
+    return rawMigrationPath(".", file);
+  } catch {
+    return `${migrationsDir()}/${file}`;
+  }
+};
+const MACHINES = baseline("010_machines.sql");
+const TABLES = baseline("005_create_tables.sql");
 // The same two files as an earlier commit held them: where this tree has them, or where the other layout did.
 const heldNames = (file: string) => [...new Set([`${migrationsDir()}/${file}`, `services/database/migrations/${file}`, `.pronto/database/migrations/${file}`])];
 const DIR = "migrations";

@@ -205,6 +205,8 @@ export async function loadShell(
   app = ".",
   options: { inlineSeed?: boolean } = {},
 ): Promise<Record<string, unknown>> {
+  // Decided by the split shell's index.json, as upstream's loadShell decides, not by the manifest as the other
+  // functions here: the two agree on every app a pronto writes (generate sweeps the layout it does not write).
   const split = at(app, ".pronto/shell");
   if (await Deno.stat(`${split}/index.json`).then(() => true, (err) => {
     if (err instanceof Deno.errors.NotFound) return false;

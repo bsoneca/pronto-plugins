@@ -52,7 +52,8 @@ billingClaimStates: ${list(RULES.claimStates)}
 // them. An earlier install wrote them as a raw migration (<n>_billing_broker.sql); it is removed here.
 {
   const dir = migrationsDir(app);
-  const shown = dir.slice(app.length + 1);
+  const base = app.replace(/\/+$/, "");
+  const shown = base === "." || base === "" ? dir : dir.slice(base.length + 1);
   try {
     for await (const e of Deno.readDir(dir)) {
       if (!e.isFile || !e.name.endsWith("_billing_broker.sql")) continue;
