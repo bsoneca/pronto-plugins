@@ -65,7 +65,7 @@
         ]
     },
     "workerImage": "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-    "actorImage": "localhost:5001/pronto-factory-actor@sha256:4da17c9bf402b03d05352ef2b423e2bcfafcd0b779855a9a41678524c0bf40fa",
+    "actorImage": "localhost:5001/pronto-factory-actor@sha256:f778eaa2bf71f9b93252222b9ad805ee187e755835c73a3f2832f691614ccbe7",
     "workerPools": {
         "a": {
             "name": "factory-worker-a",

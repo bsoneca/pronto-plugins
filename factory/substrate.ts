@@ -1528,6 +1528,16 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
+    // Before any spend: main's hatch-src lockfile must be the one the image's npm cache was warmed with (sandbox/actor/hatch-deps.sh).
+    const depsA = await actorRunProcess(proxyA.url, {
+      command: "/usr/local/lib/factory-actor/hatch-deps.sh check /work/repo",
+      cwd: "/work",
+      timeoutMs: 60_000,
+    }, { abortSignal: phase.signal });
+    if (depsA.code !== 0) {
+      throw new Error(depsA.stderr.trim());
+    }
+
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
     const claudeCmd = `claude -p --model ${shellQuote(model)} --max-budget-usd ${capDecision.cap} --output-format json --permission-mode bypassPermissions`;
     const claudeProc = await actorRunProcess(proxyA.url, {
@@ -1739,6 +1749,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (setupB.code !== 0) {
       exitCode = 6;
       reason = `Actor 2 git clone failed: ${setupB.stderr}`;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+      return exitCode;
+    }
+
+    // The image's npm cache was warmed for one hatch-src lockfile (sandbox/actor/hatch-deps.sh); a checkout with another fails here by name.
+    const depsB = await actorRunProcess(proxyB.url, {
+      command: "/usr/local/lib/factory-actor/hatch-deps.sh check /work/repo",
+      cwd: "/work",
+      timeoutMs: 60_000,
+    }, { abortSignal: phase.signal });
+    if (depsB.code !== 0) {
+      exitCode = 6;
+      reason = depsB.stderr.trim();
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
       return exitCode;
     }
