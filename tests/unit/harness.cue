@@ -1006,3 +1006,40 @@ cases: "the resolver reads the build graph's targets and the shell the same from
 		{call: "harness.layoutAt", args: ["loadShell", {}], expect: {error: ".: missing .pronto/shell/index.json (or shell/shell.json); regenerate the application"}, why: "neither layout has a shell"},
 	]
 }
+
+// A literal port moves with a slot only where a process reads it; one only a probe or a url names is a service's own fixed port, which it listens on whatever the slot.
+_slotCompose: """
+	processes:
+	  api:
+	    entrypoint: [mise, x, --, serve, --port 24706]
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:24706/health
+	  lake:
+	    environment:
+	    - LAKE_CATALOG=postgresql://lake@127.0.0.1:${DATABASE_PG_PORT:-30976}/lake
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:8700/health
+	  vector:
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck portcheck --port 8686
+	  caddy:
+	    environment:
+	    - PRONTO_UPSTREAM_EVENTS=127.0.0.1:8686
+	"""
+cases: "a slot moves a port a process reads, wherever it appears, and leaves a fixed port a service listens on as it is": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose, 1], expect: {"24706": 33002}, why: "the api's --port is read by a process: it moves, after the one variable the file names"},
+		{call: "harness.layoutText", args: [_slotCompose, 1]},
+		{keep: "l"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:33002/health"},
+		{use: "l", matches: "--port 33002\\b"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:8700/health", why: "lake's probe names the port the writer fixes for itself: no process of the file carries it"},
+		{use: "l", matches: "portcheck --port 8686\\b", why: "vector's probe, the same"},
+		{use: "l", matches: "PRONTO_UPSTREAM_EVENTS=127\\.0\\.0\\.1:8686\\b"},
+		{use: "l", matches: "\\$\\{DATABASE_PG_PORT:-33001\\}", why: "a port variable moves by name, as before"},
+	]
+}

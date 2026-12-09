@@ -455,6 +455,10 @@ export const names = async () => {
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
 export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";
+import { layout as slotLayout } from "../../harness/files/tests/slot.ts";
+// A slot's layout of a stand-in .bayt/process-compose.yaml: the literal ports it moved (by number), and the text it wrote.
+export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose, n).moved);
+export const layoutText = (compose, n) => slotLayout(compose, n).text;
 
 // The database step's psql as scenarios.ts starts it (clearEnv, gate.ts's psqlEnv over the parent's environment), a stand-in psql printing its PG* variables.
 export async function psqlSeen() {

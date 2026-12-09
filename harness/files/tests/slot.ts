@@ -11,7 +11,7 @@
 //
 //   Ports. Slot n's ports are STACK_PORT_BASE (33000) + 100·(n-1) onward, for STACK_SLOTS (160) slots: the door (CADDY_DOOR_PORT, and
 //   CADDY_TLS_HOST_PORT, which ORIGIN names) first, then each ${<VAR>_PORT:-<n>} variable of
-//   .bayt/process-compose.yaml by name, then each port it writes as a literal by number. Above the
+//   .bayt/process-compose.yaml by name, then each port a process reads as a literal (`PORT=N`, `--port N`), by number, wherever it appears; a port only a probe or a url names keeps its number. Above the
 //   10000-32767 bayt and pronto-identity hash an app's ports into, below macOS's ephemeral 49152: 160
 //   slots, none another's, whichever app holds it. Accounts on one machine split that window with
 //   STACK_PORT_BASE and STACK_SLOTS: 33000 x 80 and 41000 x 80. The stack runs from the slot's own copy of the app
@@ -297,10 +297,13 @@ export const layout = (compose: string, n: number) => {
   const base = doorOf(n);
   const doors = ["CADDY_DOOR_PORT", "CADDY_TLS_HOST_PORT"];
   const vars = [...new Set([...compose.matchAll(/\$\{([A-Z0-9_]+_PORT):-[0-9]+\}/g)].map((m) => m[1]))].filter((v) => !doors.includes(v)).sort();
+  // A literal port moves only where a process reads it (`PORT=N`, `--port N`), and then everywhere it appears (its probe, its url). A port that only a probe or a url names
+  // (`127.0.0.1:N`, `bayt microcheck ... --port N`) is one no process of the file carries (bayt keeps a port without `env` as it is, a service that fixes its own listens on
+  // it whatever the slot): moved, its probe would watch a port nothing binds.
+  const carried = compose.split("\n").filter((l) => !l.includes("bayt microcheck")).join("\n");
   const literals = [...new Set([
-    ...compose.matchAll(/[A-Z_]*PORT=([0-9]{4,5})\b/g),
-    ...compose.matchAll(/--[a-z-]*port ([0-9]{4,5})\b/g),
-    ...compose.matchAll(/(?:localhost|127\.0\.0\.1):([0-9]{4,5})\b/g),
+    ...carried.matchAll(/[A-Z_]*PORT=([0-9]{4,5})\b/g),
+    ...carried.matchAll(/--[a-z-]*port ([0-9]{4,5})\b/g),
   ].map((m) => Number(m[1])))].sort((a, b) => a - b);
   if (1 + vars.length + literals.length > 100) throw new Error("more than 100 ports in .bayt/process-compose.yaml");
   const ports: Record<string, number> = Object.fromEntries(doors.map((v) => [v, base]));
