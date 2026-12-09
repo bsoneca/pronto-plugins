@@ -778,3 +778,14 @@ export function assertNoLiveActors(templateName, diffPath, actorsJson) {
     `actor-template ${templateName} differs at ${diffPath} but actors are live (${names.join(", ")}): not recreating it`,
   );
 }
+
+/** Minutes a run's setup (actor create, repo copy, image check) may take before Claude starts, and the post-processing budget after it. */
+export const SETUP_BUDGET_MIN = 15;
+export const POST_BUDGET_MIN = 15;
+
+/** How long a run's credential must hold, in ms: the slot wait (`maxWaitMin`, 0 once admitted), the setup budget, Claude's `timeoutMin`
+ * plus the minute the watcher waits after the process's own timeout, and the post budget.
+ * @param {number} timeoutMin @param {number} [maxWaitMin] */
+export function tokenMarginMs(timeoutMin, maxWaitMin = 0) {
+  return (SETUP_BUDGET_MIN + timeoutMin + 1 + POST_BUDGET_MIN + maxWaitMin) * 60_000;
+}

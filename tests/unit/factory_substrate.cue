@@ -7,6 +7,8 @@ import (
 	fy "github.com/bsoneca/pronto-plugins/factory"
 )
 
+_hatchSame: {lock: "L1", pkg: "P1", pkgLock: "K1"}
+
 _subTpl: {
 	metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
 	resources: limits: {cpuMillicores: 2000, memoryBytes: *4294967296 | int | string}
@@ -562,5 +564,19 @@ cases: {
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: rpc error: code = NotFound desc = Actor pronto-factory/fb-other not found"}, "fb-x"], expect: false, why: "NotFound for another actor proves nothing"},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{ok: false, stderr: "Error: actor \"fb-other\" in atespace \"pronto-factory\" not found"}, "fb-x"], expect: false},
 		{call: "factoryrun.secretDeleteSucceeded", args: [{}, "claude-oauth"], expect: false},
+	]}
+	"factory substrate: hatch-deps.sh names why a checkout does not match the image's npm cache": {suite: "factory", steps: [
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main"}], holds: {code: 0, kind: "pass"}, why: "main's lockfiles are what the image was warmed with"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: {lock: "L2", pkg: "P1", pkgLock: "K1"}, baked: "main"}], holds: {code: 1, kind: "edits"}, why: "the branch moved a lockfile the image still matches main on: the sandbox cannot fetch it"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "other"}], holds: {code: 1, kind: "stale"}, why: "main itself differs from the image: rebuild"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "none"}], holds: {code: 1, kind: "norecord"}},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: {lock: "L1", pkg: "P1"}, baked: "main"}], holds: {code: 1, kind: "missing"}, why: "a missing lockfile is named, not hashed as empty"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: null, baked: "main"}], holds: {code: 1, kind: "nosrc"}, why: "no hatch-src but the image has a record"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
+	]}
+	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
+		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},
+		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 14160000, why: "the slot wait is added once, before admission"},
+		{call: "factoryrun.tokenMarginMs", args: [45], expect: 4560000},
 	]}
 }

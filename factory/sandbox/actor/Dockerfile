@@ -131,7 +131,9 @@ RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
   && install -o 1000 -g 1000 -m 0755 /tmp/sayt "/home/dev/.cache/sayt/${SAYT_VERSION}-github/sayt-linux-${SAYT_ARCH}" \
   && rm -f /tmp/sayt
 
-COPY --chown=dev:dev factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
+# Root-owned: an actor's own user cannot rewrite its runner or the staleness check.
+COPY --chmod=0644 factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
+COPY --chmod=0755 factory/sandbox/actor/hatch-deps.sh /usr/local/lib/factory-actor/hatch-deps.sh
 
 # vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
 # settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
@@ -254,7 +256,17 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && export MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false \
     && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
+    && rm -f hatch-src/.bundle-sha && ./saytw generate \
+    && test -f hatch-src/.bundle-sha \
+    && test -d "${DENO_DIR}/npm/registry.npmjs.org/vite" \
+    && /usr/local/lib/factory-actor/hatch-deps.sh write /tmp/pronto-warm \
     && cd / && rm -rf /tmp/pronto-warm
+
+# hatch build fetches hatch-src's npm packages (vite and the rest, from its deno.lock) and runs only when hatch-src's sources differ
+# from the committed bundle's stamp, so the plain gate above never fetches them. The extra `rm -f hatch-src/.bundle-sha` + generate in
+# the warm step forces that build once with network, filling DENO_DIR's npm cache; the same forced build runs again in the offline
+# proof below. hatch-deps.sh records the hash of hatch-src's deno.lock and package files at warm time; substrate.ts's Actor 2
+# preflight compares it with the checkout, so a moved lockfile fails with "rebuild the actor image", not a DNS error.
 
 # The sayt tree's tool stub (sayt-full) carries no checksum; the same tarball is in the app's mise.lock. Compare what the stub
 # installed with the lock's tarball (sha256 from mise.lock, never from the download itself) and fail on any file that differs.
@@ -286,6 +298,9 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
       && export MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-offline \
       && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
       && test -z "$(git status --porcelain --untracked-files=all)" \
+      && rm -f hatch-src/.bundle-sha && ./saytw generate \
+      && test -f hatch-src/.bundle-sha \
+      && /usr/local/lib/factory-actor/hatch-deps.sh check /tmp/pronto-offline \
       && cd / && rm -rf /tmp/pronto-offline; \
     fi
 
