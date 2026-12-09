@@ -55,10 +55,17 @@ cases: {
 	}
 	"PRONTO-740: replaysAfterMigrate with no initdb Job to make the postmigrate Job from is refused, never skipped": {
 		_got: (schema.#Manifests & {
-			release:  schema.#Release & _base & {replaysAfterMigrate: ["721_actor_reconnect.sql"]}
+			release:  schema.#Release & _base & {replays: ["721_actor_reconnect.sql"], replaysAfterMigrate: ["721_actor_reconnect.sql"]}
 			upstream: [for o in (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects if o.metadata.name != "app-initdb" {o}]
 		}).violations
 		_want: ["replaysAfterMigrate names raw migrations, but the render has no app-initdb Job to make the postmigrate Job from"]
+	}
+	"PRONTO-740: a replaysAfterMigrate name that is no declared raw migration is refused, never skipped": {
+		_got: (schema.#Manifests & {
+			release:  schema.#Release & _base & {replaysAfterMigrate: ["721_actor_reconnect.sql"]}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: "127.0.0.1:5000"}).objects
+		}).violations
+		_want: ["replaysAfterMigrate names 721_actor_reconnect.sql, which is not one of the app's raw migrations"]
 	}
 	"a gateway listening for another host is refused": {
 		_got:  (_refuse & {extra: [{apiVersion: "gateway.networking.k8s.io/v1", kind: "Gateway", metadata: {name: "g2", namespace: "app"}, spec: listeners: [{hostname: "other.example.com"}]}]}).violations

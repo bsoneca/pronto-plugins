@@ -148,18 +148,18 @@ def test_a_tenants_initdb_needs_the_roles_anchor [] {
 }
 
 def test_a_replay_name_must_be_nnn_snake_sql [] {
-	print "test a replay name that is not NNN_snake_case.sql, or shares its 3-digit prefix with another, is refused (PRONTO-2351)..."
+	print "test a replay name that is not NNN_snake_case.sql, or shares its 3-digit prefix with another, is refused (PRONTO-2351), and so is an after-migrate name that breaks the rule (PRONTO-740; one that is no declared raw migration is a violation, tests/violations.cue)..."
+	# each case is held to the error at its own path, so another rule's error cannot satisfy it
 	for e in [replayBadName replayNoPrefix replayWidePrefix replayHyphen replayDot] {
 		let r = (refused $e)
-		assert ($r | str contains "out of bound") $"($e): ($r)"
+		assert ($r | str contains $"($e).replays.0: invalid value") $"($e): ($r)"
+		assert ($r | str contains "(out of bound =~") $"($e): ($r)"
 	}
 	let shared = (refused replaySharedPrefix)
+	assert ($shared | str contains "replaySharedPrefix._replayPrefixes: invalid value") $"replaySharedPrefix: ($shared)"
 	assert ($shared | str contains "does not satisfy list.UniqueItems") $"replaySharedPrefix: ($shared)"
-	# PRONTO-740: the after-migrate list is held to the same rule, across both lists
 	let late = (refused replayLateBadName)
-	assert ($late | str contains "out of bound") $"replayLateBadName: ($late)"
-	let across = (refused replayLateSharedPrefix)
-	assert ($across | str contains "does not satisfy list.UniqueItems") $"replayLateSharedPrefix: ($across)"
+	assert ($late | str contains "replayLateBadName.replaysAfterMigrate.0: invalid value") $"replayLateBadName: ($late)"
 }
 
 def test_an_origin_must_be_https [] {

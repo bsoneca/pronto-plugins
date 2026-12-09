@@ -186,15 +186,8 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	let restate = if (layout migrations-dir --app $dir | path join 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
 	let inputs = ($dir | path join .pronto check-inputs.json)
-	let entries = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] } else { [] }
-	let raw = ($entries | get name)
-	# An entry with `after: "migrate"` replays in its own Job after the migrate Job (schema/node.cue #PostMigrateJob), not in the initdb Job: a file is in one list only. Any other `after` is refused.
-	let unknown = ($entries | where {|e| ($e.after? | default null) not-in [null "migrate"] })
-	if ($unknown | is-not-empty) { error make {msg: $"rawMigrations ($unknown | get name | str join ', ') in .pronto/check-inputs.json name an `after` the engine does not know: only \"migrate\""} }
-	let late = ($entries | where {|e| ($e.after? | default null) == "migrate" } | get name)
-	let early = ($entries | where {|e| ($e.after? | default null) != "migrate" } | get name)
-	let lists = ({} | merge (if ($early | is-empty) { {} } else { {replays: $early} }) | merge (if ($late | is-empty) { {} } else { {replaysAfterMigrate: $late} }))
-	let node = if ($lists | is-empty) { {} } else { {Node: $lists} }
+	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
+	let node = if ($raw | is-empty) { {} } else { {Node: {replays: $raw}} }
 	({App: ({
 		database: ({tokenRoles: $facts.tokenRoles, declaredRoles: ($facts.declaredRoles? | default [])} | merge (if (has-release-1-20-fields) { {applied: $raw} } else { {} }))
 		runtime: $runtime

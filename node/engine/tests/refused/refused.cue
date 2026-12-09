@@ -229,9 +229,9 @@ replayHyphen:     schema.#Release & _base & {replays: ["680_my-flags.sql"]}
 replayDot:        schema.#Release & _base & {replays: ["680_a.b.sql"]}
 // A shared prefix: the collation and byte orders of 680_a and 680_b could differ once a name like 680_a_b joins them.
 replaySharedPrefix: schema.#Release & _base & {replays: ["680_a.sql", "680_b.sql"]}
-// PRONTO-740: the after-migrate list is held to the same rule, and shares no prefix with `replays`.
-replayLateBadName:      schema.#Release & _base & {replaysAfterMigrate: ["721_Actor.sql"]}
-replayLateSharedPrefix: schema.#Release & _base & {replays: ["721_a.sql"], replaysAfterMigrate: ["721_b.sql"]}
+// PRONTO-740: the after-migrate list is held to the same name rule.
+replayLateBadName:    schema.#Release & _base & {replays: ["721_actor.sql"], replaysAfterMigrate: ["721_Actor.sql"]}
+
 
 // An app's cluster part (PRONTO-734): only the kinds of #ClusterPartKinds, objects of a namespace or of none as their kind is, a token Secret that
 // carries no data, a label nobody else's, no owner or finalizer, a name once, and never a preview's or a tenant's.

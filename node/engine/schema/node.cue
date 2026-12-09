@@ -1031,13 +1031,14 @@ import (
 	// 3-digit prefix of its own (one initdb slot each): the image's collation skips `_` and `.` on its first pass, so names that share a prefix (100_a, 100_a_b, 100_ab)
 	// sort differently from byte order, and distinct prefixes are what make the two orders agree. Replayed sorted by name (#TuneInitdb).
 	replays: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
-	// The raw migrations that replay after the migrate Job instead (`rawMigrations` entries with `after: "migrate"`, which render.nu splits out of `replays`, so a file is in one list only):
-	// the ones that must have the last word on what the migrate Job leaves, since upstream's migrate runs pgroll, then the app's pgroll SQL files (an `engines.sql` of CREATE OR REPLACE FUNCTION among them) and
-	// a CREATE OR REPLACE resets a function's SECURITY clause and SET options that an initdb replay had set. Run by the `postmigrate` Job (#PostMigrateJob), which is the initdb Job's image, environment and replay
-	// loop, between migrate and restate. A fresh database's initdb glob runs every file all the same; the file is replayed again afterwards. Names as `replays`.
-	// Empty (the default), the release renders exactly as it did without the field.
+	// The raw migrations, named in `replays`, that replay after the migrate Job instead of in the initdb Job (PRONTO-740), set by the app in its release.cue (upstream's `rawMigrations` entry is closed to name and src, so the
+	// app says it here): the ones that must have the last word on what the migrate Job leaves, since upstream's migrate runs pgroll, then the app's pgroll SQL files (an `engines.sql` of CREATE OR REPLACE FUNCTION among them)
+	// and a CREATE OR REPLACE resets a function's SECURITY clause and SET options that an initdb replay had set. Run by the `postmigrate` Job (#PostMigrateJob), the initdb Job's image, environment and replay loop,
+	// between migrate and restate, and left out of the initdb Job's loop (`_initReplays`); `replays` (so release data's `applied`) still holds them, so both lists never share a prefix. A fresh database's initdb glob runs every
+	// file all the same; the file is replayed again afterwards. A name `replays` does not hold, a raw migration the app does not declare, is refused (a violation of the render: the release's own file is evaluated before the app's data names them). Empty (the default), the release renders exactly as it did without the field.
 	replaysAfterMigrate: *[] | list.UniqueItems() & [...=~"^[0-9]{3}_[a-z0-9_]+\\.sql$"]
-	_replayPrefixes: list.UniqueItems() & [for r in list.Concat([replays, replaysAfterMigrate]) {strings.SliceRunes(r, 0, 3)}]
+	_initReplays: [for r in replays if !list.Contains(replaysAfterMigrate, r) {r}]
+	_replayPrefixes: list.UniqueItems() & [for r in replays {strings.SliceRunes(r, 0, 3)}]
 	// Upstream's runtime workloads the app replaces with its own (PRONTO-2365): its render emits a Deployment and Service `<name>` for ticker,
 	// rclone-s3 and imgproxy (and a PersistentVolumeClaim for rclone-s3, whose storage no node operator serves: a claim is refused but the lake writer's), and the app states them in `services` or
 	// `blobs` instead. Only these three names exist here, so no core Service (`database`, `crud`) can be dropped. For each name the engine leaves out
@@ -1484,6 +1485,9 @@ import (
 		// storage no node operator serves). A tenant's publisher writes none (#PublisherKinds).
 		[for o in _all if !list.Contains(release.operators.served, "\(o.apiVersion)/\(o.kind)") if !(o.kind == "PersistentVolumeClaim" && o.apiVersion == "v1" && app.events != _|_ && o.metadata.name == "\(release.name)-lake") {
 			"\(o.apiVersion) \(o.kind)/\(o.metadata.name) is not served by the node's operators (\(release.operators.dapr) dapr, \(release.operators.cnpg) cnpg, \(release.operators.externalSecrets) external-secrets, \(release.operators.envoyGateway) envoy-gateway)"
+		}],
+		[for n in release.replaysAfterMigrate if !list.Contains(release.replays, n) {
+			"replaysAfterMigrate names \(n), which is not one of the app's raw migrations"
 		}],
 		[if len(release.replaysAfterMigrate) > 0 if len(_postMigrate) == 0 {
 			"replaysAfterMigrate names raw migrations, but the render has no \(release.name)-initdb Job to make the postmigrate Job from"
@@ -2452,7 +2456,7 @@ import (
 	// Every tuned script runs with pgroll's capture off (PGOPTIONS, exported in `wait` below), as the gcp target's whole script does: on a database with pgroll installed every DDL of a
 	// replay, upstream's 005 to 008 included, would otherwise be recorded as an inferred migration, a chain that grows with each release. A raw migration whose replay fails is tried up
 	// to three times, five seconds apart (a migration that sets a short lock_timeout while the old pods still serve loses a lock race once and wins the next try); the Job fails on the third.
-	let replayLoop = (#ReplayLoop & {names: release.replays}).out
+	let replayLoop = (#ReplayLoop & {names: release._initReplays}).out
 
 	// PRONTO-2066: a tenant's initdb runs as the database's owner, who may not create or alter a role (CREATEROLE), grant a role it is not the admin of, or set a role's password. Those are the operator's:
 	// the Cluster's managed roles (#TuneClusterOwner) are the owner itself (login, BYPASSRLS, a member of the token roles), the token roles, `electric` and `authenticator`, with their attributes, memberships and
@@ -2508,8 +2512,8 @@ import (
 							// ["bash", "-c", script]: the script is the one to wait before; any other shape is left alone
 							if len(c.command) == 3 if c.command[1] == "-c" {
 								let script = [if regexp.Match(lone, c.command[2]) {c.command[2]}, strings.Replace(c.command[2], "$$", "$", -1)][0]
-								let replayed = [if len(release.replays) > 0 {strings.Replace(script, anchor, replayLoop + anchor, 1)}, script][0]
-								if len(release.replays) > 0 {
+								let replayed = [if len(release._initReplays) > 0 {strings.Replace(script, anchor, replayLoop + anchor, 1)}, script][0]
+								if len(release._initReplays) > 0 {
 									// hidden: it constrains (the initdb script has the text the raw migrations' replay goes before, node.cue #TuneInitdb anchor) without being emitted into the container
 									_initdbScriptHasAnchor: true & strings.Contains(script, anchor)
 								}
@@ -2545,17 +2549,29 @@ import (
 #PostMigrateJob: {
 	in:      _
 	release: #Release
-	let script = strings.Replace(#ReplayWait + (#ReplayLoop & {names: release.replaysAfterMigrate}).out, "$", "$$", -1)
+	let script = strings.Replace("set -euo pipefail\n" + #ReplayWait + (#ReplayLoop & {names: release.replaysAfterMigrate}).out, "$", "$$", -1)
+	// What the API server adds to a Job it created (the selector and its labels) is not copied: the new Job gets its own, never the initdb Job's.
+	let own = {
+		in: _
+		out: {for k, v in in if k != "job-name" && k != "controller-uid" && !strings.HasPrefix(k, "batch.kubernetes.io/") {(k): v}}
+	}
 	out: {
 		for k, v in in if k != "metadata" && k != "spec" {(k): v}
 		metadata: {
-			for k, v in in.metadata if k != "name" {(k): v}
+			for k, v in in.metadata if k != "name" && k != "labels" {(k): v}
 			name: "\(release.name)-postmigrate"
+			if in.metadata.labels != _|_ {labels: (own & {"in": in.metadata.labels}).out}
 		}
 		spec: {
-			for k, v in in.spec if k != "template" {(k): v}
+			for k, v in in.spec if k != "template" && k != "selector" && k != "manualSelector" {(k): v}
 			template: {
-				for k, v in in.spec.template if k != "spec" {(k): v}
+				for k, v in in.spec.template if k != "spec" && k != "metadata" {(k): v}
+				if in.spec.template.metadata != _|_ {
+					metadata: {
+						for k, v in in.spec.template.metadata if k != "labels" {(k): v}
+						if in.spec.template.metadata.labels != _|_ {labels: (own & {"in": in.spec.template.metadata.labels}).out}
+					}
+				}
 				spec: {
 					for k, v in in.spec.template.spec if k != "containers" {(k): v}
 					containers: [for c in in.spec.template.spec.containers {
