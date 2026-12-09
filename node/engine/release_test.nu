@@ -462,6 +462,7 @@ def main [] {
 	test_release_data_renders_on_the_older_runtimes_schema
 	test_release_data_on_the_deployments_runtime
 	test_release_data_on_the_providers_runtime_has_no_deployment
+	test_release_data_restates_on_either_layout
 	test_the_named_release_data_and_a_preview_in_its_own_namespace
 	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
@@ -1913,6 +1914,26 @@ def test_release_data_on_the_providers_runtime_has_no_deployment [] {
 	assert ("providers" not-in ($auth | columns)) "no providers"
 	assert (not ((open --raw ($w.dir | path join deno.log)) | str contains "--broker")) "no broker"
 	rm -rf $w.dir
+}
+
+# The restating seed is found where the app's layout puts the migrations: services/database/migrations, or .pronto/database/migrations from pronto 1.34.
+def test_release_data_restates_on_either_layout [] {
+	print "test release data restates when 901_seed_restate.sql is in the migrations folder of either layout..."
+	let probe = {|w| let r = (in-world $w -c (script $w $"(inputs $w) render release-data $app_info.dir $compose $facts (pushed-json) '' | get App | get -o restate | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | str trim }
+	let w = (sandbox)
+	rm -f ($w.app | path join services database migrations 901_seed_restate.sql)
+	assert equal (do $probe $w) "null" "no seed, no restate"
+	mkdir ($w.app | path join services database migrations)
+	"-- restate\n" | save -f ($w.app | path join services database migrations 901_seed_restate.sql)
+	assert equal (do $probe $w) "true" "old layout restates"
+	rm -rf $w.dir
+	let n = (sandbox)
+	rm -f ($n.app | path join services database migrations 901_seed_restate.sql)
+	mkdir ($n.app | path join .pronto database migrations)
+	"-- restate\n" | save -f ($n.app | path join .pronto database migrations 901_seed_restate.sql)
+	{written: [".pronto/database/migrations/901_seed_restate.sql"]} | to json | save -f ($n.app | path join .pronto manifest.json)
+	assert equal (do $probe $n) "true" "new layout restates"
+	rm -rf $n.dir
 }
 
 # The 1.31 runtime and module (module v1.31.2 names the 1.31.1 tool; k8s/ is v1.29.0's from 1.29.0 to 1.31.2): PRONTO_RUNTIME_1_31 (ci installs it), else mise's.
