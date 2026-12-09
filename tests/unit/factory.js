@@ -30,6 +30,7 @@ import {
   planMultiNodeActors,
   resolveImplementModel,
   substrate as substrateConfig,
+  tokenMarginMs,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
@@ -68,6 +69,7 @@ export {
   parseNodeStatuses,
   planMultiNodeActors,
   resolveImplementModel,
+  tokenMarginMs,
   workerPoolManifest,
 };
 

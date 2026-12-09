@@ -42,7 +42,10 @@ import {
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
+  POST_BUDGET_MIN,
+  SETUP_BUDGET_MIN,
   substrate as substrateCfg,
+  tokenMarginMs,
   workerPoolManifest,
 } from "./substrate.js";
 import { verifyDeadlineMin } from "./publish.js";
@@ -217,13 +220,6 @@ async function keychainSecret(service: string): Promise<string> {
   return r.stdout.trim();
 }
 
-const POST_BUDGET_MIN = 15;
-
-/** How long a run's credential must hold: the slot wait (`maxWaitMin`, 0 once admitted), the implement timeout and the post budget. */
-function tokenMarginMs(timeoutMin: number, maxWaitMin = 0): number {
-  return (timeoutMin + POST_BUDGET_MIN + maxWaitMin) * 60_000;
-}
-
 /** Extracts Claude OAuth token strictly in-memory (env override, `pronto-factory-claude-token`, or `Claude Code-credentials`). */
 async function readClaudeToken(marginMs = 0): Promise<string> {
   const fromEnv = Deno.env.get("CLAUDE_CODE_OAUTH_TOKEN");
@@ -277,12 +273,16 @@ async function resolveKubeTransport(profile: string): Promise<"host" | "colima">
   throw new Error(`cluster unavailable both locally and inside Colima profile '${profile}'`);
 }
 
+const KUBECTL_DEFAULT_TIMEOUT_MS = 180_000;
+
 async function runKubectl(
   transport: "host" | "colima",
   profile: string,
   args: string[],
-  opts: { stdinText?: string; timeoutMs?: number } = {},
+  optsIn: { stdinText?: string; timeoutMs?: number } = {},
 ) {
+  // A hung kubectl must not outlast the run's setup budget: every call has a timeout.
+  const opts = { ...optsIn, timeoutMs: optsIn.timeoutMs ?? KUBECTL_DEFAULT_TIMEOUT_MS };
   if (transport === "host") {
     return await runCmd("kubectl", args, opts);
   }
@@ -417,6 +417,25 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 /** The phase's signal (when given) together with a deadline of the transfer's own. */
 function transferSignal(signal: AbortSignal | undefined, ms: number): AbortSignal {
   return AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+}
+
+/** The session id (the file's name) of the newest `.jsonl` transcript under `dir`, or null when there is none. */
+function newestTranscriptSession(dir: string): string | null {
+  let best: { id: string; mtime: number } | null = null;
+  const walk = (d: string): void => {
+    let entries: Deno.DirEntry[];
+    try { entries = [...Deno.readDirSync(d)]; } catch { return; }
+    for (const e of entries) {
+      const p = join(d, e.name);
+      if (e.isDirectory) walk(p);
+      else if (e.isFile && e.name.endsWith(".jsonl")) {
+        const m = Deno.statSync(p).mtime?.getTime() ?? 0;
+        if (best === null || m > best.mtime) best = { id: e.name.slice(0, -".jsonl".length), mtime: m };
+      }
+    }
+  };
+  walk(dir);
+  return (best as { id: string } | null)?.id ?? null;
 }
 
 /** The image's npm cache was warmed for one hatch-src lockfile (sandbox/actor/hatch-deps.sh): null when /work/repo matches it, else why not. */
@@ -1383,6 +1402,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let costUsd: number | null = null;
   let ledgerCostUsd: number | null = null;
   let session: string | null = null;
+  // Set right before Claude is started: a run that fails earlier (a stale image, a setup error) spent nothing, and the ledger says so.
+  let claudeStarted = false;
   let headSha: string | null = null;
   let prNumber: number | null = null;
   let pushedHead: string | null = null;
@@ -1408,7 +1429,6 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
   // Until Claude starts, the setup (actor create, repo copy, the image check) has its own budget: --timeout-min is Claude's alone
   // (attempt 5 of PRONTO-946 lost ~5 of its 25 minutes to the setup before Claude ran, and the watcher's abort pre-empted the transcript).
-  const SETUP_BUDGET_MIN = 15;
   let deadlineMs = Date.now() + SETUP_BUDGET_MIN * 60_000;
   let deadlineMin = SETUP_BUDGET_MIN;
   // One line per phase on stderr (elapsed seconds, no secrets), so a quiet run says where it is.
@@ -1493,6 +1513,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
           key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
           cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
           reason: redactSecrets(sigReason, [claudeToken]), pr: prNumber, head: headSha, pushed_head: pushedHead,
+          claude_started: claudeStarted ? 1 : 0,
         });
         rdb.close();
       } catch { /* best effort */ }
@@ -1563,6 +1584,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     deadlineMs = Date.now() + (timeoutMin + 1) * 60_000;
     deadlineMin = timeoutMin;
     progress(`claude starting (model ${model}, timeout ${timeoutMin} min)`);
+    claudeStarted = true;
     const claudeProc = await actorRunProcess(proxyA.url, {
       command: claudeCmd,
       cwd: "/work/repo",
@@ -1587,6 +1609,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
 
     await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [claudeToken])}`));
+    // A timed-out Claude prints no result, so its session is the newest transcript the host copied for this attempt.
+    if (session === null) session = newestTranscriptSession(join(projectsDir, `factory-${key}-${attemptN}`));
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
     // and the run reports the ledger's list price beside Claude's own figure (they differ only if one of them is wrong).
     try {
@@ -1594,6 +1618,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (session) {
         const ldb = open(dbPath);
         try { ledgerCostUsd = sessionListUsd(ldb, session); } finally { ldb.close(); }
+        // No figure from Claude (it timed out): the row carries the ledger's list price rather than nothing.
+        if (costUsd === null) costUsd = ledgerCostUsd;
       }
     } catch (e) {
       console.error(`ledger import after the run failed: ${(e as Error).message}`);
@@ -1937,6 +1963,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
             pr: prNumber,
             head: headSha,
             pushed_head: pushedHead,
+            claude_started: claudeStarted ? 1 : 0,
           });
           rdb.close();
         } catch (e) {
