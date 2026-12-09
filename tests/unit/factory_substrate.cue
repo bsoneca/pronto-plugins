@@ -256,6 +256,9 @@ cases: {
 	"factory substrate: a template with live actors is never recreated": {suite: "factory", steps: [
 		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", []], expect: null, why: "no actors"},
 		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", [{metadata: name: "fb-1"}]], throws: "factory-actor-a differs at resources.limits.memoryBytes but actors are live \\(fb-1\\)"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {}], expect: null, why: "what `ate get actors -o json` prints for none"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {actors: [{metadata: name: "fa-2"}]}], throws: "actors are live \\(fa-2\\)"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {list: []}], throws: "unknown shape", why: "an unknown shape fails closed"},
 	]}
 	"factory substrate: an actor whose slot has no worker pool is refused": {suite: "factory", steps: [
 		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-z", workerSelector: {}}, fy.substrate, fy.substrate.actorImage, null], throws: "no worker pool for slot worker-z"},

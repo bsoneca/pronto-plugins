@@ -764,7 +764,14 @@ export function actorTemplateDiff(desired, existing) {
  * @returns {null}
  */
 export function assertNoLiveActors(templateName, diffPath, actorsJson) {
-  const list = Array.isArray(actorsJson) ? actorsJson : (actorsJson?.actors ?? actorsJson?.items ?? []);
+  // `ate get actors -o json` prints `{}` for none (protojson drops an empty list). Any other shape it is not known to print
+  // is refused, never read as "no actors": the check fails closed.
+  let list;
+  if (Array.isArray(actorsJson)) list = actorsJson;
+  else if (actorsJson && typeof actorsJson === "object" && Object.keys(actorsJson).length === 0) list = [];
+  else if (Array.isArray(actorsJson?.actors)) list = actorsJson.actors;
+  else if (Array.isArray(actorsJson?.items)) list = actorsJson.items;
+  else throw new Error(`actor-template ${templateName} differs at ${diffPath}, and the actor list has an unknown shape: not recreating it`);
   if (list.length === 0) return null;
   const names = list.map((a) => a?.metadata?.name ?? a?.name ?? "?");
   throw new Error(
