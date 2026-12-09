@@ -160,3 +160,42 @@ _cases: {
 			want: {sealed: {"device/a": "1"}, plain: {"session/c": "3"}, marker: [false, false], moved: [0, 0]}},
 	]
 }
+
+// HealthJson (HealthTest): the Health Connect bridge's records, origins and pages. Every value is made up.
+_healthRecords: {
+	_meta: {id: string, lastModifiedTime: "2026-01-02T12:00:00Z", dataOrigin: *"com.example.watch" | string}
+	_span: {startTime: "2026-01-02T02:00:00Z", startZoneOffset: "-03:00", endTime: "2026-01-02T10:00:00Z", endZoneOffset: "-03:00"}
+	sleep: _span & {recordType: "SleepSessionRecord", metadata: _meta & {id: "a"}, title: null, notes: null, stages: [{startTime: "2026-01-02T02:00:00Z", endTime: "2026-01-02T05:00:00Z", stage: 4}]}
+	exercise: _span & {recordType: "ExerciseSessionRecord", metadata: _meta & {id: "b"}, exerciseType: 56, title: "Run", notes: null}
+	heart: _span & {recordType: "HeartRateRecord", metadata: _meta & {id: "c"}, samples: [{time: "2026-01-02T03:00:00Z", beatsPerMinute: 61}, {time: "2026-01-02T03:01:00Z", beatsPerMinute: 63}]}
+	distance: _span & {recordType: "DistanceRecord", metadata: _meta & {id: "d"}, distance: inMeters: 5000.5}
+	resting: {recordType: "RestingHeartRateRecord", metadata: _meta & {id: "e"}, time: "2026-01-02T09:00:00Z", zoneOffset: "Z", beatsPerMinute: 52}
+	hrv: {recordType: "HeartRateVariabilityRmssdRecord", metadata: _meta & {id: "f"}, time: "2026-01-02T09:00:00.500Z", zoneOffset: null, heartRateVariabilityMillis: 48.5}
+	foreign: {recordType: "RestingHeartRateRecord", metadata: _meta & {id: "g", dataOrigin: "com.example.other"}, time: "2026-01-02T09:00:00Z", zoneOffset: null, beatsPerMinute: 99}
+}
+
+_cases: health: {
+	records: [
+		{why: "a sleep session with its stages", record: _healthRecords.sleep},
+		{why: "an exercise session's type is Health Connect's integer", record: _healthRecords.exercise},
+		{why: "heart rate samples", record: _healthRecords.heart},
+		{why: "a length is metres", record: _healthRecords.distance},
+		{why: "an instant record, offset Z", record: _healthRecords.resting},
+		{why: "no zone offset is null, and an instant keeps its fraction", record: _healthRecords.hrv},
+	]
+	pages: [
+		{why: "a record of another package is not given", records: [_healthRecords.resting, _healthRecords.foreign], origins: ["com.example.watch"], next: null, ids: ["e"], pageToken: null},
+		{why: "a next page keeps its token", records: [_healthRecords.resting], origins: ["com.example.watch"], next: "p2", ids: ["e"], pageToken: "p2"},
+		{why: "a page left empty by the filter still says there is more", records: [_healthRecords.foreign], origins: ["com.example.watch"], next: "p3", ids: [], pageToken: "p3"},
+		{why: "an empty token is the last page", records: [], origins: ["com.example.watch"], next: "", ids: [], pageToken: null},
+	]
+	origins: [
+		{why: "the declared packages", declared: ["com.example.watch"], extra: null, driven: true, want: ["com.example.watch"]},
+		{why: "a build that answers the driver takes its starter's", declared: ["com.example.watch"], extra: "com.example.writer,com.example.two", driven: true, want: ["com.example.writer", "com.example.two"]},
+		{why: "a release takes nobody's", declared: ["com.example.watch"], extra: "com.example.writer", driven: false, want: ["com.example.watch"]},
+		{why: "an empty extra never widens to every app", declared: ["com.example.watch"], extra: ",", driven: true, want: ["com.example.watch"]},
+	]
+	tokens: [
+		{why: "a token keeps its types, and the platform's token whole", types: ["SleepSession", "HeartRate"], raw: "abc|def=="},
+	]
+}

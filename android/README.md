@@ -64,6 +64,36 @@ The vault mode always fills. A terminal app asks for it with `"autofill": true` 
 
 The ask's pure half (`Fill.kt`: reading the form, the probe, and the picks and pins from the handler's reply) is the same file in both modes, tested on the JVM (`FillTest.kt`, `AskTest.kt`). The fill itself is covered on an emulator by [`test/autofill`](test/autofill): a terminal vault ([`vault`](test/autofill/vault), prontokeep's `Login` entity and `match` handler, copied) and a native app with a username and a password field ([`asker`](test/autofill/asker)). Its scenario signs in behind the fingerprint, stores a login for the asker's package, turns the service on, launches the asker, taps its username field, chooses "Unlock <label>", touches the sensor, picks the login, asserts that both native fields hold the stored values, and reads the asker's signing-certificate pin back in the vault. `emulator.sh` gives an emulator a screen lock and an enrolled fingerprint once; `run.sh <scratch-dir> <omnishell-dir>` writes the vault into a scratch app as `bin/pronto-android` does, builds both apps and runs the scenario (`ANDROID_SERIAL` names the emulator).
 
+### Health Connect
+
+A terminal app reads the phone's Health Connect by naming what it reads in `android/android.json`:
+
+```json
+{"health": {"read": ["SleepSession", "HeartRate"], "origins": ["com.example.watch"]}}
+```
+
+- `read`: the record types, of `SleepSession`, `RestingHeartRate`, `HeartRateVariabilityRmssd`, `ExerciseSession`, `HeartRate` and `Distance`.
+- `origins`: the packages whose records are given. At least one: there is no "every app".
+- Without `health` (the default) the app gets no bridge, permission or library.
+
+With it the manifest gets each type's read permission, `READ_HEALTH_DATA_HISTORY`, the `<queries>` entry for Health Connect and the screen that says why the data is read (`HealthRationaleActivity`, which Android needs before it asks). The page, a host-DOM hatch for instance, asks through `navigator.health` (`browser.js` over `__native_health`, answered by `Health.kt`); it is absent on any other host.
+
+| Call | Answers |
+| --- | --- |
+| `status()` | `{status: "available" \| "update_required" \| "unavailable", granted: [types], history}` |
+| `request(types)` | the system's dialog, then `{granted, history}` |
+| `read(type, start, end, pageToken)` | `{records, pageToken}`; follow `pageToken` until it is null, even past an empty page |
+| `changesToken(types)` | `{token}` |
+| `changes(token)` | `{changes: [{upsert: record} or {deleted: id}], token, more}` |
+
+A record is plain JSON in Health Connect's own field names, nothing mapped: `recordType` (the class name, as `SleepSessionRecord`), `metadata: {id, lastModifiedTime, dataOrigin}`, ISO 8601 instants, zone offsets (`"Z"`, `"+HH:MM"` or null), enums as Health Connect's integers and a length as `{inMeters}`.
+
+A refusal rejects, and is never an empty answer. The error's `name` is `HealthDenied`, `HealthUnavailable`, `HealthUpdateRequired`, `HealthUndeclared` (a type not in `read`), `HealthTokenExpired` (read again and take a new token) or `HealthError`. Without the history permission Health Connect itself gives only the 30 days before the first grant: `history` says which. The log holds types and counts, never a value.
+
+A debug or rehearsal build takes other origins from the start extra `health_origins` (comma-separated; the scenario runner passes `PRONTO_ANDROID_HEALTH_ORIGINS`). A release ignores it.
+
+[`test/health`](test/health) runs it on an Android 14 or later emulator: `run.sh <scratch-dir> <omnishell-dir>` (`ANDROID_SERIAL` names the emulator) has two writer packages insert made-up records, then grants through the system's dialog, reads, checks that the other package's records are not given, and checks both refusals.
+
 ### Hatches
 
 A web hatch is a host-DOM module (three.js, a canvas, Web Audio) that the phone cannot draw. The phone runs the hatch the way the Unity host does: through the app's binding under the hatch contract (pronto-csharp `docs/pronto-unity-hatch-contract.md`, v2). That binding is the app's `binding.json` and its pure module (`init`, `view`, `gesture`, `tick`, `ad`), and Unity runs the same files.
@@ -137,6 +167,7 @@ From a bootstrapped pronto app whose four verbs are green:
 - [`test/host_test.ts`](test/host_test.ts): Deno tests of the template's `host.js`.
 - [`test/bound_test.ts`](test/bound_test.ts): Deno tests of the hatch driver `bound.js` over linkedom.
 - [`test/autofill`](test/autofill): the terminal autofill scenario on an emulator (see Autofill); the runner's pure parts (`nativeNodes`, `findNative`, `nativeHolds`) are cases in `tests/unit/android_scenarios.cue`.
+- [`test/health`](test/health): the Health Connect scenario on an emulator (see Health Connect).
 - `test@android` in an app runs the template's JVM tests ([`FillTest.kt`](template/app/src/test/kotlin/FillTest.kt)).
 
 ```sh
@@ -144,4 +175,4 @@ From a bootstrapped pronto app whose four verbs are green:
 deno test --allow-read --allow-env android/test/host_test.ts android/test/bound_test.ts
 ```
 
-**JVM unit cases are data.** The cases of the native code's JVM tests (`Signer`, `Fill.probe`/`targets`, `Ask`, `Seal`, `Unlock`, `OpenPolicy`) are in [`cases.cue`](cases.cue), exported to each app as `android/app/src/test/resources/android_cases.json`; `FillTest`, `AskTest`, `SealTest`, `UnlockTest` and `OpenTest` are loops over it (`Cases.kt` loads it). Add a case in CUE, never in Kotlin; `test@android` runs them.
+**JVM unit cases are data.** The cases of the native code's JVM tests (`Signer`, `Fill.probe`/`targets`, `Ask`, `Seal`, `Unlock`, `OpenPolicy`, `HealthJson`) are in [`cases.cue`](cases.cue), exported to each app as `android/app/src/test/resources/android_cases.json`; `FillTest`, `AskTest`, `SealTest`, `UnlockTest`, `OpenTest` and `HealthTest` (in an app with `health`) are loops over it (`Cases.kt` loads it). Add a case in CUE, never in Kotlin; `test@android` runs them.

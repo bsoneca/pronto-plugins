@@ -1,0 +1,1 @@
+{"health": {"read": ["SleepSession", "RestingHeartRate", "HeartRateVariabilityRmssd", "ExerciseSession", "HeartRate", "Distance"], "origins": ["dev.pronto.health.nobody"]}, "scenarios": ["scenarios/health.cue"]}
