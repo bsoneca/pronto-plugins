@@ -1,9 +1,9 @@
 {
     "caps": {
-        "attempt": 1,
+        "attempt": 10,
         "review": 1,
-        "issue": 2,
-        "week": 5
+        "issue": 20,
+        "week": 50
     },
     "vm": {
         "factory": {

@@ -2,7 +2,7 @@
 
 The software factory's tools: cost ledger (phase 0), Colima/gVisor VM & spike runner (phase 1), single-command sandboxed runner `run`/`fix` (phase 2), and multi-node Agent Substrate (`ate.dev`) orchestrator (`substrate`).
 
-It holds no data or personal caps. Ledger rows and job attempts live in a SQLite file outside the repository, `~/.cache/pronto/factory/ledger.sqlite` (`XDG_CACHE_HOME` moves it, `--db <file>` names another; folder 0700, files 0600). Public caps in [`config.cue`](config.cue) are placeholders only; real caps live in `~/.config/pronto/factory.cue`, unified at run time (`run` exits 3 when that file is absent).
+It holds no data or personal caps. Ledger rows and job attempts live in a SQLite file outside the repository, `~/.cache/pronto/factory/ledger.sqlite` (`XDG_CACHE_HOME` moves it, `--db <file>` names another; folder 0700, files 0600). Caps in [`config.cue`](config.cue) are $10 per attempt, $20 per issue and $50 per week at list price, counting only the factory's own attempt sessions (not interactive transcripts); an override lives in `~/.config/pronto/factory.cue`, unified at run time (`run` exits 3 when that file is absent).
 
 ## Commands
 
@@ -34,7 +34,7 @@ bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-d
 ## Files
 
 - [`prices.cue`](prices.cue) / [`prices.json`](prices.json) — dated list prices (CUE source of truth, verified by unit case).
-- [`config.cue`](config.cue) / [`config.json`](config.json) — placeholder caps, VM & job sizes, admit/evict thresholds, egress allow-list, slot weight.
+- [`config.cue`](config.cue) / [`config.json`](config.json) — spend caps, VM & job sizes, admit/evict thresholds, egress allow-list, slot weight.
 - [`substrate.cue`](substrate.cue) / [`substrate.json`](substrate.json) — multi-node `kind` cluster, `WorkerPool`, `ActorTemplate`, least-privilege `EgressPolicy`, and isolation thresholds.
 - [`substrate.js`](substrate.js) / [`substrate.ts`](substrate.ts) — pure manifest/placement/isolation logic & effectful multi-node CLI (`status`, `up`, `provision-secret`, `verify-isolation`, `run`).
 - [`ledger.js`](ledger.js) / [`ledger.ts`](ledger.ts) — pure ledger rules / CLI & SQLite (`requests` + `attempts`).
