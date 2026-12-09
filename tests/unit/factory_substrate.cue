@@ -161,7 +161,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: "localhost:5001/pronto-factory-actor@sha256:eb43d654fa0d4c187b4a4577c207f5e1e9889c1ecf7225939137f2339996db57"
+				image: fy.substrate.actorImage
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
@@ -338,6 +338,18 @@ cases: {
 				"metadata-imds":   {blocked: true}
 			},
 		}], holds: {passed: false}},
+	]}
+	"factory substrate: the implement actor runs on Sonnet unless --model names another allowed model": {suite: "factory", steps: [
+		{call: "factoryrun.resolveImplementModel", args: [null], expect: "sonnet", why: "owner rule: code runs on Sonnet; PRONTO-944 ran on a haiku default"},
+		{call: "factoryrun.resolveImplementModel", args: ["opus"], expect: "opus"},
+		{call: "factoryrun.resolveImplementModel", args: ["haiku"], expect: "haiku", why: "a cheap smoke run still names it"},
+		{call: "factoryrun.resolveImplementModel", args: ["sonnet; rm -rf /"], throws: "is not one of sonnet, opus, haiku"},
+		{call: "factoryrun.resolveImplementModel", args: [""], throws: "is not one of"},
+		{call: "factoryrun.resolveImplementModel", args: [null, {implementModel: {default: "opus", allowed: ["opus"]}}], expect: "opus", why: "the default is substrate.cue's, not the code's"},
+	]}
+	"factory substrate: substrate.cue's implement model defaults to Sonnet": {suite: "factory", steps: [
+		{call: "factoryrun.resolveImplementModel", args: [null, fy.substrate], expect: fy.substrate.implementModel.default},
+		{call: "factoryrun.resolveImplementModel", args: [null, fy.substrate], expect: "sonnet"},
 	]}
 	"factory substrate: buildProntoWorkflowCommands and evaluateWorkflowRun validate repo gate commands and step verdicts": {suite: "factory", steps: [
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto-plugins"], holds: {

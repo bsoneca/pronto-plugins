@@ -62,11 +62,49 @@ cases: {
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/factory/target.ts"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/Factory/config.json"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/factory/mise.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/saytw"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/saytw.ps1"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.say.yaml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.mise.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/mise.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/mise.lock"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/mise.aarch64.lock"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.config/mise.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.tool-versions"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/cue.mod/module.cue"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/flags_spec.cue"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], holds: {ok: true, action: "create"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/flags.json"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], holds: {ok: true, action: "create"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/tests/unit/suites.cue"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], holds: {ok: true, action: "create"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: [".mise.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.config/mise/conf.d/gcp.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.config/mise/mise.lock"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.config/mise/config.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/mise/config.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.mise/config.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/mise.ci.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.mise.dev.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.config/mise.local.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.mise/config.local.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/.rtx.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/src/x.js"], secretFindings: 0, existingPr: null}], holds: {ok: true}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/factory/.config/mise/conf.d/x.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: [".config/mise/config.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["mise.prod.toml"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/factory/.tool-versions"], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/factory/README.md"], secretFindings: 0, existingPr: null}], expect: {ok: true, action: "create", existingPr: null, reason: null}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["factory/run.js"], secretFindings: 1, existingPr: null}], holds: {ok: false, action: "refuse"}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: [], secretFindings: 0, existingPr: null}], holds: {ok: false, action: "refuse"}},
+	]}
+	"factory run: checkPublish allows only files under the admitted target": {suite: "factory", steps: [
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["infra/gcp/saytw"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], expect: {ok: false, action: "refuse", reason: "refused change outside the admitted target: infra/gcp/saytw"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/cd/pause-latch"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], expect: {ok: false, action: "refuse", reason: "refused change outside the admitted target: tools/cd/pause-latch"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/studio/x.js"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], expect: {ok: false, action: "refuse", reason: "refused change outside the admitted target: apps/studio/x.js"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess-evil/x.js"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], holds: {ok: false, action: "refuse"}, why: "a sibling folder that merely starts with the target's name"},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/src/x.js", "infra/gcp/saytw"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], expect: {ok: false, action: "refuse", reason: "refused change outside the admitted target: infra/gcp/saytw"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/src/x.js"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], expect: {ok: true, action: "create", existingPr: null, reason: null}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["apps/brawl-chess/saytw"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess"]}], holds: {ok: false, action: "refuse"}, why: "the gate files stay refused inside the target"},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["tools/machine/x.ts", "apps/brawl-chess/a.js"], secretFindings: 0, existingPr: null, targets: ["apps/brawl-chess", "tools/machine"]}], holds: {ok: true, action: "create"}},
+		{call: "factoryjob.checkPublish", args: [{changedFiles: ["factory/run.js"], secretFindings: 0, existingPr: null, targets: null}], holds: {ok: true, action: "create"}, why: "no targets (pronto-plugins) means no allowlist"},
 	]}
 	"factory run: checkAttemptLimit caps implement and fix at 3 attempts each": {suite: "factory", steps: [
 		{call: "factoryjob.checkAttemptLimit", args: [[{kind: "implement"}, {kind: "implement"}], "implement", fy.config.job], holds: {allowed: true, count: 2, nextN: 3}},
@@ -145,6 +183,28 @@ cases: {
 			"PRONTO-900", "2026-12-01", "2026-12-07",
 		]},
 		{get: "summary.0", holds: {key: "PRONTO-900", ledgerCostUsd: 6, within5Pct: true, pr: 55, cpuSec: 42.5, gibSec: 120}},
+	]}
+	"factory run: a message streamed as several records is priced once, so a run's ledger total equals Claude's (PRONTO-944: 52 records, 21 messages)": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[{path: "factory-PRONTO-901-1/-work-repo/s-2.jsonl", records: [
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:00Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:01Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:02Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+			]}],
+			[{key: "PRONTO-901", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 0.500501, session: "s-2", exit: 0, reason: null, pr: null, head: _factorySha}],
+			"PRONTO-901", "2026-12-01", "2026-12-07",
+		]},
+		{get: "sessionUsd.s-2", expect: 0.500501, why: "one message: 10 x $0.10 + 1M x $0.50 + 50k x $0.01 per million, not three times that"},
+		{call: "factoryrun.attemptsRoundTrip", args: [
+			[{path: "factory-PRONTO-901-1/-work-repo/s-2.jsonl", records: [
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:00Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:01Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+				{type: "assistant", sessionId: "s-2", timestamp: "2026-12-05T15:00:02Z", cwd: "/work/repo", message: {id: "m1", model: "claude-haiku-5-5", role: "assistant", usage: {input_tokens: 10, output_tokens: 1000000, cache_read_input_tokens: 50000}}},
+			]}],
+			[{key: "PRONTO-901", n: 1, kind: "implement", started: "2026-12-05T14:59:00Z", ended: "2026-12-05T15:05:00Z", cap_usd: 10, claude_cost_usd: 0.500501, session: "s-2", exit: 0, reason: null, pr: null, head: _factorySha}],
+			"PRONTO-901", "2026-12-01", "2026-12-07",
+		]},
+		{get: "summary.0", holds: {ledgerCostUsd: 0.500501, within5Pct: true}},
 	]}
 	"factory run: an attempt with no session and exit 7 is still charged by its transcript folder": {suite: "factory", steps: [
 		{call: "factoryrun.attemptsRoundTrip", args: [

@@ -301,6 +301,12 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
   });
 }
 
+/** A session's ledger total at list price, in dollars (0 when none of its requests were imported). */
+export function sessionListUsd(db: DatabaseSync, session: string): number {
+  const r = db.prepare("SELECT COALESCE(SUM(list_nano), 0) AS n FROM requests WHERE session = ?").get(session) as { n: number };
+  return Number(r.n) / 1e9;
+}
+
 // A factory attempt's transcripts are copied by the host into `<projects>/factory-<KEY>-<n>/` (an implement or fix attempt) or
 // `<projects>/factory-<KEY>-review-<n>-<role>/` (a review pass). Where the host put a file is what ties it to an attempt: the
 // `sessionId` inside a transcript is written by the sandboxed agent and proves nothing.
