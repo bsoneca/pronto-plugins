@@ -161,7 +161,7 @@ cases: {
 			}]
 			containers: [{
 				name:  "actor"
-				image: "localhost:5001/pronto-factory-actor@sha256:eb43d654fa0d4c187b4a4577c207f5e1e9889c1ecf7225939137f2339996db57"
+				image: fy.substrate.actorImage
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
