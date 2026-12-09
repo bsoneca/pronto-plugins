@@ -78,6 +78,7 @@ cases: {
 	"only a record of a rehearsal the caller calls green counts": {suite: "harness", steps: [
 		{call: "harness.plan", args: [{greenRehearsals: ["r1"]}], expect: {run: [], skip: _rhAll, full: null}},
 		{call: "harness.plan", args: [{greenRehearsals: ["r0"]}], expect: {run: _rhAll, skip: [], full: null}},
+		{why: "no list of green rehearsals given: no record counts", call: "harness.plan", args: [{greenRehearsals: null}], expect: {run: _rhAll, skip: [], full: null}},
 		{call: "harness.plan", args: [{greenRehearsals: ["r1"], records: {a: _rhRec, b: _rhRec & {rehearsal: "r9"}, c: _rhRec & {rehearsal: ""}}}], expect: {run: ["b", "c"], skip: ["a"], full: null}},
 		{call: "harness.whyOf", args: [{greenRehearsals: ["r1"], records: {a: _rhRec & {rehearsal: ""}, b: _rhRec, c: _rhRec}}, "a"], expect: "it has no record of a green rehearsal"},
 	]}

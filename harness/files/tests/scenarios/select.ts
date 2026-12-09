@@ -280,7 +280,7 @@ export type PlanInput = {
   sql?: Record<string, string> | null;
   assetsNow?: Record<string, string> | null;
   flagFiles?: string[];
-  greenRehearsals?: string[];
+  greenRehearsals: string[];
   lastFull: { at: string | null; releases: number };
   fullEvery?: { hours: number; releases: number };
   forceFull?: boolean;
@@ -291,8 +291,8 @@ export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; fu
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
   const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
-  // A record counts when its rehearsal is one the caller says was green (when it lists them): any other is as none.
-  const counts = (id: string) => { const r = i.records[id]; return !!r && (!i.greenRehearsals || (r.rehearsal !== "" && i.greenRehearsals.includes(r.rehearsal))); };
+  // A record counts only when its rehearsal is one the caller says was green: any other, or a list not given, is as none.
+  const counts = (id: string) => { const r = i.records[id]; return !!r && r.rehearsal !== "" && (i.greenRehearsals ?? []).includes(r.rehearsal); };
   const has = i.scenarios.filter((s) => counts(s.id));
   // 1. Whole-rehearsal reasons.
   if (i.forceFull) return everyRun("REHEARSE_FULL is set");

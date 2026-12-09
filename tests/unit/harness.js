@@ -517,6 +517,7 @@ const planAll = (over = {}) => {
   const r = rehearsalPlan({
     scenarios: [{ id: "a" }, { id: "b" }, { id: "c" }],
     records: { a: rec("b1"), b: rec("b1"), c: rec("b1") },
+    greenRehearsals: ["r1"],
     steps: { a: "s", b: "s", c: "s" },
     env: "e",
     changed: { b1: ["README.md"] },
