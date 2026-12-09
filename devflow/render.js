@@ -2,7 +2,7 @@
 // bsoneca/pronto's AGENTS.md (`workflowMd`), the check that every quoted source is still in its file
 // (`quotesOf`, `quotesMissing`), and the flow dashboard (`flowHtml`). All pure: files and times come in
 // as arguments, and nothing here holds a rule of the flow.
-import { flowVerdict, plural, timeOf, unreadOf } from "./flow.js";
+import { flowVerdict, guardText, plural, timeOf, unreadOf } from "./flow.js";
 import { ASSUMPTION_SAYS, COUNT_FIGURES, FIGURE_LABELS, whatIfName } from "./whatif.js";
 
 export const MD_BEGIN = "<!-- devflow:workflow begin -->";
@@ -257,6 +257,107 @@ export function workflowFull(w) {
     MD_END,
   ];
   return wrap(lines);
+}
+
+const GENERATED_DIAGRAM = "<!-- Generated from pronto-plugins devflow/workflow_pr.json by `pronto-devflow workflow --diagram` (deno run -A devflow/workflow_cli.ts --diagram > devflow/pr-machine.md). Not edited by hand. -->";
+/** A label for a quoted mermaid node: `#` first, then each character mermaid reads as syntax, as its entity code, a newline as a space. */
+const mm = (t) => String(t).replace(/#/g, "#35;").replace(/&/g, "#38;").replace(/`/g, "#96;").replace(/\s*\n\s*/g, " ").replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;").replace(/\|/g, "#124;").replace(/\{/g, "#123;").replace(/\}/g, "#125;");
+
+/** The PR machine as a mermaid flowchart (devflow/pr-machine.md; `--diagram`), from its JSON alone: a state is the first whose guard holds, so the
+ * decision chain `facts of the head -> one diamond per state, in order -> yes: the state, no: the next diamond`, the last state reached directly;
+ * each state a node of its name and actor, classed by actor, with a note node of its steps (the step facts' steps, `stepFacts` of the machine, once, in a note of their own),
+ * and a block of the `before` duties. Node ids: `s<i>` state, `d<i>` its diamond, `n<i>` its note. */
+export function prDiagram(m) {
+  const states = m.states;
+  const actors = [...new Set(states.map((s) => s.actor))];
+  const L = ["```mermaid", "flowchart TD", '  start(["facts of the head"])'];
+  states.forEach((s, i) => {
+    const last = i === states.length - 1;
+    const from = i === 0 ? "start" : `d${i - 1}`;
+    if (!last) {
+      L.push(`  ${from}${i === 0 ? "" : " -- no -->"}${i === 0 ? " --> " : " "}d${i}{"${mm(s.when.map(guardText).join(" | "))}"}`);
+      L.push(`  d${i} -- yes --> s${i}`);
+    } else L.push(`  ${from} -- no --> s${i}`);
+    L.push(`  s${i}["${mm(s.name)}<br/>${mm(s.actor)}"]:::${s.actor}`);
+    const steps = (s.steps ?? []).filter((x) => !m.stepFacts.includes(x.name)).map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name));
+    if (steps.length) {
+      L.push(`  n${i}["${steps.map(mm).join("<br/>")}"]:::note`);
+      L.push(`  s${i} -.- n${i}`);
+    }
+  });
+  L.push(`  steps["any open state: ${mm(m.stepFacts.join(", "))}"]:::note`);
+  L.push(`  before["before merge, report only:<br/>${m.before.map((b) => mm(b.name)).join("<br/>")}"]:::note`);
+  const colour = { agent: "#dbeafe,#1d4ed8", lead: "#ede9fe,#6d28d9", owner: "#fee2e2,#b91c1c", automerge: "#dcfce7,#15803d", none: "#f3f4f6,#6b7280" };
+  for (const a of actors) {
+    const [fill, stroke] = (colour[a] ?? colour.none).split(",");
+    L.push(`  classDef ${a} fill:${fill},stroke:${stroke},color:#111`);
+  }
+  L.push("  classDef note fill:#fff,stroke:#9ca3af,color:#374151,font-size:12px", "```");
+  return wrap(["# The PR machine", "", GENERATED_DIAGRAM, "", "A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by the state's default actor (a step's own actor, in brackets, takes over when it holds).", "", ...L]);
+}
+
+const GENERATED_JOURNEY = "<!-- Generated from pronto-plugins devflow/workflow.json by `pronto-devflow workflow --journey` (deno run -A devflow/workflow_cli.ts --journey > devflow/journey.md). Not edited by hand. -->";
+const at = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
+
+/** The whole path of a piece of work as a mermaid state diagram (devflow/journey.md; `--journey`), from workflow.json alone: the issue's states (`issue.roles`); the board's moves up to a pull request
+ * (`journey.boardMoves`); one transition for each (from, to) pair of `issue.moves`, labelled by its events (an event that differs by done kind carries the kinds), the states that agree on everything
+ * being one composite `Working`; each of `journey.composites` as a composite state (its machine's states and `next`) or, for a list of guarded states, one state noting them in order, entered and
+ * left by `journey.links` (the CUE says which keys each relies on, and this throws when one is gone). Ids: `i_<state>` issue, `<composite id>_<state>` inside a composite. */
+export function journeyDiagram(w) {
+  for (const l of w.journey.links) for (const k of l.keys) if (at(w, k) === undefined) throw new Error(`journey: ${k} (used by the link ${l.from} -> ${l.to}) is not in workflow.json`);
+  const id = (p, n) => `${p}_${String(n).replace(/[^A-Za-z0-9]/g, "_")}`;
+  const { moves, doneKinds, roles } = w.issue;
+  const kinds = w.issue.dones;
+  const out = (st) => Object.fromEntries(Object.entries(moves).filter(([, f]) => f[st]).map(([e, f]) => [e, f[st]]));
+  const sig = (st) => JSON.stringify(out(st));
+  const group = [];
+  for (const st of roles) {
+    if (!Object.keys(out(st)).length || (group.length && sig(st) !== sig(group[0]))) break;
+    group.push(st);
+  }
+  const node = (st) => id("i", st);
+  const comps = w.journey.composites;
+  const end = (n) => (comps.some((c) => c.id === n) ? n : node(n));
+  const board = w.journey.boardMoves;
+  const inGroup = (m) => group.includes(m.from) && group.includes(m.to);
+  const L = ["```mermaid", "stateDiagram-v2", "  direction TB", ...roles.map((x) => `  state "${mm(x)}" as ${node(x)}`), `  [*] --> ${node(roles[0])}`];
+  L.push("  state Working {", ...board.filter(inGroup).map((m) => `    ${node(m.from)} --> ${node(m.to)}: ${mm(m.says)}`), "  }");
+  for (const m of board.filter((m) => !inGroup(m))) L.push(`  ${group.includes(m.from) ? "Working" : node(m.from)} --> ${node(m.to)}: ${mm(m.says)}`);
+  const edges = new Map();
+  for (const st of roles) {
+    if (group.includes(st) && st !== group[0]) continue;
+    for (const [ev, byKind] of Object.entries(out(st))) {
+      const to = {};
+      for (const [k, t] of Object.entries(byKind)) (to[t] ??= []).push(k);
+      for (const [t, ks] of Object.entries(to)) {
+        const key = `${st}\u0000${t}`;
+        if (!edges.has(key)) edges.set(key, { from: st, to: t, evs: [] });
+        edges.get(key).evs.push(kinds.every((k) => ks.includes(k)) ? ev : `${ev} (${kinds.filter((k) => ks.includes(k)).join(", ")})`);
+      }
+    }
+  }
+  const back = (e) => roles.indexOf(e.to) < roles.indexOf(e.from);
+  const arrow = (e) => `${group.includes(e.from) ? "Working" : node(e.from)} --> ${node(e.to)}: ${mm(e.evs.join(" / "))}`;
+  for (const e of edges.values()) if (!back(e)) L.push(`  ${arrow(e)}`);
+  for (const c of comps) {
+    const m = c.machine ? w[c.machine].states : undefined;
+    L.push(`  state "${mm(c.label)}" as ${c.id}`);
+    if (Array.isArray(m)) L.push(`  note right of ${c.id}`, `    guards, first that holds: ${m.map((s) => mm(s.name)).join(", ")}`, ...(c.detail ? [`    detail: ${mm(c.detail)}`] : []), "  end note");
+    else if (m) {
+      const names = Object.keys(m);
+      L.push(`  state ${c.id} {`, ...names.map((n) => `    state "${mm(n)}" as ${id(c.id, n)}`), ...names.flatMap((n) => (m[n].next ?? []).map((x) => `    ${id(c.id, n)} --> ${id(c.id, x)}`)), "  }");
+    }
+  }
+  for (const l of w.journey.links) L.push(`  ${end(l.from)} --> ${end(l.to)}: ${mm(l.says)}`);
+  // a move back up the spine (closed, rolledback) closes a cycle, which the layout answers by putting `done` above `live`: closed stays a transition, a move out of `done` is its note
+  for (const e of edges.values()) {
+    if (!back(e)) continue;
+    if (e.from === "done") L.push(`  note right of ${node(e.from)}`, `    ${mm(e.evs.join(" / "))}: back to ${mm(e.to)}`, "  end note");
+    else L.push(`  ${arrow(e)}`);
+  }
+  L.push(`  ${node("done")} --> [*]`, "```");
+  const legend = Object.entries(doneKinds).map(([k, d]) => `- **${k}**: ${d.says}`);
+  return wrap(["# The journey of a piece of work", "", GENERATED_JOURNEY, "", "From an issue's creation to production, drawn as one state machine. The issue's own states run top to bottom; the lane, the pull request, the release and the flag flip are states it enters and leaves; an issue ends in one of three ways, each a transition into `done`. Every state, transition and label comes from `workflow.json` (the CUE export of `workflow*.cue`); only the layout is code. The pull request machine is in detail in [pr-machine.md](pr-machine.md).", "", "How an issue ends (`issue.doneKinds`):", ...legend, "", ...L]);
 }
 
 /** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */

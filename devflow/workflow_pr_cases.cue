@@ -35,6 +35,9 @@ _ready: {
 	codexSecurity:    *"pass" | #Facts.codexSecurity
 	codexPractices:   *"pass" | #Facts.codexPractices
 	round:            *1 | #Facts.round
+	reviews:          *1 | #Facts.reviews
+	githubTouched:    *false | #Facts.githubTouched
+	prereviewed:      *true | #Facts.prereviewed
 	redOther:         *false | #Facts.redOther
 	held:             *false | #Facts.held
 	ownerOnlyGithub:  *false | #Facts.ownerOnlyGithub
@@ -136,13 +139,49 @@ prCases: {
 		facts: _ready & {ci: "failure", codexSecurity: "block", round: 1}
 		want: {state: "codex-fix", steps: ["push-fix", "file-p2"], before: [], actor: "agent", guard: 0}
 	}
-	"codex fix, round 3: a follow-up issue is allowed": {
-		facts: _ready & {ci: "failure", codexPractices: "block", round: 3, p2Unfiled: 2}
-		want: {state: "codex-fix", steps: ["push-fix", "file-p2", "link-followup"], before: ["p2-unfiled"], actor: "agent", guard: 1, blockedBy: {"p2-unfiled": ["open", "p2Unfiled"]}}
+	"codex triage, round 3: only real defects, a follow-up issue is allowed": {
+		facts: _ready & {ci: "failure", codexPractices: "block", round: 3, reviews: 3, p2Unfiled: 2}
+		want: {state: "codex-triage", steps: ["push-fix", "link-followup"], before: ["p2-unfiled"], actor: "agent", guard: 1, blockedBy: {"p2-unfiled": ["open", "p2Unfiled"]}}
 	}
-	"codex fix, round 5: warns": {
-		facts: _ready & {ci: "failure", codexSecurity: "block", round: 5}
-		want: {state: "codex-fix", steps: ["push-fix", "file-p2", "link-followup"], before: ["round-warn"], actor: "agent", guard: 0, blockedBy: {"round-warn": ["open", "round"]}}
+	"codex triage, five reviews: warns": {
+		facts: _ready & {ci: "failure", codexSecurity: "block", round: 5, reviews: 5}
+		want: {state: "codex-triage", steps: ["push-fix", "link-followup"], before: ["round-warn"], actor: "agent", guard: 0, blockedBy: {"round-warn": ["open", "reviews"]}}
+	}
+	"codex fix, round 2 is still codex-fix": {
+		facts: _ready & {ci: "failure", codexSecurity: "block", round: 2, reviews: 2}
+		want: {state: "codex-fix", steps: ["push-fix", "file-p2"], before: [], actor: "agent", guard: 0}
+	}
+	"codex strict: a .github/ pull request at round 1, first review: no split yet": {
+		facts: _ready & {ci: "failure", codexSecurity: "block", githubTouched: true, round: 1, reviews: 1}
+		want: {state: "codex-strict", steps: ["push-fix", "file-p2"], before: [], actor: "agent", guard: 0}
+	}
+	"codex strict: three reviews at round 1 and it still goes round: split the .github/ change out": {
+		facts: _ready & {ci: "failure", codexPractices: "block", githubTouched: true, round: 1, reviews: 3}
+		want: {state: "codex-strict", steps: ["split-github", "push-fix", "file-p2"], before: [], actor: "agent", guard: 1}
+	}
+	"codex strict wins over triage: a .github/ pull request at round 3": {
+		facts: _ready & {ci: "failure", codexSecurity: "block", githubTouched: true, round: 3, reviews: 3}
+		want: {state: "codex-strict", steps: ["split-github", "push-fix", "file-p2"], before: [], actor: "agent", guard: 0}
+	}
+	"codex strict, round 1 but five reviews: warns on the reviews, not the round": {
+		facts: _ready & {ci: "failure", codexSecurity: "block", githubTouched: true, round: 1, reviews: 19}
+		want: {state: "codex-strict", steps: ["split-github", "push-fix", "file-p2"], before: ["round-warn"], actor: "agent", guard: 0, blockedBy: {"round-warn": ["open", "reviews"]}}
+	}
+	"a .github/ pull request with no Codex block is not strict": {
+		facts: _ready & {githubTouched: true, reviews: 4}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
+	}
+	"a draft that no Opus pass with Codex's prompts reviewed: pre-review before ready": {
+		facts: _ready & {draft: true, prereviewed: false}
+		want: {state: "draft", steps: ["pre-review", "ready"], before: ["pre-review"], actor: "agent", guard: 0, blockedBy: {"pre-review": ["open", "prereviewed"]}}
+	}
+	"an open green pull request never pre-reviewed: reported, blocks nothing": {
+		facts: _ready & {prereviewed: false}
+		want: {state: "green", steps: ["wait"], before: ["pre-review"], actor: "automerge", guard: 0, blockedBy: {"pre-review": ["open", "prereviewed"]}}
+	}
+	"round 5 alone no longer warns: it is the reviews": {
+		facts: _ready & {round: 5, reviews: 2}
+		want: {state: "green", steps: ["wait"], before: [], actor: "automerge", guard: 0}
 	}
 	"a failed gate is red": {
 		facts: _ready & {gate: "failure"}

@@ -7,6 +7,7 @@ package unit
 
 import (
 	"list"
+	"strings"
 	df "github.com/bsoneca/pronto-plugins/devflow"
 )
 
@@ -530,6 +531,111 @@ _prViews: {
 	}
 }
 
+// Codex rounds as facts: `reviews` (the distinct heads in the bot's codex-state markers, edit history included), `githubTouched`, `prereviewed`.
+_botAt:  {author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T11:00:00Z"}
+_stateOf: {#h: string, #r: *1 | int, out: "<!-- codex-state: head=\(#h) round=\(#r) -->"}
+_prViews: {
+	"codex rounds: three heads reviewed at round 1, two of them only in the edit history, one twice: reviews 3": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			_botAt & {body: (_stateOf & {#h: "1111111"}).out + "\n<!-- codex-review: security -->", edits: [(_stateOf & {#h: "1111111"}).out, (_stateOf & {#h: "2222222"}).out, (_stateOf & {#h: "1111111"}).out]},
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out + "\n<!-- codex-review: practices -->"},
+		]}
+		facts: {reviews: 3, round: 1, githubTouched: true}
+	}
+	"codex rounds: the edit history cannot be read: the current bodies' distinct heads": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out},
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out},
+		]}
+		facts: {reviews: 1, round: 1}
+	}
+	"codex rounds: no head in the markers: the round is the floor": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [_botAt & {body: "<!-- codex-state: round=4 -->"}]}
+		facts: {reviews: 4, round: 4}
+	}
+	"codex rounds: no Codex comment: no reviews, and nothing invented": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: []}
+		facts: {reviews: 0, round: 0, prereviewed: false}
+	}
+	"codex rounds: a stranger's codex-state markers count for nothing": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: (_stateOf & {#h: "4444444"}).out, author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z", edits: [(_stateOf & {#h: "5555555"}).out]}]}
+		facts: {reviews: 0, round: 0}
+	}
+	"githubTouched: a changed file under .github/": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/x.md"}, {path: ".github/workflows/ci.yml"}], changedFiles: 2}
+		facts: {githubTouched: true, ownerOnlyGithub: false}
+	}
+	"githubTouched: only the diff names it (gh lists at most 100 files)": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/x.md"}], changedFiles: 101, diff: [{filename: ".github/codex-review/memory.sh", status: "modified", patch: "+x"}]}
+		facts: {githubTouched: true}
+	}
+	"githubTouched: no file under .github/ (a path that only contains it is not one)": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/.github/x.md"}, {path: "apps/a/.github"}], changedFiles: 2}
+		facts: {githubTouched: false}
+	}
+	"prereviewed: the owner's codex-pre marker for the head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: true}
+	}
+	"prereviewed: a marker for an earlier commit of the pull request is not a pass for this head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {commits: [{oid: _sha2, committedDate: "2026-12-04T09:00:00Z"}], comments: [{body: "<!-- codex-pre: \(_sha2) practices=pass security=pass -->", author: {login: "agent"}, authorAssociation: "COLLABORATOR", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: the newest marker for the head decides: a later block revokes an earlier pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=block security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:40:00Z", updatedAt: "2026-12-04T10:40:00Z"},
+		]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: a later pass after an earlier block passes": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha) practices=block security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:40:00Z", updatedAt: "2026-12-04T10:40:00Z"},
+		]}
+		facts: {prereviewed: true}
+	}
+	"prereviewed: a stranger's marker is ignored": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: a marker for another sha, or one that did not pass, is ignored": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha2) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=block -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:33:00Z", updatedAt: "2026-12-04T10:33:00Z"},
+		]}
+		facts: {prereviewed: false}
+	}
+}
+
 // What `now` and `why` read and print (devflow/now.ts), and the time a pull request has held its state (flow.js prSince).
 _names: {ci: "ci", gate: "gate"}
 _pushed: [{committedDate: "2026-12-04T10:00:00Z"}]
@@ -657,6 +763,18 @@ cases: {
 	"devflow workflow: workflow.md is what workflowFull renders from workflow.json": {suite: "devflow", steps: [
 		{call: "queue.workflowMdDrift", expect: {same: true}},
 	]}
+	"devflow workflow: pr-machine.md is what prDiagram renders from the PR machine": {suite: "devflow", steps: [
+		{call: "queue.prDiagramDrift", expect: {same: true}},
+	]}
+	"devflow workflow: the mermaid has one node for each state and the decision chain in state order": {suite: "devflow", steps: [
+		{call: "queue.prDiagramShape", holds: {states: len(df.workflow.pr.states), allNodes: true, nodeLines: len(df.workflow.pr.states), chain: strings.Join([for i, _ in df.workflow.pr.states if i < len(df.workflow.pr.states)-1 {"d\(i)"}], ","), yes: true, last: true, fences: 2, heading: true, noStepFactsUnderStates: true, stepFactsOnce: true, stepFactsNote: true, guards: true}},
+	]}
+	"devflow workflow: journey.md is what journeyDiagram renders from workflow.json": {suite: "devflow", steps: [
+		{call: "queue.journeyDrift", expect: {same: true}},
+	]}
+	"devflow workflow: the journey has every issue state, the three done kinds, every composite's inner states and edges (unique ids), the board moves, the pull request as one noted state, and each cross link's keys in the JSON": {suite: "devflow", steps: [
+		{call: "queue.journeyShape", expect: {fences: 2, stateDiagram: true, issueStates: [], doneKinds: [], flipEnds: true, innerMissing: [], innerEdges: [], idsUnique: true, compMissing: [], prNote: true, prInner: 0, boardMoves: 0, oneEdgePerPair: true, flipOut: ["  Flip --> i_done: on for everyone"], doneOut: ["  i_done --> [*]"], links: 8, linksMissing: 0, threw: true, heading: true, link: true}},
+	]}
 	"devflow workflow: workflowMd is under 1650 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}
@@ -710,7 +828,7 @@ cases: {
 	"devflow workflow: the kinds the bottleneck ranking reads (each PR state, each lead stage) are the ones the CUE says": {suite: "devflow", steps: [
 		{call: "devflow.prMachine", holds: {measure: df.workflow.pr.measure}},
 		{call: "devflow.workflowJson", holds: {lead: {stages: df.workflow.lead.stages}}},
-		{call: "devflow.prMachine", holds: {measure: {work: ["draft", "conflict", "checking", "codex-fix", "red"], wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]}}, why: "checking is work: a machine acts on the head; one line moves it"},
+		{call: "devflow.prMachine", holds: {measure: {work: ["draft", "conflict", "checking", "codex-strict", "codex-triage", "codex-fix", "red"], wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]}}, why: "checking is work: a machine acts on the head; one line moves it"},
 	]}
 	for n, c in df.prCases {
 		"devflow workflow: PR machine, \(n)": {suite: "devflow", steps: [

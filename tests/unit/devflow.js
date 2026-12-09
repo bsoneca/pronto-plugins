@@ -7,7 +7,7 @@ import { flowReadsOf } from '../../devflow/flowread.ts';
 import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { bottlenecks, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
+import { bottlenecks, guardText, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
 import { callerDirOf, repoDirOf } from '../../devflow/caller.ts';
 import { prLines } from '../../devflow/prs.ts';
 import { nowData, nowLines, whyPrData, whyPrLines } from '../../devflow/now.ts';
@@ -25,7 +25,7 @@ import { marksOf } from '../../devflow/replay.js';
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, journeyDiagram, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -366,6 +366,94 @@ export function workflowMdDrift() {
   return { same: file === workflowFull(workflowJson()) };
 }
 
+/** Whether devflow/pr-machine.md is what `prDiagram` renders from the PR machine (workflow_pr.json). */
+export function prDiagramDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/pr-machine.md', import.meta.url));
+  return { same: file === prDiagram(prMachine()) };
+}
+
+/** The mermaid of the PR machine against its states: one `s<i>` node for each state, in order, named and classed by its actor; the chain of diamonds `d<i>` in the
+ * same order (the first from `start`, each next from the one before on `no`, the last state straight from the last diamond on `no`); and each diamond's guards (`guardText` of the state's `when`, joined by ` | `, escaped here on its own). */
+export function prDiagramShape() {
+  const m = prMachine();
+  const text = prDiagram(m);
+  const lines = text.split('\n');
+  const n = m.states.length;
+  const esc = (x) => x.replace(/#/g, '#35;').replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\|/g, '#124;').replace(/\{/g, '#123;').replace(/\}/g, '#125;');
+  const nodes = m.states.map((s, i) => lines.some((l) => l.startsWith(`  s${i}["`) && l.includes(`${s.name}<br/>${s.actor}"]:::${s.actor}`)));
+  const chain = lines.filter((l) => /^ {2}(start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
+  const yes = lines.filter((l) => / -- yes --> s\d+$/.test(l)).map((l) => l.trim());
+  const last = lines.filter((l) => l.includes(` -- no --> s${n - 1}`));
+  const fences = lines.filter((l) => l === '```mermaid' || l === '```').length;
+  return {
+    states: n,
+    allNodes: nodes.every(Boolean),
+    nodeLines: lines.filter((l) => /^ {2}s\d+\["/.test(l)).length,
+    chain: chain.join(','),
+    wantChain: Array.from({ length: n - 1 }, (_, i) => `d${i}`).join(','),
+    yes: yes.length === n - 1 && yes.every((l, i) => l === `d${i} -- yes --> s${i}`),
+    last: last.length === 1 && last[0].trim() === `d${n - 2} -- no --> s${n - 1}`,
+    fences,
+    heading: lines.includes('flowchart TD'),
+    noStepFactsUnderStates: !lines.some((l) => /^ {2}n\d+\[/.test(l) && m.stepFacts.some((f) => l.split('"')[1].split('<br/>').some((x) => x.split(' ')[0] === f))),
+    stepFactsNote: lines.includes(`  steps["any open state: ${m.stepFacts.join(', ')}"]:::note`),
+    guards: m.states.slice(0, -1).every((s, i) => lines.some((l) => l.startsWith(`  ${i === 0 ? 'start --> ' : `d${i - 1} -- no --> `}d${i}{`) && l.endsWith(`{"${esc(s.when.map(guardText).join(' | '))}"}`))),
+    stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
+  };
+}
+
+/** Whether devflow/journey.md is what `journeyDiagram` renders from workflow.json. */
+export function journeyDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/journey.md', import.meta.url));
+  return { same: file === journeyDiagram(workflowJson()) };
+}
+
+/** The journey against workflow.json: a state for each issue state (the machine's `issue.moves` states and ends), each of the three done kinds named in the legend and on a transition into
+ * `done`, a state for each lane and release state, the pull request one state with a note of its guards in order and no inner arrow, one transition for each pair, `done` the only state to the end, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
+export function journeyShape() {
+  const w = workflowJson();
+  const text = journeyDiagram(w);
+  const lines = text.split('\n');
+  const has = (l) => lines.includes(l);
+  const idOf = (p, n) => `${p}_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  const comps = w.journey.composites;
+  const inner = (c) => (c.machine && !Array.isArray(w[c.machine].states) ? Object.keys(w[c.machine].states) : []);
+  const broken = JSON.parse(JSON.stringify(w));
+  delete broken.release.states;
+  let threw = false;
+  try {
+    journeyDiagram(broken);
+  } catch (e) {
+    threw = /release\.states/.test(e.message);
+  }
+  const edgeLines = lines.filter((l) => /^ {2}\w+ --> \w+: /.test(l));
+  const intoDone = edgeLines.filter((l) => / --> i_done: /.test(l));
+  const ids = lines.filter((l) => /^ *state "/.test(l)).map((l) => /as (\w+)$/.exec(l)[1]);
+  const kindLabel = (k) => w.issue.doneKinds[k] && (k === 'flip' ? 'flipped' : `${k === 'merge' ? 'merged' : 'released'} (${k})`);
+  return {
+    fences: lines.filter((l) => l === '```mermaid' || l === '```').length,
+    stateDiagram: has('stateDiagram-v2'),
+    issueStates: w.issue.roles.filter((n) => !has(`  state "${n}" as i_${n}`)),
+    doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.some((l) => l.split(': ')[1].split(' / ').includes(kindLabel(k)))),
+    flipEnds: intoDone.some((l) => l.includes('flipped')),
+    innerMissing: comps.flatMap((c) => inner(c).filter((n) => !has(`    state "${n}" as ${idOf(c.id, n)}`))),
+    innerEdges: comps.flatMap((c) => inner(c).flatMap((n) => (w[c.machine].states[n].next ?? []).map((m) => `    ${idOf(c.id, n)} --> ${idOf(c.id, m)}`))).filter((l) => !has(l)),
+    idsUnique: ids.length === new Set(ids).size,
+    compMissing: comps.filter((c) => !has(`  state "${c.label}" as ${c.id}`)).map((c) => c.id),
+    prNote: w.pr.states.length > 0 && has(`    guards, first that holds: ${w.pr.states.map((s) => s.name).join(', ')}`) && has('    detail: pr-machine.md'),
+    prInner: lines.filter((l) => /PullRequest_/.test(l)).length,
+    boardMoves: w.journey.boardMoves.filter((m) => !lines.some((l) => l.endsWith(`i_${m.from} --> i_${m.to}: ${m.says}`))).length,
+    oneEdgePerPair: edgeLines.length - new Set(edgeLines.map((l) => l.split(': ')[0])).size === 0,
+    flipOut: lines.filter((l) => /^ {2}Flip --> /.test(l)),
+    doneOut: lines.filter((l) => /^ {2}i_done --> /.test(l)),
+    links: w.journey.links.length,
+    linksMissing: w.journey.links.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
+    threw,
+    heading: lines[0] === '# The journey of a piece of work',
+    link: text.includes('(pr-machine.md)'),
+  };
+}
+
 /** The compact section against the machines: its words; the exact `States:` line of each machine; and, inside each
  * machine's own `### ` section only, every rule, prohibition and PR check it lacks (its `short`, else its whole text
  * without parentheticals); the Owner ask line's marker, settle, kinds and never-asked list; the intro's commands; a
@@ -601,7 +689,7 @@ export function eventsJsonSame(exported) {
 export function eventShape(events) {
   const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
   const states = prMachine().states.map((s) => s.name);
-  const ints = ['round', 'p2Unfiled', 'greenMin'];
+  const ints = ['round', 'reviews', 'p2Unfiled', 'greenMin'];
   const facts = [...Object.keys(data.domains), ...ints];
   const kinds = ['push', 'check', 'comment', 'label', 'automerge', 'draft', 'base', 'merge', 'close', 'deadline'];
   const out = [];

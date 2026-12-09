@@ -384,7 +384,18 @@ _dPrs: [
 	#PE & {id: "bsoneca/pronto#9", at: "2026-12-01T12:00:00Z", from: "codex-fix", to: "checking", unknown: ["round"]},
 	#PE & {id: "bsoneca/pronto#9", at: "2026-12-01T13:00:00Z", from: "checking", to: "merged", unknown: ["round"]},
 ]
+// A pull request that touches .github/ stays at round 1 and has 4 reviews: the cap reads the reviews.
+_ePrs: [
+	#PE & {id: "bsoneca/pronto#10", at: "2026-12-01T10:00:00Z", from: null, to: "checking", facts: {round: 0}},
+	#PE & {id: "bsoneca/pronto#10", at: "2026-12-01T11:00:00Z", from: "checking", to: "codex-strict", facts: {round: 1, reviews: 4}},
+	#PE & {id: "bsoneca/pronto#10", at: "2026-12-01T12:00:00Z", from: "codex-strict", to: "checking", facts: {round: 1, reviews: 4}},
+	#PE & {id: "bsoneca/pronto#10", at: "2026-12-01T13:00:00Z", from: "checking", to: "merged", facts: {round: 1, reviews: 4}},
+]
 cases: {
+	"whatif: rounds=2 cuts a codex-strict stay by its reviews, not its round": {suite: "devflow", steps: [
+		{call: "whatif.roundsWhatIf", args: [_ePrs, 2]},
+		{get: "cut", expect: {"bsoneca/pronto#10": 7200000}},
+	]}
 	"whatif: rounds with no cap, or one above every round, is the identity; today's cap is none": {suite: "devflow", steps: [
 		{call: "devflow.prMachine", holds: {roundCap: null}},
 		{call: "whatif.roundsWhatIf", args: [_ev.pr, null]},
