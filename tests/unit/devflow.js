@@ -424,9 +424,11 @@ export function implementingSteps() {
     badNext: names.filter((n) => st.steps[n].next.some((x) => !names.includes(x))).length,
     exits: st.stepExits.join(','),
     inFull: names.filter((n) => !full.includes(`**${n}** (`)).length,
-    compactLine: compact.includes(`Implementing steps: ${names.join(' -> ')};`),
+    compactLine: compact.includes(`Implementing steps: ${names.join(', ')};`),
     journeyStates: names.filter((n) => !j.includes(`      state "${n}" as ${idOf(n)}`)).length,
     journeyEdges: names.flatMap((n) => st.steps[n].next.map((x) => `      ${idOf(n)} --> ${idOf(x)}`)).filter((l) => !j.includes(l)).length,
+    journeyEntry: j.includes(`      [*] --> ${idOf(names[0])}`),
+    journeyExit: names.filter((n) => st.steps[n].next.length === 0).every((n) => j.includes(`      ${idOf(n)} --> [*]`)) && j.filter((l) => l.endsWith(' --> [*]') && l.startsWith('      Lane_implementing_')).length === 1,
     journeyComposite: j.includes('    state Lane_implementing {'),
   };
 }

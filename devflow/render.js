@@ -71,13 +71,16 @@ function subStepsMd(s) {
   if (!s.steps || Array.isArray(s.steps)) return [];
   const who = (x) => `${x.actor}${x.model ? `, ${x.model}` : ""}`;
   return [
-    ...Object.entries(s.steps).map(([n, x], i) => `  ${i + 1}. **${n}** (${who(x)}): ${stop(x.says)} When: ${x.when}. Next: ${x.next.length ? x.next.join(" | ") : "the pull request"}.${cite(x.src)}`),
+    ...Object.entries(s.steps).flatMap(([n, x], i) => [
+      `  ${i + 1}. **${n}** (${who(x)}): ${stop(x.says)} When: ${x.when}. Next: ${x.next.length ? x.next.join(" | ") : "the lane's next key"}.${cite(x.src)}`,
+      ...(x.rules ?? []).map((r) => `     - ${r.says}${cite(r.src)}`),
+    ]),
     ...(s.stepExits?.length ? [`  Exits from any step: ${s.stepExits.join(" | ")}.`] : []),
   ];
 }
 
 /** The compact line of a state's sub-machine: its step names in order, then the exits. */
-const stepsLine = (title, s) => (s?.steps ? [`${title}: ${Object.keys(s.steps).join(" -> ")}; exits from any step: ${(s.stepExits ?? []).join(", ")}.`] : []);
+const stepsLine = (title, s) => (s?.steps ? [`${title}: ${Object.keys(s.steps).join(", ")}; ${(s.stepExits ?? []).join(" or ")} from any.`] : []);
 
 /** The moves of the issue machine grouped as `event: roles -> how it ends: target`. */
 function movesMd(issue) {

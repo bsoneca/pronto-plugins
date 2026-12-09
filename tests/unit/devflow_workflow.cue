@@ -775,11 +775,11 @@ cases: {
 	"devflow workflow: the journey has every issue state, the three done kinds, every composite's inner states and edges (unique ids), the board moves, the pull request as one noted state, and each cross link's keys in the JSON": {suite: "devflow", steps: [
 		{call: "queue.journeyShape", expect: {fences: 2, stateDiagram: true, issueStates: [], doneKinds: [], flipEnds: true, innerMissing: [], innerEdges: [], idsUnique: true, compMissing: [], prNote: true, prInner: 0, boardMoves: 0, oneEdgePerPair: true, flipOut: ["  Flip --> i_done: on for everyone"], doneOut: ["  i_done --> [*]"], links: 8, linksMissing: 0, threw: true, heading: true, link: true}},
 	]}
-	"devflow workflow: the implementing phase is six ordered steps, each with an actor, a when and a source, whose next are steps, with the exits blocked and stuck": {suite: "devflow", steps: [
-		{call: "queue.implementingSteps", holds: {order: "branch,design,build,local-gate,pre-review,open-pr", noSrc: 0, noActor: 0, badNext: 0, exits: "blocked,stuck"}},
+	"devflow workflow: the implementing phase is seven ordered steps, each with an actor, a when and a source, whose next are steps, with the exits blocked and stuck": {suite: "devflow", steps: [
+		{call: "queue.implementingSteps", holds: {order: "branch,design,build,local-gate,open-draft,pre-review,ready", noSrc: 0, noActor: 0, badNext: 0, exits: "blocked,stuck"}},
 	]}
 	"devflow workflow: the implementing steps are in --full, in the compact block as one line, and in the journey as the inner states and edges of the Lane's implementing": {suite: "devflow", steps: [
-		{call: "queue.implementingSteps", holds: {inFull: 0, compactLine: true, journeyStates: 0, journeyEdges: 0, journeyComposite: true}},
+		{call: "queue.implementingSteps", holds: {inFull: 0, compactLine: true, journeyStates: 0, journeyEdges: 0, journeyEntry: true, journeyExit: true, journeyComposite: true}},
 	]}
 	"devflow workflow: workflowMd is under 1650 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},

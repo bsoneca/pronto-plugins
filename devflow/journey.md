@@ -60,17 +60,19 @@ stateDiagram-v2
       state "design" as Lane_implementing_design
       state "build" as Lane_implementing_build
       state "local-gate" as Lane_implementing_local_gate
+      state "open-draft" as Lane_implementing_open_draft
       state "pre-review" as Lane_implementing_pre_review
-      state "open-pr" as Lane_implementing_open_pr
+      state "ready" as Lane_implementing_ready
       Lane_implementing_branch --> Lane_implementing_design
       Lane_implementing_branch --> Lane_implementing_build
       Lane_implementing_design --> Lane_implementing_build
       Lane_implementing_build --> Lane_implementing_local_gate
-      Lane_implementing_local_gate --> Lane_implementing_pre_review
+      Lane_implementing_local_gate --> Lane_implementing_open_draft
       Lane_implementing_local_gate --> Lane_implementing_build
-      Lane_implementing_pre_review --> Lane_implementing_open_pr
+      Lane_implementing_open_draft --> Lane_implementing_pre_review
+      Lane_implementing_pre_review --> Lane_implementing_ready
       Lane_implementing_pre_review --> Lane_implementing_build
-      Lane_implementing_open_pr --> [*]
+      Lane_implementing_ready --> [*]
     }
   }
   state "Pull request" as PullRequest

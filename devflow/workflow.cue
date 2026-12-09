@@ -277,6 +277,8 @@ workflow: {
 			model?: "opus" | "sonnet"
 			when!:  string & !=""
 			src!:   #Source
+			// What else the step holds to, each with its source.
+			rules?: [...#Rule]
 		}
 		states: [string]: {
 			says!: string
@@ -285,7 +287,8 @@ workflow: {
 			// The state as an ordered sub-machine: its steps in order (the first is where it starts), and the states of
 			// the lane any step may leave it for.
 			steps?: [string]: #Step
-			stepExits?: [...string]
+			// Each exit is one of the state's own `next`.
+			stepExits?: [...or(next)]
 		}
 		states: {
 			idle: {
@@ -297,56 +300,84 @@ workflow: {
 				says: "one key being built in a branch named for it, its slot taken"
 				next: ["prWaiting", "blocked", "stuck"]
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
-				// What the session runs from the pull to the pull request, in order. A step goes back to `build` when a gate or a
+				// What the session runs from the pull to a pull request ready to merge, in order. A step goes back to `build` when a gate or a
 				// reviewer confirms a problem; past usage.contextTokens an agent hands over at any step (the rule below).
 				stepExits: ["blocked", "stuck"]
 				steps: {
 					_names: or([for n, _ in steps {n}])
 					[string]: next: [..._names]
 					branch: {
-						says:  "a worktree and a branch named for the key, the slot taken (tests/slot.ts weight)"
+						says:  "a worktree of its own and a branch for the key, the lane's Implementing slot taken"
 						next:  ["design", "build"]
 						actor: "agent"
-						when:  "always: the first step once the session has pulled the key"
-						src:   {file: "devflow/dev-flow.md", quote: "takes its lane's slot (Implementing), builds it on a branch named"}
+						when:  "the first step once the session has pulled the key"
+						src:   {file: "pronto:AGENTS.md", quote: "Commit from a git worktree of your own, never in the shared checkout"}
 					}
 					design: {
 						says:  "an Opus architect gives the approach, the files and interfaces, the risks and the checks"
 						next:  ["build"]
 						actor: "architect"
 						model: "opus"
-						when:  "only for a feature, a multi-file change, a new interface or data model, or a fix whose cause is unknown; skipped for a one-file fix with a known cause"
+						when:  "before the change is written"
 						src:   {file: "pronto:AGENTS.md", quote: "Opus designs before a change and runs the local review passes."}
 					}
 					build: {
-						says:  "Sonnet writes the change: app facts in CUE emitted by `generate`, tests as cases in tests/unit/*.cue or scenarios, and a change in behaviour behind a flag (`default: false` where released, `local: true`) with its cases and a `production: true` scenario in the same change"
+						says:  "Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases"
 						next:  ["local-gate"]
 						actor: "engineer"
 						model: "sonnet"
-						when:  "always: the change is written here, and again whenever a gate or a reviewer confirms a problem"
+						when:  "after the design, and again whenever a gate or a reviewer confirms a problem"
 						src:   {file: "pronto:AGENTS.md", quote: "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."}
+						rules: [
+							{says: "read the app's own AGENTS.md before changing it", src: {file: "pronto:AGENTS.md", quote: "Before changing an app, read its own `AGENTS.md`."}},
+							{says: "app facts are written once in CUE and emitted by `generate`", src: {file: "pronto:AGENTS.md", quote: "Design is CUE. What an app *is*"}},
+							{says: "a test is a case or a scenario, never code", src: {file: "pronto:AGENTS.md", quote: "Tests are data. A unit test is a case in `tests/unit/*.cue`"}},
+							{says: "a change in behaviour merges behind a flag, off where released and on at hand", src: {file: "pronto:AGENTS.md", quote: "`default: false` where the app is released, `local: true` at hand"}},
+							{says: "the flag's cases, with its `production: true` scenario, come in the same change", src: {file: "pronto:AGENTS.md", quote: "The pull request that adds a flag adds its cases, never later"}},
+						]
 					}
 					"local-gate": {
-						says:  "in the app's folder through tests/slot.ts: `generate` (and `git add` what it wrote), `lint`, `test` with `UNIT_ALL=1`, then the engineer's local gate `deno run -A tests/slot.ts ./saytw integrate@host`; a change that adds or changes a scenario also runs `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` and says so in the pull request"
-						next:  ["pre-review", "build"]
+						says:  "in the app's folder through tests/slot.ts: `generate`, then `git add` what it wrote, `lint`, `test` with `UNIT_ALL=1`"
+						next:  ["open-draft", "build"]
 						actor: "agent"
-						when:  "always, before the review; the scenario run only when the change adds or changes a scenario"
-						src:   {file: "pronto:AGENTS.md", quote: "To check a running stack before pushing, use `deno run -A tests/slot.ts ./saytw integrate@host`; merging doesn't require it."}
+						when:  "after the change is written, before it is pushed"
+						src:   {file: "pronto:AGENTS.md", quote: "Never hand-edit a generated file; `git add` what `generate` wrote before you run `test`."}
+						rules: [
+							{says: "GitHub runs the gate (`generate`, `lint`, every unit suite) on the pull request", src: {file: "pronto:AGENTS.md", quote: "GitHub runs the gate (`generate`, `lint`, every unit suite)"}},
+							{says: "the final gate before a merge runs with `UNIT_ALL=1`", src: {file: "pronto:docs/history/agent-rules.md", quote: "final gate before a merge runs with `UNIT_ALL=1`"}},
+							{says: "`integrate@host` is optional, to check a running stack before pushing", src: {file: "pronto:AGENTS.md", quote: "To check a running stack before pushing, use `deno run -A tests/slot.ts ./saytw integrate@host`; merging doesn't require it."}},
+							{says: "a change that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description", src: {file: "pronto:AGENTS.md", quote: "A pull request that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description"}},
+						]
+					}
+					"open-draft": {
+						says:  "push and open a draft with the key in its title; the issue moves to Review"
+						next:  ["pre-review"]
+						actor: "agent"
+						when:  "once the local gate passes"
+						src:   {file: "pronto:AGENTS.md", quote: "The title starts with the issue's key (`PRONTO-n: ...`)."}
+						rules: [
+							{says: "a draft is asked for the Opus pass with pronto's Codex prompts before it is marked ready", src: {file: "devflow/dev-flow.md", quote: "which a draft is asked for before it is marked ready"}},
+							{says: "an opened pull request moves its issue to Review", src: {file: "devflow/dev-flow.md", quote: "PR opened or reopened | item → Review"}},
+						]
 					}
 					"pre-review": {
-						says:  "an Opus code-reviewer (and a security-reviewer when the change touches auth, secrets, money or user data) and an Opus pass with pronto's Codex prompts, which leaves the codex-pre marker; what they confirm is fixed"
-						next:  ["open-pr", "build"]
+						says:  "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review and codex-pre markers are posted for its head, and what the reviews confirm is fixed, back to build"
+						next:  ["ready", "build"]
 						actor: "reviewer"
 						model: "opus"
-						when:  "always, before the pull request opens ready; the security-reviewer only for auth, secrets, money or user data"
+						when:  "while the pull request is a draft"
 						src:   {file: "pronto:AGENTS.md", quote: "Run its Opus review, then open it ready for review"}
+						rules: [
+							{says: "the head carries a passing opus-review marker before it merges", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker for the head's full 40-hex SHA"}},
+							{says: "the Opus pass with pronto's Codex prompts leaves the codex-pre marker", src: {file: "devflow/dev-flow.md", quote: "the record of an Opus pass with pronto's Codex prompts"}},
+						]
 					}
-					"open-pr": {
-						says:  "push, open the pull request ready with the key in its title and its body through be-concise; the issue moves to Review and the lane to prWaiting"
+					ready: {
+						says:  "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch"
 						next:  []
 						actor: "agent"
-						when:  "always, last: the lane then starts its next key in a fresh branch"
-						src:   {file: "pronto:AGENTS.md", quote: "The title starts with the issue's key (`PRONTO-n: ...`)."}
+						when:  "once both markers are posted for the head"
+						src:   {file: "pronto:AGENTS.md", quote: "then open it ready for review and arm auto-merge (never arm a held or stacked one)"}
 					}
 				}
 			}
@@ -381,7 +412,7 @@ workflow: {
 			},
 			{
 				says:  "one issue, one agent: the next issue goes to a fresh agent with a short brief, and so does the next pull request to a reviewer; the slot is filled by a fresh agent, not by the same session, and only within the usage cap (this narrows the fresh branch rule)"
-				short: "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap (narrows the fresh branch rule)"
+				short: "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap"
 				src:   _owner.usage
 			},
 			{
