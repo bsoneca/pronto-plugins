@@ -70,6 +70,7 @@ cases: {
 		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "no-automerge"}], autoMergeRequest: {enabledBy: {}}}, "o/r", 7], expect: [["pr", "merge", "7", "-R", "o/r", "--disable-auto"]]},
 		{call: "factoryrun.planHoldSteps", args: [{isDraft: false, labels: [{name: "no-automerge"}], autoMergeRequest: null}, "o/r", 7], expect: [["pr", "ready", "7", "-R", "o/r", "--undo"]]},
 		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "other"}], autoMergeRequest: null}, "o/r", 7], expect: [["pr", "edit", "7", "-R", "o/r", "--add-label", "no-automerge"]]},
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "no-automerge"}]}, "o/r", 7], expect: [], why: "a missing autoMergeRequest field is off"},
 	]}
 	"factory publish: verifyDeadlineMin is the gate steps' timeouts plus 10 min, raised only by the flag": {suite: "factory", steps: [
 		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}, {timeoutMs: 1200000}], 0], expect: 40},

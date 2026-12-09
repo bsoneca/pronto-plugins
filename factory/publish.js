@@ -83,7 +83,7 @@ export function prUndoReadyArgs(repo, pr) {
  * @returns {string[][]} */
 export function planHoldSteps(view, repo, pr) {
   const steps = [];
-  if (view?.autoMergeRequest !== null) steps.push(prDisableAutoArgs(repo, pr));
+  if (view?.autoMergeRequest != null) steps.push(prDisableAutoArgs(repo, pr));
   if (!Array.isArray(view?.labels) || !view.labels.some((l) => l?.name === "no-automerge")) steps.push(prHoldLabelArgs(repo, pr));
   if (view?.isDraft !== true) steps.push(prUndoReadyArgs(repo, pr));
   return steps;

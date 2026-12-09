@@ -134,7 +134,7 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
 /** mise and tool-version config in every place mise reads it from (`mise.toml`, `.mise.toml`, `mise.<env>.toml`, `.mise.<env>.toml`, `mise.local.toml`,
  * `mise.lock` and `mise.<platform>.lock`, `.mise/config.toml`, `mise/config.toml`, `.config/mise.toml`, everything under `.config/mise/`, `.tool-versions`).
  * Pin bumps (`cue.mod/`, `mise*.lock`) are refused on purpose: the factory never moves the framework's pins; a person does, in their own PR. */
-const MISE_CONFIG = String.raw`\.?mise(?:\.[^/]+)?\.(?:toml|lock)|\.?mise/config\.toml|\.config/mise\.toml|\.config/mise/.*|\.tool-versions`;
+const MISE_CONFIG = String.raw`\.?mise(?:\.[^/]+)?\.(?:toml|lock)|\.?mise/config(?:\.[^/]+)?\.toml|\.config/mise(?:\.[^/]+)?\.toml|\.config/mise/.*|\.rtx(?:\.local)?\.toml|\.tool-versions`;
 
 /** Everything under pronto's `tools/factory/` that builds or launches the factory gate (CUE sources and module, the verb config,
  * the target script, the saytw launcher, sayt and mise config), the repo-root mise config (mise reads it as a parent of the gate) and an app's own

@@ -80,8 +80,8 @@ export async function listColimaVms(ownProfiles: string[] = Object.keys(defaultC
 /** Reads macOS free memory fraction (`kern.memorystatus_level`) and swap used GB (`vm.swapusage`). */
 export async function readMacMemory() {
   const [lvl, swp] = await Promise.all([
-    runCmd("sysctl", ["-n", "kern.memorystatus_level"]),
-    runCmd("sysctl", ["-n", "vm.swapusage"]),
+    runCmd("sysctl", ["-n", "kern.memorystatus_level"], { timeoutMs: 10_000 }),
+    runCmd("sysctl", ["-n", "vm.swapusage"], { timeoutMs: 10_000 }),
   ]);
   if (!lvl.ok || !swp.ok) {
     return { freeMemFrac: null, swapGB: null };

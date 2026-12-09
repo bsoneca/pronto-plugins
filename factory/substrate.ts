@@ -1345,13 +1345,18 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let deadlineMin = timeoutMin;
   const watcher = setInterval(async () => {
     // Memory is sampled before the deadline is looked at: a run already past its deadline can still be evicted (sticky), never missed.
-    const m = await readMacMemory();
-    if (m.freeMemFrac !== null && m.swapGB !== null) {
-      samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
-      const ev = shouldEvict(samples, cfg.evict);
-      if (ev.evict) abortLive(`evicted: ${ev.reason}`, true);
+    try {
+      const m = await readMacMemory();
+      if (m.freeMemFrac !== null && m.swapGB !== null) {
+        samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
+        const ev = shouldEvict(samples, cfg.evict);
+        if (ev.evict) abortLive(`evicted: ${ev.reason}`, true);
+      }
+    } catch (e) {
+      console.error(`memory sample failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      if (Date.now() > deadlineMs) abortLive(`timeout after ${deadlineMin} min`, false);
     }
-    if (Date.now() > deadlineMs) abortLive(`timeout after ${deadlineMin} min`, false);
   }, 5000);
 
   // The create in flight (the token Secret or an actor): a teardown waits for it to land or fail, so what it made is deleted too.
@@ -1633,6 +1638,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
     const verifyTimeoutMin = verifyDeadlineMin(wf.steps, verifyTimeoutFlagMin);
+    phase.signal.throwIfAborted();
     newPhase();
     phase.signal.throwIfAborted();
     deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
@@ -1726,6 +1732,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     // Publish (outside the sandbox, after verify): push the verified head from the controller's clone and open or update the PR.
     if (verifyClone && headSha && actor2Head === headSha) {
       // Its own phase and deadline: a hung git or gh is killed, and the verify deadline no longer counts.
+      phase.signal.throwIfAborted();
       newPhase();
       phase.signal.throwIfAborted();
       deadlineMs = Date.now() + PUBLISH_BUDGET_MIN * 60_000;
