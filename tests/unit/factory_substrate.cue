@@ -7,6 +7,17 @@ import (
 	fy "github.com/bsoneca/pronto-plugins/factory"
 )
 
+_subTpl: {
+	metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
+	resources: limits: {cpuMillicores: 2000, memoryBytes: *4294967296 | int | string}
+	containers: [{name: "actor", image: *"x@sha256:1" | string}]
+}
+
+_subEnv: {
+	metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
+	containers: [{name: "actor"}]
+}
+
 _subNodesReady: {
 	items: [
 		{
@@ -121,7 +132,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "4480Mi"}
+						limits: {cpu: "2", memory: "8704Mi"}
 					}
 				}
 			}
@@ -149,7 +160,7 @@ cases: {
 				preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 4294967296}
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 8589934592}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -168,6 +179,21 @@ cases: {
 		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.verify, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.b], holds: {
 			metadata: {name: "factory-actor-b"}
 			workerSelector: matchLabels: {"pronto.dev/node-slot": "worker-b"}
+		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 9059696640, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], holds: {
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 9059696640}
+		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, null], holds: {
+			metadata: {name: "factory-actor-a"}
 		}},
 		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor:local", fy.substrate.workerPools.a], throws: "pinned by @sha256 digest"},
 		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
@@ -190,7 +216,7 @@ cases: {
 			trustBundle: fy.substrate.trustBundle
 			actorDefaults: {
 				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
-				cpuMillicores: 2000, actorMemoryBytes: 4630511617, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				cpuMillicores: 2000, actorMemoryBytes: 9059696641, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
 				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
 				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
 			}
@@ -215,6 +241,27 @@ cases: {
 				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}],
 			}
 		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"},
+	]}
+	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl], expect: null, why: "same"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: "containers[0].image", why: "image differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {resources: limits: memoryBytes: 8589934592}, _subTpl], expect: "resources.limits.memoryBytes", why: "memoryBytes differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {metadata: {uid: "u1", resourceVersion: "9"}, status: {phase: "Ready"}}], expect: null, why: "server-only fields differ"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {resources: limits: memoryBytes: "4294967296"}], expect: null, why: "int64 printed as a string"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "B", value: "2"}, {name: "A", value: "1"}]}]}], expect: "containers[0].env[0].name", why: "a reordered env"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "3"}]}]}], expect: "containers[0].env[1].value", why: "a nested array element differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1", b: "2"}}], expect: "workerSelector.matchLabels.b", why: "an extra key in an owned map"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1"}, extra: {k: "v"}}], expect: null, why: "a server-added top-level field"},
+	]}
+	"factory substrate: a template with live actors is never recreated": {suite: "factory", steps: [
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", []], expect: null, why: "no actors"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", [{metadata: name: "fb-1"}]], throws: "factory-actor-a differs at resources.limits.memoryBytes but actors are live \\(fb-1\\)"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {}], expect: null, why: "what `ate get actors -o json` prints for none"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {actors: [{metadata: name: "fa-2"}]}], throws: "actors are live \\(fa-2\\)"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {list: []}], throws: "unknown shape", why: "an unknown shape fails closed"},
+	]}
+	"factory substrate: an actor whose slot has no worker pool is refused": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-z", workerSelector: {}}, fy.substrate, fy.substrate.actorImage, null], throws: "no worker pool for slot worker-z"},
 	]}
 	"factory substrate: egressPolicyManifest injects Bearer only for Actor 1 and rejects non-443 or disallowed hosts": {suite: "factory", steps: [
 		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true}], holds: {

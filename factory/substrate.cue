@@ -80,6 +80,8 @@ import "strings"
 	evict:      #EvictConfig
 	cueMemGB:   #PositiveInt
 	slotWeight: #PositiveInt
+	macMemGiB:  #PositiveInt
+	systemReserveMiB: #PositiveInt
 	kind:       #SubstrateKind
 
 	atespace:  string & =~"^[a-z0-9-]+$"
@@ -168,6 +170,8 @@ import "strings"
 	_distinctActors:   (actors.implement.workerSlot != actors.verify.workerSlot) & true
 	_actor1Cred:       (actors.implement.injectCredential == true) & true
 	_actor2NoCred:     (actors.verify.injectCredential == false) & true
+	_cueFitsBesideVm:  (cueMemGB + vm.memoryGiB <= macMemGiB / 2) & true
+	_poolLimitsFitVm:  (workerPools.a.poolMemoryLimitsMiB + workerPools.b.poolMemoryLimitsMiB + systemReserveMiB <= vm.memoryGiB * 1024) & true
 	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.a.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
 	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.b.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
 }
@@ -180,7 +184,7 @@ substrate: #Substrate & {
 		vmType:    "vz"
 		arch:      "aarch64"
 		cpu:       4
-		memoryGiB: 12
+		memoryGiB: 24
 		disk:      60
 		runtime:   "docker"
 		mountDir:  "empty-ro"
@@ -194,8 +198,10 @@ substrate: #Substrate & {
 		swapAboveGB:  8
 		forSeconds:   60
 	}
-	cueMemGB:   52
+	cueMemGB:   40
 	slotWeight: 2
+	macMemGiB:  128
+	systemReserveMiB: 4096
 
 	kind: {
 		clusterName: "kind"
@@ -253,8 +259,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4480Mi"
-			poolMemoryLimitsMiB: 4480
+			limitsMemory:        "8704Mi"
+			poolMemoryLimitsMiB: 8704
 		}
 		b: {
 			name:                "factory-worker-b"
@@ -271,8 +277,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4480Mi"
-			poolMemoryLimitsMiB: 4480
+			limitsMemory:        "8704Mi"
+			poolMemoryLimitsMiB: 8704
 		}
 	}
 
@@ -282,7 +288,7 @@ substrate: #Substrate & {
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
 		cpuMillicores:        2000
-		actorMemoryBytes:     4294967296 // 4096 MiB = 4480 MiB - 384 MiB (strictly <= (4480 - 64) MiB)
+		actorMemoryBytes:     8589934592 // 8192 MiB = 8704 MiB - 512 MiB (strictly <= (8704 - 64) MiB)
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"
 		placeholderToken:     "placeholder-do-not-use"

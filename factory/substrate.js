@@ -121,7 +121,10 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
     throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
   }
   const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
-  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 4480;
+  if (!resolvedPool) {
+    throw new Error(`actorTemplate ${actorCfg.templateName}: no worker pool for slot ${actorCfg.workerSlot}`);
+  }
+  const poolLimitMiB = resolvedPool.poolMemoryLimitsMiB;
   const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
   if (defaults.actorMemoryBytes > maxActorMemBytes) {
     throw new Error(
@@ -705,4 +708,73 @@ export function resolveImplementModel(cliModel, substrateCfg = substrate) {
     throw new Error(`--model ${cliModel} is not one of ${m.allowed.join(", ")}`);
   }
   return cliModel;
+}
+
+/** Maps of an ActorTemplate the manifest owns whole: a key only the existing one holds there is a change. */
+const OWNED_MAPS = ["workerSelector.matchLabels"];
+
+/** The first path at which an existing ActorTemplate differs from the desired manifest, or null when it carries
+ * everything the manifest sets. Fields only the server adds (status, uid, resourceVersion, defaults) are ignored,
+ * except inside an owned map (workerSelector.matchLabels), where a non-empty extra key counts. A number and its
+ * decimal string are equal (protojson prints int64 as a string), and an empty value the server leaves out equals
+ * one the manifest holds. Arrays compare in order.
+ * @param {any} desired
+ * @param {any} existing
+ * @returns {string | null}
+ */
+export function actorTemplateDiff(desired, existing) {
+  const empty = (v) =>
+    v === undefined || v === null || v === "" ||
+    (Array.isArray(v) && v.length === 0) ||
+    (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
+  /** @returns {string | null} */
+  const walk = (d, e, path) => {
+    if (empty(d)) return empty(e) ? null : path;
+    if (Array.isArray(d)) {
+      if (!Array.isArray(e) || d.length !== e.length) return path;
+      for (let i = 0; i < d.length; i++) {
+        const r = walk(d[i], e[i], `${path}[${i}]`);
+        if (r !== null) return r;
+      }
+      return null;
+    }
+    if (typeof d === "object") {
+      if (typeof e !== "object" || e === null || Array.isArray(e)) return path;
+      for (const k of Object.keys(d)) {
+        const r = walk(d[k], e[k], path ? `${path}.${k}` : k);
+        if (r !== null) return r;
+      }
+      if (OWNED_MAPS.includes(path)) {
+        for (const k of Object.keys(e)) {
+          if (!(k in d) && !empty(e[k])) return `${path}.${k}`;
+        }
+      }
+      return null;
+    }
+    return String(d) === String(e) ? null : path;
+  };
+  return walk(desired, existing, "");
+}
+
+/** Refuses to delete an ActorTemplate while any actor lives in the atespace: names the template, the actors and
+ * the differing field. `actorsJson` is the parsed `ate get actors -o json` (a list, or an object holding one).
+ * @param {string} templateName
+ * @param {string} diffPath
+ * @param {any} actorsJson
+ * @returns {null}
+ */
+export function assertNoLiveActors(templateName, diffPath, actorsJson) {
+  // `ate get actors -o json` prints `{}` for none (protojson drops an empty list). Any other shape it is not known to print
+  // is refused, never read as "no actors": the check fails closed.
+  let list;
+  if (Array.isArray(actorsJson)) list = actorsJson;
+  else if (actorsJson && typeof actorsJson === "object" && Object.keys(actorsJson).length === 0) list = [];
+  else if (Array.isArray(actorsJson?.actors)) list = actorsJson.actors;
+  else if (Array.isArray(actorsJson?.items)) list = actorsJson.items;
+  else throw new Error(`actor-template ${templateName} differs at ${diffPath}, and the actor list has an unknown shape: not recreating it`);
+  if (list.length === 0) return null;
+  const names = list.map((a) => a?.metadata?.name ?? a?.name ?? "?");
+  throw new Error(
+    `actor-template ${templateName} differs at ${diffPath} but actors are live (${names.join(", ")}): not recreating it`,
+  );
 }
