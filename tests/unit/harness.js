@@ -540,3 +540,43 @@ export const ledgerPlan = (i) => ledgerDecision({ head: "c1", clean: true, treeS
 export const ledgerPathOf = (dir, id) => { try { return ledgerPath(dir, id); } catch (e) { return `refused: ${e.message}`; } };
 // The by-hand diff's per-file rule (select()'s skippable asks it) with no SQL files and no app facts.
 export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql: () => null, ...c });
+import { selectMode, stepsHash } from "../../harness/files/tests/scenarios/select.ts";
+export const modeOf = (i) => selectMode({ local: true, ...i });
+export const stepsOf = (s) => stepsHash(s);
+// The ledger mode end to end on a scratch app (a git repo, its own scenarios CUE): select() with the env a release pass has, ids a and b green or
+// failed as `failed` says, run twice over the same tree; what it wrote where.
+export async function ledgerRun(env, ran, failed) {
+  const sh = async (cwd, ...a) => { const o = await new Deno.Command("git", { args: a, cwd, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); return new TextDecoder().decode(o.stdout).trim(); };
+  const dir = await Deno.makeTempDir();
+  const home = `${dir}/home`;
+  try {
+    const app = `${dir}/app`;
+    await Deno.mkdir(`${app}/tests/scenarios`, { recursive: true });
+    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, "// runner\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios/schema.cue`, "package scenarios\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios/a.cue`, 'package scenarios\nx: 1\n');
+    await Deno.writeTextFile(`${app}/tests/slow.ts`, "// slow\n");
+    await sh(app, "init", "-q"); await sh(app, "add", "-A");
+    await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x");
+    const head = await sh(app, "rev-parse", "HEAD");
+    for (const k of Object.keys(env)) Deno.env.set(k, env[k].replace("$HEAD", head).replace("$DIR", dir));
+    Deno.env.set("HOME", home);
+    const { select } = await import("../../harness/files/tests/scenarios/select.ts");
+    await Deno.mkdir(`${dir}/ledger`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/ledger/b.json`, "{}");
+    const scenarios = [{ id: "a" }, { id: "b" }, { id: "c" }];
+    const log = console.log; console.log = () => {};
+    let sel;
+    try {
+      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, []);
+      sel.observe("a", "GET", "/x.js", "h1");
+      sel.commit(ran, failed);
+    } finally { console.log = log; }
+    const list = async (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
+    const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
+    return { run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: await list(`${dir}/ledger`), byHand: (await list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
+  } finally {
+    for (const k of Object.keys(env)) Deno.env.delete(k);
+    await Deno.remove(dir, { recursive: true });
+  }
+}

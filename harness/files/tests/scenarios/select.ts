@@ -405,6 +405,44 @@ function changedFiles(root: string): string[] | null {
     .filter((rel) => !rel.split("/").some((n) => apart.includes(n)) && !history.test(rel));
 }
 
+// How select() runs (PRONTO-3381), decided on plain facts: "gate" is the by-hand and rehearsal selection as always (INTEGRATE_LOCAL_DRIVERS=all
+// or SCENARIOS_REUSE, on a local door); "ledger" is a release pass that names a rehearsal ledger (SCENARIOS_LEDGER with its commit and
+// rehearsal) and nothing else: it observes what each scenario served and writes the ledger, and selects nothing, skips nothing, and writes none
+// of the by-hand per-scenario records; "off" is a no-op. Where both apply, "gate" is the mode and the ledger is written beside it.
+export function selectMode(i: { local: boolean; drivers?: string; reuse?: string; ledger?: string; ledgerCommit?: string; ledgerRehearsal?: string }): "off" | "gate" | "ledger" {
+  if ((i.drivers === "all" && i.local) || (!!i.reuse && i.local)) return "gate";
+  return i.ledger && i.ledgerCommit && i.ledgerRehearsal ? "ledger" : "off";
+}
+
+// The inputs a record is keyed by, for a caller that builds a PlanInput the way the records are keyed (the rehearse command):
+//   stepsHash(scenario)           a scenario's steps hash, as records hold it (`steps`);
+//   sharedOf(runner)              the key of what the scenarios' CUE holds beside the scenarios (null: it does not export);
+//   envHash(runner, shared)       the environment hash (`env`): Deno, SLOW, the shared key, and the runner, this file, the schema and slow.ts;
+//   treeKey(root)                 the app's files, by content (below);
+//   fullTreeKey(root, env, more)  what a record's `tree` holds: treeKey, `env`, the outside changes and the declared siblings, hashed; null where git cannot say.
+export const stepsHash = (s: unknown) => sha(JSON.stringify(s));
+export function sharedOf(runner: string): string | null {
+  const dir = join(dirname(fileURLToPath(runner)), "scenarios");
+  let files: string[];
+  try { files = [...Deno.readDirSync(dir)].filter((f) => f.isFile && f.name.endsWith(".cue")).map((f) => join(dir, f.name)).sort(); } catch { return null; }
+  const o = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "null" }).outputSync();
+  if (!o.success) return null;
+  return sharedKey(JSON.parse(new TextDecoder().decode(o.stdout)));
+}
+export function envHash(runner: string, shared: string): string {
+  const own = [fileURLToPath(runner), join(dirname(fileURLToPath(runner)), "scenarios", "select.ts"), join(dirname(fileURLToPath(runner)), "scenarios", "schema.cue"), join(dirname(fileURLToPath(runner)), "slow.ts")];
+  return sha([`deno ${Deno.version.deno}`, `slow ${Deno.env.get("SLOW") ?? ""}${Deno.env.get("SLOW_GATE") ? " gate" : ""}`, `shared ${shared}`, ...own.map(hashOf)].join("\n"));
+}
+export { treeKey };
+export function fullTreeKey(root: string, env: string, more: { outside?: string[] } = {}): string | null {
+  const t = treeKey(root);
+  // An app that reads its siblings (`more.outside`) is keyed by every sibling file its patterns name, as HEAD holds it.
+  let d: string[] | null = [];
+  if (more.outside?.length) { const files = siblingFiles(root); d = files === null ? null : declaredKeys(files, more.outside); }
+  const out = outsideKeys(changedFiles(root) ?? [], (f) => hashOf(join(root, f)), more.outside);
+  return t && d !== null ? sha([t, env, ...out, ...d].join("\n")) : null;
+}
+
 // `runner` is the runner's import.meta.url; `url` the door it runs against; `client`, the path
 // prefixes (relative to the app) of sources whose only effect on a scenario is the static assets it
 // loads; `more.derived`, the prefixes of sources that only build a generated file (judged in its turn) and
@@ -419,8 +457,11 @@ export function select<S extends Keyed>(runner: string, url: string, scenarios: 
   // SCENARIOS_REUSE (the rehearsal's, tests/rehearse.ts): the exact-tree records only, no diff: a scenario already
   // green on this very tree, slowed as it is slowed now, is not run again.
   const reuse = !!Deno.env.get("SCENARIOS_REUSE") && local;
-  const gate = (Deno.env.get("INTEGRATE_LOCAL_DRIVERS") === "all" && local) || reuse;
-  const all = !!Deno.env.get("SCENARIOS_ALL");
+  const mode = selectMode({ local, drivers: Deno.env.get("INTEGRATE_LOCAL_DRIVERS"), reuse: Deno.env.get("SCENARIOS_REUSE"), ledger: Deno.env.get("SCENARIOS_LEDGER"), ledgerCommit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), ledgerRehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") });
+  const gate = mode !== "off";
+  // Ledger mode only observes: every scenario runs (as under SCENARIOS_ALL), nothing is read from or written to the by-hand records.
+  const byHand = mode === "gate";
+  const all = !!Deno.env.get("SCENARIOS_ALL") || mode === "ledger";
   const none = {
     run: scenarios,
     cached: [] as S[],
@@ -430,27 +471,15 @@ export function select<S extends Keyed>(runner: string, url: string, scenarios: 
   };
   if (!gate) return none;
   const ledger = join(Deno.env.get("HOME") ?? "/tmp", ".cache", "pronto", "scenarios", basename(root));
-  const own = [fileURLToPath(runner), join(dirname(fileURLToPath(runner)), "scenarios", "select.ts"), join(dirname(fileURLToPath(runner)), "scenarios", "schema.cue"), join(dirname(fileURLToPath(runner)), "slow.ts")];
   // What the scenarios' CUE holds beside the scenarios (a stand-in's image, a shared constant the stack or the
   // runner reads, not a scenario's steps): the package's export less `scenarios`, an input of every scenario.
   // The scenarios' files are left out of the tree, so without it a stand-in moved from one version to another
   // left every scenario "cached" (an identity broker stand-in 0.2.3 → 0.2.4, PRONTO-184). Null when it does not
   // export, and then nothing is cached.
-  const shared = (() => {
-    const dir = join(dirname(fileURLToPath(runner)), "scenarios");
-    let files: string[];
-    try { files = [...Deno.readDirSync(dir)].filter((f) => f.isFile && f.name.endsWith(".cue")).map((f) => join(dir, f.name)).sort(); } catch { return null; }
-    const o = new Deno.Command(Deno.env.get("CUE") ?? "cue", { args: ["export", ...files, "--out", "json"], stdout: "piped", stderr: "null" }).outputSync();
-    if (!o.success) return null;
-    return sharedKey(JSON.parse(new TextDecoder().decode(o.stdout)));
-  })();
+  const shared = sharedOf(runner);
   if (shared === null) return none;
-  const env = () => sha([`deno ${Deno.version.deno}`, `slow ${Deno.env.get("SLOW") ?? ""}${Deno.env.get("SLOW_GATE") ? " gate" : ""}`, `shared ${shared}`, ...own.map(hashOf)].join("\n"));
-  // What the app's tree does not hold but its stack may serve: the files outside it that differ from main
-  // and are not documentation, by content: tool pins, the root's files, pronto/ (a stand-in's version). So a
-  // change there is never "cached green" (it hid two failing scenarios, 2026-11-03). Sibling apps' files are
-  // left out on purpose (PRONTO-870), unless the app lists them in `more.outside`.
-  const outside = () => outsideKeys(changedFiles(root) ?? [], (f) => hashOf(join(root, f)), more.outside);
+  const env = () => envHash(runner, shared);
+  // What the app's tree does not hold but its stack may serve: the changed files outside it (fullTreeKey), not as cached green (hid two failing scenarios, 2026-11-03).
   // An app that reads its siblings (`more.outside`) is keyed by every sibling file its patterns name, as HEAD holds it.
   const declared = () => {
     if (!more.outside?.length) return [];
@@ -460,14 +489,10 @@ export function select<S extends Keyed>(runner: string, url: string, scenarios: 
   // The sibling files the app reads, as they are now, digested: kept in a green run's record and compared by `skippable`,
   // so a sibling that moved on main re-runs the scenario on the diff path too, whose diff against main is then empty.
   const declaredOf = (d: string[] | null) => d === null ? null : d.length ? sha(d.join("\n")) : "";
-  const tree = () => {
-    const t = treeKey(root);
-    const d = declared();
-    return t && d !== null && sha([t, env(), ...outside(), ...d].join("\n"));
-  };
+  const tree = () => fullTreeKey(root, env(), more);
   const before = tree();
   if (!before) return none;
-  const stepsOf = (s: S) => sha(JSON.stringify(s));
+  const stepsOf = (s: S) => stepsHash(s);
   const keyOf = (s: S) => sha(before + JSON.stringify(s));
   // One record per scenario and per runner/toolchain (`env`): a gate of another checkout, ci's, a rehearsal's, each
 // with its own runner file, would overwrite one shared record and make every other's miss ("another runner").
@@ -554,7 +579,7 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     // Records the scenarios that ran green and forgets the ones that failed, but only on the tree the
     // run started from.
     commit(ran: string[], failed: string[]) {
-      for (const id of failed) try { Deno.removeSync(recordOf(id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+      if (byHand) for (const id of failed) try { Deno.removeSync(recordOf(id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
       // A rehearsal's ledger (rehearsalPlan): a failed scenario loses its record at once, before any other check; a green one is written only
       // when ledgerDecision allows (the folder, commit and rehearsal named, HEAD that commit, the app folder clean, the tree unchanged).
       const dir = Deno.env.get("SCENARIOS_LEDGER");
@@ -565,8 +590,8 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
         if (plan.skipped) console.log(`scenarios: the rehearsal ledger is not written: ${plan.skipped}`);
       }
       if (!treeSame) { console.log("scenarios: the tree changed during the run: no scenario is recorded green"); return; }
-      Deno.mkdirSync(ledger, { recursive: true });
-      for (const s of scenarios.filter((x) => ran.includes(x.id))) {
+      if (byHand) Deno.mkdirSync(ledger, { recursive: true });
+      for (const s of byHand ? scenarios.filter((x) => ran.includes(x.id)) : []) {
         const o = seen(s.id);
         const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
         Deno.writeTextFileSync(recordOf(s.id), JSON.stringify(rec));

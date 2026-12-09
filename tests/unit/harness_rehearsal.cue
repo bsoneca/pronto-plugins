@@ -124,6 +124,55 @@ cases: {
 		{call: "harness.concern", args: ["src/x.go", ["GET /"]], expect: "src/x.go is attributed to no scenario"},
 		{call: "harness.concern", args: ["store.go", [], {live: ["^store"]}], expect: "store.go is run by the app while the scenario does"},
 	]}
+	"which mode select() runs in: the gate as always, the ledger alone in a release pass, else none": {suite: "harness", steps: [
+		{call: "harness.modeOf", args: [{drivers: "all"}], expect: "gate"},
+		{call: "harness.modeOf", args: [{reuse: "1"}], expect: "gate"},
+		{call: "harness.modeOf", args: [{drivers: "all", ledger: "/l", ledgerCommit: "c", ledgerRehearsal: "r"}], expect: "gate", why: "both: the gate is the mode, the ledger is written beside it"},
+		{call: "harness.modeOf", args: [{ledger: "/l", ledgerCommit: "c", ledgerRehearsal: "r"}], expect: "ledger"},
+		{call: "harness.modeOf", args: [{ledger: "/l", ledgerCommit: "c"}], expect: "off", why: "no rehearsal id: nothing could be written"},
+		{call: "harness.modeOf", args: [{ledger: "/l", ledgerRehearsal: "r"}], expect: "off"},
+		{call: "harness.modeOf", args: [{}], expect: "off"},
+		{call: "harness.modeOf", args: [{local: false, drivers: "all"}], expect: "off", why: "a deployed door is never selected"},
+		{call: "harness.modeOf", args: [{local: false, ledger: "/l", ledgerCommit: "c", ledgerRehearsal: "r"}], expect: "ledger", why: "the ledger of a release pass does not depend on the door"},
+	]}
+	"ledger mode: a release pass under SCENARIOS_ALL with no drivers writes the green ids' ledger, drops the failed, skips nothing and writes no by-hand record": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a", "b"], ["b"]]},
+		{keep: "r"},
+		{get: "run", expect: ["a", "b", "c"], why: "nothing selected, nothing skipped"},
+		{use: "r"},
+		{get: "cached", expect: []},
+		{use: "r"},
+		{get: "ledger", expect: ["a.json"], why: "a written, b's older record removed, c did not run"},
+		{use: "r"},
+		{get: "byHand", expect: [], why: "the by-hand cache is not written in this mode"},
+		{use: "r"},
+		{get: "served", expect: ["GET /x.js"]},
+		{use: "r"},
+		{get: "assets", expect: {"/x.js": "h1"}},
+		{use: "r"},
+		{get: "commitOk", expect: true},
+		{use: "r"},
+		{get: "steps", expect: true, why: "the steps hash is the one stepsHash gives a caller"},
+	]}
+	"ledger mode off: no ledger variables, and a run with SCENARIOS_ALL alone does what it did": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1"}, ["a", "b"], ["b"]]},
+		{keep: "r"},
+		{get: "ledger", expect: ["b.json"], why: "the ledger is untouched"},
+		{use: "r"},
+		{get: "byHand", expect: []},
+		{use: "r"},
+		{get: "run", expect: ["a", "b", "c"]},
+	]}
+	"the by-hand gate still writes its records, and the ledger beside them when named": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a"], ["b"]]},
+		{keep: "r"},
+		{get: "byHand", expect: ["a."], why: "a green id's by-hand record (its env hash stripped), none for the failed"},
+		{use: "r"},
+		{get: "ledger", expect: ["a.json"]},
+	]}
+	"the steps hash is the sha-256 of the scenario's JSON": {suite: "harness", steps: [
+		{call: "harness.stepsOf", args: [{id: "a"}], expect: "8489a5deb454a360345c7868bca8672de92b446caf3d3b014af6a56e3d549d30"},
+	]}
 	"ONLY: unset runs every scenario, an absent id fails, ONLY_ABSENT=pass says it and goes on": {suite: "harness", steps: [
 		{call: "harness.onlyOf", args: [null, ["a", "b"], false], expect: {only: null, absent: [], fail: false}},
 		{call: "harness.onlyOf", args: ["a", ["a", "b"], false], expect: {only: ["a"], absent: [], fail: false}},
