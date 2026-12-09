@@ -1,21 +1,31 @@
 # pronto-factory actor image for Agent Substrate (ate.dev) gVisor WorkerPools.
-# Built from the repository root:
-#   docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .
+# Built from the repository root, with the trimmed pronto context (git archive of origin/main, see pronto-context.sh):
+#   factory/sandbox/actor/pronto-context.sh <pronto-checkout> <ctx-dir>
+#   docker build -f factory/sandbox/actor/Dockerfile --build-context pronto=<ctx-dir> \
+#     -t localhost:5001/pronto-factory-actor:local .
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG TARGETARCH
 ARG DENO_VERSION=2.5.0
 ARG CUE_VERSION=0.16.1
 ARG CUE_018_VERSION=0.18.0
-ARG MISE_VERSION=2026.12.5
+# sayt's launcher pins its own mise (sayt.sh) and looks for it in the sayt cache; this is the one mise in the image.
+ARG MISE_VERSION=2026.12.0
+ARG SAYT_VERSION=v0.49.7
+# Set to 0 to skip the offline proof of the warm gate (never for an image a run uses).
+ARG OFFLINE_CHECK=1
 ARG CLAUDE_CODE_VERSION=2.1.332
 ARG NODE_VERSION=22.23.5
 
-# Pinned by digest: the base image, Deno, CUE (both versions), mise, Node and the Claude Code native binary; each download is
-# checked against a committed SHA-256 before it is extracted or installed, and a version or architecture with no committed
-# digest fails the build. Bump a version and its digests together.
-# NOT pinned by digest: apt packages (Debian's signed repositories), and the remote modules `deno cache` and `cue mod get`
-# fetch further down.
+# Pinned by digest: the base image, Deno, CUE (both versions), mise (sayt's v2026.12.0), the sayt binary, Node and the Claude
+# Code native binary; each download is checked against a committed SHA-256 before it is extracted or installed, and a version
+# or architecture with no committed digest fails the build. Bump a version and its digests together. The ten tools the
+# brawl-chess gate runs (sayt, pronto, omnishell, mecha, bayt, cue, deno, task, nushell, caddy) are installed by `mise install`
+# from the app's mise.lock, which checks each download against the lock's checksum, and the sayt tree is compared with the
+# lock's tarball below.
+# NOT pinned by digest: apt packages (Debian's signed repositories), the remote modules `deno cache` and `cue mod get` fetch
+# further down, the app scripts' npm/jsr dependencies (exact versions, integrity from the registry, no committed lock), and
+# sayt's own tool stubs other than nu and task (nu.toml and task.toml carry checksums).
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
     ca-certificates \
     curl \
@@ -89,21 +99,37 @@ RUN case "${CUE_018_VERSION}/${TARGETARCH}" in \
   && rm -rf /tmp/cue018 /tmp/cue018.tar.gz \
   && chmod 0755 /usr/local/bin/cue-0.18
 
-# Pinned mise release binary
+# Non-root developer user, actor runner directory, and writable working directories
+RUN useradd -m -u 1000 -s /bin/bash dev \
+  && mkdir -p /work/repo /work/claude /cache-base /home/dev/.cache/deno /home/dev/.cache/cue /home/dev/.cache/sayt /home/dev/.local/share/mise \
+    /usr/local/lib/factory-actor \
+  && chown -R dev:dev /work /cache-base /home/dev/.cache /home/dev/.local
+
+# mise v2026.12.0 where sayt's launcher expects it ($XDG_CACHE_HOME/sayt/mise-v2026.12.0/mise); /usr/local/bin/mise is a link to it
 RUN case "${MISE_VERSION}/${TARGETARCH}" in \
-      2026.12.5/arm64) MISE_ARCH=arm64; MISE_SHA=6a229559d0f862ab0d336bea6878fe969b4833c3ee334506fb1c9b20c65365c6 ;; \
-      2026.12.5/amd64) MISE_ARCH=x64; MISE_SHA=144e9d71401f86e975375a1b466e8ee419f2e0c3f7a5d5d217e436545e1cc624 ;; \
+      2026.12.0/arm64) MISE_ARCH=arm64; MISE_SHA=bb784e9341029db819b14cbcd18ab3b9ae3741e3b9d8cd7a1eefcbb3c0a9767e ;; \
+      2026.12.0/amd64) MISE_ARCH=x64; MISE_SHA=b917962e5d89fb23b9b7ae313bcae836b8270f52a8627b2c62451bb36db0615c ;; \
       *) echo "no committed sha256 for mise ${MISE_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
     esac \
   && curl -fsSL "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${MISE_ARCH}" -o /tmp/mise \
   && echo "${MISE_SHA}  /tmp/mise" | sha256sum -c - \
-  && install -m 0755 /tmp/mise /usr/local/bin/mise \
+  && install -d -o 1000 -g 1000 "/home/dev/.cache/sayt/mise-v${MISE_VERSION}" \
+  && install -o 1000 -g 1000 -m 0755 /tmp/mise "/home/dev/.cache/sayt/mise-v${MISE_VERSION}/mise" \
+  && ln -s "/home/dev/.cache/sayt/mise-v${MISE_VERSION}/mise" /usr/local/bin/mise \
   && rm -f /tmp/mise
 
-# Non-root developer user, actor runner directory, and writable working directories
-RUN useradd -m -u 1000 -s /bin/bash dev \
-  && mkdir -p /work/repo /work/claude /cache-base /home/dev/.cache/deno /home/dev/.cache/cue /usr/local/lib/factory-actor \
-  && chown -R dev:dev /work /cache-base /home/dev/.cache
+# The sayt binary at the path the apps' saytw launcher checks ($XDG_CACHE_HOME/sayt/<version>-github/sayt-linux-<arch>); the digests
+# are the ones committed in apps/brawl-chess/saytw, so it never downloads. Bump with the app's SAYT_VERSION.
+RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
+      v0.49.7/arm64) SAYT_ARCH=arm64; SAYT_SHA=42d5e6126cd3b0cf0c3ec8d4fc27d28ecf17dfa6d331aa03549a1db2508e4b5c ;; \
+      v0.49.7/amd64) SAYT_ARCH=x64; SAYT_SHA=53169a1691fe6603f0390d3dac37f8af336b195697c7d85100ccdd89180bc042 ;; \
+      *) echo "no committed sha256 for sayt ${SAYT_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+  && curl -fsSL "https://github.com/bonisoft3/sayt/releases/download/${SAYT_VERSION}/sayt-linux-${SAYT_ARCH}" -o /tmp/sayt \
+  && echo "${SAYT_SHA}  /tmp/sayt" | sha256sum -c - \
+  && install -d -o 1000 -g 1000 "/home/dev/.cache/sayt/${SAYT_VERSION}-github" \
+  && install -o 1000 -g 1000 -m 0755 /tmp/sayt "/home/dev/.cache/sayt/${SAYT_VERSION}-github/sayt-linux-${SAYT_ARCH}" \
+  && rm -f /tmp/sayt
 
 COPY --chown=dev:dev factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
 
@@ -111,6 +137,8 @@ USER dev
 WORKDIR /work
 ENV HOME=/home/dev \
     PORT=8080 \
+    XDG_CACHE_HOME=/home/dev/.cache \
+    MISE_DATA_DIR=/home/dev/.local/share/mise \
     DENO_DIR=/home/dev/.cache/deno \
     DENO_NO_UPDATE_CHECK=1 \
     CUE_CACHE_DIR=/home/dev/.cache/cue \
@@ -164,5 +192,65 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
   && cue-0.18 mod tidy \
   && cd /work \
   && rm -rf /tmp/cue-warm
+
+# Warm the toolchain by running the real brawl-chess gate once, with network, on a throwaway copy of the pronto context
+# (BuildKit `--build-context pronto=<dir>`, a git archive of origin/main made by pronto-context.sh): the copy lives in /tmp inside
+# this one RUN and is deleted at its end, so only the caches stay in the layer: the mise installs and downloads, the sayt cache
+# (tool stubs for nu and task, the sayt tree), DENO_DIR and the cue module cache. Tools are installed by `mise install` from the
+# app's mise.lock (locked = true: each download is checked against the lock's checksum); the remote deno modules the app's scripts
+# import with --no-config are fetched by the gate itself.
+RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    cp -r /ctx /tmp/pronto-warm \
+    && cd /tmp/pronto-warm \
+    && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+    && cd apps/brawl-chess \
+    && export MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-warm \
+    && mise install \
+      'github:bonisoft3/sayt' 'github:bonisoft3/pronto' 'github:bonisoft3/omnishell' 'github:bonisoft3/mecha' \
+      'github:bonisoft3/bayt' 'github:cue-lang/cue' 'github:denoland/deno' 'github:go-task/task' \
+      'github:nushell/nushell' 'github:caddyserver/caddy' \
+    && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
+    && test -z "$(git status --porcelain --untracked-files=all)" \
+    && cd / && rm -rf /tmp/pronto-warm
+
+# The sayt tree's tool stub (sayt-full) carries no checksum; the same tarball is in the app's mise.lock. Compare what the stub
+# installed with the lock's tarball (sha256 from mise.lock, never from the download itself) and fail on any file that differs.
+RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    case "${TARGETARCH}" in arm64) SF=linux-arm64 ;; amd64) SF=linux-x64 ;; *) echo "no sayt-full arch for ${TARGETARCH}" >&2; exit 1 ;; esac; \
+    LOCK_SHA=$(awk -v p="github:bonisoft3/sayt\".\"platforms.${SF}\"" 'index($0,p){f=1;next} f&&/^checksum/{gsub(/.*sha256:|"/,"");print;exit}' /ctx/apps/brawl-chess/mise.lock); \
+    test -n "$LOCK_SHA"; \
+    curl -fsSL "https://github.com/bonisoft3/sayt/releases/download/${SAYT_VERSION}/sayt-${SF}.tar.gz" -o /tmp/sayt-full.tar.gz \
+    && echo "${LOCK_SHA}  /tmp/sayt-full.tar.gz" | sha256sum -c - \
+    && mkdir /tmp/sayt-full && tar -xzf /tmp/sayt-full.tar.gz -C /tmp/sayt-full --no-same-owner \
+    && cd /tmp/sayt-full \
+    && find . -type f | while read -r f; do \
+         want=$(sha256sum "$f" | cut -d' ' -f1); \
+         find "${MISE_DATA_DIR}/installs" -path '*sayt*' -type f -name "$(basename "$f")" -exec sha256sum {} + | grep -q "^${want}" \
+           || { echo "sayt-full: $f is not what the stub installed (or is missing)" >&2; exit 1; }; \
+       done \
+    && cd / && rm -rf /tmp/sayt-full /tmp/sayt-full.tar.gz
+
+# Offline proof: the same gate again on a fresh copy, with no network and mise offline, so a download the warm step missed
+# fails this build rather than a paid run. The copy is deleted in the same RUN; only caches it touched stay.
+RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
+    set -eu; \
+    if [ "${OFFLINE_CHECK}" = "1" ]; then \
+      cp -r /ctx /tmp/pronto-offline \
+      && cd /tmp/pronto-offline \
+      && git init -q && git add -A && git -c user.email=factory@pronto.invalid -c user.name=warm commit -qm warm \
+      && cd apps/brawl-chess \
+      && export MISE_OFFLINE=1 MISE_AUTO_INSTALL=false MISE_EXEC_AUTO_INSTALL=false MISE_TRUSTED_CONFIG_PATHS=/tmp/pronto-offline \
+      && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
+      && test -z "$(git status --porcelain --untracked-files=all)" \
+      && cd / && rm -rf /tmp/pronto-offline; \
+    fi
+
+# What an actor runs with: nothing installs or downloads on its own, and the checkout the controller clones to /work/repo is trusted.
+ENV MISE_AUTO_INSTALL=false \
+    MISE_EXEC_AUTO_INSTALL=false \
+    MISE_OFFLINE=1 \
+    MISE_TRUSTED_CONFIG_PATHS=/work/repo
 
 ENTRYPOINT ["deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"]

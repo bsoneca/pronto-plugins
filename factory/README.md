@@ -17,7 +17,7 @@ bin/pronto-factory substrate status
 bin/pronto-factory substrate up
 bin/pronto-factory substrate provision-secret
 bin/pronto-factory substrate verify-isolation
-bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <title>] [--description <desc>] [--dry-admit]
+bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-db <path>] [--projects-dir <path>] [--title <title>] [--description <desc>] [--dry-admit] [--timeout-min <n>] [--verify-timeout-min <n>] [--no-publish]
 ```
 
 - **ledger import** walks `~/.claude/projects/**/*.jsonl`, subagents' `agent-*.jsonl` included. One row per `message.id` (the last streamed record). Re-importing is idempotent.
@@ -29,7 +29,9 @@ bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-d
   - Actor 1 (`factory-actor-a`, pinned to `kind-worker` via `pronto.dev/node-slot=worker-a`) runs `claude -p` with `CLAUDE_CODE_OAUTH_TOKEN=placeholder-do-not-use`; `atenet-egress` injects the real Keychain-sourced Secret via `k8s-credential-provider` (`ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token`) only for `api.anthropic.com:443`.
   - Exported bundles are sanitized on the controller (`-c core.hooksPath=/dev/null`, `.github/`, `.gitleaks*` & `tools/factory/` gate-file refusal, literal token scan, `gitleaks`) before forwarding to Actor 2.
   - Actor 2 (`factory-actor-b`, pinned to `kind-worker2` via `pronto.dev/node-slot=worker-b`) runs Pronto mechanical gates and fail-closed isolation probes with **no** OAuth `replaceHeaders` injection.
-  - Actor image build (from repo root): `docker build -f factory/sandbox/actor/Dockerfile -t localhost:5001/pronto-factory-actor:local .` (BuildKit; the context filter is `factory/sandbox/actor/Dockerfile.dockerignore`)
+  - Deadlines: `--timeout-min` (default 45) covers Claude in Actor 1; `--verify-timeout-min` (default 45) is a separate deadline starting when Actor 2 is created. Each Actor 2 step has its target's `timeoutSec` (default 600) and `env` from the trusted base `tools/factory/config.json`, and its duration is recorded; a last step checks that Actor 2's `git rev-parse HEAD` is the verified head.
+  - Publish (controller, outside the sandbox, after verify passes; `--no-publish` skips it): pushes the verified branch `<key>/…` from the controller's verify clone to the `--repo` origin with `--force-with-lease=<expected>` only (never `--force`, a `+` refspec or `main`), refusing a branch origin has at a head the factory never pushed (`pushed_head` in the ledger). Opens a ready PR (`--base main --label no-automerge`; never `--auto`, never a merge) whose body lists each gate step with exit and duration and the head, or updates an existing own PR's body. Credentials: Keychain `pronto-factory-gh-<owner>-<repo>` when it exists, else `gh auth git-credential`. A publish failure exits 8 with `publish: …`; the JSON gains `pr`, `pushedHead`, `published` and `steps`. Pure logic: [`publish.js`](publish.js); effects: [`publish.ts`](publish.ts).
+  - Actor image build (from repo root, BuildKit; the context filter is `factory/sandbox/actor/Dockerfile.dockerignore`): `factory/sandbox/actor/pronto-context.sh <pronto-checkout> <ctx-dir>` exports a trimmed `git archive` of the checkout's `origin/main` (never the working tree: no `.git`, `.env*`, keys, `.claude`), then `docker build -f factory/sandbox/actor/Dockerfile --build-context pronto=<ctx-dir> -t localhost:5001/pronto-factory-actor:local .`. The build runs the real `apps/brawl-chess` gate (`./saytw generate`, `lint`, `UNIT_ALL=1 ./saytw test`) once with network on a throwaway copy of that context to warm the caches (mise installs of the ten gate tools from the app's `mise.lock`, the sayt cache, `DENO_DIR`, the cue cache), then again under `RUN --network=none` and fails if anything needs the network. The sayt binary and sayt's mise v2026.12.0 are checksum-pinned in the Dockerfile; the image has one mise. The final `ENV` turns mise auto-install off, sets `MISE_OFFLINE=1` and `MISE_TRUSTED_CONFIG_PATHS=/work/repo`. Rebuild when the app's `mise.lock`, its sayt version or its cue dependencies move. Still unpinned: apt packages, the app scripts' npm/jsr dependencies, the `deno cache` and `cue mod get` fetches, and sayt's tool stubs other than nu and task.
 
 ## Files
 
@@ -37,6 +39,7 @@ bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-d
 - [`config.cue`](config.cue) / [`config.json`](config.json) — spend caps, VM & job sizes, admit/evict thresholds, egress allow-list, slot weight.
 - [`substrate.cue`](substrate.cue) / [`substrate.json`](substrate.json) — multi-node `kind` cluster, `WorkerPool`, `ActorTemplate`, least-privilege `EgressPolicy`, and isolation thresholds.
 - [`substrate.js`](substrate.js) / [`substrate.ts`](substrate.ts) — pure manifest/placement/isolation logic & effectful multi-node CLI (`status`, `up`, `provision-secret`, `verify-isolation`, `run`).
+- [`publish.js`](publish.js) / [`publish.ts`](publish.ts) — publish plan, push/PR arguments and PR body / their effects.
 - [`ledger.js`](ledger.js) / [`ledger.ts`](ledger.ts) — pure ledger rules / CLI & SQLite (`requests` + `attempts`).
 - [`vm.js`](vm.js) / [`vm.ts`](vm.ts) — pure Colima config & isolation checks / VM lifecycle.
 - [`spike/`](spike/) — `checks.cue`, `checks.json`, `spike.js`, `spike.ts`.
