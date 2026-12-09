@@ -241,7 +241,7 @@ substrate: #Substrate & {
 	}
 
 	workerImage: "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:5001/pronto-factory-actor@sha256:f778eaa2bf71f9b93252222b9ad805ee187e755835c73a3f2832f691614ccbe7"
+	actorImage:  "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
 
 	workerPools: {
 		a: {

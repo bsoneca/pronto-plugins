@@ -1406,8 +1406,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   };
   const PUBLISH_BUDGET_MIN = 10;
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
-  let deadlineMs = Date.now() + timeoutMin * 60_000;
-  let deadlineMin = timeoutMin;
+  // Until Claude starts, the setup (actor create, repo copy, the image check) has its own budget: --timeout-min is Claude's alone
+  // (attempt 5 of PRONTO-946 lost ~5 of its 25 minutes to the setup before Claude ran, and the watcher's abort pre-empted the transcript).
+  const SETUP_BUDGET_MIN = 15;
+  let deadlineMs = Date.now() + SETUP_BUDGET_MIN * 60_000;
+  let deadlineMin = SETUP_BUDGET_MIN;
+  // One line per phase on stderr (elapsed seconds, no secrets), so a quiet run says where it is.
+  const runStarted = Date.now();
+  const progress = (msg: string): void => console.error(`[run ${key}] +${Math.round((Date.now() - runStarted) / 1000)}s ${msg}`);
   const watcher = setInterval(async () => {
     // Memory is sampled before the deadline is looked at: a run already past its deadline can still be evicted (sticky), never missed.
     try {
@@ -1498,8 +1504,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   Deno.addSignalListener("SIGTERM", sigHandler);
 
   try {
+    progress("admitted; preparing the namespace, atespace and actor templates");
     await ensureNamespaceAndAtespace(transport, profile);
     await ensureActorTemplates(transport, profile);
+    progress("actor templates ready; creating Actor 1");
     // Registered before the create: the Secret holds the real token, so a half-applied create is still deleted.
     secretProvisioned = true;
     await track(() => provisionClaudeSecret(transport, profile, claudeToken));
@@ -1513,7 +1521,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       injectCredential: true,
       createdActors,
     }));
+    progress(`Actor 1 ${actorA} resumed; starting its proxy`);
     proxyA = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorA, activeProxies));
+    progress("Actor 1 proxy ready; copying the repo");
 
     const mainBundle = join(tmpDir, "main.bundle");
     const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead);
@@ -1539,6 +1549,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
+    progress("Actor 1 repo ready; checking the image's hatch-src cache");
     // Before any spend: main's hatch-src lockfile must be the one the image's npm cache was warmed with (sandbox/actor/hatch-deps.sh).
     const depsA = await hatchDepsFailure(proxyA.url, phase.signal);
     if (depsA !== null) {
@@ -1547,12 +1558,18 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
     const claudeCmd = `claude -p --model ${shellQuote(model)} --max-budget-usd ${capDecision.cap} --output-format json --permission-mode bypassPermissions`;
+    // --timeout-min starts here. The watcher's deadline is a minute later, so the process's own timeout fires first and the run still
+    // reads the transcript (a watcher abort skips it).
+    deadlineMs = Date.now() + (timeoutMin + 1) * 60_000;
+    deadlineMin = timeoutMin;
+    progress(`claude starting (model ${model}, timeout ${timeoutMin} min)`);
     const claudeProc = await actorRunProcess(proxyA.url, {
       command: claudeCmd,
       cwd: "/work/repo",
       stdin: brief,
       timeoutMs: timeoutMin * 60_000,
     }, { abortSignal: phase.signal });
+    progress(`claude finished (code ${claudeProc.code}${claudeProc.timedOut ? ", timed out" : ""})`);
 
     // The implement deadline stops counting here: transcript extraction, import, bundle export, gitleaks and teardown get their own budget.
     newPhase();
@@ -1564,8 +1581,12 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     reason = parsed.reason;
     costUsd = parsed.costUsd;
     session = parsed.session;
+    if (claudeProc.timedOut) {
+      exitCode = 7;
+      reason = `claude ran out of its --timeout-min (${timeoutMin} min)`;
+    }
 
-    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch(() => {});
+    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [claudeToken])}`));
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
     // and the run reports the ledger's list price beside Claude's own figure (they differ only if one of them is wrong).
     try {
@@ -1583,6 +1604,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
+    progress("transcript read; checking what Claude left");
     // The same check on what Claude left: a change to hatch-src's dependencies fails here, before Actor 2 is created.
     const depsA2 = await hatchDepsFailure(proxyA.url, phase.signal);
     if (depsA2 !== null) {
@@ -1592,6 +1614,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
+    progress("exporting Actor 1's commits");
     // Export Actor 1 delta bundle (`main..slugBranch`) and sanitize on controller before forwarding to Actor 2
     const countProc = await actorRunProcess(proxyA.url, {
       command: `git -c safe.directory=/work/repo -C /work/repo rev-list --count main..${shellQuote(slugBranch)}`,
@@ -1723,6 +1746,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     phase.signal.throwIfAborted();
     deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
     deadlineMin = verifyTimeoutMin;
+    progress("Actor 2 creating");
     await track(() => createAndResumeActor({
       transport,
       profile,
@@ -1769,6 +1793,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
+    progress("Actor 2 repo ready; checking the image's hatch-src cache");
     // The image's npm cache was warmed for one hatch-src lockfile; a checkout with another fails here by name.
     const depsB = await hatchDepsFailure(proxyB.url, phase.signal);
     if (depsB !== null) {
@@ -1788,6 +1813,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         timeoutMs: step.timeoutMs,
       }, { abortSignal: phase.signal });
       stepResults.push({ name: step.cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr, durationMs: Date.now() - t0 });
+      progress(`gate step "${step.cmd.slice(0, 60)}" exit ${r.code} in ${Math.round((Date.now() - t0) / 1000)}s`);
       if (r.code !== 0) break;
     }
     // The head Actor 2 verified is the head the controller publishes: one more step, checked against the controller's own rev-parse.
@@ -1800,7 +1826,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       stepResults.push({ name: "git rev-parse HEAD (= verified head)", ok: same, code: same ? 0 : 1, stderr: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, durationMs: Date.now() - t0 });
     }
     const wfSummary = evaluateWorkflowRun(stepResults);
+    progress(`gate ${wfSummary.ok ? "passed" : "failed"}; running the isolation probes`);
     const isoSummary = await runIsolationProbeSuite(proxyB.url);
+    progress(`isolation probes ${isoSummary.passed ? "passed" : "failed"}`);
 
     if (!wfSummary.ok || !isoSummary.passed) {
       exitCode = 6;
