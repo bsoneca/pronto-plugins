@@ -518,6 +518,88 @@
             }
         ]
     },
+    "journey": {
+        "composites": [
+            "Lane",
+            "PullRequest",
+            "Release",
+            "Flip"
+        ],
+        "links": [
+            {
+                "from": "ready",
+                "to": "Lane",
+                "says": "the session pulls the issue",
+                "keys": [
+                    "issue.moves.opened.ready",
+                    "lane.states"
+                ]
+            },
+            {
+                "from": "Lane",
+                "to": "review",
+                "says": "pull request opened",
+                "keys": [
+                    "lane.states",
+                    "issue.moves.opened.implementing"
+                ]
+            },
+            {
+                "from": "review",
+                "to": "PullRequest",
+                "says": "checks and automerge",
+                "keys": [
+                    "issue.moves.merged.review",
+                    "pr.states"
+                ]
+            },
+            {
+                "from": "PullRequest",
+                "to": "merged",
+                "says": "merged",
+                "keys": [
+                    "pr.states",
+                    "issue.moves.merged.review"
+                ]
+            },
+            {
+                "from": "merged",
+                "to": "Release",
+                "says": "release-cron",
+                "keys": [
+                    "issue.moves.released.merged",
+                    "release.states"
+                ]
+            },
+            {
+                "from": "Release",
+                "to": "live",
+                "says": "released",
+                "keys": [
+                    "release.states",
+                    "issue.moves.released.merged"
+                ]
+            },
+            {
+                "from": "live",
+                "to": "Flip",
+                "says": "flag turned on",
+                "keys": [
+                    "issue.moves.flipped.live",
+                    "issue.doneKinds"
+                ]
+            },
+            {
+                "from": "Flip",
+                "to": "done",
+                "says": "on for everyone",
+                "keys": [
+                    "issue.moves.flipped.live",
+                    "issue.dones"
+                ]
+            }
+        ]
+    },
     "notify": {
         "rules": [
             {

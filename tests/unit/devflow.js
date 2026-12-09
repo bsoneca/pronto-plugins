@@ -25,7 +25,7 @@ import { marksOf } from '../../devflow/replay.js';
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, journeyDiagram, JOURNEY_LINKS, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, journeyDiagram, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -409,7 +409,7 @@ export function journeyDrift() {
 }
 
 /** The journey against workflow.json: a state for each issue state (the machine's `issue.moves` states and ends), each of the three done kinds named in the legend and on a transition into
- * `done`, a state for each lane, pull request and release state, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
+ * `done`, a state for each lane and release state, the pull request one state with a note of its guards in order and no inner arrow, one transition for each pair, `done` the only state to the end, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
 export function journeyShape() {
   const w = workflowJson();
   const text = journeyDiagram(w);
@@ -434,11 +434,15 @@ export function journeyShape() {
     doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.includes(k) && k !== 'flip'),
     flipEnds: intoDone.includes('flipped'),
     laneMissing: Object.keys(w.lane.states).filter((n) => !has(`    state "${n}" as ${idOf('lane', n)}`)),
-    prMissing: w.pr.states.map((s) => s.name).filter((n) => !has(`    state "${n}" as ${idOf('pr', n)}`)),
+    prNote: lines.includes(`    guards, first that holds: ${w.pr.states.map((s) => s.name).join(', ')}`) && lines.includes('    detail: pr-machine.md'),
+    prInner: lines.filter((l) => /pr_/.test(l)).length,
+    oneEdgePerPair: lines.filter((l) => /^  \w+ --> \w+: /.test(l)).length === new Set(lines.filter((l) => /^  \w+ --> \w+: /.test(l)).map((l) => l.split(': ')[0])).size,
+    flipOut: lines.filter((l) => /^  Flip --> /.test(l)),
+    doneOut: lines.filter((l) => /^  i_done --> /.test(l)),
     releaseMissing: Object.keys(w.release.states).filter((n) => !has(`    state "${n}" as ${idOf('rel', n)}`)),
     releaseEdges: Object.entries(w.release.states).flatMap(([n, s]) => (s.next ?? []).map((m) => `    ${idOf('rel', n)} --> ${idOf('rel', m)}`)).filter((l) => !has(l)),
-    links: JOURNEY_LINKS.length,
-    linksMissing: JOURNEY_LINKS.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
+    links: w.journey.links.length,
+    linksMissing: w.journey.links.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
     threw,
     heading: lines[0] === '# The journey of a piece of work',
     link: text.includes('(pr-machine.md)'),
