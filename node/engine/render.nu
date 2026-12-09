@@ -5,6 +5,7 @@
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
 use scratch.nu
+use layout.nu
 use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
@@ -155,7 +156,7 @@ export def migrate-environment [dir: string, compose: record]: nothing -> record
 # What upstream's main unifies into the release package, and what its render-manifests adds: the
 # roles and doors of .pronto/cluster.json, the runtime's services, the images pushed (`pushed`, by
 # service: {tag, digest}), the auth settings, and migrate's environment. A seed that restates
-# (services/database/migrations/901_seed_restate.sql) says so, as upstream's with U-D does.
+# (901_seed_restate.sql in the migrations folder, services/database/migrations or .pronto/database/migrations from pronto 1.34) says so, as upstream's with U-D does.
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
@@ -182,7 +183,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	} else { {} }
 	# meta.events: compose runs vector and the lake writer, so the data says so (upstream's main does the same: the writer's volume is at its default size).
 	let events = if "vector" in ($compose.services | columns) { {events: {}} } else { {} }
-	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
+	let restate = if (layout migrations-dir --app $dir | path join 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
 	let inputs = ($dir | path join .pronto check-inputs.json)
 	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
