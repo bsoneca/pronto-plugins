@@ -19,7 +19,7 @@ use std/assert
 use runtime.nu [validated_pins]
 
 # The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
-# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb; module v1.34.1 on runtime 1.34.0: the same release that replaces the migrate service's PRONTO_DEPLOYMENT, held by the flagged fixture), each with its own PRONTO_RUNTIME.
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb; module v1.34.1 on runtime 1.34.0: the same release that replaces the migrate service's PRONTO_DEPLOYMENT, held by the flagged fixture; module v1.36.1 on runtime 1.36.0: the same with the initdb script doubled by upstream), each with its own PRONTO_RUNTIME.
 def pronto-pin []: nothing -> string {
 	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
 	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
@@ -36,6 +36,12 @@ def has-deployments []: nothing -> bool {
 def has-migrate-deployment []: nothing -> bool {
 	let v = (pronto-pin | split row "." | each { into int })
 	($v.0 * 1000 + $v.1) >= 1034
+}
+
+# Whether the pin's upstream hands the kubelet its initdb script with every `$` doubled itself (1.36 on: k8s.cue's #Verbatim, bonisoft3/pronto#31); before, only the engine's does.
+def has-verbatim-script []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1036
 }
 
 # Whether the pin has upstream's named release (1.29 on): its release is told the deployment's name (`--name`), the data carries `App.name`, and `App.namespace` is always the name.
@@ -322,12 +328,15 @@ def restore-door-upstreams [o: record, own: list]: nothing -> record {
 
 # The initdb Job's script as upstream renders it: the engine's wait for the database to take a connection (node.cue's
 # #TuneInitdb), undone only where the script begins with it. The engine hands the kubelet the script with every `$` doubled (it reads `$$` as `$`),
-# so it is undoubled first: upstream's script before bonisoft3/pronto#31, which every validated pin renders. A pin whose upstream doubles it too shows here as a change.
+# so it is undoubled first: upstream's script before bonisoft3/pronto#31 (pins before 1.36). A pin whose upstream doubles it too (1.36 on) is compared doubled, as it is.
+# From 1.36 upstream doubles the script itself, so both sides are doubled and are compared as they are: the engine's wait is doubled to match, nothing is undoubled.
 def restore-initdb-wait [o: record]: nothing -> record {
 	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+	let doubled = (has-verbatim-script)
+	let wait = if $doubled { $wait | str replace -a '$' '$$' } else { $wait }
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
-			let ran = if ($c | get -o command | default [] | length) == 3 { $c.command.2 | str replace -a '$$' '$' } else { "" }
+			let ran = if ($c | get -o command | default [] | length) == 3 { if $doubled { $c.command.2 } else { $c.command.2 | str replace -a '$$' '$' } } else { "" }
 			if ($c | get -o command | default [] | length) == 3 and ($c.command.1 == "-c") and ($ran | str starts-with $wait) {
 				# and the replay of the app's raw migrations (PRONTO-2251), placed before upstream's `exit 0` on an already built database
 				let script = ($ran | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n(?:    [^\n]*\n)+  done\n' "")

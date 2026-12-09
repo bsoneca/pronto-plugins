@@ -73,7 +73,13 @@ const exports = {
 # that declares flags as "dev" (`migrate-env`'s second argument is the deployment released), and the engine does the same (render.nu's release-data, for every pin: the Job reads the flags' defaults of the deployment it runs as); the
 # contract test's flagged fixture holds it. The airlock's ledger upgrade is no longer a Job of its own (`airlock-upgrade` is gone from k8s/, which the engine refuses an airlock for anyway), initdb's replay list takes the
 # extensions, functions and validations files too (the text the engine's #TuneInitdb goes before is unchanged), and a Job's name past 63 characters is refused by upstream's schema. Module v1.34.0 names tool 1.33.0, which was not checked: never pin it, pin v1.34.1, which names tool 1.34.0 (the `1.34.0` entry below is that tool; `1.34.1` the module and the tool an app's mise may pin beside it).
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1"]
+# 1.36.0 to 1.36.1 (checked: module v1.36.1, tool 1.36.0, whose k8s/ are the same files as the module's; module v1.36.0 names tool 1.35.0 and 1.35.x was not checked: never pin them, pin v1.36.1). Upstream's k8s/ between v1.34.1 and v1.36.1:
+# (1) `#Verbatim` (k8s/schema/k8s.cue) doubles every `$` of the initdb Job's script, and of the airlock's daprd command, so the kubelet's `$$` to `$` hands bash the script as written (bonisoft3/pronto#31, which the engine's #TuneInitdb
+# had patched since 1.32): from 1.36 upstream's script arrives doubled, which #TuneInitdb reads as already doubled (no lone `$`), undoubles, tunes and doubles once; the contract test compares a doubled upstream with the engine's doubled output as it is.
+# (2) the initdb script's replay list reads the applied names as `case ' ... '` filtered to `NNN_name.sql` files, and its timer-interpreter guard is gone: the text #TuneInitdb goes before (`exit 0` / `source docker-entrypoint.sh`, `docker_process_init_files`) is unchanged.
+# (3) `runtime-services` takes the app's facts and leaves out `hostOnlyServices`, and any compose service with `scale: 0`: the engine passes its facts from 1.36 (`has-host-only-services`), so a release runs the same services upstream's does.
+# (4) the airlock's daprd is doubled too (the engine refuses an airlock). Nothing else of k8s/ changed (release.nu's other exports, release-schema.nu and the Jobs' names are the same).
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
@@ -119,8 +125,20 @@ def call [fn: string, body: string, payload: any]: nothing -> any {
 }
 
 # upstream's runtime-services: the services of the compose project the release runs, with their environment.
-export def runtime-services [compose: record]: nothing -> record {
-	(call runtime-services 'runtime-services $p | to json' $compose).stdout | from json
+# From 1.36 upstream's takes the app's facts (`.pronto/cluster.json`) as a second argument and leaves out the services they name as `hostOnlyServices` (a service with `scale: 0` is left out from the compose alone).
+export def runtime-services [compose: record, facts: record = {}]: nothing -> record {
+	if (has-host-only-services) {
+		(call runtime-services 'runtime-services $p.compose $p.facts | to json' {compose: $compose, facts: $facts}).stdout | from json
+	} else {
+		(call runtime-services 'runtime-services $p | to json' $compose).stdout | from json
+	}
+}
+
+# Whether the runtime is 1.36 or later: its `runtime-services` takes the app's facts, whose `hostOnlyServices` it leaves out.
+export def has-host-only-services []: nothing -> bool {
+	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
+	if ($v | is-empty) { return true }
+	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1036
 }
 
 # upstream's auth-provider-environment: the OIDC settings, secrets and their digest of the auth service's environment.

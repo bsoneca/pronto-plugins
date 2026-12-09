@@ -1,0 +1,15 @@
+(app) {
+  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar
+  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\.0(-alpha1)?(/|$)
+  handle @daprapi {
+    respond 404
+  }
+  handle /img/* {
+    respond 200
+  }
+}
+
+:{$PORT:8080} {
+  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}
+  import app
+}

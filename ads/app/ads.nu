@@ -1,6 +1,9 @@
 # The ads host's generate step, run by the rule pronto/ads.cue adds, after
 # pronto's writer. Written by pronto-ads; regenerated, do not edit.
 
+# Where pronto wrote the door's Caddyfile, on either layout (pronto-plugins' common/layout, written into the app as pronto/layout.nu).
+use ../../common/layout.nu
+
 const begin = "  # pronto-ads:begin — the publisher's ads.txt, which AdSense reads to know the site is theirs"
 const end = "  # pronto-ads:end"
 
@@ -96,7 +99,7 @@ export def route [module: string] {
 			$end
 		]
 	}
-	let all = open --raw docker/Caddyfile | lines
+	let all = open --raw (layout caddyfile) | lines
 	let from = $all | enumerate | where item == $begin | get index.0?
 	let to = $all | enumerate | where item == $end | get index.0?
 	let lines = if $from == null or $to == null { $all } else { [...($all | first $from) ...($all | skip ($to + 1))] }
@@ -107,5 +110,5 @@ export def route [module: string] {
 	# Another host's block ends with its end marker, which is no comment of this route's.
 	let start = $at - ($lines | first $at | reverse | take while {|l| ($l | str starts-with "  #") and not ($l | str ends-with ":end")} | length)
 	let lines = [...($lines | first $start) ...$route ...($lines | skip $start)]
-	frame $lines ($adsense.publisher | is-not-empty) | str join "\n" | $"($in)\n" | save-changed docker/Caddyfile
+	frame $lines ($adsense.publisher | is-not-empty) | str join "\n" | $"($in)\n" | save-changed (layout caddyfile)
 }

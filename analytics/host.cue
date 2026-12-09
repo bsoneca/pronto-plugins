@@ -159,8 +159,9 @@ _configPath: "shell/hatches/analytics/config.js"
 					"""
 			}
 		}
-		"analytics/analytics.nu": {seed: false, text: _analyticsNu}
+		"analytics/analytics.nu": {seed: false, text: strings.Replace(_analyticsNu, "use ../common/layout.nu", "use ../pronto/layout.nu", 1)}
 		"pronto/exports.nu": {seed: false, text: common.exportsNu}
+		"pronto/layout.nu": {seed: false, text: common.layoutNu}
 		"analytics/standin.ts": {seed: false, text: _standinTs}
 		// The views and role as a raw migration (list it in code: state: rawMigrations), empty until
 		// the first generate writes the app's.

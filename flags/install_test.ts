@@ -15,7 +15,8 @@ Deno.test("an app gets flags in its own package, and keeps its spec", async () =
   eq(plugin.includes("__PACKAGE__"), false, "no placeholder left");
   const spec = await Deno.readTextFile(`${app}/flags_spec.cue`);
   eq(spec.split("\n")[0], "package shop", "the spec's package");
-  for (const f of ["flags/flags.nu", "pronto/flags.cue"]) await Deno.stat(`${app}/${f}`);
+  for (const f of ["flags/flags.nu", "pronto/flags.cue", "pronto/layout.nu"]) await Deno.stat(`${app}/${f}`);
+  eq((await Deno.readTextFile(`${app}/flags/flags.nu`)).includes("use ../pronto/layout.nu\n"), true, "flags.nu imports the layout resolver the app holds beside exports.nu");
   await Deno.writeTextFile(`${app}/flags_spec.cue`, spec + "// the app's own\n");
   await Deno.writeTextFile(`${app}/flags_plugin.cue`, "edited\n");
   await install(app);

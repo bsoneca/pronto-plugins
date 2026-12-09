@@ -16,4 +16,6 @@ async function write(path: string, text: string) {
 }
 
 await write("pronto/doorguard.cue", await Deno.readTextFile(`${here}app/pronto_doorguard.cue`));
-await write("doorguard/guard.ts", `// copied by pronto-doorguard from doorguard/guard.ts — do not edit\n${await Deno.readTextFile(`${here}guard.ts`)}`);
+await write("doorguard/guard.ts", `// copied by pronto-doorguard from doorguard/guard.ts — do not edit\n${(await Deno.readTextFile(`${here}guard.ts`)).replace(/(\.\.\/)+common\/layout\.ts/, "../pronto/layout.ts")}`);
+// Where pronto wrote the door's Caddyfile, on either layout (common/layout.ts), which guard.ts reads.
+await write("pronto/layout.ts", await Deno.readTextFile(`${here}../common/layout.ts`));

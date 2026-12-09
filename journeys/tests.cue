@@ -444,3 +444,8 @@ _lateMulti: #Journeys & {
 		browse: {owner: "growth", moments: ["cart.view"], slo: availability: 99}
 	}
 }
+
+// The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
+layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
+layoutImported: strings.Contains(_h.files["journeys/journeys.nu"].text, "use ../pronto/layout.nu\n") & true
+layoutNotSourcePath: !strings.Contains(_h.files["journeys/journeys.nu"].text, "common/layout.nu") & true

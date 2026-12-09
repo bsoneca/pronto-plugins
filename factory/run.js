@@ -131,16 +131,30 @@ export function parseClaudeResult(stdoutText, processExit = 0) {
   return { exit: 0, reason: null, costUsd, session, subtype, text };
 }
 
+/** mise and tool-version config in every place mise reads it from (`mise.toml`, `.mise.toml`, `mise.<env>.toml`, `.mise.<env>.toml`, `mise.local.toml`,
+ * `mise.lock` and `mise.<platform>.lock`, `.mise/config.toml`, `mise/config.toml`, `.config/mise.toml`, everything under `.config/mise/`, `.tool-versions`).
+ * Pin bumps (`cue.mod/`, `mise*.lock`) are refused on purpose: the factory never moves the framework's pins; a person does, in their own PR. */
+const MISE_CONFIG = String.raw`\.?mise(?:\.[^/]+)?\.(?:toml|lock)|\.?mise/config(?:\.[^/]+)?\.toml|\.config/mise(?:\.[^/]+)?\.toml|\.config/mise/.*|\.rtx(?:\.local)?\.toml|\.tool-versions`;
+
 /** Everything under pronto's `tools/factory/` that builds or launches the factory gate (CUE sources and module, the verb config,
- * the target script, the saytw launcher, sayt and mise config; the repo-root mise config too, which mise reads as a parent of the gate), matched case-insensitively on the repo-relative path. */
-const GATE_PATH = /^(?:tools\/factory\/(?:[^/]+\.cue|cue\.mod\/.*|config\.json|target\.[jt]s|saytw|\.say\.[^/]+|\.?mise(?:\.local)?\.toml|\.config\/mise\.toml|\.tool-versions)|\.?mise(?:\.local)?\.toml|\.tool-versions)$/i;
+ * the target script, the saytw launcher, sayt and mise config), the repo-root mise config (mise reads it as a parent of the gate) and an app's own
+ * launcher, sayt, mise and `cue.mod/` files, matched case-insensitively on the repo-relative path. */
+const GATE_PATH = new RegExp(
+  `^(?:tools/factory/(?:[^/]+\\.cue|cue\\.mod/.*|config\\.json|target\\.[jt]s|saytw|\\.say\\.[^/]+|${MISE_CONFIG})` +
+    `|${MISE_CONFIG}` +
+    `|apps/[^/]+/(?:saytw(?:\\.ps1)?|\\.say\\.[^/]+|cue\\.mod/.*|${MISE_CONFIG}))$`,
+  "i",
+);
 
 /** Publish gate (step 5): refuses any change under `.github/`, any scanner config/ignore file (`.gitleaksignore`, `.gitleaks.toml`),
- * the factory's own gate (`tools/factory/*.cue`, `cue.mod/`, `config.json`, `target.ts|js`, `saytw`, `.say.*`, mise config and `.tool-versions`, also at the repo root: they supply
+ * the factory's own gate (`tools/factory/*.cue`, `cue.mod/`, `config.json`, `target.ts|js`, `saytw`, `.say.*`, mise config and `.tool-versions`, also at the repo root and in an app's folder (`apps/<app>/saytw`, `saytw.ps1`, `.say.*`, mise config and lock, `.tool-versions`, `cue.mod/`): they supply
  * the verify verbs and launch the gate of later runs, so a run must not edit its own future gate), any gitleaks finding, or an empty diff, and avoids opening a duplicate PR when one already exists on the branch.
- * @param {{ changedFiles?: string[], secretFindings?: number, existingPr?: number | null }} opts
+ *
+ * With `targets` (the admitted targets' repo-relative folders, e.g. `["apps/brawl-chess"]`) every changed file must sit under one of them: pronto's ci runs
+ * head code of a draft PR outside an app (`infra/gcp/saytw`, `tools/cd/pause-latch`) on the owner's runners, so the factory publishes only what the gate verified.
+ * @param {{ changedFiles?: string[], secretFindings?: number, existingPr?: number | null, targets?: string[] | null }} opts
  */
-export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr = null }) {
+export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr = null, targets = null }) {
   const files = changedFiles.map((f) => String(f).replace(/^\.\/+/, ""));
   if (files.length === 0) {
     return { ok: false, action: "refuse", reason: "no changed files to publish" };
@@ -156,6 +170,13 @@ export function checkPublish({ changedFiles = [], secretFindings = 0, existingPr
   const gateFiles = files.filter((f) => GATE_PATH.test(f));
   if (gateFiles.length > 0) {
     return { ok: false, action: "refuse", reason: `refused factory gate change (what builds or launches the gate of later runs): ${gateFiles.join(", ")}` };
+  }
+  if (Array.isArray(targets)) {
+    const dirs = targets.map((t) => String(t).replace(/^\.\/+|\/+$/g, "")).filter((t) => t && t !== ".");
+    const outside = files.filter((f) => !dirs.some((d) => f.startsWith(`${d}/`)));
+    if (outside.length > 0) {
+      return { ok: false, action: "refuse", reason: `refused change outside the admitted target: ${outside.join(", ")}` };
+    }
   }
   if (Number(secretFindings) > 0) {
     return { ok: false, action: "refuse", reason: `secret scan found ${secretFindings} finding(s)` };
@@ -324,13 +345,21 @@ export function branchName(key, title = "work") {
 }
 
 /** Builds the implementation brief handed to `claude -p` inside the job container. */
-export function buildBrief(issue, rulesText = "") {
+export function buildBrief(issue, rulesText = "", gateSteps = []) {
+  const gate = (gateSteps ?? []).map((st) => {
+    const env = Object.entries(st?.env ?? {}).map(([k, v]) => `export ${k}=${v}; `).join("");
+    return `\`${env}${st?.cmd}\``;
+  });
+  const verify = gate.length > 0
+    ? `Before you commit, run what the verifier runs, in this order, from the repository root, and fix what fails (the verifier fails on a generated file you did not stage, so \`git add\` what generate wrote):\n${gate.map((g) => `- ${g}`).join("\n")}`
+    : "Before you commit, in the app's folder you changed: run `./saytw generate`, `git add` everything it wrote, then run `./saytw lint` and `./saytw test`, and fix what they report. The verifier runs the same steps and fails on a generated file you did not stage.";
   const lines = [
     `Implement ${issue.key}: ${issue.title}`,
     "",
     issue.description ? `Description:\n${issue.description}` : "",
     issue.acceptance ? `Acceptance:\n${issue.acceptance}` : "",
     rulesText ? `Repository rules:\n${rulesText}` : "",
+    verify,
     "Commit your changes on the current branch before finishing. Never touch .github/ files or commit secrets.",
   ].filter(Boolean);
   return lines.join("\n\n");

@@ -482,3 +482,25 @@ Deno.test({
     }
   },
 });
+
+Deno.test("route puts the block into .pronto/docker/Caddyfile on pronto 1.34's layout, and the installed copy does the same through pronto/layout.ts", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.pronto/docker`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.pronto/manifest.json`, JSON.stringify({ written: [".pronto/docker/Caddyfile"] }));
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), routed(caddy));
+    assert(!(await Deno.stat(`${dir}/docker`).then(() => true, () => false)), "no docker/ is made");
+    // The app's copy (keys/route.ts, importing ../pronto/layout.ts) on the same app, its Caddyfile as pronto wrote it.
+    await Deno.writeTextFile(`${dir}/program.cue`, "package shop\n");
+    await install(dir);
+    assert((await Deno.readTextFile(`${dir}/keys/route.ts`)).includes('from "../pronto/layout.ts"'), "the copy imports the resolver the app holds");
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", `${dir}/keys/route.ts`, "route", dir], stderr: "piped" }).output();
+    assert(out.success, new TextDecoder().decode(out.stderr));
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), routed(caddy));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

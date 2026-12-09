@@ -10,6 +10,7 @@
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
 
 use scratch.nu
+use layout.nu
 use build.nu [stamp]
 use render.nu
 export use render.nu [nearest-on-path]
@@ -144,9 +145,17 @@ export def stage-context [app_dir: string, work: string, dest: string, include: 
 
 # The door's Caddyfile must carry the Dapr guard doorguard splices in (PRONTO-1307): no public prefix may reach a Dapr API
 # path of the sidecar. Verified, never patched: the Caddyfile is generated, so the fix belongs to the app's generate.
-export def verify-door-guard [staged: string] {
-	let file = ($staged | path join docker Caddyfile)
-	if not ($file | path exists) { return }
+# The Caddyfile is where pronto's writer put it, on either layout (layout.nu: docker/Caddyfile, or .pronto/docker/Caddyfile from 1.34). An app that builds a
+# door (`caddy` among the services) and has none is refused: the check passed silently on a layout it did not look in, and that is how a door without the
+# guard would have shipped. An app with no door has nothing to check.
+export def verify-door-guard [staged: string, services: list<string>] {
+	let file = (try { layout caddyfile --app $staged } catch { "" })
+	if ($file | is-empty) {
+		if "caddy" in $services {
+			error make {msg: "the app builds a door (a caddy image) but has no docker/Caddyfile (.pronto/docker/Caddyfile from pronto 1.34): the Dapr guard (PRONTO-1307) and the door's bind (PRONTO-669) cannot be checked, so the build is refused. Generate the app, and commit the Caddyfile it writes"}
+		}
+		return
+	}
 	let text = (open --raw $file)
 	if not ($text | str contains "# PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar") {
 		error make {msg: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's generate) and commit the Caddyfile"}
@@ -195,7 +204,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include)
-		verify-door-guard $staged
+		verify-door-guard $staged $services
 		let kib = (^du -sk $staged | split row "\t" | first | into int)
 		print $"node: (stamp) build context: ($count) files, ($kib) KiB"
 		let compose = (render compose-run $staged --profile "*" config)
@@ -264,7 +273,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include --tenant)
-		verify-door-guard $staged
+		verify-door-guard $staged $services
 		print $"node: (stamp) build context: ($count) files"
 		let compose = (render compose-run-tenant $staged --profile "*" config)
 		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }

@@ -79,6 +79,7 @@ hostFiles: list.SortStrings([for f, _ in _h.files {f}]) & [
 	"errors_spec.cue",
 	"pronto/errors.cue",
 	"pronto/exports.nu",
+	"pronto/layout.nu",
 	"shell/hatches/errors/config.js",
 	"shell/hatches/errors/errors.js",
 ]
@@ -107,3 +108,8 @@ detailUnnamed:   list.SortStrings([for k, _ in _e.out["errors.scenarios.json"] {
 detailNamed:     list.SortStrings([for k, _ in _d.out["errors.scenarios.json"] {k}]) & ["error_detail", "error_detail_tester", "error_tracking", "error_tracking_tester"]
 reporterDetail:  strings.Contains(_reporter, "flagOn(config.detailFlag).then((detail) => {") & strings.Contains(_reporter, "globalThis.__prontoErrorDetail = detail;") & true
 reporterDetailReady: strings.Contains(_reporter, "document.documentElement.dataset.errorDetail = detail ? \"on\" : \"off\";") & true
+
+// The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
+layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
+layoutImported: strings.Contains(_h.files["errors/errors.nu"].text, "use ../pronto/layout.nu\n") & true
+layoutNotSourcePath: !strings.Contains(_h.files["errors/errors.nu"].text, "common/layout.nu") & true

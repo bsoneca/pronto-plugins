@@ -14,8 +14,13 @@ import (
 	"strings"
 
 	"github.com/bsoneca/pronto-plugins/assetlinks"
+	"github.com/bsoneca/pronto-plugins/common"
 	"github.com/bsoneca/pronto-plugins/native"
 )
+
+// The terminal's bundler, which reads the app's shell through pronto/layout.ts (common/layout.ts, written
+// beside the android/ folder), whichever layout pronto wrote the app in: its import is the app's path there.
+_bundleTs: _ @embed(file="template/terminal/bundle.ts", type=text)
 
 _template: {
 	"settings.gradle.kts":                 _ @embed(file="template/settings.gradle.kts", type=text)
@@ -88,7 +93,7 @@ _terminal: {
 	"app/src/main/assets/prelude.js":      _ @embed(file="template/terminal/app/src/main/assets/prelude.js", type=text)
 	"terminal/bound.js":                   _ @embed(file="template/terminal/bound.js", type=text)
 	"terminal/browser.js":                 _ @embed(file="template/terminal/browser.js", type=text)
-	"terminal/bundle.ts":                  _ @embed(file="template/terminal/bundle.ts", type=text)
+	"terminal/bundle.ts":                  strings.Replace(_bundleTs, "../../../common/layout.ts", "../../pronto/layout.ts", 1)
 	"terminal/compile.js":                 _ @embed(file="template/terminal/compile.js", type=text)
 	"terminal/css.js":                     _ @embed(file="template/terminal/css.js", type=text)
 	"terminal/display.js":                 _ @embed(file="template/terminal/display.js", type=text)
@@ -374,6 +379,9 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 		// The scenario files integrate@android runs, by path from the app's root; the app's to fill.
 		if H.mode == "terminal" {
 			"android/android.json": {seed: true, text: H.configSeed}
+		}
+		if H.mode == "terminal" {
+			"pronto/layout.ts": {seed: false, text: common.layoutTs}
 		}
 		if H.mode == "terminal" && H.package != "" {
 			"android_surface.cue": {seed: false, text: H._surface}
