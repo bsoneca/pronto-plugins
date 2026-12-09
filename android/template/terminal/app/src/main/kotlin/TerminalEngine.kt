@@ -149,6 +149,7 @@ class TerminalEngine(
             passkey(a[0] as String, a[1] as String, (a[2] as Number).toLong())
             null
         }
+//__HEALTH__
         // The answer of an async question (settled): its promise's value, or why it was rejected.
         qjs.function("__native_answer") { a ->
             val answer = answers.remove((a[0] as Number).toLong())

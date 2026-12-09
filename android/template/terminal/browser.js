@@ -157,7 +157,35 @@ const credentials = __native_passkeys() ? {
   get: ({ publicKey }) => ceremony("get", publicKey),
 } : undefined;
 if (credentials) g.PublicKeyCredential = class PublicKeyCredential {};
-const navigator = { userAgent: "pronto-android", language: __native_locale(), languages: [__native_locale()], onLine: true, credentials, serviceWorker: undefined, locks };
+// Health Connect: a host that reads it (android.json's `health`, Health.kt) answers a question by a later
+// __onHealth, and the page asks through navigator.health. Any refusal rejects with an Error whose name says
+// which (HealthDenied, HealthUnavailable, ...): a read that could not be made is never an empty one.
+const healthAsks = new Map();
+let nextAsk = 1;
+const health = typeof __native_health === "function" ? (() => {
+  g.__onHealth = (id, ok, json) => {
+    const p = healthAsks.get(id);
+    if (!p) return;
+    healthAsks.delete(id);
+    const answer = JSON.parse(json);
+    if (ok) p.resolve(answer);
+    else p.reject(Object.assign(new Error(answer.message), { name: answer.name }));
+  };
+  const ask = (op, args) => new Promise((resolve, reject) => {
+    const id = nextAsk++;
+    healthAsks.set(id, { resolve, reject });
+    try { __native_health(op, JSON.stringify(args), id); } catch (e) { healthAsks.delete(id); reject(e); }
+  });
+  const instant = (t) => t instanceof Date ? t.toISOString() : String(t);
+  return Object.freeze({
+    status: () => ask("status", {}),
+    request: (types) => ask("request", { types }),
+    read: (type, start, end, pageToken) => ask("read", { type, start: instant(start), end: instant(end), pageToken: pageToken ?? null }),
+    changesToken: (types) => ask("changesToken", { types }),
+    changes: (token) => ask("changes", { token }),
+  });
+})() : undefined;
+const navigator = { ...(health ? { health } : {}), userAgent: "pronto-android", language: __native_locale(), languages: [__native_locale()], onLine: true, credentials, serviceWorker: undefined, locks };
 
 // fetch: one bridge call, one whole answer. A live read is a long poll, so
 // nothing the interpreter asks needs a body as a stream.

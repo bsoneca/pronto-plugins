@@ -136,6 +136,73 @@ _fillManifest: """
 
 	"""
 
+// Health Connect (Health.kt), written only for an app that asks for it (#Host.health).
+_terminalHealth: {
+	"app/src/main/kotlin/Health.kt":     _ @embed(file="template/terminal/app/src/main/kotlin/Health.kt", type=text)
+	"app/src/main/kotlin/HealthJson.kt": _ @embed(file="template/terminal/app/src/main/kotlin/HealthJson.kt", type=text)
+	"app/src/test/kotlin/HealthTest.kt": _ @embed(file="template/terminal/app/src/test/kotlin/HealthTest.kt", type=text)
+}
+
+// The record types the bridge reads, each with the Health Connect read permission it needs (Android's
+// android.permission.health.*). A type is added here and to HealthJson.kt's two tables.
+_healthPermissions: {
+	SleepSession:             "READ_SLEEP"
+	RestingHeartRate:         "READ_RESTING_HEART_RATE"
+	HeartRateVariabilityRmssd: "READ_HEART_RATE_VARIABILITY"
+	ExerciseSession:          "READ_EXERCISE"
+	HeartRate:                "READ_HEART_RATE"
+	Distance:                 "READ_DISTANCE"
+}
+
+#HealthRecord: or([for k, _ in _healthPermissions {k}])
+
+// What the terminal's manifest declares for it: Health Connect's package visibility (before Android 14), and the
+// screen that says why, which Android needs before it asks (ACTION_SHOW_PERMISSIONS_RATIONALE up to
+// Android 13, VIEW_PERMISSION_USAGE from 14).
+_healthQueries: """
+	    <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
+	    <queries>
+	        <package android:name="com.google.android.apps.healthdata" />
+	    </queries>
+
+	"""
+_healthManifest: """
+	        <activity
+	            android:name=".HealthRationaleActivity"
+	            android:exported="true">
+	            <intent-filter>
+	                <action android:name="androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE" />
+	            </intent-filter>
+	        </activity>
+	        <activity-alias
+	            android:name=".HealthPermissionUsageActivity"
+	            android:exported="true"
+	            android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+	            android:targetActivity=".HealthRationaleActivity">
+	            <intent-filter>
+	                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+	                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+	            </intent-filter>
+	        </activity-alias>
+
+	"""
+
+// TerminalEngine.kt's bridge, in place of its //__HEALTH__ line.
+_healthBridge: """
+	        qjs.function("__native_health") { a ->
+	            val id = (a[2] as Number).toLong()
+	            Health.ask(context, scope, a[0] as String, a[1] as String) { ok, json -> call("__onHealth", "$id", "$ok", JSONObject.quote(json)) }
+	            null
+	        }
+
+	"""
+
+_healthDependency: """
+	    // Health Connect (Health.kt).
+	    implementation("androidx.health.connect:connect-client:1.1.0")
+
+	"""
+
 // The emulator's system image: setup@android installs it and emulator.ts boots it, stated once.
 _image: "system-images;android-36;google_apis;arm64-v8a"
 
@@ -167,6 +234,21 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 	if autofill {
 		mode:   "terminal"
 		unlock: "biometric"
+	}
+	// What the terminal may read of Health Connect (android/android.json's `health`, Health.kt): the record types, and the
+	// packages whose records it is given (never every app's). None: the app has no bridge, permission or library of it.
+	health: *null | {
+		read: [#HealthRecord, ...#HealthRecord] & list.UniqueItems()
+		origins: [_package, ..._package] & list.UniqueItems()
+	}
+	if health != null {
+		mode: "terminal"
+	}
+	_package: =~"^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"
+	_health: {
+		on:      H.health != null
+		read:    [if H.health != null for t in H.health.read {t}]
+		origins: [if H.health != null for o in H.health.origins {o}]
 	}
 	release: *null | {
 		project: =~"^[a-z][a-z0-9-]{4,28}[a-z0-9]$"
@@ -304,9 +386,17 @@ _kotlin: ["app/src/main/kotlin/", "app/src/test/kotlin/", "app/src/debug/kotlin/
 		if H.mode == "terminal" && H.package != "" {
 			"android_surface.cue": {seed: false, text: H._surface}
 		}
-		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}}}, _template][0] if path != "sign-release.sh" || H.release != null {
+		for path, tmpl in [if H.mode == "terminal" {{_terminal, if H.autofill {_terminalFill}, if H._health.on {_terminalHealth}}}, _template][0] if path != "sign-release.sh" || H.release != null {
 			let source = [if path == "sign-release.sh" && H._sops {_signSops}, tmpl][0]
-			let filled = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(source, "<!--__AUTOFILL__-->\n", [if H.autofill {_fillManifest}, ""][0], -1), "__RELEASE_PROJECT__", H._releaseProject, -1), "__RELEASE_FILE__", H._releaseFile, -1), "__RELEASE_SECRET__", H._releaseSecret, -1), "__APPLICATION_ID__", H.applicationId, -1), "__APP__", H.app, -1), "__LABEL__", H.label, -1), "__BASE__", H.base, -1), "__UNLOCK__", H.unlock, -1)
+			let permissions = strings.Join([for t in H._health.read {"    <uses-permission android:name=\"android.permission.health.\(_healthPermissions[t])\" />\n"}], "")
+			let healthy = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(source,
+				"<!--__HEALTH_PERMISSIONS__-->\n", [if H._health.on {permissions + _healthQueries}, ""][0], -1),
+				"<!--__HEALTH__-->\n", [if H._health.on {_healthManifest}, ""][0], -1),
+				"//__HEALTH__\n", [if H._health.on {_healthBridge}, ""][0], -1),
+				"//__HEALTH_DEPENDENCY__\n", [if H._health.on {_healthDependency}, ""][0], -1),
+				"__HEALTH_READ__", strings.Join([for t in H._health.read {"\"\(t)\""}], ", "), -1),
+				"__HEALTH_ORIGINS__", strings.Join([for o in H._health.origins {"\"\(o)\""}], ", "), -1)
+			let filled = strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(strings.Replace(healthy, "<!--__AUTOFILL__-->\n", [if H.autofill {_fillManifest}, ""][0], -1), "__RELEASE_PROJECT__", H._releaseProject, -1), "__RELEASE_FILE__", H._releaseFile, -1), "__RELEASE_SECRET__", H._releaseSecret, -1), "__APPLICATION_ID__", H.applicationId, -1), "__APP__", H.app, -1), "__LABEL__", H.label, -1), "__BASE__", H.base, -1), "__UNLOCK__", H.unlock, -1)
 			let dest = [
 				for k in _kotlin if strings.HasPrefix(path, k) {"\(k)\(strings.Replace(H.applicationId, ".", "/", -1))/\(strings.TrimPrefix(path, k))"},
 				path,

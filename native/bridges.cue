@@ -86,6 +86,16 @@ callbacks: {
 	"__onPasskey": {args: ["int", "bool", "json"], why: "a ceremony ended (id, whether it worked, the response or the error)"}
 }
 
+// Bridges a host defines only for an app that asks for them (android/android.json's `health`): outside `bridges`, which every
+// host defines, and so outside what the battery and the host tests hold it to. The page finds one by its global (`navigator.health`).
+extensions: [Name=string]: {bridge: string, args: [...#Type], answers: #Callback, why: string}
+extensions: health: {
+	bridge:  "__native_health"
+	args:    ["string", "json", "int"]
+	answers: {name: "__onHealth", args: ["int", "bool", "json"]}
+	why:     "a question of Health Connect (status, request, read, changesToken, changes; its arguments as JSON, an id): answered by the answer as JSON, or the error's name and message"
+}
+
 // A bridge's answer is a callback the bundle defines, with the same arguments: the two lists never drift apart.
 for _, b in bridges if b.answers != _|_ {
 	callbacks: (b.answers.name): args: b.answers.args

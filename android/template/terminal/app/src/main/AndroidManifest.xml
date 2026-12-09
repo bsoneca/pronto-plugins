@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+<!--__HEALTH_PERMISSIONS__-->
     <application
         android:label="__LABEL__"
         android:allowBackup="false"
@@ -23,5 +24,6 @@
             </intent-filter>
         </activity>
 <!--__AUTOFILL__-->
+<!--__HEALTH__-->
     </application>
 </manifest>

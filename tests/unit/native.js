@@ -67,8 +67,9 @@ export function iosSharedSources() {
 /** The callbacks the contract names against the ones Android's bundle defines. */
 export function androidCallbacks() {
   const contract = Object.keys(exportOf("./native", "callbacks"));
+  const optional = Object.values(exportOf("./native", "extensions")).map((e) => e.answers.name);
   const text = ["browser.js", "display.js", "main.js"].map((f) => read(`android/template/terminal/${f}`)).join("\n");
-  const have = [...text.matchAll(/\b(?:g|globalThis)\.(__(?:on[A-Z]\w*|goBack))\s*=/g)].map((m) => m[1]);
+  const have = [...text.matchAll(/\b(?:g|globalThis)\.(__(?:on[A-Z]\w*|goBack))\s*=/g)].map((m) => m[1]).filter((n) => !optional.includes(n));
   return { missing: sorted(contract.filter((n) => !have.includes(n))), extra: sorted(have.filter((n) => !contract.includes(n))) };
 }
 
