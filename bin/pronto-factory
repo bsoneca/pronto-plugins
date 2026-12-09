@@ -51,6 +51,8 @@ case "$cmd" in
           exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=cue,colima,kubectl,sysctl,git,kill factory/substrate.ts "$@"
         fi
         key="${2:-job}"
+        # An expired Claude credential fails here in seconds, not after the slot wait.
+        ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=security factory/substrate.ts check-token "$@"
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate run $key" -- deno run --no-config -A factory/substrate.ts "$@"
         ;;
       up|verify-isolation)

@@ -15,6 +15,7 @@ import {
   gitleaksConfigWithFactoryRules,
   hasReleaseHold,
   lastPushedHead,
+  checkClaudeTokenExpiry,
   parseClaudeResult,
   redactSecrets,
   shouldEvict,
@@ -214,32 +215,44 @@ async function keychainSecret(service: string): Promise<string> {
   return r.stdout.trim();
 }
 
+const POST_BUDGET_MIN = 15;
+
+/** How long a run's credential must hold: the implement timeout plus the post budget. */
+function tokenMarginMs(timeoutMin: number): number {
+  return (timeoutMin + POST_BUDGET_MIN) * 60_000;
+}
+
 /** Extracts Claude OAuth token strictly in-memory (env override, `pronto-factory-claude-token`, or `Claude Code-credentials`). */
-async function readClaudeToken(): Promise<string> {
+async function readClaudeToken(marginMs = 0): Promise<string> {
   const fromEnv = Deno.env.get("CLAUDE_CODE_OAUTH_TOKEN");
   if (fromEnv && fromEnv !== substrateCfg.actorDefaults.placeholderToken) return fromEnv.trim();
   const explicitService = Deno.env.get("PRONTO_FACTORY_CLAUDE_KEYCHAIN");
   const candidates = explicitService
     ? [explicitService]
     : ["pronto-factory-claude-token", "Claude Code-credentials"];
+  let expired: string | null = null;
   for (const service of candidates) {
     try {
       const raw = await keychainSecret(service);
       if (!raw) continue;
       if (raw.startsWith("{")) {
         const parsed = JSON.parse(raw) as {
-          claudeAiOauth?: { accessToken?: string };
+          claudeAiOauth?: { accessToken?: string; expiresAt?: number };
           oauthToken?: string;
           accessToken?: string;
         };
         const tok = parsed.claudeAiOauth?.accessToken ?? parsed.oauthToken ?? parsed.accessToken ?? "";
-        if (tok) return tok.trim();
+        if (tok) {
+          const exp = checkClaudeTokenExpiry(service, parsed.claudeAiOauth?.expiresAt, Date.now(), marginMs);
+          if (!exp.ok) { expired = exp.reason; continue; }
+          return tok.trim();
+        }
       } else {
         return raw;
       }
     } catch { /* try next candidate */ }
   }
-  throw new Error("could not extract Claude OAuth token from Keychain");
+  throw new Error(expired ?? "could not extract Claude OAuth token from Keychain");
 }
 
 function vmToolPathPrefix(profile: string): string {
@@ -1044,6 +1057,23 @@ async function cmdUp(): Promise<number> {
   return 0;
 }
 
+/** Command: `check-token`: refuses an expired or soon-expiring Claude credential in seconds; bin/pronto-factory runs it before the slot wait. */
+async function cmdCheckToken(args: string[]): Promise<number> {
+  const str = flag(args, "--timeout-min");
+  const timeoutMin = str !== null ? Number(str) : 45;
+  if (!Number.isFinite(timeoutMin) || timeoutMin <= 0) {
+    console.error(`invalid --timeout-min value: ${str}`);
+    return 2;
+  }
+  try {
+    await readClaudeToken(tokenMarginMs(timeoutMin));
+  } catch (err) {
+    console.error(`admit refused: ${(err as Error).message}`);
+    return 3;
+  }
+  return 0;
+}
+
 /** Command: `provision-secret` */
 async function cmdProvisionSecret(): Promise<number> {
   const profile = substrateCfg.vm.profile;
@@ -1286,7 +1316,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
 
   const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
-  const claudeToken = await readClaudeToken();
+  const claudeToken = await readClaudeToken(tokenMarginMs(timeoutMin));
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
@@ -1338,7 +1368,6 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     phase = new AbortController();
     if (stickyAbort !== null) phase.abort(new PhaseAbort(stickyAbort));
   };
-  const POST_BUDGET_MIN = 15;
   const PUBLISH_BUDGET_MIN = 10;
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
   let deadlineMs = Date.now() + timeoutMin * 60_000;
@@ -1844,6 +1873,7 @@ export async function main(args: string[]): Promise<number> {
   if (verb === "status") return await cmdStatus();
   if (verb === "up") return await cmdUp();
   if (verb === "provision-secret") return await cmdProvisionSecret();
+  if (verb === "check-token") return await cmdCheckToken(rest);
   if (verb === "verify-isolation") return failOnLeaks(await cmdVerifyIsolation());
   if (verb === "run") {
     const [key, ...runRest] = rest;
@@ -1853,7 +1883,7 @@ export async function main(args: string[]): Promise<number> {
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));
   }
-  console.error("usage: pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [options]");
+  console.error("usage: pronto-factory substrate status|up|provision-secret|check-token|verify-isolation|run <KEY> [options]");
   return 2;
 }
 

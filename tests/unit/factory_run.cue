@@ -2,7 +2,10 @@
 // All keys, paths, caps and costs are invented placeholders.
 package unit
 
-import fy "github.com/bsoneca/pronto-plugins/factory"
+import (
+	"strings"
+	fy "github.com/bsoneca/pronto-plugins/factory"
+)
 
 _factoryCaps: {attempt: 10, review: 3, issue: 25, week: 100}
 _factorySha: "0123456789abcdef0123456789abcdef01234567"
@@ -46,6 +49,27 @@ cases: {
 		{call: "factoryjob.parseClaudeResult", args: ["{\"total_cost_usd\":5.12,\"is_error\":true,\"subtype\":\"error_max_budget_usd\",\"session_id\":\"s-2\",\"result\":\"stopped\"}", 1], holds: {exit: 5, costUsd: 5.12, session: "s-2"}},
 		{call: "factoryjob.parseClaudeResult", args: ["{\"total_cost_usd\":0.30,\"is_error\":true,\"subtype\":\"error_during_execution\",\"session_id\":\"s-3\"}", 1], holds: {exit: 6, session: "s-3"}},
 		{call: "factoryjob.parseClaudeResult", args: ["not json", 1], holds: {exit: 6, costUsd: null}},
+	]}
+	"factory run: parseClaudeResult carries claude's error text when is_error is true and the subtype says success": {suite: "factory", steps: [
+		{call: "factoryjob.parseClaudeResult", args: ["{\"is_error\":true,\"subtype\":\"success\",\"session_id\":\"s-4\",\"result\":\"Failed to authenticate. API Error: 401 OAuth access token has expired\"}", 1]},
+		{get: "reason"},
+		{matches: "^claude error: Failed to authenticate\\. API Error: 401"},
+	]}
+	"factory run: parseClaudeResult truncates the error text to 300 characters and redacts tokens": {suite: "factory", steps: [
+		{call: "factoryjob.parseClaudeResult", args: ["{\"is_error\":true,\"subtype\":\"success\",\"result\":\"bad sk-ant-oat01-abcdefghijklmnop12345 then " + strings.Repeat("x", 400) + "\"}", 1]},
+		{get: "reason"},
+		{matches: "^claude error: bad \\[REDACTED\\] then x+$"},
+		{get: "length", expect: 314, why: "\"claude error: \" plus the first 300 characters"},
+	]}
+	"factory run: checkClaudeTokenExpiry refuses an expired token, one expiring within the margin, and accepts a valid or expiry-less one": {suite: "factory", steps: [
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 1000, 5000, 60000], holds: {ok: false}},
+		{get: "reason"},
+		{matches: "Claude Code-credentials.*expired at 1970-01-01T00:00:01\\.000Z.*claude setup-token.*pronto-factory-claude-token"},
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 30000, 5000, 60000], holds: {ok: false}},
+		{get: "reason"},
+		{matches: "expires at 1970-01-01T00:00:30\\.000Z, before the run can end \\(1 min\\)"},
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 100000, 5000, 60000], expect: {ok: true, reason: null}},
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["pronto-factory-claude-token", null, 5000, 60000], expect: {ok: true, reason: null}},
 	]}
 	"factory run: checkPublish refuses .github/ paths, secrets and empty diffs, and updates an existing PR instead of duplicating": {suite: "factory", steps: [
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["factory/run.js"], secretFindings: 0, existingPr: null}], expect: {ok: true, action: "create", existingPr: null, reason: null}},
