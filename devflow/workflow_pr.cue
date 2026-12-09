@@ -119,6 +119,8 @@ measureRefusals: {
 	before!: [...{name!: string, says!: string, short?: string, src!: #Source, when!: #When}]
 	// What nobody may do.
 	forbid!: [...#Rule]
+	// The names of the steps every open state carries from the step facts (`_prFactSteps`), so a drawing lists them once.
+	stepFacts!: [...string]
 	// Where a pull request's time goes, for the bottleneck ranking (flow.js bottlenecks): `work` is someone or a machine acting on the head,
 	// `wait` the head sitting in a hold or a queue. Every state but merged and closed is exactly one of them.
 	measure!: {work: [...string], wait: [...string]}
@@ -232,6 +234,7 @@ workflow: pr: #Machine & {
 	}]
 	before: _prBefore
 	forbid: _prForbid
+	stepFacts: [for st in _prFactSteps {st.name}]
 
 	// `checking` is ci and the gate running on the head: a machine acts, so it is work (a runner queue would move it to `wait`).
 	measure: #Measure & {

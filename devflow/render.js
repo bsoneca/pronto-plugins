@@ -260,14 +260,12 @@ export function workflowFull(w) {
 }
 
 const GENERATED_DIAGRAM = "<!-- Generated from pronto-plugins devflow/workflow_pr.json by `pronto-devflow workflow --diagram` (deno run -A devflow/workflow_cli.ts --diagram > devflow/pr-machine.md). Not edited by hand. -->";
-/** The steps every open state carries from the step facts (workflow_pr.cue `_prSteps`): drawn once, not under each state. */
-const STEP_FACTS = ["retitle", "run-scenarios", "add-cases"];
-/** A label for a quoted mermaid node: `#` first, then each character mermaid reads as syntax, as its entity code. */
-const mm = (t) => String(t).replace(/#/g, "#35;").replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;").replace(/\|/g, "#124;").replace(/\{/g, "#123;").replace(/\}/g, "#125;");
+/** A label for a quoted mermaid node: `#` first, then each character mermaid reads as syntax, as its entity code, a newline as a space. */
+const mm = (t) => String(t).replace(/#/g, "#35;").replace(/&/g, "#38;").replace(/`/g, "#96;").replace(/\s*\n\s*/g, " ").replace(/"/g, "#quot;").replace(/</g, "#lt;").replace(/>/g, "#gt;").replace(/\|/g, "#124;").replace(/\{/g, "#123;").replace(/\}/g, "#125;");
 
 /** The PR machine as a mermaid flowchart (devflow/pr-machine.md; `--diagram`), from its JSON alone: a state is the first whose guard holds, so the
  * decision chain `facts of the head -> one diamond per state, in order -> yes: the state, no: the next diamond`, the last state reached directly;
- * each state a node of its name and actor, classed by actor, with a note node of its steps (the step facts' steps once, in a note of their own),
+ * each state a node of its name and actor, classed by actor, with a note node of its steps (the step facts' steps, `stepFacts` of the machine, once, in a note of their own),
  * and a block of the `before` duties. Node ids: `s<i>` state, `d<i>` its diamond, `n<i>` its note. */
 export function prDiagram(m) {
   const states = m.states;
@@ -281,13 +279,13 @@ export function prDiagram(m) {
       L.push(`  d${i} -- yes --> s${i}`);
     } else L.push(`  ${from} -- no --> s${i}`);
     L.push(`  s${i}["${mm(s.name)}<br/>${mm(s.actor)}"]:::${s.actor}`);
-    const steps = (s.steps ?? []).filter((x) => !STEP_FACTS.includes(x.name)).map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name));
+    const steps = (s.steps ?? []).filter((x) => !m.stepFacts.includes(x.name)).map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name));
     if (steps.length) {
       L.push(`  n${i}["${steps.map(mm).join("<br/>")}"]:::note`);
       L.push(`  s${i} -.- n${i}`);
     }
   });
-  L.push(`  steps["any open state: ${mm(STEP_FACTS.join(", "))}"]:::note`);
+  L.push(`  steps["any open state: ${mm(m.stepFacts.join(", "))}"]:::note`);
   L.push(`  before["before merge, report only:<br/>${m.before.map((b) => mm(b.name)).join("<br/>")}"]:::note`);
   const colour = { agent: "#dbeafe,#1d4ed8", lead: "#ede9fe,#6d28d9", owner: "#fee2e2,#b91c1c", automerge: "#dcfce7,#15803d", none: "#f3f4f6,#6b7280" };
   for (const a of actors) {
@@ -295,7 +293,7 @@ export function prDiagram(m) {
     L.push(`  classDef ${a} fill:${fill},stroke:${stroke},color:#111`);
   }
   L.push("  classDef note fill:#fff,stroke:#9ca3af,color:#374151,font-size:12px", "```");
-  return wrap(["# The PR machine", "", GENERATED_DIAGRAM, "", "A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by whose move it is.", "", ...L]);
+  return wrap(["# The PR machine", "", GENERATED_DIAGRAM, "", "A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by the state's default actor (a step's own actor, in brackets, takes over when it holds).", "", ...L]);
 }
 
 /** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */

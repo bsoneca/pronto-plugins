@@ -2204,6 +2204,11 @@
                 }
             }
         ],
+        "stepFacts": [
+            "retitle",
+            "run-scenarios",
+            "add-cases"
+        ],
         "measure": {
             "wait": [
                 "labelled",

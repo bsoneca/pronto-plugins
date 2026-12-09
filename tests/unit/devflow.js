@@ -7,7 +7,7 @@ import { flowReadsOf } from '../../devflow/flowread.ts';
 import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { bottlenecks, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
+import { bottlenecks, guardText, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
 import { callerDirOf, repoDirOf } from '../../devflow/caller.ts';
 import { prLines } from '../../devflow/prs.ts';
 import { nowData, nowLines, whyPrData, whyPrLines } from '../../devflow/now.ts';
@@ -373,12 +373,13 @@ export function prDiagramDrift() {
 }
 
 /** The mermaid of the PR machine against its states: one `s<i>` node for each state, in order, named and classed by its actor; the chain of diamonds `d<i>` in the
- * same order (the first from `start`, each next from the one before on `no`, the last state straight from the last diamond on `no`); and its guards' text. */
+ * same order (the first from `start`, each next from the one before on `no`, the last state straight from the last diamond on `no`); and each diamond's guards (`guardText` of the state's `when`, joined by ` | `, escaped here on its own). */
 export function prDiagramShape() {
   const m = prMachine();
   const text = prDiagram(m);
   const lines = text.split('\n');
   const n = m.states.length;
+  const esc = (x) => x.replace(/#/g, '#35;').replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\|/g, '#124;').replace(/\{/g, '#123;').replace(/\}/g, '#125;');
   const nodes = m.states.map((s, i) => lines.some((l) => l.startsWith(`  s${i}["`) && l.includes(`${s.name}<br/>${s.actor}"]:::${s.actor}`)));
   const chain = lines.filter((l) => /^  (start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
   const yes = lines.filter((l) => / -- yes --> s\d+$/.test(l)).map((l) => l.trim());
@@ -394,7 +395,9 @@ export function prDiagramShape() {
     last: last.length === 1 && last[0].trim() === `d${n - 2} -- no --> s${n - 1}`,
     fences,
     heading: lines.includes('flowchart TD'),
-    noStepFactsUnderStates: !lines.some((l) => /^  n\d+\[/.test(l) && /retitle|run-scenarios|add-cases/.test(l)),
+    noStepFactsUnderStates: !lines.some((l) => /^  n\d+\[/.test(l) && m.stepFacts.some((f) => l.split('"')[1].split('<br/>').some((x) => x.split(' ')[0] === f))),
+    stepFactsNote: lines.includes(`  steps["any open state: ${m.stepFacts.join(', ')}"]:::note`),
+    guards: m.states.slice(0, -1).every((s, i) => lines.some((l) => l.startsWith(`  ${i === 0 ? 'start --> ' : `d${i - 1} -- no --> `}d${i}{`) && l.endsWith(`{"${esc(s.when.map(guardText).join(' | '))}"}`))),
     stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
   };
 }

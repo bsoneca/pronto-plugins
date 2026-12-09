@@ -2,7 +2,7 @@
 
 <!-- Generated from pronto-plugins devflow/workflow_pr.json by `pronto-devflow workflow --diagram` (deno run -A devflow/workflow_cli.ts --diagram > devflow/pr-machine.md). Not edited by hand. -->
 
-A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by whose move it is.
+A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by the state's default actor (a step's own actor, in brackets, takes over when it holds).
 
 ```mermaid
 flowchart TD

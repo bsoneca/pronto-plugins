@@ -767,7 +767,7 @@ cases: {
 		{call: "queue.prDiagramDrift", expect: {same: true}},
 	]}
 	"devflow workflow: the mermaid has one node for each state and the decision chain in state order": {suite: "devflow", steps: [
-		{call: "queue.prDiagramShape", holds: {states: len(df.workflow.pr.states), allNodes: true, nodeLines: len(df.workflow.pr.states), chain: strings.Join([for i, _ in df.workflow.pr.states if i < len(df.workflow.pr.states)-1 {"d\(i)"}], ","), yes: true, last: true, fences: 2, heading: true, noStepFactsUnderStates: true, stepFactsOnce: true}},
+		{call: "queue.prDiagramShape", holds: {states: len(df.workflow.pr.states), allNodes: true, nodeLines: len(df.workflow.pr.states), chain: strings.Join([for i, _ in df.workflow.pr.states if i < len(df.workflow.pr.states)-1 {"d\(i)"}], ","), yes: true, last: true, fences: 2, heading: true, noStepFactsUnderStates: true, stepFactsOnce: true, stepFactsNote: true, guards: true}},
 	]}
 	"devflow workflow: workflowMd is under 1650 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
