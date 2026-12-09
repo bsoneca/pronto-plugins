@@ -122,7 +122,7 @@ events: {
 	// The values the booleans and enums of #Facts take, for the replay to try each when a fact is unknown. A fact not
 	// listed is a whole number: its values are 0 and each `min` of a guard of the machine.
 	domains: {
-		for k in ["merged", "open", "draft", "noAutomerge", "baseMain", "conflict", "redOther", "held", "ownerOnlyGithub", "ownerYes", "keyed", "scenarioChanged", "scenariosMarked", "flagWithoutCases", "opusCode", "opusSecurity", "armed", "leadMerges"] {(k): [true, false]}
+		for k in ["merged", "open", "draft", "noAutomerge", "baseMain", "conflict", "redOther", "held", "ownerOnlyGithub", "githubTouched", "prereviewed", "ownerYes", "keyed", "scenarioChanged", "scenariosMarked", "flagWithoutCases", "opusCode", "opusSecurity", "armed", "leadMerges"] {(k): [true, false]}
 		ci: ["none", "pending", "success", "failure"]
 		gate: ["none", "pending", "success", "failure"]
 		codexSecurity: ["pass", "block", "none"]

@@ -389,7 +389,7 @@ export function shiftEvents(events, shifts) {
 
 // --- rounds (PR) ---
 
-/** The pull request events with the time of Codex rounds beyond `n` taken out: every `codex-fix` stay whose round (the `facts.round` of its entering event) is above `n`, and the `checking` stay right after it
+/** The pull request events with the time of Codex rounds beyond `n` taken out: every `codex-fix`, `codex-triage` or `codex-strict` stay whose round (the `facts.round` of its entering event) is above `n`, and the `checking` stay right after it
  * (the recheck it caused), are removed, and the events after them move earlier by their length. A pull request with a `codex-fix` stay whose round is unknown is left whole and counted; `n` null (today:
  * no cap) changes nothing. Returns `{prEvents, cut, bounds}`: `cut` the ms taken out of each pull request, `bounds` `{unknownRound, recheckCut, untouched}`. */
 export function roundsWhatIf(prEvents, n) {
@@ -401,7 +401,7 @@ export function roundsWhatIf(prEvents, n) {
   const cut = {};
   for (const [id, xs] of by) {
     const es = xs.sort((a, b) => toMs(a.e.at) - toMs(b.e.at) || a.i - b.i).map((x) => x.e);
-    const fixes = es.map((_, i) => i).filter((i) => es[i].to === "codex-fix");
+    const fixes = es.map((_, i) => i).filter((i) => ["codex-fix", "codex-triage", "codex-strict"].includes(es[i].to));
     if (fixes.some((i) => es[i].unknown?.includes("round") || !Number.isInteger(es[i].facts?.round))) {
       bounds.unknownRound++;
       continue;

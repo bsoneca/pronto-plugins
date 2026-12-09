@@ -601,7 +601,7 @@ export function eventsJsonSame(exported) {
 export function eventShape(events) {
   const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
   const states = prMachine().states.map((s) => s.name);
-  const ints = ['round', 'p2Unfiled', 'greenMin'];
+  const ints = ['round', 'reviews', 'p2Unfiled', 'greenMin'];
   const facts = [...Object.keys(data.domains), ...ints];
   const kinds = ['push', 'check', 'comment', 'label', 'automerge', 'draft', 'base', 'merge', 'close', 'deadline'];
   const out = [];

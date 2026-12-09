@@ -78,6 +78,14 @@
             true,
             false
         ],
+        "githubTouched": [
+            true,
+            false
+        ],
+        "prereviewed": [
+            true,
+            false
+        ],
         "ownerYes": [
             true,
             false

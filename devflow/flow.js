@@ -794,7 +794,8 @@ function prStats(events, inWin, days, ids = null) {
     if (es[es.length - 1].to === "merged") {
       merged++;
       toMerge.push(Date.parse(es[es.length - 1].at) - Date.parse(es[0].at));
-      const known = es.map((e) => e.facts?.round).filter(Number.isInteger);
+      // `reviews` (the heads Codex reviewed) when an event has it: `round` stays at 1 on a pull request that touches .github/.
+      const known = es.map((e) => (Number.isInteger(e.facts?.reviews) ? e.facts.reviews : e.facts?.round)).filter(Number.isInteger);
       if (known.length) roundOf.push(Math.max(...known));
       else unknownRounds++;
     }
@@ -1776,7 +1777,7 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
     const at = Math.max(0, ...gates.map((n) => Math.max(0, ...checks.filter((c) => c.name === n && PASS.includes(c.conclusion)).map((c) => after(c.at)))));
     if (at) return { at: iso(at), by: "check" };
   }
-  if (state === "red" || state === "codex-fix") {
+  if (state === "red" || state.startsWith("codex-")) {
     const at = first(checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
     if (Number.isFinite(at)) return { at: iso(at), by: "check" };
   }
@@ -1790,6 +1791,10 @@ const BOT = "github-actions[bot]";
 /** The comment markers `prFactsOf` reads, as the patterns it uses (replay.js marksOf keeps exactly the lines these match, so what a
  * replay reads of a comment is what this reads of it). A global pattern is for `matchAll`, which copies it. */
 export const CODEX_STATE_RE = /<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g;
+/** The head a `codex-state` marker names (`head=<sha>`): one Codex review of that head. */
+export const CODEX_HEAD_RE = /<!-- codex-state:[^>]*?\bhead=([0-9a-f]{7,40})\b[^>]*-->/g;
+/** The owner's, a member's or a collaborator's record that an Opus pass with pronto's Codex prompts passed a head before the pull request was marked ready. */
+export const CODEX_PRE_RE = /<!-- codex-pre: ([0-9a-f]{40}) practices=(\S+) security=(\S+) -->/g;
 export const CODEX_REVIEW_RE = /^<!-- codex-review: (\S+) -->/gm;
 /** A Codex review's finding line at P2, and the `file:line` it names in backticks. */
 export const P2_ITEM_RE = /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/;
@@ -1866,6 +1871,11 @@ export function flagsWithoutCases(diff) {
  * `file:line`; a finding with no `file:line` is filed by a reply of that reviewer posted after the comment's last
  * update. `ownerOnlyGithub`: the author is the repository's owner, the pull request is not from a fork, and every
  * changed file, all of them (`changedFiles` equals the files read: gh lists at most 100), is under .github/.
+ * `reviews`: the distinct `head=` values of the bot's `codex-state` markers, in each comment's current body and in its earlier
+ * ones (`comment.edits`, strings: prs.ts reads them from GraphQL `userContentEdits`; none given reads the current bodies alone), and
+ * at least `round`: ci keeps `round` at 1 for a pull request that touches .github/. `githubTouched`: a changed file, in `view.files` or the
+ * diff, is under .github/. `prereviewed`: a `<!-- codex-pre: <sha40> practices=pass security=pass -->` of the owner, a member or a collaborator
+ * for the head or any commit of the pull request.
  * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed.
  * The step facts (they add a next step to whatever state the pull request is in, none guards a state; read from
  * `view.title`, `view.body` and `view.diff`, the pull request's files as REST gives them `[{filename, status, patch}]`;
@@ -1918,6 +1928,7 @@ export function prFactsOf(view, opts) {
     trusted: TRUSTED.includes(c.authorAssociation),
     at: time(c.createdAt),
     updated: time(c.updatedAt) || time(c.createdAt),
+    edits: (Array.isArray(c.edits) ? c.edits : []).map((e) => String(e ?? "")),
     i,
   }));
   const byTime = (a, b) => a.at - b.at || a.i - b.i;
@@ -1925,6 +1936,12 @@ export function prFactsOf(view, opts) {
   const trusted = comments.filter((c) => c.trusted).sort(byTime);
 
   const rounds = bots.flatMap((c) => [...c.body.matchAll(CODEX_STATE_RE)].map((m) => Number(m[1])));
+  // Reviews: the distinct heads of the bot's codex-state markers, in the bodies a comment had (`edits`: its earlier bodies, from GraphQL `userContentEdits`; absent when they could not be read) and has. `round` is the floor.
+  const reviewed = new Set(bots.flatMap((c) => [c.body, ...c.edits].flatMap((b) => [...b.matchAll(CODEX_HEAD_RE)].map((m) => m[1].toLowerCase()))));
+  const reviews = Math.max(reviewed.size, ...rounds, 0);
+  // Pre-review: a trusted comment's codex-pre marker passing both for a head of this pull request (its commits, or the head).
+  const mine = new Set([headFull, ...(view.commits ?? []).map((k) => String(k.oid ?? ""))].filter((h) => /^[0-9a-f]{40}$/i.test(h)).map((h) => h.toLowerCase()));
+  const prereviewed = trusted.some((c) => [...c.body.matchAll(CODEX_PRE_RE)].some((m) => mine.has(m[1]) && m[2] === "pass" && m[3] === "pass"));
   const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));
   const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);
@@ -1966,6 +1983,9 @@ export function prFactsOf(view, opts) {
       codexSecurity: codex(names.codex[0]),
       codexPractices: codex(names.codex[1]),
       round: Math.max(0, ...rounds),
+      reviews,
+      githubTouched: [...files, ...diff.map((f) => f.filename)].some((p) => String(p ?? "").startsWith(".github/")),
+      prereviewed,
       redOther: red,
       held,
       ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === owner && view.isCrossRepository === false && files.length > 0 && files.length === view.changedFiles && files.every((p) => p.startsWith(".github/")),

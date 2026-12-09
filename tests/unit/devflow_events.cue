@@ -75,9 +75,9 @@ _round2: _tl & {items: [
 // The events of _round2, typed: the states in order, round 1 then 2, and what each says it could not know.
 _round2Want: [...df.#PrEvent] & [
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:00:00.000Z", from: null, to: "checking", head: "11111111", facts: {ci: "none", round: 0}, unknown: ["conflict"], src: {kind: "push", ref: "11111111"}},
-	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:15:00.000Z", from: "checking", to: "codex-fix", head: "11111111", facts: {ci: "success", gate: "success", codexSecurity: "block", round: 1}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
+	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:15:00.000Z", from: "checking", to: "codex-fix", head: "11111111", facts: {ci: "success", gate: "success", codexSecurity: "block", round: 1}, unknown: ["conflict", "githubTouched"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:30:00.000Z", from: "codex-fix", to: "checking", head: "22222222", facts: {ci: "none", round: 1}, unknown: ["conflict"], src: {kind: "push", ref: "22222222"}},
-	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:45:00.000Z", from: "checking", to: "codex-fix", head: "22222222", facts: {ci: "success", codexSecurity: "block", round: 2}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
+	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:45:00.000Z", from: "checking", to: "codex-fix", head: "22222222", facts: {ci: "success", codexSecurity: "block", round: 2}, unknown: ["conflict", "githubTouched"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:00:00.000Z", from: "codex-fix", to: "checking", head: "33333333", facts: {ci: "none", round: 2}, unknown: ["conflict"], src: {kind: "push", ref: "33333333"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:20:00.000Z", from: "checking", to: "red", head: "33333333", facts: {ci: "failure", gate: "success", codexSecurity: "pass"}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:30:00.000Z", from: "red", to: "checking", head: "44444444", facts: {ci: "none"}, unknown: ["conflict"], src: {kind: "push", ref: "44444444"}},
@@ -536,7 +536,7 @@ cases: {
 // Thirteen facts unknown at once, and 160 instants: the guard facts among them are searched in full (a few thousand combinations, remembered), so it stays fast.
 cases: {
 	"events: a replay with a dozen unknown facts and many instants is fast and lists only the facts that decide the state": {suite: "devflow", steps: [
-		{call: "queue.replayWide", args: [80], expect: {most: 8, events: 1, fast: true, states: [["green", ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "held", "redOther"]]]}},
+		{call: "queue.replayWide", args: [80], expect: {most: 10, events: 1, fast: true, states: [["green", ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "githubTouched", "greenMin", "held", "redOther", "round"]]]}},
 	]}
 	"events: a dropped commit (ci, gate, both Codex checks, conflict, redOther, greenMin unknown) is green, and ci is unknown: the exact search, not a climb that stops at red": {suite: "devflow", steps: [
 		{call: "queue.decideCase", args: [{}, ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"]], expect: {state: "green", unknown: ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"], same: true}},

@@ -530,6 +530,93 @@ _prViews: {
 	}
 }
 
+// Codex rounds as facts: `reviews` (the distinct heads in the bot's codex-state markers, edit history included), `githubTouched`, `prereviewed`.
+_botAt:  {author: {login: "github-actions[bot]"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T11:00:00Z"}
+_stateOf: {#h: string, #r: *1 | int, out: "<!-- codex-state: head=\(#h) round=\(#r) -->"}
+_prViews: {
+	"codex rounds: three heads reviewed at round 1, two of them only in the edit history, one twice: reviews 3": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			_botAt & {body: (_stateOf & {#h: "1111111"}).out + "\n<!-- codex-review: security -->", edits: [(_stateOf & {#h: "1111111"}).out, (_stateOf & {#h: "2222222"}).out, (_stateOf & {#h: "1111111"}).out]},
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out + "\n<!-- codex-review: practices -->"},
+		]}
+		facts: {reviews: 3, round: 1, githubTouched: true}
+	}
+	"codex rounds: the edit history cannot be read: the current bodies' distinct heads": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out},
+			_botAt & {body: (_stateOf & {#h: "3333333"}).out},
+		]}
+		facts: {reviews: 1, round: 1}
+	}
+	"codex rounds: no head in the markers: the round is the floor": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [_botAt & {body: "<!-- codex-state: round=4 -->"}]}
+		facts: {reviews: 4, round: 4}
+	}
+	"codex rounds: no Codex comment: no reviews, and nothing invented": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: []}
+		facts: {reviews: 0, round: 0, prereviewed: false}
+	}
+	"codex rounds: a stranger's codex-state markers count for nothing": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: (_stateOf & {#h: "4444444"}).out, author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z", edits: [(_stateOf & {#h: "5555555"}).out]}]}
+		facts: {reviews: 0, round: 0}
+	}
+	"githubTouched: a changed file under .github/": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/x.md"}, {path: ".github/workflows/ci.yml"}], changedFiles: 2}
+		facts: {githubTouched: true, ownerOnlyGithub: false}
+	}
+	"githubTouched: only the diff names it (gh lists at most 100 files)": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/x.md"}], changedFiles: 101, diff: [{filename: ".github/codex-review/memory.sh", status: "modified", patch: "+x"}]}
+		facts: {githubTouched: true}
+	}
+	"githubTouched: no file under .github/ (a path that only contains it is not one)": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {files: [{path: "docs/.github/x.md"}, {path: "apps/a/.github"}], changedFiles: 2}
+		facts: {githubTouched: false}
+	}
+	"prereviewed: the owner's codex-pre marker for the head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: true}
+	}
+	"prereviewed: a collaborator's marker for an earlier head of the pull request still counts": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {commits: [{oid: _sha2, committedDate: "2026-12-04T09:00:00Z"}], comments: [{body: "<!-- codex-pre: \(_sha2) practices=pass security=pass -->", author: {login: "agent"}, authorAssociation: "COLLABORATOR", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: true}
+	}
+	"prereviewed: a stranger's marker is ignored": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [{body: "<!-- codex-pre: \(_sha) practices=pass security=pass -->", author: {login: "mallory"}, authorAssociation: "NONE", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"}]}
+		facts: {prereviewed: false}
+	}
+	"prereviewed: a marker for a sha that is no commit of the pull request, or one that did not pass, is ignored": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {comments: [
+			{body: "<!-- codex-pre: \(_sha2) practices=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:32:00Z", updatedAt: "2026-12-04T10:32:00Z"},
+			{body: "<!-- codex-pre: \(_sha) practices=pass security=block -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:33:00Z", updatedAt: "2026-12-04T10:33:00Z"},
+		]}
+		facts: {prereviewed: false}
+	}
+}
+
 // What `now` and `why` read and print (devflow/now.ts), and the time a pull request has held its state (flow.js prSince).
 _names: {ci: "ci", gate: "gate"}
 _pushed: [{committedDate: "2026-12-04T10:00:00Z"}]
@@ -710,7 +797,7 @@ cases: {
 	"devflow workflow: the kinds the bottleneck ranking reads (each PR state, each lead stage) are the ones the CUE says": {suite: "devflow", steps: [
 		{call: "devflow.prMachine", holds: {measure: df.workflow.pr.measure}},
 		{call: "devflow.workflowJson", holds: {lead: {stages: df.workflow.lead.stages}}},
-		{call: "devflow.prMachine", holds: {measure: {work: ["draft", "conflict", "checking", "codex-fix", "red"], wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]}}, why: "checking is work: a machine acts on the head; one line moves it"},
+		{call: "devflow.prMachine", holds: {measure: {work: ["draft", "conflict", "checking", "codex-strict", "codex-triage", "codex-fix", "red"], wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]}}, why: "checking is work: a machine acts on the head; one line moves it"},
 	]}
 	for n, c in df.prCases {
 		"devflow workflow: PR machine, \(n)": {suite: "devflow", steps: [

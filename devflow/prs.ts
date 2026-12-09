@@ -43,10 +43,24 @@ export async function prFacts(repo: string, n: number, flow: DevFlow, now: Date 
   const fields = "state,isDraft,mergeable,baseRefName,headRefOid,updatedAt,labels,author,files,changedFiles,isCrossRepository,statusCheckRollup,autoMergeRequest,commits,title";
   const v = await gh(["pr", "view", String(n), "--repo", repo, "--json", fields]);
   if (!v.ok) throw new Error(`gh pr view ${repo}#${n}: ${v.err.trim().split("\n")[0]}`);
-  const jq = ".[] | {body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
+  const jq = ".[] | {id, body, author: {login: .user.login}, authorAssociation: .author_association, createdAt: .created_at, updatedAt: .updated_at}";
   const c = await gh(["api", `repos/${repo}/issues/${n}/comments?per_page=100`, "--paginate", "--jq", jq]);
   if (!c.ok) throw new Error(`gh api ${repo}#${n} comments: ${c.err.trim().split("\n")[0]}`);
-  const comments = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  const rest = c.out.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
+  // The bot's Codex comments are edited in place each round: GraphQL keeps their earlier bodies (`userContentEdits`), the only record of the heads reviewed before. A failed read leaves `edits` out and `reviews` is read from the current bodies.
+  const [o, name] = repo.split("/");
+  const q = "query($o:String!,$r:String!,$n:Int!,$endCursor:String){repository(owner:$o,name:$r){pullRequest(number:$n){comments(first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{databaseId author{login} userContentEdits(first:100){nodes{diff}}}}}}}";
+  const h = await gh(["api", "graphql", "--paginate", "-f", `query=${q}`, "-f", `o=${o}`, "-f", `r=${name}`, "-F", `n=${n}`, "--jq", '.data.repository.pullRequest.comments.nodes[] | select(.author.login == "github-actions") | {id: .databaseId, edits: [.userContentEdits.nodes[]?.diff]}']);
+  const edits = new Map<number, string[]>();
+  if (h.ok) {
+    for (const l of h.out.split("\n").filter((x) => x.trim())) {
+      try {
+        const e = JSON.parse(l);
+        edits.set(e.id, e.edits.filter((d: unknown) => typeof d === "string"));
+      } catch { /* an unreadable line is no history */ }
+    }
+  }
+  const comments = rest.map((x) => (edits.has(x.id) ? { ...x, edits: edits.get(x.id) } : x));
   // The diff for the step facts: one REST read of the pull request's files (patches included), no GraphQL.
   const d = await gh(["api", `repos/${repo}/pulls/${n}/files?per_page=100`, "--paginate", "--jq", ".[] | {filename, status, patch}"]);
   if (!d.ok) throw new Error(`gh api ${repo}#${n} files: ${d.err.trim().split("\n")[0]}`);

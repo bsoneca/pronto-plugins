@@ -52,6 +52,21 @@
             "actor": "agent",
             "steps": [
                 {
+                    "name": "pre-review",
+                    "says": "run an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and post <!-- codex-pre: <head sha40> practices=pass security=pass -->, then mark it ready",
+                    "src": {
+                        "owner": "2026-12-09",
+                        "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                    },
+                    "when": [
+                        {
+                            "eq": {
+                                "prereviewed": false
+                            }
+                        }
+                    ]
+                },
+                {
                     "name": "ready",
                     "says": "mark it ready for review",
                     "src": {
@@ -633,6 +648,205 @@
             ]
         },
         {
+            "name": "codex-strict",
+            "says": "a Codex review failed this head and the pull request touches .github/: ci keeps it at round 1, so every P1 blocks on every push",
+            "src": {
+                "owner": "2026-12-09",
+                "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "codexSecurity": "block",
+                        "githubTouched": true
+                    }
+                },
+                {
+                    "eq": {
+                        "codexPractices": "block",
+                        "githubTouched": true
+                    }
+                }
+            ],
+            "actor": "agent",
+            "steps": [
+                {
+                    "name": "split-github",
+                    "says": "move the .github/ change into a pull request of its own: three or more reviews and it still goes round",
+                    "src": {
+                        "owner": "2026-12-09",
+                        "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                    },
+                    "when": [
+                        {
+                            "min": {
+                                "reviews": 3
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "push-fix",
+                    "says": "fix each P1 and push: the next run reviews again",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+                    }
+                },
+                {
+                    "name": "file-p2",
+                    "says": "file each P2 as an issue and reply on its review comment with the key",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "review comment with its key"
+                    }
+                },
+                {
+                    "name": "retitle",
+                    "says": "start the title with its issue key (PRONTO-123: ...)",
+                    "src": {
+                        "owner": "2026-11-08",
+                        "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "keyed": false
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "run-scenarios",
+                    "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "scenarioChanged": true,
+                                "scenariosMarked": false
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "add-cases",
+                    "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "flagWithoutCases": true
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "codex-triage",
+            "says": "a Codex review failed this head past round 2: only P1s that are real defects in lines it changes",
+            "src": {
+                "file": "pronto:docs/history/agent-rules.md",
+                "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "codexSecurity": "block"
+                    },
+                    "min": {
+                        "round": 3
+                    }
+                },
+                {
+                    "eq": {
+                        "codexPractices": "block"
+                    },
+                    "min": {
+                        "round": 3
+                    }
+                }
+            ],
+            "actor": "agent",
+            "steps": [
+                {
+                    "name": "push-fix",
+                    "says": "fix only the P1s that are real defects in lines it changes, and push",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                    }
+                },
+                {
+                    "name": "link-followup",
+                    "says": "a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                    }
+                },
+                {
+                    "name": "retitle",
+                    "says": "start the title with its issue key (PRONTO-123: ...)",
+                    "src": {
+                        "owner": "2026-11-08",
+                        "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "keyed": false
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "run-scenarios",
+                    "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "scenarioChanged": true,
+                                "scenariosMarked": false
+                            }
+                        }
+                    ]
+                },
+                {
+                    "name": "add-cases",
+                    "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                    "src": {
+                        "file": "pronto:docs/history/agent-rules.md",
+                        "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                    },
+                    "actor": "agent",
+                    "when": [
+                        {
+                            "eq": {
+                                "flagWithoutCases": true
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+        {
             "name": "codex-fix",
             "says": "a Codex review failed this head: a P1 to fix",
             "src": {
@@ -668,21 +882,6 @@
                         "file": "pronto:docs/history/agent-rules.md",
                         "quote": "review comment with its key"
                     }
-                },
-                {
-                    "name": "link-followup",
-                    "says": "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
-                    "src": {
-                        "file": "pronto:docs/history/agent-rules.md",
-                        "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
-                    },
-                    "when": [
-                        {
-                            "min": {
-                                "round": 3
-                            }
-                        }
-                    ]
                 },
                 {
                     "name": "retitle",
@@ -1195,6 +1394,23 @@
             ]
         },
         {
+            "name": "pre-review",
+            "says": "no codex-pre marker from the owner, a member or a collaborator for a head of this pull request: the agent runs an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and posts <!-- codex-pre: <head sha40> practices=pass security=pass -->; status reports it, nothing blocks the merge",
+            "short": "no codex-pre marker (an Opus pass with pronto's Codex prompts): status reports it, nothing blocks the merge",
+            "src": {
+                "owner": "2026-12-09",
+                "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+            },
+            "when": [
+                {
+                    "eq": {
+                        "open": true,
+                        "prereviewed": false
+                    }
+                }
+            ]
+        },
+        {
             "name": "p2-unfiled",
             "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it",
             "short": "a Codex P2 has no `p2: PRONTO-n <reviewer>: <file>:<line>` reply; a P2 never fails ci: file it as an issue and reply with its key",
@@ -1253,8 +1469,8 @@
         },
         {
             "name": "round-warn",
-            "says": "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge",
-            "short": "Codex round 5 or more: status warns, nothing blocks the merge",
+            "says": "Codex reviewed 5 or more heads of this pull request: it keeps going round; status warns, nothing blocks the merge",
+            "short": "Codex reviewed 5 or more heads: status warns, nothing blocks the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "no Codex round cap; status warns from round 5"
@@ -1265,7 +1481,7 @@
                         "open": true
                     },
                     "min": {
-                        "round": 5
+                        "reviews": 5
                     }
                 }
             ]
@@ -1308,6 +1524,8 @@
             "draft",
             "conflict",
             "checking",
+            "codex-strict",
+            "codex-triage",
             "codex-fix",
             "red"
         ]

@@ -23,6 +23,12 @@ import "list"
 	codexSecurity:   "pass" | "block" | "none"
 	codexPractices:  "pass" | "block" | "none"
 	round:           int & >=0
+	// The distinct heads Codex reviewed on this pull request (its `codex-state` markers, edit history included): ci keeps `round` at 1 for a pull request that touches .github/, so this is the count of reviews it really got.
+	reviews: int & >=0
+	// The changed files include a path under .github/.
+	githubTouched: bool
+	// A comment of the owner, a member or a collaborator carries `<!-- codex-pre: <sha40> practices=pass security=pass -->` for a head of this pull request: the agent ran an Opus pass with pronto's Codex prompts before marking it ready.
+	prereviewed: bool
 	redOther:        bool
 	held:            bool
 	ownerOnlyGithub: bool
@@ -44,7 +50,7 @@ import "list"
 }
 
 #FactName: or([for k, _ in #Facts {k}])
-#IntFact: "round" | "p2Unfiled" | "greenMin"
+#IntFact: "round" | "reviews" | "p2Unfiled" | "greenMin"
 
 // Some of the facts, each with the value it must have.
 #Partial: {for k, v in #Facts {(k)?: v}}
@@ -191,6 +197,7 @@ _pr: {
 	opusNotEnforced: {owner: "2026-12-04", says: "the Opus marker is reported by status, not enforced by automerge"}
 	opus: {owner: "2026-12-04", says: "every pull request's head carries <!-- opus-review: <sha40> code=pass security=pass|n/a --> (the head's full 40-hex SHA) from the owner, a member or a collaborator; the newest one for the head decides"}
 	rounds: {owner: "2026-12-04", says: "no Codex round cap; status warns from round 5"}
+	strict: {owner: "2026-12-09", says: "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"}
 	method: {owner: "2026-12-04", says: "merge method --auto --squash"}
 	armOwner: {owner: "2026-12-05", says: "agents can trigger auto merge"}
 	p2line: {owner: "2026-12-04", says: "a P2 counts as filed by a reply line p2: PRONTO-n <reviewer>: <file>:<line>"}
@@ -230,7 +237,7 @@ workflow: pr: #Machine & {
 	measure: #Measure & {
 		_S: [for s in states {s.name}]
 		wait: ["labelled", "stacked", "held", "automerge-stuck", "green"]
-		work: ["draft", "conflict", "checking", "codex-fix", "red"]
+		work: ["draft", "conflict", "checking", "codex-strict", "codex-triage", "codex-fix", "red"]
 	}
 }
 
@@ -258,6 +265,7 @@ _prStates: [
 		src:   _pr.draft
 		actor: "agent"
 		steps: [
+			{name: "pre-review", says: "run an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and post <!-- codex-pre: <head sha40> practices=pass security=pass -->, then mark it ready", src: _pr.strict, when: [{eq: {prereviewed: false}}]},
 			{name: "ready", says: "mark it ready for review", src: _pr.draft},
 		]
 	},
@@ -316,6 +324,29 @@ _prStates: [
 		]
 	},
 	{
+		name: "codex-strict"
+		says: "a Codex review failed this head and the pull request touches .github/: ci keeps it at round 1, so every P1 blocks on every push"
+		when: [{eq: {codexSecurity: "block", githubTouched: true}}, {eq: {codexPractices: "block", githubTouched: true}}]
+		src:   _pr.strict
+		actor: "agent"
+		steps: [
+			{name: "split-github", says: "move the .github/ change into a pull request of its own: three or more reviews and it still goes round", src: _pr.strict, when: [{min: {reviews: 3}}]},
+			{name: "push-fix", says: "fix each P1 and push: the next run reviews again", src: _pr.codex},
+			{name: "file-p2", says: "file each P2 as an issue and reply on its review comment with the key", src: _pr.p2},
+		]
+	},
+	{
+		name: "codex-triage"
+		says: "a Codex review failed this head past round 2: only P1s that are real defects in lines it changes"
+		when: [{eq: {codexSecurity: "block"}, min: {round: 3}}, {eq: {codexPractices: "block"}, min: {round: 3}}]
+		src:   _pr.round2
+		actor: "agent"
+		steps: [
+			{name: "push-fix", says: "fix only the P1s that are real defects in lines it changes, and push", src: _pr.round2},
+			{name: "link-followup", says: "a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request", src: _pr.round2},
+		]
+	},
+	{
 		name: "codex-fix"
 		says: "a Codex review failed this head: a P1 to fix"
 		when: [{eq: {codexSecurity: "block"}}, {eq: {codexPractices: "block"}}]
@@ -324,7 +355,6 @@ _prStates: [
 		steps: [
 			{name: "push-fix", says: "fix each P1 and push: the next run reviews again", src: _pr.codex},
 			{name: "file-p2", says: "file each P2 as an issue and reply on its review comment with the key", src: _pr.p2},
-			{name: "link-followup", says: "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request", src: _pr.round2, when: [{min: {round: 3}}]},
 		]
 	},
 	{
@@ -376,10 +406,11 @@ _prStates: [
 
 _prBefore: [
 	{name: "opus-review", says: "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it", short: "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge", src: _pr.opusNotEnforced, when: [{eq: {open: true, opusCode: false}}, {eq: {open: true, opusSecurity: false}}]},
+	{name: "pre-review", says: "no codex-pre marker from the owner, a member or a collaborator for a head of this pull request: the agent runs an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and posts <!-- codex-pre: <head sha40> practices=pass security=pass -->; status reports it, nothing blocks the merge", short: "no codex-pre marker (an Opus pass with pronto's Codex prompts): status reports it, nothing blocks the merge", src: _pr.strict, when: [{eq: {open: true, prereviewed: false}}]},
 	{name: "p2-unfiled", says: "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it", short: "a Codex P2 has no `p2: PRONTO-n <reviewer>: <file>:<line>` reply; a P2 never fails ci: file it as an issue and reply with its key", src: _pr.p2never, when: [{eq: {open: true}, min: {p2Unfiled: 1}}]},
 	{name: "auto-merge-unarmed", says: "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base", short: "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on one held for that label, a fork or the gate's files", src: _pr.armOwner, when: [{eq: {open: true, armed: false, noAutomerge: false, held: false, baseMain: true}}]},
 	{name: "armed-off-main", says: "auto-merge is armed on a pull request into a branch other than main (a stacked one): GitHub could merge it there before it is checked against main. The agent disarms it (gh pr merge <n> --disable-auto) and arms it only once it is retargeted to main", short: "armed on a PR into a branch other than main (a stacked one): disarm it (`gh pr merge <n> --disable-auto`), arm only once it is retargeted to main", src: _pr.armOwner, when: [{eq: {open: true, armed: true, baseMain: false}}]},
-	{name: "round-warn", says: "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge", short: "Codex round 5 or more: status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {round: 5}}]},
+	{name: "round-warn", says: "Codex reviewed 5 or more heads of this pull request: it keeps going round; status warns, nothing blocks the merge", short: "Codex reviewed 5 or more heads: status warns, nothing blocks the merge", src: _pr.rounds, when: [{eq: {open: true}, min: {reviews: 5}}]},
 ]
 
 _prForbid: [
