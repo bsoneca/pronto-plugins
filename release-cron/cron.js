@@ -509,14 +509,17 @@ export const evidenceOf = (rehearsals, strict = false) => strict || rehearsals.s
 // (its release leaves no release record for the classifier to read), REHEARSE_COMMIT the commit the rehearsal runs on;
 // any inherited one is dropped first, so the child never reads a value another run left. So are SLOW, SCENARIOS_ALL and ONLY: what a rehearsal slows or runs is the app's rehearse command's to say (it sets them
 // itself where it wants them), never a left-over of the shell that started the run.
-export const rehearsalEnv = (env, live, isCommandTarget, rehearsed) => {
-  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, ...rest } = env;
-  return { ...rest, ...(isCommandTarget && live ? { REHEARSE_LIVE: live } : {}), ...(rehearsed ? { REHEARSE_COMMIT: rehearsed } : {}) };
+// REHEARSE_SELECT (PRONTO-3381) is rehearsal.select: "shadow" makes the rehearse command compute and log which scenarios it would skip while it still
+// runs every one. "on" is accepted by the schema but is "shadow" here until the follow-up that lets a selection skip; "off" sets nothing
+// (and an inherited value is dropped like the others).
+export const rehearsalEnv = (env, live, isCommandTarget, rehearsed, select = "off") => {
+  const { REHEARSE_LIVE: _, REHEARSE_COMMIT: __, SLOW: ___, SCENARIOS_ALL: ____, ONLY: _____, REHEARSE_SELECT: ______, ...rest } = env;
+  return { ...rest, ...(isCommandTarget && live ? { REHEARSE_LIVE: live } : {}), ...(rehearsed ? { REHEARSE_COMMIT: rehearsed } : {}), ...(select === "shadow" || select === "on" ? { REHEARSE_SELECT: "shadow" } : {}) };
 };
 // The rehearsal child as started: the whole environment is supplied (rehearsalEnv removed the stale keys from it), so nothing the parent has is inherited
 // in its place.
-export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed, trusted) => ({
-  env: { ...rehearsalEnv(env, live, isCommandTarget, rehearsed), ...(trusted ? { MISE_TRUSTED_CONFIG_PATHS: trustedPaths(env, trusted) } : {}), STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release" },
+export const rehearsalSpawn = (env, live, isCommandTarget, rehearsed, trusted, select = "off") => ({
+  env: { ...rehearsalEnv(env, live, isCommandTarget, rehearsed, select), ...(trusted ? { MISE_TRUSTED_CONFIG_PATHS: trustedPaths(env, trusted) } : {}), STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release" },
   clearEnv: true,
 });
 // --- Keyless rehearsal (PRONTO-2544 part B): the rehearsal and android spawns run as a root-run wrapper's keyless account. ---
@@ -527,7 +530,7 @@ export const rehearseWrapper = "/Library/pronto-tools/rehearse";
 // PRONTO_REHEARSE_AS set to something that names no account: the run fails closed, never as this account. Unset and empty are not asking.
 export const rehearseInvalid = (env) => !!env?.PRONTO_REHEARSE_AS && !rehearseAs(env);
 // What the wrapper is told of the spawn's env: a short allowlist and the STACK_* names, never a secret by name or by value (androidEnv's filters).
-const WRAP_ENV = new Set(["SLOW", "SHOTS", "CI", "NO_COLOR", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL", "REHEARSE_LIVE", "REHEARSE_COMMIT", "STACK_WAIT_MINUTES", "STACK_PRIORITY", "LANG", "TZ"]);
+const WRAP_ENV = new Set(["SLOW", "SHOTS", "CI", "NO_COLOR", "INTEGRATE_LOCAL_DRIVERS", "SCENARIOS_ALL", "REHEARSE_LIVE", "REHEARSE_COMMIT", "REHEARSE_SELECT", "STACK_WAIT_MINUTES", "STACK_PRIORITY", "LANG", "TZ"]);
 export const wrapEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k, v]) => (WRAP_ENV.has(k) || k.startsWith("STACK_")) && !SECRET_NAME.test(k) && !SECRET_VALUE.test(String(v))));
 // The wrapper's stop for one run's wrapped children: the account, the app and the same lockpid `run` was given.
 export const wrapStop = (n, app, lockpid) => ["-n", rehearseWrapper, "stop", String(n), app, String(lockpid)];

@@ -1,0 +1,87 @@
+// The rehearsal's plan (harness/files/tests/scenarios/select.ts, rehearsalPlan, PRONTO-3381) on plain data: no git, no file system.
+// Three scenarios a, b, c, each last green at `b1`, steps and env as now, the last full rehearsal an hour ago; each case changes one thing.
+package unit
+
+_rhRec: {commit: *"b1" | string, tree: "t", rehearsal: "r1", env: *"e" | string, steps: "s", served: *["GET /"] | [...string], assets: *{} | {[string]: string}}
+_rhAll: ["a", "b", "c"]
+
+cases: {
+	"a change that is only documentation skips every scenario": {suite: "harness", steps: [
+		{call: "harness.plan", expect: {run: [], skip: _rhAll, full: null}},
+		{call: "harness.whyOf", args: [{}, "a"], expect: "no file changed since its last green rehearsal concerns it"},
+		{call: "harness.plan", args: [{changed: {b1: ["docs/x.md", "journal/a.html", "tests/unit/a.cue", "tests/scenarios/other.cue", "../other/src/page.html", "../../docs/a.html"]}}], expect: {run: [], skip: _rhAll, full: null}, why: "docs, unit cases, another scenario's CUE, a sibling app and the repository's docs are the selector's own inert files"},
+	]}
+	"a file nothing names is attributed to no scenario, and every one runs": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{changed: {b1: ["src/x.go"]}}], expect: {run: _rhAll, skip: [], full: null}},
+		{call: "harness.whyOf", args: [{changed: {b1: ["src/x.go"]}}, "a"], expect: "src/x.go is attributed to no scenario"},
+	]}
+	"a file a scenario's request named is the reason that scenario runs": {suite: "harness", steps: [
+		{call: "harness.whyOf", args: [{changed: {b1: ["public/menu.html"]}, records: {a: _rhRec, b: _rhRec & {served: ["GET /menu.html"]}, c: _rhRec}}, "b"], expect: "public/menu.html is named by a request it made"},
+	]}
+	"the app's declared inert prefixes skip, and so do derived ones": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{changed: {b1: ["deploy/x.yaml"]}, inert: ["^deploy/"]}], expect: {run: [], skip: _rhAll, full: null}},
+		{call: "harness.plan", args: [{changed: {b1: ["spec/a.cue"]}, derived: ["spec/"]}], expect: {run: [], skip: _rhAll, full: null}, why: "derived is judged as the diff judges it (its generated file is in the same change): not a reason to run all in v1"},
+	]}
+	"the runner, a helper, a pin or a fixture concerns every scenario that has a record": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{changed: {b1: ["tests/scenarios.ts"]}}], expect: {run: _rhAll, skip: [], full: null}},
+		{call: "harness.plan", args: [{changed: {b1: ["mise.lock"]}}], expect: {run: _rhAll, skip: [], full: null}},
+	]}
+	"a scenario with no record runs alone, the others are judged": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{records: {a: _rhRec, b: null, c: _rhRec}}], expect: {run: ["b"], skip: ["a", "c"], full: null}},
+		{call: "harness.whyOf", args: [{records: {a: _rhRec, b: null, c: _rhRec}}, "b"], expect: "it has no record of a green rehearsal"},
+	]}
+	"a scenario whose steps changed runs": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{steps: {a: "s", b: "other", c: "s"}}], expect: {run: ["b"], skip: ["a", "c"], full: null}},
+	]}
+	"a record whose commit is not an ancestor of HEAD, or whose change git cannot say, runs": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{records: {a: _rhRec, b: _rhRec & {commit: "b2"}, c: _rhRec}, changed: {b1: [], b2: []}, ancestor: {b1: true, b2: false}}], expect: {run: ["b"], skip: ["a", "c"], full: null}},
+		{call: "harness.plan", args: [{records: {a: _rhRec, b: _rhRec & {commit: "b2"}, c: _rhRec}, changed: {b1: [], b2: null}, ancestor: {b1: true, b2: true}}], expect: {run: ["b"], skip: ["a", "c"], full: null}},
+	]}
+	"each scenario is judged from its own base commit": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{records: {a: _rhRec, b: _rhRec & {commit: "b2"}, c: _rhRec}, changed: {b1: ["src/x.go"], b2: ["README.md"]}, ancestor: {b1: true, b2: true}}], expect: {run: ["a", "c"], skip: ["b"], full: null}},
+	]}
+	"a record of another runner makes every scenario run": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{records: {a: _rhRec, b: _rhRec & {env: "x"}, c: _rhRec}}], expect: {run: _rhAll, skip: [], full: "the runner, schema, SLOW, Deno or shared scenario CUE is not as at a record's rehearsal"}},
+		{call: "harness.plan", args: [{env: "now"}], expect: {run: _rhAll, skip: [], full: "the runner, schema, SLOW, Deno or shared scenario CUE is not as at a record's rehearsal"}},
+	]}
+	"a database migration, a flags file, and a tool pin or file outside the app run everything": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{changed: {b1: ["services/database/migrations/0002.sql"]}}], expect: {run: _rhAll, skip: [], full: "services/database/migrations/0002.sql is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: ["flags_spec.cue"]}}], expect: {run: _rhAll, skip: [], full: "flags_spec.cue holds the flags"}},
+		{call: "harness.plan", args: [{changed: {b1: ["flags/flags.json"]}}], expect: {run: _rhAll, skip: [], full: "flags/flags.json holds the flags"}},
+		{call: "harness.plan", args: [{changed: {b1: ["../../mise.lock"]}}], expect: {run: _rhAll, skip: [], full: "../../mise.lock is outside the app"}},
+		{call: "harness.plan", args: [{changed: {b1: ["../../tools/x.nu"]}}], expect: {run: _rhAll, skip: [], full: "../../tools/x.nu is outside the app"}},
+		{call: "harness.plan", args: [{changed: {b1: ["../other/x.ts"]}}], expect: {run: [], skip: _rhAll, full: null}, why: "a sibling app's file concerns none"},
+	]}
+	"a full rehearsal is due every 24 hours or 6 releases, never on record, or when asked": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{lastFull: {at: "2026-12-08T11:59:00Z", releases: 1}}], expect: {run: _rhAll, skip: [], full: "the last full rehearsal is older than 24 h"}},
+		{call: "harness.plan", args: [{lastFull: {at: "2026-12-08T12:00:00Z", releases: 1}}], expect: {run: [], skip: _rhAll, full: null}, why: "exactly 24 h is not older"},
+		{call: "harness.plan", args: [{lastFull: {at: "2026-12-09T11:00:00Z", releases: 6}}], expect: {run: _rhAll, skip: [], full: "6 releases since the last full rehearsal (every 6)"}},
+		{call: "harness.plan", args: [{lastFull: {at: "2026-12-09T11:00:00Z", releases: 5}}], expect: {run: [], skip: _rhAll, full: null}},
+		{call: "harness.plan", args: [{lastFull: {at: null, releases: 0}}], expect: {run: _rhAll, skip: [], full: "no full rehearsal on record"}},
+		{call: "harness.plan", args: [{fullEvery: {hours: 1, releases: 6}, lastFull: {at: "2026-12-09T09:00:00Z", releases: 1}}], expect: {run: _rhAll, skip: [], full: "the last full rehearsal is older than 1 h"}, why: "the intervals are parameters"},
+		{call: "harness.plan", args: [{forceFull: true}], expect: {run: _rhAll, skip: [], full: "REHEARSE_FULL is set"}},
+	]}
+	"what failed before, production, slow and kill scenarios always run": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{failedBefore: ["a"], scenarios: [{id: "a"}, {id: "b", production: true}, {id: "c", slow: true}, {id: "d", kill: true}, {id: "e"}, {id: "f"}], records: {a: _rhRec, b: _rhRec, c: _rhRec, d: _rhRec, e: _rhRec, f: _rhRec}, steps: {a: "s", b: "s", c: "s", d: "s", e: "s", f: "s"}, kill: ["e"]}], expect: {run: ["a", "b", "c", "d", "e"], skip: ["f"], full: null}},
+		{call: "harness.whyOf", args: [{failedBefore: ["a"]}, "a"], expect: "it failed in an earlier rehearsal"},
+		{call: "harness.whyOf", args: [{scenarios: [{id: "a", production: true}]}, "a"], expect: "it is a production scenario"},
+	]}
+	"a client source is judged by the bytes of the assets a scenario recorded": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{changed: {b1: ["web/app.js"]}, client: ["web/"], records: {a: _rhRec & {assets: {"/app.js": "h1"}}, b: _rhRec & {assets: {"/app.js": "h0"}}, c: _rhRec}, assetsNow: {"/app.js": "h1"}}], expect: {run: ["b", "c"], skip: ["a"], full: null}, why: "a is as it was, b's asset moved, c recorded none"},
+		{call: "harness.whyOf", args: [{changed: {b1: ["web/app.js"]}, client: ["web/"], records: {a: _rhRec & {assets: {"/app.js": "h1"}}, b: _rhRec, c: _rhRec}}, "a"], expect: "web/app.js is a client source whose bytes are not known here"},
+	]}
+	"a scenario on the exact tree of its record is skipped whatever else changed": {suite: "harness", steps: [
+		{call: "harness.plan", args: [{tree: "t", changed: {b1: ["src/x.go"]}}], expect: {run: [], skip: _rhAll, full: null}},
+	]}
+	"ONLY: unset runs every scenario, an absent id fails, ONLY_ABSENT=pass says it and goes on": {suite: "harness", steps: [
+		{call: "harness.onlyOf", args: [null, ["a", "b"], false], expect: {only: null, absent: [], fail: false}},
+		{call: "harness.onlyOf", args: ["a", ["a", "b"], false], expect: {only: ["a"], absent: [], fail: false}},
+		{call: "harness.onlyOf", args: ["a,x", ["a", "b"], false], expect: {only: ["a", "x"], absent: ["x"], fail: true}, why: "a real absent id still fails as before"},
+		{call: "harness.onlyOf", args: ["a,x", ["a", "b"], true], expect: {only: ["a", "x"], absent: ["x"], fail: false}},
+	]}
+	"an empty ONLY with ONLY_ABSENT=pass is zero scenarios, not an absent id, and does not fail": {suite: "harness", steps: [
+		{call: "harness.onlyOf", args: ["", ["a", "b"], true], expect: {only: [], absent: [], fail: false}, why: "the bisect's list of failing ids may be empty"},
+		{call: "harness.onlyOf", args: ["a,,b", ["a", "b"], true], expect: {only: ["a", "b"], absent: [], fail: false}},
+		{call: "harness.onlyOf", args: ["", ["a", "b"], false], expect: {only: [""], absent: [""], fail: true}, why: "without ONLY_ABSENT it fails as today"},
+	]}
+}

@@ -200,6 +200,141 @@ export function sharedKey(exported: Record<string, unknown>): string {
   return sha(JSON.stringify(rest, (_k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : 1)) : v));
 }
 
+// The rules of the diff for one changed file (`f`, relative to the app) against what a scenario recorded it requested (`served`):
+// null when no scenario of that record is concerned; {client} when only a client source's bytes decide (a static asset the
+// caller judges); a string, why it does concern it (fail open). The one rule `select` (against main) and `rehearsalPlan` (against
+// a rehearsal's commit) both ask. `sql` reads the app's SQL files (null: they cannot be listed).
+export type Concern = { reads?: string[]; live?: string[]; inert?: string[]; client?: string[]; derived?: string[]; sql: () => Record<string, string> | null };
+export function fileConcern(f: string, served: string[], c: Concern): null | { client: string } | string {
+  if (f.startsWith("../")) return outsideConcerns(f, c.reads);
+  if ((c.live ?? []).some((r) => new RegExp(r).test(f))) return `${f} is run by the app while the scenario does`;
+  if (inert.some((r) => r.test(f)) || (c.inert ?? []).some((r) => new RegExp(r).test(f))) return null;
+  if (everything.some((r) => r.test(f))) return `${f} is the runner's, a helper, a fixture or a pin`;
+  if ((c.client ?? []).some((x) => f.startsWith(x.replace(/\*$/, "")))) {
+    // Judged by bytes only where the asset is one the runner records (audio is not).
+    return staticAsset.test(f) ? { client: f } : `${f} is a client source whose bytes are not judged`;
+  }
+  if ((c.derived ?? []).some((d) => f.startsWith(d.replace(/\*$/, "")))) return null;
+  const paths = served.map((x) => x.slice(x.indexOf(" ") + 1));
+  if (f.endsWith(".sql")) {
+    const sql = c.sql();
+    const t = touched(served);
+    if (!sql || !(f in sql)) return `${f} is SQL that cannot be read`;
+    const hot = hotSql(sql, t.names, t.wild);
+    if (hot.includes(f)) return `${f} mentions what it called in the database (${t.wild ? "a shape of any table" : t.names.filter((n) => words(sql[f]).has(n)).join(", ") || "a name another SQL file it reads defines"})`;
+    return null;
+  }
+  const name = basename(f);
+  if (paths.some((p) => p.split("?")[0].replace(/^\//, "") === f || f.endsWith("/" + p.split("?")[0].replace(/^\//, "")) || (name.includes(".") && basename(p.split("?")[0]) === name))) return `${f} is named by a request it made`;
+  return `${f} is attributed to no scenario`;
+}
+
+// What a rehearsal's ledger keeps of a scenario that ran green (PRONTO-3381): ~/.cache/pronto/rehearsals/<app>/scenarios/<id>.json,
+// written only when the caller names the folder (SCENARIOS_LEDGER) and the commit (SCENARIOS_LEDGER_COMMIT), and by the one run
+// that knows the pass was green: a scenario not run keeps its older record. `tree` is the key of the files it ran on,
+// `rehearsal` the rehearsal record's queued time or id (SCENARIOS_LEDGER_REHEARSAL), the rest what the diff records.
+export type LedgerRecord = { commit: string; tree: string; rehearsal: string; env: string; steps: string; served: string[]; assets: Record<string, string> };
+export const ledgerPath = (dir: string, id: string) => join(dir, `${id}.json`);
+
+// A rehearsal's plan, computed from plain data (no git, no file system): which scenarios a change since each one's last green
+// rehearsal can reach, and which must run whatever the change.
+//   scenarios  the app's scenarios, with the markers the runner knows: `production`, `slow`, `kill` (a failover or kill scenario);
+//   records    each scenario's ledger record (null: none), `steps`/`env`/`tree` what they are now (`tree` optional);
+//   changed    per base commit (a record's `commit`), the files changed from it to HEAD, relative to the app (`../…` outside it);
+//              null where git cannot say; `ancestor` whether that commit is an ancestor of HEAD;
+//   failedBefore, kill   scenario ids that failed in an earlier rehearsal, and the app's names for failover scenarios;
+//   inert, derived, client, live, outside, sql, assetsNow   the app's `select` facts, as `select` takes them;
+//   lastFull   when a full rehearsal last ran (ISO time, null: never) and how many releases since; fullEvery {hours, releases};
+//   forceFull  REHEARSE_FULL.
+// Returns `run` and `skip` (ids), `full` (why every scenario runs, else null) and `why` (each id's reason to run, or to skip).
+// `derived` is judged as the diff judges it (a generated file in the same change is judged in its turn): it is not "run all".
+export type PlanInput = {
+  scenarios: { id: string; production?: boolean; slow?: boolean; kill?: boolean }[];
+  records: Record<string, LedgerRecord | null | undefined>;
+  steps: Record<string, string>;
+  env: string;
+  tree?: string;
+  changed: Record<string, string[] | null>;
+  ancestor: Record<string, boolean>;
+  failedBefore?: string[];
+  kill?: string[];
+  inert?: string[]; derived?: string[]; client?: string[]; live?: string[]; outside?: string[];
+  sql?: Record<string, string> | null;
+  assetsNow?: Record<string, string> | null;
+  flagFiles?: string[];
+  lastFull: { at: string | null; releases: number };
+  fullEvery?: { hours: number; releases: number };
+  forceFull?: boolean;
+  now: string | number;
+};
+export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
+  const ids = i.scenarios.map((s) => s.id);
+  const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
+  const flagFiles = i.flagFiles ?? ["flags_spec.cue", "flags/flags.json"];
+  const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
+  const has = i.scenarios.filter((s) => i.records[s.id]);
+  // 1. Whole-rehearsal reasons.
+  if (i.forceFull) return everyRun("REHEARSE_FULL is set");
+  const age = i.lastFull.at === null ? Infinity : (new Date(i.now).getTime() - new Date(i.lastFull.at).getTime()) / 3_600_000;
+  if (!(age <= everyEvery.hours)) return everyRun(i.lastFull.at === null ? "no full rehearsal on record" : `the last full rehearsal is older than ${everyEvery.hours} h`);
+  if (i.lastFull.releases >= everyEvery.releases) return everyRun(`${i.lastFull.releases} releases since the last full rehearsal (every ${everyEvery.releases})`);
+  if (has.some((s) => i.records[s.id]!.env !== i.env)) return everyRun("the runner, schema, SLOW, Deno or shared scenario CUE is not as at a record's rehearsal");
+  const files = new Set<string>();
+  for (const s of has) { const r = i.records[s.id]!; if (i.ancestor[r.commit] && i.changed[r.commit]) for (const f of i.changed[r.commit]!) files.add(f); }
+  for (const f of [...files].sort()) {
+    if (/(^|\/)services\/database\/migrations\//.test(f)) return everyRun(`${f} is a database migration`);
+    if (flagFiles.includes(f)) return everyRun(`${f} holds the flags`);
+    if (f.startsWith("../") && outsideConcerns(f, i.outside) !== null) return everyRun(`${f} is outside the app`);
+  }
+  // 2. Per scenario.
+  const failed = new Set(i.failedBefore ?? []), killNames = new Set(i.kill ?? []);
+  const sql = () => i.sql ?? null;
+  const run: string[] = [], skip: string[] = [], why: Record<string, string> = {};
+  const verdict = (s: PlanInput["scenarios"][number]): string | null => {
+    if (failed.has(s.id)) return "it failed in an earlier rehearsal";
+    if (s.production) return "it is a production scenario";
+    if (s.slow) return "it is a slow scenario";
+    if (s.kill || killNames.has(s.id)) return "it kills or fails over a service";
+    const r = i.records[s.id];
+    if (!r) return "it has no record of a green rehearsal";
+    if (i.steps[s.id] !== r.steps) return "its steps changed";
+    if (i.tree !== undefined && r.tree === i.tree) return null;
+    if (!i.ancestor[r.commit]) return `its record's commit ${r.commit.slice(0, 8)} is not an ancestor of HEAD`;
+    const list = i.changed[r.commit];
+    if (!list) return "git cannot say what changed since its record";
+    const clientFiles: string[] = [];
+    for (const f of list) {
+      const c = fileConcern(f, r.served ?? [], { reads: i.outside, live: i.live, inert: i.inert, client: i.client, derived: i.derived, sql });
+      if (c === null) continue;
+      if (typeof c === "string") return c;
+      clientFiles.push(c.client);
+    }
+    if (!clientFiles.length) return null;
+    const recorded = Object.entries(r.assets ?? {});
+    if (!recorded.length) return `${clientFiles[0]} is a client source and it recorded no asset`;
+    if (!i.assetsNow) return `${clientFiles[0]} is a client source whose bytes are not known here`;
+    const moved = recorded.find(([p, h]) => i.assetsNow![p] !== h);
+    return moved ? `${moved[0]} is not as served at its record` : null;
+  };
+  for (const s of i.scenarios) {
+    const v = verdict(s);
+    if (v === null) { skip.push(s.id); why[s.id] = "no file changed since its last green rehearsal concerns it"; }
+    else { run.push(s.id); why[s.id] = v; }
+  }
+  return { run, skip, full: null, why };
+}
+
+// ONLY (the scenarios to run, comma-separated), judged against the ids this tree has. With ONLY_ABSENT=pass (`absentPass`) an
+// empty entry names nothing (release-cron's bisect runs ONLY=<the ids failing at the head>, and that list may be empty: zero
+// scenarios, not an absent one) and an id this tree lacks is said and passed; otherwise one it lacks fails the run.
+// `only` is null when ONLY is unset (every scenario); `absent` the ids to report; `fail` whether the run must stop.
+export function onlySelection(raw: string | undefined, known: string[], absentPass: boolean): { only: string[] | null; absent: string[]; fail: boolean } {
+  if (raw === undefined) return { only: null, absent: [], fail: false };
+  const only = raw.split(",").filter((id) => !absentPass || id.trim() !== "");
+  const absent = only.filter((id) => !known.includes(id));
+  return { only, absent, fail: absent.length > 0 && !absentPass };
+}
+
 const fileURLToPath = (u: string) => new URL(u).pathname;
 const hashOf = (p: string) => { try { return sha(Deno.readFileSync(p)); } catch { return "absent"; } };
 const git = (root: string, ...args: string[]) => {
@@ -352,35 +487,13 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
     if (l.steps !== stepsOf(s)) return "its steps changed";
     const moved = siblingsMoved(l.declared, declaredNow);
     if (moved) return moved;
-    const served = (l.served ?? []).map((x) => x.slice(x.indexOf(" ") + 1));
+    const ctx: Concern = { reads: more.outside, live: more.live, inert: more.inert, client, derived: more.derived, sql: sqlFiles };
     const clientFiles: string[] = [];
     for (const f of files) {
-      if (f.startsWith("../")) {
-        const why = outsideConcerns(f, more.outside);
-        if (why === null) continue;
-        return why;
-      }
-      if ((more.live ?? []).some((r) => new RegExp(r).test(f))) return `${f} is run by the app while the scenario does`;
-      if (inert.some((r) => r.test(f)) || (more.inert ?? []).some((r) => new RegExp(r).test(f))) continue;
-      if (everything.some((r) => r.test(f))) return `${f} is the runner's, a helper, a fixture or a pin`;
-      if (client.some((c) => f.startsWith(c.replace(/\*$/, "")))) {
-        // Judged by bytes only where the asset is one the runner records (audio is not).
-        if (!staticAsset.test(f)) return `${f} is a client source whose bytes are not judged`;
-        clientFiles.push(f);
-        continue;
-      }
-      if ((more.derived ?? []).some((d) => f.startsWith(d.replace(/\*$/, "")))) continue;
-      if (f.endsWith(".sql")) {
-        const sql = sqlFiles();
-        const t = touched(l.served ?? []);
-        if (!sql || !(f in sql)) return `${f} is SQL that cannot be read`;
-        const hot = hotSql(sql, t.names, t.wild);
-        if (hot.includes(f)) return `${f} mentions what it called in the database (${t.wild ? "a shape of any table" : t.names.filter((n) => words(sql[f]).has(n)).join(", ") || "a name another SQL file it reads defines"})`;
-        continue;
-      }
-      const name = basename(f);
-      if (served.some((p) => p.split("?")[0].replace(/^\//, "") === f || f.endsWith("/" + p.split("?")[0].replace(/^\//, "")) || (name.includes(".") && basename(p.split("?")[0]) === name))) return `${f} is named by a request it made`;
-      return `${f} is attributed to no scenario`;
+      const c = fileConcern(f, l.served ?? [], ctx);
+      if (c === null) continue;
+      if (typeof c === "string") return c;
+      clientFiles.push(c.client);
     }
     if (!clientFiles.length) return true;
     return Object.keys(l.assets ?? {}).length ? { client: clientFiles } : `${clientFiles[0]} is a client source and it recorded no asset`;
@@ -426,6 +539,18 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
         const o = seen(s.id);
         const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
         Deno.writeTextFileSync(recordOf(s.id), JSON.stringify(rec));
+      }
+      // A rehearsal's ledger (rehearsalPlan): only where the caller names its folder and the commit, once the pass is known green.
+      const dir = Deno.env.get("SCENARIOS_LEDGER"), commit = Deno.env.get("SCENARIOS_LEDGER_COMMIT");
+      if (dir && commit) {
+        Deno.mkdirSync(dir, { recursive: true });
+        for (const s of scenarios.filter((x) => ran.includes(x.id) && !failed.includes(x.id))) {
+          const o = seen(s.id);
+          const rec: LedgerRecord = { commit, tree: before, rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") ?? "", env: envNow, steps: stepsOf(s), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
+          const path = ledgerPath(dir, s.id);
+          Deno.writeTextFileSync(`${path}.tmp`, JSON.stringify(rec));
+          Deno.renameSync(`${path}.tmp`, path);
+        }
       }
     },
   };

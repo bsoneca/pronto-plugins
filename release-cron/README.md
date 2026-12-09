@@ -38,7 +38,7 @@ leaves at their defaults:
   <app dir> <what> (weight <w>)`) that marks the rehearsal's main slot. An app whose `verify@local` ends in
   `./saytw integrate@local` sets `holder: "./saytw integrate@local"` (read as
   `rehearsal.holder`, below).
-- For an app with a command target, the rehearsal's env carries `REHEARSE_LIVE=<the commit that serves>` (never for Cloud Run apps), read once when the rehearsal is started, before its slot wait (20 s at most, no retries; a failed read leaves it out), and, for every app (Cloud Run included), `REHEARSE_COMMIT=<the commit it rehearses>`. Both are provided for the rehearsal's selection; nothing reads them yet.
+- For an app with a command target, the rehearsal's env carries `REHEARSE_LIVE=<the commit that serves>` (never for Cloud Run apps), read once when the rehearsal is started, before its slot wait (20 s at most, no retries; a failed read leaves it out), and, for every app (Cloud Run included), `REHEARSE_COMMIT=<the commit it rehearses>`. Both are provided for the rehearsal's selection. `releaseCron.rehearsal.select` (`"off"` by default, `"shadow"`, `"on"`; PRONTO-3381) adds `REHEARSE_SELECT=shadow` to that env: the rehearse command computes and logs which scenarios the harness's `rehearsalPlan` would skip and still runs every one, counting what it would have missed. `"on"` is accepted and behaves as `"shadow"` until the follow-up change that lets a selection skip.
 
 ## What an app chooses
 
