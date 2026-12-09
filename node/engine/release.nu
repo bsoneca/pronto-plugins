@@ -1671,7 +1671,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app --lease $ns_lease
 			# 11. roles, the service token
 			wait-roles $app $ns $node.waits.primary --also (if ("vector" in ($compose.services | columns)) { ["lake"] } else { [] })
-			let runtime_services = (runtime runtime-services $compose)
+			let runtime_services = (runtime runtime-services $compose $facts)
 			let own = (render own-images $node)
 			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
 			# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
@@ -1838,7 +1838,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	let facts = (render facts $app_info.dir)
 	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
-	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+	let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
 	early-secret-check $app_info $node $compose $facts $services [] --tenant
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
@@ -2083,7 +2083,7 @@ def main [
 					kubectl-ok delete namespace $node.namespace --ignore-not-found --wait=true
 				} else {
 					let secrets = (preflight $app_info $node $fwd --check=$check --adopt=$adopt --build=$build --schema-from $schema_from)
-					let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+					let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
 					early-secret-check $app_info $node $compose $facts $services $secrets
 					# The registry's lease (a release, and a check that builds: both push): held while this release pushes and until it ends, so
 					# no other release collects the registry's garbage under its pushes (registry.nu).

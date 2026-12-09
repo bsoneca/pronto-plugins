@@ -466,6 +466,7 @@ def main [] {
 	test_the_deployment_the_release_runs_as
 	test_the_lake_passwords_never_reach_the_migrate_job
 	test_the_migrate_job_runs_as_the_released_deployment
+	test_services_upstream_leaves_out_are_not_released
 	test_node_auth_oidc_wins_over_the_compose_settings_before_clients_are_registered
 	test_node_auth_dev_door_reaches_the_auth_deployments_webauthn_settings
 	test_the_dev_door_makes_the_rcs_caddy_dial_auth_without_the_sidecar
@@ -1935,11 +1936,18 @@ def runtime-dir-1-34 []: nothing -> string {
 	$d
 }
 
+# The 1.36 runtime and module (module v1.36.1 names the 1.36.0 tool; module v1.36.0 names 1.35.0, never pinned): PRONTO_RUNTIME_1_36 (ci installs it), else mise's.
+def runtime-dir-1-36 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_36? | is-not-empty) { $env.PRONTO_RUNTIME_1_36 } else { ^mise where "github:bonisoft3/pronto@1.36.0" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.36.0 at ($d): set PRONTO_RUNTIME_1_36 or install github:bonisoft3/pronto@1.36.0"
+	$d
+}
+
 # From 1.29 the release data names the deployment (`App.name`), the App's namespace is its name, and the engine releases a preview into `<app>-rc` by moving upstream's objects there,
 # every name kept (the rc's Secrets): a preview's objects are production's, in the other namespace. Runtimes before 1.29 send no name.
 def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
-	print "test on runtimes 1.31, 1.32 and 1.34 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
-	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"}] {
+	print "test on runtimes 1.31, 1.32, 1.34 and 1.36 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
+	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"} {rt: (runtime-dir-1-36), module: "v1.36.1"}] {
 		let w = (sandbox-1-28)
 		# the sandbox is removed whether the checks pass or an assert fails
 		try { named-release-checks $w $shape.rt $shape.module } catch {|e| rm -rf $w.dir; error make {msg: $e.msg} }
@@ -2020,6 +2028,33 @@ def test_the_lake_passwords_never_reach_the_migrate_job [] {
 	assert equal $data.App.migrate.env {REQUIRED_TABLES: "a,b"}
 	assert (not ($r.stdout | str contains "dev-lake")) "the lake password is in the data"
 	assert (not ($r.stdout | str contains "dev-reader")) "the reader password is in the data"
+	rm -rf $w.dir
+}
+
+# From 1.36 upstream's runtime-services leaves out the services the app's facts name as `hostOnlyServices` and those compose scales to 0; the engine hands it the facts, so its release runs and builds the same
+# services. Before 1.36 the facts are not a parameter and the engine's call is the old one (a service of the older runtime that scales to 0 is not upstream's to know).
+def test_services_upstream_leaves_out_are_not_released [] {
+	print "test a host-only service (cluster.json) and a service with scale 0 are neither run nor built on 1.36, and a pin before it is called as before..."
+	let w = (sandbox-1-28)
+	let names = {|rt: string, facts: record, extra: record|
+		hide-env -i PRONTO_DEPLOYMENT
+		in-world $w --runtime $rt -c (script $w $"(inputs $w) let compose = \($compose | upsert services ($extra | to nuon)\); let f = ($facts | to nuon); {run: \(runtime runtime-services $compose $f | columns | sort\), build: \(render build-services $compose false [] $f | where {|s| $s in [ticker clock]} | sort\)} | to json --raw")
+	}
+	let both = {ticker: {environment: {SERVICE_JWT: "x", TICK: "1"}}, clock: {environment: {}}}
+	let rt = (runtime-dir-1-36)
+	let all = (do $names $rt {} $both)
+	assert equal $all.exit_code 0 $"($all.stdout)\n($all.stderr)"
+	assert equal ($all.stdout | from json) {run: [clock ticker], build: [clock ticker]}
+	let host = (do $names $rt {hostOnlyServices: [clock]} $both)
+	assert equal $host.exit_code 0 $"($host.stdout)\n($host.stderr)"
+	assert equal ($host.stdout | from json) {run: [ticker], build: [ticker]} "the host-only service reached the release"
+	let off = (do $names $rt {} ($both | upsert ticker.scale 0))
+	assert equal $off.exit_code 0 $"($off.stdout)\n($off.stderr)"
+	assert equal ($off.stdout | from json) {run: [clock], build: [clock]} "the service scaled to 0 reached the release"
+	# a runtime before 1.36 is called with the compose alone, the facts ignored
+	let old = (do $names (runtime-dir-1-34) {hostOnlyServices: [clock]} $both)
+	assert equal $old.exit_code 0 $"($old.stdout)\n($old.stderr)"
+	assert equal ($old.stdout | from json) {run: [clock ticker], build: [clock ticker]}
 	rm -rf $w.dir
 }
 
