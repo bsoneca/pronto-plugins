@@ -121,7 +121,7 @@ cases: {
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
-						limits: {cpu: "2", memory: "4480Mi"}
+						limits: {cpu: "2", memory: "8704Mi"}
 					}
 				}
 			}
@@ -149,7 +149,7 @@ cases: {
 				preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
 			}
-			resources: limits: {cpuMillicores: 2000, memoryBytes: 4294967296}
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 8589934592}
 			volumes: [{
 				name: "system-info"
 				systemInfo: dataSources: [{
@@ -190,7 +190,7 @@ cases: {
 			trustBundle: fy.substrate.trustBundle
 			actorDefaults: {
 				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
-				cpuMillicores: 2000, actorMemoryBytes: 4630511617, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				cpuMillicores: 2000, actorMemoryBytes: 9059696641, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
 				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
 				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
 			}

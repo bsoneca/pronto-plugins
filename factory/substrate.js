@@ -121,7 +121,7 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
     throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
   }
   const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
-  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 4480;
+  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 8704;
   const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
   if (defaults.actorMemoryBytes > maxActorMemBytes) {
     throw new Error(

@@ -180,7 +180,7 @@ substrate: #Substrate & {
 		vmType:    "vz"
 		arch:      "aarch64"
 		cpu:       4
-		memoryGiB: 12
+		memoryGiB: 24
 		disk:      60
 		runtime:   "docker"
 		mountDir:  "empty-ro"
@@ -253,8 +253,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4480Mi"
-			poolMemoryLimitsMiB: 4480
+			limitsMemory:        "8704Mi"
+			poolMemoryLimitsMiB: 8704
 		}
 		b: {
 			name:                "factory-worker-b"
@@ -271,8 +271,8 @@ substrate: #Substrate & {
 			requestsMemory:      "2Gi"
 			requestsGiB:         2
 			limitsCpu:           "2"
-			limitsMemory:        "4480Mi"
-			poolMemoryLimitsMiB: 4480
+			limitsMemory:        "8704Mi"
+			poolMemoryLimitsMiB: 8704
 		}
 	}
 
@@ -282,7 +282,7 @@ substrate: #Substrate & {
 		wakeupPath:           "/readyz"
 		wakeupTimeoutSeconds: 30
 		cpuMillicores:        2000
-		actorMemoryBytes:     4294967296 // 4096 MiB = 4480 MiB - 384 MiB (strictly <= (4480 - 64) MiB)
+		actorMemoryBytes:     8589934592 // 8192 MiB = 8704 MiB - 512 MiB (strictly <= (8704 - 64) MiB)
 		preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
 		goldenSnapshotMode:   "GOLDEN_SNAPSHOT_MODE_DISABLED"
 		placeholderToken:     "placeholder-do-not-use"
