@@ -280,6 +280,7 @@ export type PlanInput = {
   sql?: Record<string, string> | null;
   assetsNow?: Record<string, string> | null;
   flagFiles?: string[];
+  migrations?: string[];
   greenRehearsals: string[];
   lastFull: { at: string | null; releases: number };
   fullEvery?: { hours: number; releases: number };
@@ -289,6 +290,8 @@ export type PlanInput = {
 export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
   const ids = i.scenarios.map((s) => s.id);
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
+  // Every place an app keeps migrations: the raw SQL of services/database (aprende's) and raw-migrations/ (upstream 1.36's), the migrations and pgroll folders under .pronto/database/.
+  const migrationDirs = i.migrations ?? ["services/database/migrations/", "raw-migrations/", ".pronto/database/migrations/", ".pronto/database/pgroll/"];
   const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
   // A record counts only when its rehearsal is one the caller says was green: any other, or a list not given, is as none.
@@ -304,7 +307,7 @@ export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; fu
   const files = new Set<string>();
   for (const s of has) { const r = i.records[s.id]!; if (i.ancestor[r.commit] && i.changed[r.commit]) for (const f of i.changed[r.commit]!) files.add(f); }
   for (const f of [...files].sort()) {
-    if (/(^|\/)services\/database\/migrations\//.test(f)) return everyRun(`${f} is a database migration`);
+    if (migrationDirs.some((d) => f.startsWith(d) || f.includes(`/${d}`))) return everyRun(`${f} is a database migration`);
     if (isFlags(f)) return everyRun(`${f} holds the flags`);
     if (f.startsWith("../") && outsideConcerns(f, i.outside) !== null) return everyRun(`${f} is outside the app`);
   }

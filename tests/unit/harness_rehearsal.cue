@@ -46,6 +46,12 @@ cases: {
 	]}
 	"a database migration, a flags file, and a tool pin or file outside the app run everything": {suite: "harness", steps: [
 		{call: "harness.plan", args: [{changed: {b1: ["services/database/migrations/0002.sql"]}}], expect: {run: _rhAll, skip: [], full: "services/database/migrations/0002.sql is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: ["raw-migrations/700_x.sql"]}}], expect: {run: _rhAll, skip: [], full: "raw-migrations/700_x.sql is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: [".pronto/database/migrations/016_a.sql"]}}], expect: {run: _rhAll, skip: [], full: ".pronto/database/migrations/016_a.sql is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: [".pronto/database/pgroll/0100_b.json"]}}], expect: {run: _rhAll, skip: [], full: ".pronto/database/pgroll/0100_b.json is a database migration"}},
+		{call: "harness.plan", args: [{changed: {b1: ["apps/x/raw-migrations/1.sql"]}}], expect: {run: _rhAll, skip: [], full: "apps/x/raw-migrations/1.sql is a database migration"}, why: "under any folder"},
+		{call: "harness.plan", args: [{changed: {b1: ["db/m/1.sql"]}, migrations: ["db/m/"]}], expect: {run: _rhAll, skip: [], full: "db/m/1.sql is a database migration"}, why: "the prefixes can be given"},
+		{call: "harness.plan", args: [{changed: {b1: ["raw-migrations/1.sql"]}, migrations: ["db/m/"]}], expect: {run: _rhAll, skip: [], full: null}, why: "given, the list is the list (the file is then unattributed)"},
 		{call: "harness.plan", args: [{changed: {b1: ["flags_spec.cue"]}}], expect: {run: _rhAll, skip: [], full: "flags_spec.cue holds the flags"}},
 		{call: "harness.plan", args: [{changed: {b1: ["flags/flags.json"]}}], expect: {run: _rhAll, skip: [], full: "flags/flags.json holds the flags"}},
 		{call: "harness.plan", args: [{changed: {b1: ["../../mise.lock"]}}], expect: {run: _rhAll, skip: [], full: "../../mise.lock is outside the app"}},
