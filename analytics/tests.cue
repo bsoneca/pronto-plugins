@@ -133,3 +133,8 @@ modularWritesTheModule: strings.Contains(_m.files["pronto/analytics.cue"].text, 
 plainSchemaInProgram:   strings.Contains(_h.files["analytics_plugin.cue"].text, "#BusinessMetric") & true
 plainWritesTheProgram:  strings.Contains(_h.files["pronto/analytics.cue"].text, "cue export . -e analytics.out") & true
 plainNoModuleFiles:     [for p, _ in _h.files if strings.HasPrefix(p, "modules/") {p}] & []
+
+// The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
+layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
+layoutImported: strings.Contains(_h.files["analytics/analytics.nu"].text, "use ../pronto/layout.nu\n") & true
+layoutNotSourcePath: !strings.Contains(_h.files["analytics/analytics.nu"].text, "common/layout.nu") & true

@@ -91,8 +91,9 @@ _configPath:   "shell/hatches/errors/config.js"
 
 				"""
 		}
-		"errors/errors.nu": {seed: false, text: _errorsNu}
+		"errors/errors.nu": {seed: false, text: strings.Replace(_errorsNu, "use ../common/layout.nu", "use ../pronto/layout.nu", 1)}
 		"pronto/exports.nu": {seed: false, text: common.exportsNu}
+		"pronto/layout.nu": {seed: false, text: common.layoutNu}
 		"errors/standin.ts": {seed: false, text: _standinTs}
 		"errors/sourcemaps.ts": {seed: false, text: _mapsTs}
 		(_reporterPath): {seed: false, text: _reporter}

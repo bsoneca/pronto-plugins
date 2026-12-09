@@ -5,6 +5,8 @@
 //   route.ts [route] <app-dir>
 // bin/pronto-keys copies this file into the app, where its generate step runs it after pronto's writer.
 // The marker text is #523's, unchanged: an app generated with that version has its block taken out by it.
+import { caddyfilePath } from "../../common/layout.ts";
+
 export const ROUTES_BEGIN = "    # keys-routes:begin — /auth/keys* and /auth/key, ahead of the auth service (PRONTO-740)";
 export const ROUTES_END = "    # keys-routes:end";
 // The first version put the guard before the app's first top-level `handle`; it is taken out where an app still has it.
@@ -105,7 +107,7 @@ export function routed(caddyfile: string, guests = false): string {
 
 /** Puts the block into the app's docker/Caddyfile, written only when its text changes. */
 export async function route(app: string) {
-  const path = `${app}/docker/Caddyfile`;
+  const path = caddyfilePath(app);
   const held = await Deno.readTextFile(path);
   // pronto-api's generate step (priority 0) wrote the contract before this one (6): a gate in it asks the door for the guest refusal.
   const contract = await Deno.readTextFile(`${app}/api/v1/contract.json`).then((t) => JSON.parse(t), () => null);

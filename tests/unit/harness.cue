@@ -1,5 +1,7 @@
 package unit
 
+import "encoding/json"
+
 // The scenarios' flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board (PRONTO-649): filing
 // is said first, then a board that refuses is thrown (the runner throws it after its report), leaving no marker.
 cases: "a board that refuses a flake is said with its whole error, then thrown, and leaves no marker": {
@@ -901,5 +903,106 @@ cases: "the local gate (INTEGRATE_LOCAL_DRIVERS=all, from tests/scenarios.ts) sl
 		{call: "harness.slowOf", args: [null, true], expect: {threw: false, slow: "a CPU 4 times slower and 300 ms on every request", gate: true}, why: "unset in the local gate: slowed, and a gate"},
 		{call: "harness.slowOf", args: ["0", true], expect: {threw: false, slow: "", gate: false}, why: "SLOW=0 in the local gate: off, no throw"},
 		{call: "harness.slowOf", args: ["", true], expect: {threw: false, slow: "", gate: false}, why: "an empty SLOW is off too"},
+	]
+}
+
+// pronto 1.34 moved what lint reads: the build graph (bayt.json -> .pronto/bayt/project.json and targets/*.json) and the database's SQL
+// (services/database/migrations -> .pronto/database/migrations, each raw migration staying at its src). tests/lint.ts is one file for every
+// app, so it holds both: an app is on the new layout when .pronto/manifest.json lists a file under a moved folder.
+_layManifest: json.Marshal({written: [".pronto/bayt/project.json", ".pronto/bayt/targets/integrate.json", ".pronto/database/migrations/005_create_tables.sql"]})
+_layRows: "CREATE FUNCTION public.f() RETURNS TABLE (a int) AS $$ SELECT 1 $$ LANGUAGE sql;\n"
+_layDropped: "DROP FUNCTION IF EXISTS public.f;\n" + _layRows
+
+cases: "the replay check reads services/database/migrations on the old layout and .pronto/database/migrations, with each raw migration's src, on the new": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["schema", {"services/database/migrations/005_create_tables.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  services/database/migrations/005_create_tables.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "the old layout, as it always was"},
+		{call: "harness.lintIn", args: ["schema", {"services/database/migrations/005_create_tables.sql": _layDropped}], expect: {code: 0, out: "lint schema: ok", err: ""}},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  .pronto/database/migrations/005_create_tables.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "the emitted baseline is replayed where pronto 1.34 writes it"},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layDropped, ".pronto/check-inputs.json": json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/680_flags.sql"}]}), "flags/680_flags.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  flags/680_flags.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "a raw migration is no longer copied into the emitted folder: its src is replayed"},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layDropped, ".pronto/check-inputs.json": json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/680_flags.sql"}]}), "flags/680_flags.sql": _layDropped, "services/database/migrations/old.sql": _layRows}], expect: {code: 0, out: "lint schema: ok", err: ""}, why: "a new app's old folder is not read, and a clean baseline and raw migration pass"},
+	]
+}
+
+_layImageApp: {
+	".bayt/bayt.integrate.json": json.Marshal({name: "integrate", compose: {command: ["deno", "run", "tests/run.ts"]}})
+	".bayt/Dockerfile.integrate": "FROM x-base AS integrate\nCOPY tests tests\n"
+	".bayt/Dockerfile.base":      "FROM scratch AS base\nCOPY lib lib\n"
+	"tests/run.ts":               "import \"../lib/h.ts\";\n"
+	"lib/h.ts":                   "export {};\n"
+}
+cases: "the image check takes the project's name from bayt.json on the old layout and from .pronto/bayt/project.json on the new, to follow a parent image": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _layImageApp & {"bayt.json": json.Marshal({name: "x", targets: {}})}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "lib/ is in the parent image x-base, found by the project's name"},
+		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/integrate.json": "{}"}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "the same, on the new layout"},
+		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": "{}"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  integrate: lib/h.ts is read by tests/run.ts but is not in the image"}, why: "a project with no name finds no parent, so the file is missing: the new layout is what is read"},
+	]
+}
+
+_layHistory: {srcs: defaultExclude: "pronto-history": glob: ".pronto/proto-baseline.json"}
+cases: "the generated check leaves out the history a target excludes, read from bayt.json on the old layout and from .pronto/bayt/targets on the new": {
+	suite: "harness"
+	steps: [
+		{call: "harness.generatedIn", args: [{"bayt.json": json.Marshal({name: "x", targets: {lint: _layHistory}}), ".pronto/check-inputs.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: []},
+		{call: "harness.generatedIn", args: [{"bayt.json": json.Marshal({name: "x", targets: {lint: {}}}), ".pronto/check-inputs.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: [".pronto/proto-baseline.json  (new, not added)"], why: "no target excludes it: an unstaged file under .pronto/ is generate's"},
+		{call: "harness.generatedIn", args: [{".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/lint.json": json.Marshal(_layHistory)}, {".pronto/proto-baseline.json": "{}"}], expect: [], why: "the new layout's target says the same"},
+		{call: "harness.generatedIn", args: [{".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/lint.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: [".pronto/proto-baseline.json  (new, not added)"]},
+	]
+}
+
+// The plugins' own resolver (common/layout.ts, written into the apps that read a Caddyfile, the shell, the build graph or the baseline's SQL as
+// pronto/layout.ts; common/layout.nu is the same for the nu readers, held by common/test.nu): the same answers on both layouts.
+_layOld: {
+	"docker/Caddyfile":                                 "(app) {\n}\n"
+	"shell/shell.json":                                 json.Marshal({tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {x: 1}}})
+	"bayt.json":                                        json.Marshal({name: "x", targets: {lint: {n: 1}, test: {n: 2}}})
+	"services/database/migrations/005_create_tables.sql": "--\n"
+	"services/database/migrations/680_flags.sql":       "--\n"
+	".pronto/check-inputs.json":                        json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}]})
+}
+_layNew: {
+	".pronto/manifest.json":                          _layManifest
+	".pronto/docker/Caddyfile":                       "(app) {\n}\n"
+	".pronto/shell/index.json":                       json.Marshal({_generated_from: "x", tables: ["t"], routeOrder: ["b", "a"], seedTables: []})
+	".pronto/shell/routes/a.json":                    json.Marshal({screen: "a"})
+	".pronto/shell/routes/b.json":                    json.Marshal({screen: "b"})
+	".pronto/shell/schema/t.json":                    json.Marshal({x: 1})
+	".pronto/bayt/project.json":                      json.Marshal({name: "x"})
+	".pronto/bayt/targets/lint.json":                 json.Marshal({n: 1})
+	".pronto/bayt/targets/test.json":                 json.Marshal({n: 2})
+	".pronto/database/migrations/005_create_tables.sql": "--\n"
+	".pronto/check-inputs.json":                      json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}]})
+}
+cases: "the resolver tells the layout from the manifest, and answers the Caddyfile, the baseline's folders and a raw migration on each": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutAt", args: ["layoutOf", _layOld], expect: "old"},
+		{call: "harness.layoutAt", args: ["layoutOf", _layNew], expect: "new"},
+		{call: "harness.layoutAt", args: ["layoutOf", {".pronto/manifest.json": json.Marshal({written: [".pronto/cluster.json"]})}], expect: "old", why: "a manifest that lists no moved file is no sign of the new layout"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", _layOld], expect: "docker/Caddyfile"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", _layNew], expect: ".pronto/docker/Caddyfile"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", {}], expect: {error: "the app has no docker/Caddyfile: its generate writes the door's Caddyfile"}, why: "neither layout has one: an error, never a guess"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", {".pronto/manifest.json": _layManifest}], expect: {error: "the app has no .pronto/docker/Caddyfile: its generate writes the door's Caddyfile"}},
+		{call: "harness.layoutAt", args: ["migrationsDir", _layOld], expect: "services/database/migrations"},
+		{call: "harness.layoutAt", args: ["migrationsDir", _layNew], expect: ".pronto/database/migrations"},
+		{call: "harness.layoutAt", args: ["pgrollDir", _layOld], expect: "services/database/pgroll"},
+		{call: "harness.layoutAt", args: ["pgrollDir", _layNew], expect: ".pronto/database/pgroll"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layOld, "680_flags.sql"], expect: "services/database/migrations/680_flags.sql", why: "generate copied it into the folder"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layNew, "680_flags.sql"], expect: "flags/flags.sql", why: "it stays at its src"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layNew, "999_x.sql"], expect: {error: "the app declares no raw migration 999_x.sql (.pronto/check-inputs.json rawMigrations)"}},
+	]
+}
+cases: "the resolver reads the build graph's targets and the shell the same from either layout, the shell as upstream's loadShell assembles it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutAt", args: ["baytTargets", _layOld], expect: {lint: {n: 1}, test: {n: 2}}},
+		{call: "harness.layoutAt", args: ["baytTargets", _layNew], expect: {lint: {n: 1}, test: {n: 2}}},
+		{call: "harness.layoutAt", args: ["baytTargets", {}], expect: {}},
+		{call: "harness.layoutAt", args: ["loadShell", _layOld], expect: {tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {x: 1}}}},
+		{call: "harness.layoutAt", args: ["loadShell", _layNew], expect: {tables: ["t"], routes: [{screen: "b"}, {screen: "a"}], schema: {t: {x: 1}}}, why: "routeOrder gives the routes' order; the index's bookkeeping is gone"},
+		{call: "harness.layoutAt", args: ["loadShell", {".pronto/shell/index.json": json.Marshal({tables: ["t"]}), ".pronto/shell/schema/t.json": "{}", ".pronto/shell/routes/b.json": json.Marshal({screen: "b"}), ".pronto/shell/routes/a.json": json.Marshal({screen: "a"})}], expect: {tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {}}}, why: "with no routeOrder, by name"},
+		{call: "harness.layoutAt", args: ["loadShell", {".pronto/shell/index.json": json.Marshal({tables: ["t"]})}], expect: {error: ".pronto/shell: missing schema/ directory for tables: t"}, why: "a declared table with no schema is upstream's own error"},
+		{call: "harness.layoutAt", args: ["loadShell", {}], expect: {error: ".: missing .pronto/shell/index.json (or shell/shell.json); regenerate the application"}, why: "neither layout has a shell"},
 	]
 }

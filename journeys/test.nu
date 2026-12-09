@@ -24,6 +24,32 @@ def pin-exit [min: string, pin: any] {
 	module-exit $min $"module: \"example.com/app@v0\"\n($deps)"
 }
 
+# The same app as pronto 1.34 writes it: the shell is .pronto/shell/index.json with a file a route, the door's Caddyfile under
+# .pronto/docker/, and .pronto/manifest.json lists what it wrote. The gestures and the door's route are the old layout's.
+def new-layout [] {
+	let dir = mktemp --directory
+	cd $dir
+	mkdir shell/screens .pronto/docker .pronto/shell/routes
+	{written: [".pronto/docker/Caddyfile" ".pronto/shell/index.json" ".pronto/shell/routes/cart.json" ".pronto/shell/routes/done.json"]} | to json | save .pronto/manifest.json
+	{_generated_from: "x", routeOrder: ["cart" "done"]} | to json | save .pronto/shell/index.json
+	{screen: "cart", files: {html: "shell/screens/cart.html"}} | to json | save .pronto/shell/routes/cart.json
+	{screen: "done", files: {html: "shell/screens/done.html"}} | to json | save .pronto/shell/routes/done.json
+	'<button data-on-click="pick"></button><form id="coupon"></form>' | save shell/screens/cart.html
+	'<p>{msg.thanks}</p>' | save shell/screens/done.html
+	"(app) {\n  # The auth service, unstripped.\n  handle /auth/* {\n    reverse_proxy auth:9999\n  }\n}\n" | save .pronto/docker/Caddyfile
+
+	journeys derive shop "click,submit"
+	let derived = open --raw journeys_gestures.cue
+	let gestures = $derived | str substring ($derived | str index-of "_journeyGestures: ")..
+		| str replace "_journeyGestures: " "" | from json
+	check "layout 1.34: the gestures are read from the shell's route files" ($gestures == {cart: ["coupon" "pick"], done: []})
+	journeys route "/t"
+	check "layout 1.34: the route goes into .pronto/docker/Caddyfile" ((open --raw .pronto/docker/Caddyfile) | str contains "handle /t {")
+	check "layout 1.34: and no docker/Caddyfile is made" (not ("docker/Caddyfile" | path exists))
+	cd -
+	rm --recursive $dir
+}
+
 def main [] {
 	let dir = mktemp --directory
 	cd $dir
@@ -81,6 +107,8 @@ def main [] {
 
 	"(app) {\n}\n" | save --force docker/Caddyfile
 	check "a door with no auth route refuses" (try { journeys route "/t"; false } catch { true })
+
+	new-layout
 
 	cd -
 	rm --recursive $dir

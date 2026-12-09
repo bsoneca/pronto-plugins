@@ -18,7 +18,8 @@ Deno.test("an app gets billing in its own package, and keeps its spec", async ()
   eq(spec.includes(`owner:  "${"o".repeat(43)}"`), true, "the owner");
   eq(spec.includes(`_billingTrialMigration: "billing_03"`), true, "the trial's migration is named");
   eq(spec.includes(`_billingTrialTicketMigration: "billing_04"`), true, "the trial tickets' migration is named");
-  for (const f of ["billing/service.ts", "billing/broker/main.ts", "billing/billing.nu", "pronto/billing.cue"]) await Deno.stat(`${app}/${f}`);
+  for (const f of ["billing/service.ts", "billing/broker/main.ts", "billing/billing.nu", "pronto/billing.cue", "pronto/layout.nu"]) await Deno.stat(`${app}/${f}`);
+  eq((await Deno.readTextFile(`${app}/billing/billing.nu`)).includes("use ../pronto/layout.nu\n"), true, "billing.nu imports the layout resolver the app holds beside exports.nu");
   // Every module the broker's main.ts reaches (static or dynamic import, not the vendored driver) is
   // installed and in the broker image's copy list, or the broker fails at start (store.ts, PRONTO-371).
   const reached = new Set<string>(), todo = ["billing/broker/main.ts"];

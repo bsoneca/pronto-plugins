@@ -43,7 +43,7 @@ Write it into an app, byte for byte, with:
 <this repo>/bin/pronto-node --engine [--release-rule] <app-dir>...
 ```
 
-which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,restore}.nu` and `node/schema/node.cue` into
+which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,restore,layout}.nu` (layout.nu is `common/layout.nu`, a symlink here as build.nu is: where pronto wrote the door's Caddyfile, on either layout, for push.nu's door check) and `node/schema/node.cue` into
 each app and, with `--release-rule` only (PRONTO-1891: the rule takes over `./saytw release@k8s`, so an app that releases to the node
 another way, as Bonk Chess does through release-cron until P5-H, must not get it from a regeneration), merges a `release@k8s` rule into its
 `.say.json`. Without the flag `.say.json` is not touched, so an app that holds the rule keeps it (verify@k8s is the runtime's own: it checks the app's public address, from upstream 1.32 the k8s deployment's `domain` in config.json, which must equal the host the release serves, Node.hosts.production (a tenant's host for a tenant): a release refuses otherwise) (priority -1, stop: the same mechanism as the
@@ -222,7 +222,8 @@ the rest to the sidecar with a `dapr-app-id`, so `/img/v1.0/metadata` was a 500 
 [doorguard](../doorguard/README.md) plugin splices a block into the app's `docker/Caddyfile` at generate time that answers 404 for
 `/(crud|img|blobs|electric)/v1.0…` and `/v1.0-alpha1…` before any handler. The build only verifies it: a `docker/Caddyfile` without the
 block fails the build (`verify-door-guard` in `push.nu`), naming the plugin. The door check asks `/img` and `/blobs` (and
-`-alpha1`) and fails on anything but the door's own 404, a 5xx included.
+`-alpha1`) and fails on anything but the door's own 404, a 5xx included. The Caddyfile is read where pronto's writer put it, `docker/Caddyfile` or, from
+pronto 1.34, `.pronto/docker/Caddyfile` (`layout.nu`); an app that builds a door and has neither fails the build, closed (it passed unchecked before).
 
 The door listens on loopback unless `PRONTO_DOOR_BIND` says otherwise (PRONTO-669). doorguard also puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}`
 first in every site block of the Caddyfile, so a host stack (`launch`, `integrate@host`) is not readable from the LAN. A pod bound to

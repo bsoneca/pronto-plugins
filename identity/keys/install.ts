@@ -19,10 +19,12 @@ async function write(path: string, text: string) {
   console.log(`pronto-keys: wrote ${path}`);
 }
 const template = async (name: string) => (await Deno.readTextFile(`${here}app/${name}`)).replaceAll("__PACKAGE__", pkg);
-const copy = async (name: string) => `// copied by pronto-keys from identity/keys/${name} — do not edit\n${await Deno.readTextFile(`${here}${name}`)}`;
+const copy = async (name: string) => `// copied by pronto-keys from identity/keys/${name} — do not edit\n${(await Deno.readTextFile(`${here}${name}`)).replace(/(\.\.\/)+common\/layout\.ts/, "../pronto/layout.ts")}`;
 
 await write("keys_plugin.cue", await template("keys_plugin.cue"));
 await write("pronto/keys.cue", await template("pronto_keys.cue"));
 for (const f of ["keys.ts", "main.ts", "route.ts"]) await write(`keys/${f}`, await copy(f));
+// Where pronto wrote the door's Caddyfile, on either layout (common/layout.ts), which route.ts reads.
+await write("pronto/layout.ts", await Deno.readTextFile(`${here}../../common/layout.ts`));
 // Deno reads the vendored client through the link in this repository; the app gets the file.
 await write("keys/vendor/postgres.js", await Deno.readTextFile(`${here}vendor/postgres.js`));
