@@ -217,9 +217,9 @@ async function keychainSecret(service: string): Promise<string> {
 
 const POST_BUDGET_MIN = 15;
 
-/** How long a run's credential must hold: the implement timeout plus the post budget. */
-function tokenMarginMs(timeoutMin: number): number {
-  return (timeoutMin + POST_BUDGET_MIN) * 60_000;
+/** How long a run's credential must hold: the slot wait (`maxWaitMin`, 0 once admitted), the implement timeout and the post budget. */
+function tokenMarginMs(timeoutMin: number, maxWaitMin = 0): number {
+  return (timeoutMin + POST_BUDGET_MIN + maxWaitMin) * 60_000;
 }
 
 /** Extracts Claude OAuth token strictly in-memory (env override, `pronto-factory-claude-token`, or `Claude Code-credentials`). */
@@ -1065,8 +1065,14 @@ async function cmdCheckToken(args: string[]): Promise<number> {
     console.error(`invalid --timeout-min value: ${str}`);
     return 2;
   }
+  const waitStr = flag(args, "--max-wait-min");
+  const maxWaitMin = waitStr !== null ? Number(waitStr) : 180;
+  if (!Number.isFinite(maxWaitMin) || maxWaitMin < 0) {
+    console.error(`invalid --max-wait-min value: ${waitStr}`);
+    return 2;
+  }
   try {
-    await readClaudeToken(tokenMarginMs(timeoutMin));
+    await readClaudeToken(tokenMarginMs(timeoutMin, maxWaitMin));
   } catch (err) {
     console.error(`admit refused: ${(err as Error).message}`);
     return 3;
@@ -1316,7 +1322,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
 
   const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
-  const claudeToken = await readClaudeToken(tokenMarginMs(timeoutMin));
+  let claudeToken: string;
+  try {
+    claudeToken = await readClaudeToken(tokenMarginMs(timeoutMin));
+  } catch (err) {
+    console.error(`admit refused: ${(err as Error).message}`);
+    return 3;
+  }
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");

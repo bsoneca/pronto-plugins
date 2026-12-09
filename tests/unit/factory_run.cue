@@ -71,6 +71,12 @@ cases: {
 		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 100000, 5000, 60000], expect: {ok: true, reason: null}},
 		{call: "factoryjob.checkClaudeTokenExpiry", args: ["pronto-factory-claude-token", null, 5000, 60000], expect: {ok: true, reason: null}},
 	]}
+	"factory run: checkClaudeTokenExpiry with the slot wait in the margin refuses a token that would expire during the wait": {suite: "factory", steps: [
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 4200000, 0, 3600000], expect: {ok: true, reason: null}, why: "70 min left, a 60 min run"},
+		{call: "factoryjob.checkClaudeTokenExpiry", args: ["Claude Code-credentials", 4200000, 0, 14400000], holds: {ok: false}, why: "the same token with 45 + 15 + 180 min of margin"},
+		{get: "reason"},
+		{matches: "before the run can end \\(240 min\\)"},
+	]}
 	"factory run: checkPublish refuses .github/ paths, secrets and empty diffs, and updates an existing PR instead of duplicating": {suite: "factory", steps: [
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["factory/run.js"], secretFindings: 0, existingPr: null}], expect: {ok: true, action: "create", existingPr: null, reason: null}},
 		{call: "factoryjob.checkPublish", args: [{changedFiles: ["factory/run.js"], secretFindings: 0, existingPr: 42}], expect: {ok: true, action: "update", existingPr: 42, reason: null}},
