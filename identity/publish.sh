@@ -27,7 +27,7 @@ cp "$here/broker/core.ts" "$here/broker/main.ts" "$here/broker/phone.ts" "$here/
 cp "$here/broker/phone_spec.json" "$work/src/broker/"
 cp "$here/broker/facebook.ts" "$here/broker/facebook_spec.json" "$work/src/broker/"
 cp "$here/broker/vendor/postgres.js" "$work/src/broker/vendor/"
-cp "$here/hydra/front.ts" "$here/hydra/fake.ts" "$here/hydra/local.sh" "$work/src/hydra/"
+cp "$here/hydra/front.ts" "$here/hydra/fake.ts" "$here/hydra/fake_facebook.ts" "$here/hydra/local.sh" "$work/src/hydra/"
 cat > "$work/src/README.md" <<EOF
 # pronto-identity $V
 

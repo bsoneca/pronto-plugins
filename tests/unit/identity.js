@@ -556,3 +556,26 @@ export function keysRoute() {
     nonReplacing: lines.filter((l) => /header_up\s+[+\-?]/.test(l)).length,
   };
 }
+
+/** Every relative import (static or dynamic) of a .ts file publish.sh copies into the image that names a file publish.sh does not copy: [] when the image holds all it loads.
+ * The published set is where each `cp ... "$here/<path>" ... "$work/src/<dir>/"` puts a file (the destination dir plus the basename), and an import is resolved against that
+ * destination, as the image sees it. `scanned` is true only when front.ts and main.ts were among the files read, so a cp line the parser stopped seeing fails the case. */
+export function unpublishedImports() {
+  const root = new URL('../../identity/', import.meta.url).pathname;
+  const sh = Deno.readTextFileSync(root + 'publish.sh').replace(/\\\n\s*/g, ' ');
+  const source = new Map(); // destination path in the image (relative to src/) -> source path under identity/
+  for (const m of sh.matchAll(/^\s*cp\s+(?:-\w+\s+)*(.*?)\s+"\$work\/src\/([^"]*)"\s*$/gm)) {
+    for (const f of m[1].matchAll(/"\$here\/([^"]+)"/g)) source.set(m[2] + f[1].split('/').pop(), f[1]);
+  }
+  const read = [];
+  const missing = [];
+  for (const [dest, file] of [...source].filter(([d]) => d.endsWith('.ts'))) {
+    read.push(dest);
+    const text = Deno.readTextFileSync(root + file).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\w"'`\\])\/\/.*$/gm, '$1');
+    for (const m of text.matchAll(/(?:\bfrom\s+|\bimport\(\s*|^\s*import\s+)["'`](\.[^"'`]+)["'`]/gm)) {
+      const target = new URL(m[1], 'file:///' + dest).pathname.slice(1);
+      if (!source.has(target)) missing.push(`${dest} imports ${target}`);
+    }
+  }
+  return { scanned: ['hydra/front.ts', 'broker/main.ts'].every((f) => read.includes(f)), read: read.sort(), missing };
+}
