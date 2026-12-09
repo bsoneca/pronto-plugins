@@ -556,3 +556,20 @@ export function keysRoute() {
     nonReplacing: lines.filter((l) => /header_up\s+[+\-?]/.test(l)).length,
   };
 }
+
+/** Every relative import (static or dynamic) of a .ts file publish.sh copies into the image that names a file publish.sh does not copy: [] when the image holds all it loads.
+ * The published set is every `$here/<path>` publish.sh copies, so a file the front gains an import of is caught here, before an image of it crashes. */
+export function unpublishedImports() {
+  const root = new URL('../../identity/', import.meta.url).pathname;
+  const sh = Deno.readTextFileSync(root + 'publish.sh');
+  const published = new Set([...sh.matchAll(/^cp (.*) "\$work\/src\//gm)].flatMap((m) => [...m[1].matchAll(/"\$here\/([^"]+)"/g)].map((f) => f[1])));
+  const missing = [];
+  for (const file of [...published].filter((f) => f.endsWith('.ts'))) {
+    const text = Deno.readTextFileSync(root + file);
+    for (const m of text.matchAll(/(?:\bfrom\s+|\bimport\(\s*|^import\s+)["'](\.[^"']+)["']/gm)) {
+      const target = new URL(m[1], 'file:///' + file).pathname.slice(1);
+      if (!published.has(target)) missing.push(`${file} imports ${target}`);
+    }
+  }
+  return { scanned: published.size > 10, missing };
+}
