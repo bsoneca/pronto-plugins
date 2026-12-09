@@ -508,3 +508,88 @@ export async function slowOf(slowEnv, fromGate = false) {
     return { threw: false, slow: o.slow, gate: o.gate };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+
+// The rehearsal's plan (select.ts rehearsalPlan, PRONTO-3381) on plain data, and the runner's ONLY selection (onlySelection).
+import { rehearsalPlan, onlySelection as onlySel } from "../../harness/files/tests/scenarios/select.ts";
+const rec = (commit, over = {}) => ({ commit, tree: "t", rehearsal: "r1", env: "e", steps: "s", served: ["GET /"], assets: {}, ...over });
+// Three scenarios a, b, c, each last green at base `b1`, steps and env as now, last full run an hour ago: `over` changes the input.
+const planAll = (over = {}) => {
+  const r = rehearsalPlan({
+    scenarios: [{ id: "a" }, { id: "b" }, { id: "c" }],
+    records: { a: rec("b1"), b: rec("b1"), c: rec("b1") },
+    greenRehearsals: ["r1"],
+    steps: { a: "s", b: "s", c: "s" },
+    env: "e",
+    changed: { b1: ["README.md"] },
+    ancestor: { b1: true },
+    lastFull: { at: "2026-12-09T11:00:00Z", releases: 1 },
+    now: "2026-12-09T12:00:00Z",
+    ...over,
+  });
+  return { run: r.run, skip: r.skip, full: r.full, why: r.why };
+};
+export const plan = (over = {}) => {
+  const { run, skip, full } = planAll(over);
+  return { run, skip, full };
+};
+// One scenario's reason, as a string.
+export const whyOf = (over, id) => planAll(over).why[id];
+export const onlyOf = (raw, known, absentPass) => onlySel(raw ?? undefined, known, absentPass);
+import { ledgerDecision, ledgerPath, fileConcern } from "../../harness/files/tests/scenarios/select.ts";
+export const ledgerPlan = (i) => ledgerDecision({ head: "c1", clean: true, treeSame: true, ran: [], failed: [], ...i });
+export const ledgerPathOf = (dir, id) => { try { return ledgerPath(dir, id); } catch (e) { return `refused: ${e.message}`; } };
+// The by-hand diff's per-file rule (select()'s skippable asks it) with no SQL files and no app facts.
+export const concern = (f, served = [], c = {}) => fileConcern(f, served, { sql: () => null, ...c });
+import { selectMode, stepsHash } from "../../harness/files/tests/scenarios/select.ts";
+export const modeOf = (i) => selectMode({ local: true, ...i });
+export const stepsOf = (s) => stepsHash(s);
+// The ledger mode end to end on a scratch app (a git repo, its own scenarios CUE): select() with the env a release pass has, ids a and b green or
+// failed as `failed` says, run twice over the same tree; what it wrote where.
+export async function ledgerRun(env, ran, failed, opts = {}) {
+  const sh = async (cwd, ...a) => { const o = await new Deno.Command("git", { args: a, cwd, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); return new TextDecoder().decode(o.stdout).trim(); };
+  // Under the real path of the temp folder: select() reads the app by its real path, and the unit runner leaves out what it sees under its own scratch only by that name.
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  const home = `${dir}/home`;
+  const saved = Object.fromEntries(["HOME", ...Object.keys(env)].map((k) => [k, Deno.env.get(k)]));
+  try {
+    const app = `${dir}/app`;
+    await Deno.mkdir(`${app}/tests/scenarios`, { recursive: true });
+    await Deno.writeTextFile(`${app}/tests/scenarios.ts`, "// runner\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios/schema.cue`, "package scenarios\n");
+    await Deno.writeTextFile(`${app}/tests/scenarios/a.cue`, 'package scenarios\nx: 1\n');
+    await Deno.writeTextFile(`${app}/tests/slow.ts`, "// slow\n");
+    await sh(app, "init", "-q"); await sh(app, "add", "-A");
+    await sh(app, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x");
+    const head = await sh(app, "rev-parse", "HEAD");
+    for (const k of Object.keys(env)) Deno.env.set(k, env[k].replace("$HEAD", head).replace("$DIR", dir));
+    Deno.env.set("HOME", home);
+    const { select } = await import("../../harness/files/tests/scenarios/select.ts");
+    // `opts.blocked`: a file where the ledger folder should be; `opts.ids`: the scenarios' ids.
+    if (opts.blocked) await Deno.writeTextFile(`${dir}/ledger`, "not a folder");
+    else { await Deno.mkdir(`${dir}/ledger`, { recursive: true }); await Deno.writeTextFile(`${dir}/ledger/b.json`, "{}"); }
+    const scenarios = (opts.ids ?? ["a", "b", "c"]).map((id) => ({ id }));
+    const said = [];
+    const log = console.log; console.log = (...a) => { said.push(a.join(" ")); };
+    let sel;
+    try {
+      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
+      sel.observe("a", "GET", "/x.js", "h1");
+      sel.commit(ran, failed);
+    } finally { console.log = log; }
+    const list = (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
+    const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
+    return { said: said.filter((l) => l.startsWith("scenarios: the rehearsal ledger")).map((l) => (/not a scenario id|is not set|HEAD is not|uncommitted|tree changed/.test(l) ? l : "scenarios: the rehearsal ledger is not written: <error>")), run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: list(`${dir}/ledger`), byHand: (list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) Deno.env.delete(k); else Deno.env.set(k, v); }
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+import { migrationDirs as migDirs } from "../../harness/files/tests/scenarios/select.ts";
+// migrationDirs on an app folder holding `.pronto/check-inputs.json` with `text` (null: no file).
+export async function migrationDirsOf(text) {
+  const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
+  try {
+    if (text !== null) { await Deno.mkdir(`${dir}/.pronto`); await Deno.writeTextFile(`${dir}/.pronto/check-inputs.json`, text); }
+    return migDirs(dir);
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}

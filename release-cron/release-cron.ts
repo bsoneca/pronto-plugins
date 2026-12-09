@@ -789,7 +789,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number; select: "off" | "shadow" | "on" }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -1501,7 +1501,7 @@ try {
     const readLive = (() => { if (!target || !own || dry) return live; const r = sh(target.serving[0], target.serving.slice(1), `${wt}/${appRel}`, Deno.env.toObject(), 20); const c = r.ok ? r.out.split(/\s+/)[0] : ""; return c && sh("git", ["cat-file", "-e", `${c}^{commit}`], wt).ok ? c : undefined; })();
     const base0 = rehearsalBase(readLive, live, head);
     if (base0.moved) say(`production moved since this run read it: ${live?.slice(0, 8)} then, ${base0.live?.slice(0, 8)} now; the rehearsal takes ${base0.live?.slice(0, 8)} as its baseline`);
-    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed, Deno.realPathSync(dir));
+    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed, Deno.realPathSync(dir), cron.rehearsal.select);
     const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
     const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);

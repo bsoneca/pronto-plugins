@@ -14,7 +14,7 @@
 //   - tests/scenarios/app.ts, when it has one: what its own step kinds do, and the few moments the
 //     app adds to (a browser's first script, a page's load, a sign-up, a payment, a failure's
 //     report). Its default export is a `Hooks`; it imports nothing of this file but its types.
-import { ofrepFlag, select, sha } from "./scenarios/select.ts";
+import { ofrepFlag, onlySelection, select, sha } from "./scenarios/select.ts";
 import { devices, request, type APIRequestContext, type BrowserContext, type CDPSession, type Locator, type Page, type Route } from "npm:playwright@1.65.1";
 import { launch as launchBrowser } from "./browser.ts";
 import { gate, slow, slowCpu, slowDown } from "./slow.ts";
@@ -1107,12 +1107,13 @@ export class Run {
 // At most `parallel` scenarios at once, the longest first, so the short ones fill in beside it.
 // ONLY names some of them, comma-separated. A scenario that fails is never run again for its verdict: only a
 // wedged renderer is (AGENTS.md); `flakes.retry` no longer runs anything (schema.cue).
-const only = Deno.env.get("ONLY")?.split(",");
-const unknownOnly = only?.filter((id) => !Object.values(spec.scenarios).some((s) => s.id === id)) ?? [];
+const absentPass = Deno.env.get("ONLY_ABSENT") === "pass";
+const picked = onlySelection(Deno.env.get("ONLY"), Object.values(spec.scenarios).map((s) => s.id), absentPass);
+const only = picked.only;
 // An ONLY id this tree lacks fails the run, unless ONLY_ABSENT=pass: release-cron's bisect runs ONLY=<the scenarios
 // failing at the head> on older trees, where a scenario not yet written is rightly not run (that tree is good for it).
-if (unknownOnly.length && Deno.env.get("ONLY_ABSENT") !== "pass") { console.error(`scenarios: ONLY names no scenario of this tree: ${unknownOnly.join(", ")}`); Deno.exit(1); }
-if (unknownOnly.length) console.log(`scenarios: ONLY names no scenario of this tree (ONLY_ABSENT=pass): ${unknownOnly.join(", ")}`);
+if (picked.fail) { console.error(`scenarios: ONLY names no scenario of this tree: ${picked.absent.join(", ")}`); Deno.exit(1); }
+if (picked.absent.length) console.log(`scenarios: ONLY names no scenario of this tree (ONLY_ABSENT=pass): ${picked.absent.join(", ")}`);
 const wanted = Object.values(spec.scenarios).filter((s) => !only || only.includes(s.id));
 // A scenario that needs a stack's stand-in (`standin`: billing's for Stripe, a model's, or one that signs in
 // with Google through the local broker's) runs where the stand-in is, not on a deployed app, whose broker is

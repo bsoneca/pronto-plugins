@@ -44,6 +44,10 @@ releaseCron: #Cron
 		// A ceiling on the rehearsal's running time, in minutes (10 at the least: a ceiling is a guard against a hang, never a pace), counted from the moment it holds its slot
 		// (PRONTO-990; README, step 3). Past it the driver ends the rehearsal's process tree and the run fails as `hung`: no verdict, never released, never bisected. Unset: no ceiling.
 		ceiling?: number & >=10
+		// How the rehearsal picks its scenarios (PRONTO-3381): "off" runs every one, as before; "shadow" has the rehearse command compute and
+		// log which it would skip and still run every one (REHEARSE_SELECT=shadow in its env), counting what the selection would have missed.
+		// "on" is accepted but behaves as "shadow" until the follow-up change that lets a selection skip scenarios.
+		select: *"off" | "shadow" | "on"
 	}
 	// A Mac-side step run after the rehearsal passes and before the preview and the release: the app's phone scenarios on an
 	// emulator. Run in the app's folder; its exit says pass or fail. Skipped, and said in the run's log, where release-cron
