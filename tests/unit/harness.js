@@ -545,7 +545,7 @@ export const modeOf = (i) => selectMode({ local: true, ...i });
 export const stepsOf = (s) => stepsHash(s);
 // The ledger mode end to end on a scratch app (a git repo, its own scenarios CUE): select() with the env a release pass has, ids a and b green or
 // failed as `failed` says, run twice over the same tree; what it wrote where.
-export async function ledgerRun(env, ran, failed) {
+export async function ledgerRun(env, ran, failed, opts = {}) {
   const sh = async (cwd, ...a) => { const o = await new Deno.Command("git", { args: a, cwd, stdout: "piped", stderr: "piped" }).output(); if (!o.success) throw new Error(new TextDecoder().decode(o.stderr)); return new TextDecoder().decode(o.stdout).trim(); };
   // Under the real path of the temp folder: select() reads the app by its real path, and the unit runner leaves out what it sees under its own scratch only by that name.
   const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });
@@ -564,10 +564,12 @@ export async function ledgerRun(env, ran, failed) {
     for (const k of Object.keys(env)) Deno.env.set(k, env[k].replace("$HEAD", head).replace("$DIR", dir));
     Deno.env.set("HOME", home);
     const { select } = await import("../../harness/files/tests/scenarios/select.ts");
-    await Deno.mkdir(`${dir}/ledger`, { recursive: true });
-    await Deno.writeTextFile(`${dir}/ledger/b.json`, "{}");
-    const scenarios = [{ id: "a" }, { id: "b" }, { id: "c" }];
-    const log = console.log; console.log = () => {};
+    // `opts.blocked`: a file where the ledger folder should be; `opts.ids`: the scenarios' ids.
+    if (opts.blocked) await Deno.writeTextFile(`${dir}/ledger`, "not a folder");
+    else { await Deno.mkdir(`${dir}/ledger`, { recursive: true }); await Deno.writeTextFile(`${dir}/ledger/b.json`, "{}"); }
+    const scenarios = (opts.ids ?? ["a", "b", "c"]).map((id) => ({ id }));
+    const said = [];
+    const log = console.log; console.log = (...a) => { said.push(a.join(" ")); };
     let sel;
     try {
       sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, []);
@@ -576,7 +578,7 @@ export async function ledgerRun(env, ran, failed) {
     } finally { console.log = log; }
     const list = async (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
     const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
-    return { run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: await list(`${dir}/ledger`), byHand: (await list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
+    return { said: said.filter((l) => l.startsWith("scenarios: the rehearsal ledger")).map((l) => (l.includes("not a scenario id") ? l : "scenarios: the rehearsal ledger is not written: <os error>")), run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: await list(`${dir}/ledger`), byHand: (await list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) Deno.env.delete(k); else Deno.env.set(k, v); }
     await Deno.remove(dir, { recursive: true });

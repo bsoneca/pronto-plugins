@@ -155,6 +155,22 @@ cases: {
 		{use: "r"},
 		{get: "steps", expect: true, why: "the steps hash is the one stepsHash gives a caller"},
 	]}
+	"a ledger that cannot be written is said and passed over, never thrown: the by-hand side is untouched": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a"], ["b"], {blocked: true}]},
+		{keep: "r"},
+		{get: "said", expect: ["scenarios: the rehearsal ledger is not written: <os error>", "scenarios: the rehearsal ledger is not written: <os error>"], why: "the removal of b's record and the write of a's each fail and are said; nothing throws"},
+		{use: "r"},
+		{get: "byHand", expect: ["a."], why: "the gate's own record is written as ever"},
+	]}
+	"an id the ledger refuses is skipped with a line, the other ids are still written": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a", "bad/id"], [], {ids: ["a", "bad/id"]}]},
+		{keep: "r"},
+		{get: "said", expect: ["scenarios: the rehearsal ledger is not written: not a scenario id for the ledger: bad/id"]},
+		{use: "r"},
+		{get: "ledger", expect: ["a.json", "b.json"], why: "a written, the seeded b.json untouched"},
+		{use: "r"},
+		{get: "byHand", expect: []},
+	]}
 	"ledger mode off: no ledger variables, and a run with SCENARIOS_ALL alone does what it did": {suite: "harness", steps: [
 		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1"}, ["a", "b"], ["b"]]},
 		{keep: "r"},

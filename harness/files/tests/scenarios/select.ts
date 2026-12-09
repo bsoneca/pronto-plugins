@@ -585,11 +585,14 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       // when ledgerDecision allows (the folder, commit and rehearsal named, HEAD that commit, the app folder clean, the tree unchanged).
       const dir = Deno.env.get("SCENARIOS_LEDGER");
       const treeSame = tree() === before;
-      const plan = dir ? ledgerDecision({ commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL"), head: git(root, "rev-parse", "HEAD")?.trim() ?? null, clean: git(root, "status", "--porcelain", "-uall", "--", ".")?.trim() === "", treeSame, ran, failed }) : null;
-      if (dir && plan) {
-        for (const id of plan.remove) try { Deno.removeSync(ledgerPath(dir, id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
+      // Nothing of the ledger may throw: the runner commits before it writes its verdict, and a full disk or a refused id must not fail a release.
+      const soft = (f: () => void) => { try { f(); } catch (e) { console.log(`scenarios: the rehearsal ledger is not written: ${e instanceof Error ? e.message : String(e)}`); } };
+      let plan: ReturnType<typeof ledgerDecision> | null = null;
+      if (dir) soft(() => {
+        plan = ledgerDecision({ commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL"), head: git(root, "rev-parse", "HEAD")?.trim() ?? null, clean: git(root, "status", "--porcelain", "-uall", "--", ".")?.trim() === "", treeSame, ran, failed });
+        for (const id of plan.remove) soft(() => { try { Deno.removeSync(ledgerPath(dir, id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; } });
         if (plan.skipped) console.log(`scenarios: the rehearsal ledger is not written: ${plan.skipped}`);
-      }
+      });
       if (!treeSame) { console.log("scenarios: the tree changed during the run: no scenario is recorded green"); return; }
       if (byHand) Deno.mkdirSync(ledger, { recursive: true });
       for (const s of byHand ? scenarios.filter((x) => ran.includes(x.id)) : []) {
@@ -597,16 +600,17 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
         const rec: Record_ = { key: keyOf(s), at: new Date().toISOString(), steps: stepsOf(s), env: envNow, ...(declaredNow ? { declared: declaredNow } : {}), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
         Deno.writeTextFileSync(recordOf(s.id), JSON.stringify(rec));
       }
-      if (dir && plan && plan.write.length) {
+      const wrote = plan as ReturnType<typeof ledgerDecision> | null;
+      if (dir && wrote && wrote.write.length) soft(() => {
         Deno.mkdirSync(dir, { recursive: true });
-        for (const s of scenarios.filter((x) => plan.write.includes(x.id))) {
+        for (const s of scenarios.filter((x) => wrote.write.includes(x.id))) soft(() => {
           const o = seen(s.id);
           const rec: LedgerRecord = { commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT")!, tree: before, rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL")!, env: envNow, steps: stepsOf(s), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
           const path = ledgerPath(dir, s.id);
           Deno.writeTextFileSync(`${path}.tmp`, JSON.stringify(rec));
           Deno.renameSync(`${path}.tmp`, path);
-        }
-      }
+        });
+      });
     },
   };
 }
