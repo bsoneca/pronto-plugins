@@ -59,22 +59,41 @@ export function prEditArgs(repo, pr, bodyFile) {
   return ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile];
 }
 
-/** Update path, step 1: turn auto-merge off (a "not enabled" failure is fine).
+/** Update path, step 1: turn auto-merge off (only when the PR has an auto-merge request: see planHoldSteps).
  * @param {string} repo @param {number} pr */
 export function prDisableAutoArgs(repo, pr) {
   return ["pr", "merge", String(pr), "-R", repo, "--disable-auto"];
 }
 
-/** Update path, step 2: the hold label (a failure is fatal).
+/** Update path, step 2: the hold label (only when it is missing).
  * @param {string} repo @param {number} pr */
 export function prHoldLabelArgs(repo, pr) {
   return ["pr", "edit", String(pr), "-R", repo, "--add-label", "no-automerge"];
 }
 
-/** Update path, step 3: back to draft (an "already a draft" failure is fine).
+/** Update path, step 3: back to draft (only when the PR is ready).
  * @param {string} repo @param {number} pr */
 export function prUndoReadyArgs(repo, pr) {
   return ["pr", "ready", String(pr), "-R", repo, "--undo"];
+}
+
+/** Update path, before any push: the commands that bring an open PR back to held, from what `gh pr view --json isDraft,labels,autoMergeRequest` showed.
+ * Only what is needed, in order (auto-merge off, the label, back to draft), so every command that runs and fails is a real failure.
+ * @param {{ isDraft?: boolean, labels?: {name?: string}[], autoMergeRequest?: unknown }} view @param {string} repo @param {number} pr
+ * @returns {string[][]} */
+export function planHoldSteps(view, repo, pr) {
+  const steps = [];
+  if (view?.autoMergeRequest !== null) steps.push(prDisableAutoArgs(repo, pr));
+  if (!Array.isArray(view?.labels) || !view.labels.some((l) => l?.name === "no-automerge")) steps.push(prHoldLabelArgs(repo, pr));
+  if (view?.isDraft !== true) steps.push(prUndoReadyArgs(repo, pr));
+  return steps;
+}
+
+/** Actor 2's deadline in minutes: at least the sum of the gate steps' timeouts plus 10 min; `--verify-timeout-min` (`flagMin`, 0 when absent) can only raise it.
+ * @param {{ timeoutMs: number }[]} steps @param {number} flagMin */
+export function verifyDeadlineMin(steps, flagMin) {
+  const stepsMin = (steps ?? []).reduce((sum, st) => sum + Number(st?.timeoutMs ?? 0), 0) / 60_000 + 10;
+  return Math.max(Number(flagMin) || 0, stepsMin);
 }
 
 /** Reads the hold state back.
@@ -124,6 +143,7 @@ export function buildPrBody(o, extraSecrets = []) {
     "",
     `Actor 2 reported these results from a gVisor actor with no egress${o.isolation === false ? " (isolation NOT proven)" : ", isolation probes passed"}.`,
     "Held: draft + `no-automerge`; mark ready only after reading the diff — ready runs this code on the owner's runners.",
+    "Actor 2 ran this branch's own code: these exits are evidence, not proof; review the diff of tests/, bayt.cue and .task/ too.",
     "",
     "Co-Authored-By: Claude <noreply@anthropic.com>",
   ].filter((l, i, a) => l !== "" || a[i - 1] !== "");

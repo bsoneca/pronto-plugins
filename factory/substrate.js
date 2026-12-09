@@ -449,6 +449,7 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
     const cmds = [...substrate.workflows["pronto-plugins"]];
     return {
       repoKind: "pronto-plugins",
+      targets: null,
       commands: cmds,
       steps: cmds.map((cmd) => ({ cmd, timeoutMs: DEFAULT_STEP_TIMEOUT_SEC * 1000, env: {} })),
       script: [
@@ -497,6 +498,8 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
     }
     return {
       repoKind: "pronto",
+      /** The picked targets' folders: the only places a run's changed files may be (checkPublish). */
+      targets: picked.map((t) => t.path),
       commands: cmds,
       steps,
       script: [

@@ -4,7 +4,7 @@ import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '..
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {
   buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
-  prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs,
+  planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
 } from '../../factory/publish.js';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
@@ -36,6 +36,8 @@ export {
   buildPrTitle,
   checkPrHeld,
   credentialArgs,
+  planHoldSteps,
+  verifyDeadlineMin,
   prDisableAutoArgs,
   prHoldLabelArgs,
   prUndoReadyArgs,

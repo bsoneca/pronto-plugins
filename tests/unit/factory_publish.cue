@@ -60,6 +60,23 @@ cases: {
 		{call: "factoryrun.prUndoReadyArgs", args: ["o/r", 7], expect: ["pr", "ready", "7", "-R", "o/r", "--undo"]},
 		{call: "factoryrun.prViewHeldArgs", args: ["o/r", 7], expect: ["pr", "view", "7", "-R", "o/r", "--json", "isDraft,labels,autoMergeRequest"]},
 	]}
+	"factory publish: planHoldSteps runs only what an open PR needs, in order": {suite: "factory", steps: [
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: false, labels: [], autoMergeRequest: {enabledBy: {}}}, "o/r", 7], expect: [
+			["pr", "merge", "7", "-R", "o/r", "--disable-auto"],
+			["pr", "edit", "7", "-R", "o/r", "--add-label", "no-automerge"],
+			["pr", "ready", "7", "-R", "o/r", "--undo"],
+		]},
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "no-automerge"}], autoMergeRequest: null}, "o/r", 7], expect: [], why: "already held: nothing runs"},
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "no-automerge"}], autoMergeRequest: {enabledBy: {}}}, "o/r", 7], expect: [["pr", "merge", "7", "-R", "o/r", "--disable-auto"]]},
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: false, labels: [{name: "no-automerge"}], autoMergeRequest: null}, "o/r", 7], expect: [["pr", "ready", "7", "-R", "o/r", "--undo"]]},
+		{call: "factoryrun.planHoldSteps", args: [{isDraft: true, labels: [{name: "other"}], autoMergeRequest: null}, "o/r", 7], expect: [["pr", "edit", "7", "-R", "o/r", "--add-label", "no-automerge"]]},
+	]}
+	"factory publish: verifyDeadlineMin is the gate steps' timeouts plus 10 min, raised only by the flag": {suite: "factory", steps: [
+		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}, {timeoutMs: 1200000}], 0], expect: 40},
+		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}], 5], expect: 20, why: "a flag below the sum cannot lower it"},
+		{call: "factoryrun.verifyDeadlineMin", args: [[{timeoutMs: 600000}], 90], expect: 90},
+		{call: "factoryrun.verifyDeadlineMin", args: [[], 0], expect: 10},
+	]}
 	"factory publish: checkPrHeld passes only a labelled draft with no auto-merge request": {suite: "factory", steps: [
 		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":true,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":null}"], expect: {held: true, reason: null}},
 		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":false,\"labels\":[{\"name\":\"no-automerge\"}],\"autoMergeRequest\":null}"], holds: {held: false}},
@@ -84,6 +101,7 @@ cases: {
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: _pubSha},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "Held: draft \\+ `no-automerge`; mark ready only after reading the diff"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "Actor 2 reported"},
+		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "Actor 2 ran this branch's own code: these exits are evidence, not proof; review the diff of tests/, bayt\\.cue and \\.task/ too\\."},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: []}], matches: "^(?![\\s\\S]*Verified in)[\\s\\S]*$"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "x", code: 0}]}, ["a-literal-secret"]], matches: "^(?![\\s\\S]*a-literal)[\\s\\S]*$"},
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", head: _pubSha, steps: [{name: "echo a-literal-secret", code: 0}]}, ["a-literal-secret"]], matches: "\\[REDACTED\\]"},
@@ -108,6 +126,8 @@ cases: {
 		{get: "steps", holds: [{cmd: "(cd tools/machine && cue vet -c .)", timeoutMs: 600000, env: {}}], why: "no timeoutSec is 600 s, no env is empty"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _pubTargets}]},
 		{get: "commands.1", expect: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", why: "commands stays for its other readers"},
+		{call: "factoryrun.buildProntoWorkflowCommands", args: ["pronto", {targets: ["apps/brawl-chess"], targetConfig: _pubTargets}]},
+		{get: "targets", expect: ["apps/brawl-chess"], why: "the folders checkPublish allows changes in"},
 		{call: "factoryrun.buildProntoWorkflowCommands", args: ["bsoneca/pronto-plugins"]},
 		{get: "steps.0.timeoutMs", expect: 600000},
 	]}
@@ -119,5 +139,11 @@ cases: {
 	]}
 	"factory run: buildBrief tells Actor 1 to run generate, stage what it wrote, then lint and test in the app": {suite: "factory", steps: [
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}], matches: "\\./saytw generate.*git add.*\\./saytw lint.*\\./saytw test"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [
+			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {GOMEMLIMIT: "3000MiB"}},
+			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {GOMEMLIMIT: "3000MiB"}},
+		]], matches: "- `export GOMEMLIMIT=3000MiB; \\(cd apps/brawl-chess && UNIT_ALL=1 \\./saytw test\\)`"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [{cmd: "(cd tools/machine && cue vet -c .)", env: {}}]], matches: "- `\\(cd tools/machine && cue vet -c \\.\\)`"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [{cmd: "x", env: {}}]], matches: "^(?![\\s\\S]*\\./saytw lint)[\\s\\S]*$", why: "with the real verbs the hand-written ones are gone"},
 	]}
 }

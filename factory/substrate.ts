@@ -42,6 +42,7 @@ import {
   substrate as substrateCfg,
   workerPoolManifest,
 } from "./substrate.js";
+import { verifyDeadlineMin } from "./publish.js";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
 
@@ -53,6 +54,11 @@ const USER_CONFIG_CUE = Deno.env.get("PRONTO_FACTORY_CONFIG") ?? join(HOME, ".co
 const CUE_MEM_FILE = join(HOME, ".config", "pronto", "cue-mem-gb");
 const COLIMA_HOME = Deno.env.get("COLIMA_HOME") ?? join(HOME, ".colima");
 const REPO_ROOT = decodeURIComponent(new URL("../", import.meta.url).pathname).replace(/\/+$/, "");
+
+/** Why a phase was stopped (deadline, eviction, signal): the only error the catch reports as a timeout (exit 7); any other error is the real one. */
+class PhaseAbort extends Error {
+  override name = "PhaseAbort";
+}
 
 function flag(args: string[], name: string): string | null {
   const i = args.indexOf(name);
@@ -384,11 +390,21 @@ async function startActorProxy(
   throw new Error(`timed out waiting for actor ${actorName} /readyz on ${url}`);
 }
 
+const GIT_TIMEOUT_MS = 120_000;
+const GITLEAKS_TIMEOUT_MS = 300_000;
 const UPLOAD_CHUNK_BYTES = 32 * 1024 * 1024;
 const MAX_TRANSFER_BYTES = 512 * 1024 * 1024;
 const SHALLOW_THRESHOLD_BYTES = 64 * 1024 * 1024;
 
-async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string) {
+const UPLOAD_CHUNK_TIMEOUT_MS = 5 * 60_000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
+
+/** The phase's signal (when given) together with a deadline of the transfer's own. */
+function transferSignal(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  return AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
+}
+
+async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
   const st = Deno.lstatSync(localPath);
   if (!st.isFile || st.isSymlink || st.size > MAX_TRANSFER_BYTES) {
     throw new Error(`refused upload of non-regular or oversized file (${st.size} bytes): ${localPath}`);
@@ -412,6 +428,7 @@ async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: 
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body,
+        signal: transferSignal(signal, UPLOAD_CHUNK_TIMEOUT_MS),
       });
       const text = await resp.text();
       if (!resp.ok) {
@@ -427,8 +444,8 @@ async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: 
   }
 }
 
-async function actorDownloadFile(proxyUrl: string, remotePath: string, localPath: string) {
-  const resp = await fetch(`${proxyUrl}/download?path=${encodeURIComponent(remotePath)}`);
+async function actorDownloadFile(proxyUrl: string, remotePath: string, localPath: string, signal?: AbortSignal) {
+  const resp = await fetch(`${proxyUrl}/download?path=${encodeURIComponent(remotePath)}`, { signal: transferSignal(signal, DOWNLOAD_TIMEOUT_MS) });
   if (!resp.ok) {
     const errText = await resp.text().catch(() => "");
     throw new Error(`actor download ${remotePath} failed (${resp.status}): ${errText}`);
@@ -485,6 +502,7 @@ async function actorRunProcess(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(req),
+    signal: opts.abortSignal,
   });
   const startText = await startResp.text();
   if (!startResp.ok) {
@@ -494,10 +512,11 @@ async function actorRunProcess(
   const pollMs = opts.pollMs ?? 2000;
   for (;;) {
     if (opts.abortSignal?.aborted) {
-      throw new Error(String(opts.abortSignal.reason ?? "aborted"));
+      const why = opts.abortSignal.reason;
+      throw why instanceof Error ? why : new Error(String(why ?? "aborted"));
     }
     const pollResp = await fetch(`${proxyUrl}/process/${encodeURIComponent(jobId)}`, {
-      signal: AbortSignal.timeout(15_000),
+      signal: transferSignal(opts.abortSignal, 15_000),
     });
     const pollText = await pollResp.text();
     if (!pollResp.ok) {
@@ -886,7 +905,7 @@ async function loadIssueDetails(key: string, repoDir: string, cliTitle: string |
   throw new Error(`could not load issue ${key} from devflow board (pass --title and --description if running offline)`);
 }
 
-async function extractTranscriptsFromActor(proxyUrl: string, destName: string, projectsDir = DEFAULT_PROJECTS) {
+async function extractTranscriptsFromActor(proxyUrl: string, destName: string, projectsDir = DEFAULT_PROJECTS, signal?: AbortSignal) {
   const listRes = await actorRunProcess(proxyUrl, {
     command: [
       "deno",
@@ -909,7 +928,7 @@ console.log(JSON.stringify(out));`,
     ],
     cwd: "/work",
     timeoutMs: 30_000,
-  });
+  }, { abortSignal: signal });
   if (listRes.code !== 0) return 0;
   let entries: { path: string; rel: string; isFile: boolean; isSymlink: boolean; size: number }[] = [];
   try {
@@ -928,7 +947,7 @@ console.log(JSON.stringify(out));`,
     const v = validateTranscriptEntry(ent.rel, { isFile: ent.isFile, isSymlink: ent.isSymlink });
     if (!v.ok) continue;
     const target = join(destRoot, ent.rel);
-    await actorDownloadFile(proxyUrl, ent.path, target);
+    await actorDownloadFile(proxyUrl, ent.path, target, signal);
     copiedBytes += Deno.statSync(target).size;
     if (copiedBytes > TRANSCRIPT_CAP.maxBytes) throw new Error(`transcript extraction refused: ${copiedBytes} bytes downloaded exceed ${TRANSCRIPT_CAP.maxBytes}`);
     copied++;
@@ -1150,7 +1169,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 2;
   }
   // Its own deadline, starting when Actor 2 is created: a long Claude run must not cut the real gate short.
-  // The deadline is at least the sum of the gate steps' timeouts plus 10 min; --verify-timeout-min can only raise it.
+  // The deadline is at least the sum of the gate steps' timeouts plus 10 min; --verify-timeout-min can only raise it (verifyDeadlineMin).
   const verifyTimeoutStr = flag(args, "--verify-timeout-min");
   const verifyTimeoutFlagMin = verifyTimeoutStr !== null ? Number(verifyTimeoutStr) : 0;
   if (!Number.isFinite(verifyTimeoutFlagMin) || (verifyTimeoutStr !== null && verifyTimeoutFlagMin <= 0)) {
@@ -1313,27 +1332,26 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let stickyAbort: string | null = null;
   const abortLive = (why: string, sticky: boolean) => {
     if (sticky) stickyAbort ??= why;
-    phase.abort(why);
+    phase.abort(new PhaseAbort(why));
   };
   const newPhase = (): void => {
     phase = new AbortController();
-    if (stickyAbort !== null) phase.abort(stickyAbort);
+    if (stickyAbort !== null) phase.abort(new PhaseAbort(stickyAbort));
   };
   const POST_BUDGET_MIN = 15;
+  const PUBLISH_BUDGET_MIN = 10;
   const samples: { atMs: number; freeMemFrac: number; swapGB: number }[] = [];
   let deadlineMs = Date.now() + timeoutMin * 60_000;
   let deadlineMin = timeoutMin;
   const watcher = setInterval(async () => {
-    if (Date.now() > deadlineMs) {
-      abortLive(`timeout after ${deadlineMin} min`, false);
-      return;
-    }
+    // Memory is sampled before the deadline is looked at: a run already past its deadline can still be evicted (sticky), never missed.
     const m = await readMacMemory();
     if (m.freeMemFrac !== null && m.swapGB !== null) {
       samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
       const ev = shouldEvict(samples, cfg.evict);
       if (ev.evict) abortLive(`evicted: ${ev.reason}`, true);
     }
+    if (Date.now() > deadlineMs) abortLive(`timeout after ${deadlineMin} min`, false);
   }, 5000);
 
   // The create in flight (the token Secret or an actor): a teardown waits for it to land or fail, so what it made is deleted too.
@@ -1434,7 +1452,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       ? "rm -rf /work/base.git /work/repo && mkdir -p /work/base.git && tar -xf /work/main.tar -C /work/base.git && rm -f /work/main.tar && git -c core.hooksPath=/dev/null clone -b main file:///work/base.git /work/repo && rm -rf /work/base.git"
       : "rm -rf /work/repo && git -c core.hooksPath=/dev/null clone -b main /work/main.bundle /work/repo && rm -f /work/main.bundle";
 
-    await actorUploadFile(proxyA.url, base.baseArchivePath, remoteBasePath);
+    await actorUploadFile(proxyA.url, base.baseArchivePath, remoteBasePath, phase.signal);
 
     const initGit = await actorRunProcess(proxyA.url, {
       command: [
@@ -1451,7 +1469,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
-    const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description });
+    const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
     const claudeCmd = `claude -p --model ${shellQuote(model)} --max-budget-usd ${capDecision.cap} --output-format json --permission-mode bypassPermissions`;
     const claudeProc = await actorRunProcess(proxyA.url, {
       command: claudeCmd,
@@ -1462,6 +1480,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     // The implement deadline stops counting here: transcript extraction, import, bundle export, gitleaks and teardown get their own budget.
     newPhase();
+    phase.signal.throwIfAborted();
     deadlineMs = Date.now() + POST_BUDGET_MIN * 60_000;
     deadlineMin = POST_BUDGET_MIN;
     const parsed = parseClaudeResult(claudeProc.stdout, claudeProc.code ?? 1);
@@ -1470,7 +1489,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     costUsd = parsed.costUsd;
     session = parsed.session;
 
-    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir).catch(() => {});
+    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch(() => {});
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
     // and the run reports the ledger's list price beside Claude's own figure (they differ only if one of them is wrong).
     try {
@@ -1493,7 +1512,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       command: `git -c safe.directory=/work/repo -C /work/repo rev-list --count main..${shellQuote(slugBranch)}`,
       cwd: "/work",
       timeoutMs: 60_000,
-    });
+    }, { abortSignal: phase.signal });
     if (countProc.code !== 0) {
       exitCode = 8;
       reason = `Actor 1 commit count failed: ${countProc.stderr}`;
@@ -1517,7 +1536,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         command: `git -c safe.directory=/work/repo -C /work/repo bundle create /work/out.bundle main..${shellQuote(slugBranch)}`,
         cwd: "/work",
         timeoutMs: 120_000,
-      });
+      }, { abortSignal: phase.signal });
       if (packProc.code !== 0) {
         exitCode = 8;
         reason = `Actor 1 delta bundle export failed: ${packProc.stderr}`;
@@ -1526,7 +1545,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       }
 
       const outBundle = join(tmpDir, "out.bundle");
-      await actorDownloadFile(proxyA.url, "/work/out.bundle", outBundle);
+      await actorDownloadFile(proxyA.url, "/work/out.bundle", outBundle, phase.signal);
       const outStat = Deno.lstatSync(outBundle);
       if (!outStat.isFile || outStat.isSymlink || outStat.size > MAX_TRANSFER_BYTES) {
         exitCode = 8;
@@ -1536,24 +1555,24 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       }
 
       verifyClone = join(tmpDir, "verify-clone");
-      const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone]);
+      const cl = await runCmd("git", ["clone", "--no-checkout", "--no-local", "-c", "core.hooksPath=/dev/null", base.seedDir, verifyClone], { timeoutMs: GIT_TIMEOUT_MS });
       if (!cl.ok) {
         exitCode = 8;
         reason = `controller clone failed: ${cl.stderr.trim()}`;
         console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
         return exitCode;
       }
-      const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`]);
+      const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       if (!fe.ok) {
         exitCode = 8;
         reason = `bundle fetch failed: ${fe.stderr.trim()}`;
         console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
         return exitCode;
       }
-      const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`]);
+      const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       headSha = headRes.stdout.trim();
-      const ancRes = await runCmd("git", ["-C", verifyClone, "merge-base", "--is-ancestor", base.baseSha, `refs/heads/${slugBranch}`]);
-      const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`]);
+      const ancRes = await runCmd("git", ["-C", verifyClone, "merge-base", "--is-ancestor", base.baseSha, `refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
+      const diffRes = await runCmd("git", ["-C", verifyClone, "diff", "--no-renames", "-z", "--name-only", `${base.baseSha}...refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       const changed = evaluateChangedFiles({
         commitCount,
         diffOk: diffRes.ok,
@@ -1574,17 +1593,18 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       // Run gitleaks + literal secret check before forwarding to Actor 2
       let secretFindings = 0;
       const trustedCfg = join(tmpDir, "gitleaks.toml");
-      const baseCfgRes = await runCmd("git", ["-C", verifyClone, "show", `${base.baseSha}:.gitleaks.toml`]);
+      const baseCfgRes = await runCmd("git", ["-C", verifyClone, "show", `${base.baseSha}:.gitleaks.toml`], { timeoutMs: GIT_TIMEOUT_MS });
       Deno.writeTextFileSync(trustedCfg, gitleaksConfigWithFactoryRules(baseCfgRes.ok ? baseCfgRes.stdout : ""));
       const gl = await runCmd("gitleaks", [
         "detect", "--source", verifyClone, "--log-opts", `--diff-merges=first-parent ${base.baseSha}..refs/heads/${slugBranch}`,
         "--config", trustedCfg, "--gitleaks-ignore-path", "/dev/null", "--ignore-gitleaks-allow", "--no-banner",
-      ]);
-      const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`]);
+      ], { timeoutMs: GITLEAKS_TIMEOUT_MS });
+      const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
+      phase.signal.throwIfAborted();
       const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
       if (!gl.ok || literalLeak) secretFindings = 1;
 
-      const gate = checkPublish({ changedFiles: changed.changedFiles, secretFindings, existingPr: null });
+      const gate = checkPublish({ changedFiles: changed.changedFiles, secretFindings, existingPr: null, targets: wf.targets });
       if (!gate.ok) {
         exitCode = 8;
         reason = gate.reason ?? "publish sanitization gate refused bundle";
@@ -1593,7 +1613,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       }
 
       verifiedBundle = join(tmpDir, "verified.bundle");
-      const mkVer = await runCmd("git", ["-C", verifyClone, "bundle", "create", verifiedBundle, `main..refs/heads/${slugBranch}`]);
+      const mkVer = await runCmd("git", ["-C", verifyClone, "bundle", "create", verifiedBundle, `main..refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       if (!mkVer.ok) {
         exitCode = 8;
         reason = `verified delta bundle create failed: ${mkVer.stderr.trim()}`;
@@ -1612,9 +1632,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     secretProvisioned = false;
 
     // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
-    const stepsMin = wf.steps.reduce((sum, st) => sum + st.timeoutMs, 0) / 60_000 + 10;
-    const verifyTimeoutMin = Math.max(verifyTimeoutFlagMin, stepsMin);
+    const verifyTimeoutMin = verifyDeadlineMin(wf.steps, verifyTimeoutFlagMin);
     newPhase();
+    phase.signal.throwIfAborted();
     deadlineMs = Date.now() + verifyTimeoutMin * 60_000;
     deadlineMin = verifyTimeoutMin;
     await track(() => createAndResumeActor({
@@ -1637,13 +1657,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    await actorUploadFile(proxyB.url, base.baseArchivePath, remoteBasePath);
+    await actorUploadFile(proxyB.url, base.baseArchivePath, remoteBasePath, phase.signal);
     let setupCmd = [
       "set -eu",
       baseCloneStep,
     ].join(" && ");
     if (verifiedBundle) {
-      await actorUploadFile(proxyB.url, verifiedBundle, "/work/verified.bundle");
+      await actorUploadFile(proxyB.url, verifiedBundle, "/work/verified.bundle", phase.signal);
       setupCmd += [
         "",
         "cd /work/repo",
@@ -1705,9 +1725,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     // Publish (outside the sandbox, after verify): push the verified head from the controller's clone and open or update the PR.
     if (verifyClone && headSha && actor2Head === headSha) {
+      // Its own phase and deadline: a hung git or gh is killed, and the verify deadline no longer counts.
+      newPhase();
+      phase.signal.throwIfAborted();
+      deadlineMs = Date.now() + PUBLISH_BUDGET_MIN * 60_000;
+      deadlineMin = PUBLISH_BUDGET_MIN;
       const pub = await publishVerified({
         repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
-        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, onPushed: (h) => { pushedHead = h; },
+        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
         body: {
           attempt: attemptN, base: slugBranch, isolation: isoSummary.passed, costUsd, ledgerCostUsd, model,
           steps: stepResults.map((s) => ({ name: s.name, code: s.code, durationMs: s.durationMs })),
@@ -1718,7 +1743,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       published = pub.published;
       if (!pub.ok) {
         exitCode = 8;
-        reason = pub.reason;
+        reason = phase.signal.aborted ? `${pub.reason} (${(phase.signal.reason as Error).message})` : pub.reason;
         console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, head: headSha }), [claudeToken]));
         return exitCode;
       }
@@ -1746,9 +1771,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }, null, 2);
     return 0;
   } catch (err) {
-    if (phase.signal.aborted) {
+    // A timeout only when the error is the phase's own abort (its PhaseAbort, or the AbortError a fetch raises for it): anything else is the real failure.
+    const stopped = phase.signal.aborted && (err instanceof PhaseAbort || err === phase.signal.reason || (err as Error)?.name === "AbortError");
+    if (stopped) {
       exitCode = 7;
-      reason = String(phase.signal.reason ?? "evicted or timed out");
+      reason = String((phase.signal.reason as Error | undefined)?.message ?? phase.signal.reason ?? "evicted or timed out");
     } else {
       exitCode = exitCode === 0 ? 6 : exitCode;
       reason = (err as Error).message;
