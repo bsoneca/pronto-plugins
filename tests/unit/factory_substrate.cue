@@ -7,6 +7,12 @@ import (
 	fy "github.com/bsoneca/pronto-plugins/factory"
 )
 
+_subTpl: {
+	metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
+	resources: limits: {cpuMillicores: 2000, memoryBytes: *4294967296 | int | string}
+	containers: [{name: "actor", image: *"x@sha256:1" | string}]
+}
+
 _subNodesReady: {
 	items: [
 		{
@@ -169,6 +175,21 @@ cases: {
 			metadata: {name: "factory-actor-b"}
 			workerSelector: matchLabels: {"pronto.dev/node-slot": "worker-b"}
 		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
+			atespace: "pronto-factory"
+			trustBundle: fy.substrate.trustBundle
+			actorDefaults: {
+				containerName: "actor", port: 8080, wakeupPath: "/readyz", wakeupTimeoutSeconds: 30,
+				cpuMillicores: 2000, actorMemoryBytes: 9059696640, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY",
+				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use",
+				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}],
+			}
+		}, fy.substrate.actorImage, fy.substrate.workerPools.a], holds: {
+			resources: limits: {cpuMillicores: 2000, memoryBytes: 9059696640}
+		}},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, null], holds: {
+			metadata: {name: "factory-actor-a"}
+		}},
 		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor:local", fy.substrate.workerPools.a], throws: "pinned by @sha256 digest"},
 		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
 			atespace: "pronto-factory"
@@ -215,6 +236,13 @@ cases: {
 				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}],
 			}
 		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"},
+	]}
+	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl], expect: true, why: "same"},
+		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: false, why: "image differs"},
+		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl & {resources: limits: memoryBytes: 8589934592}, _subTpl], expect: false, why: "memoryBytes differs"},
+		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl & {metadata: {uid: "u1", resourceVersion: "9"}, status: {phase: "Ready"}}], expect: true, why: "server-only fields differ"},
+		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl & {resources: limits: memoryBytes: "4294967296"}], expect: true, why: "int64 printed as a string"},
 	]}
 	"factory substrate: egressPolicyManifest injects Bearer only for Actor 1 and rejects non-443 or disallowed hosts": {suite: "factory", steps: [
 		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true}], holds: {

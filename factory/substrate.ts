@@ -23,6 +23,7 @@ import {
 } from "./run.js";
 import {
   actorTemplateManifest,
+  actorTemplateUnchanged,
   buildProntoWorkflowCommands,
   capTranscriptEntries,
   classifyHttpsResult,
@@ -647,9 +648,7 @@ async function ensureActorTemplates(transport: "host" | "colima", profile: strin
     if (getRes.ok) {
       try {
         const existing = JSON.parse(getRes.stdout);
-        const existingImage = existing?.containers?.[0]?.image;
-        const desiredImage = manifest.containers[0].image;
-        if (existingImage === desiredImage) continue;
+        if (actorTemplateUnchanged(manifest, existing)) continue;
       } catch { /* recreate */ }
       await runKubectl(transport, profile, [
         "ate", "delete", "actor-template", cfg.templateName, "-a", substrateCfg.atespace,

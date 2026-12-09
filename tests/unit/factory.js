@@ -11,6 +11,7 @@ import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
 import {
   actorTemplateManifest,
+  actorTemplateUnchanged,
   buildProntoWorkflowCommands,
   egressPolicyManifest,
   evaluateChangedFiles,
@@ -48,6 +49,7 @@ export {
   prEditArgs,
   pushArgs,
   actorTemplateManifest,
+  actorTemplateUnchanged,
   buildProntoWorkflowCommands,
   egressPolicyManifest,
   evaluateChangedFiles,

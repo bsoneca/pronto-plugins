@@ -121,7 +121,10 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
     throw new Error(`actorTemplate ${actorCfg.templateName}: trustBundle must include egress-mitm.ate.dev`);
   }
   const resolvedPool = poolCfg ?? Object.values(substrateCfg.workerPools ?? {}).find((p) => p.slot === actorCfg.workerSlot);
-  const poolLimitMiB = resolvedPool?.poolMemoryLimitsMiB ?? 8704;
+  if (!resolvedPool) {
+    throw new Error(`actorTemplate ${actorCfg.templateName}: no worker pool for slot ${actorCfg.workerSlot}`);
+  }
+  const poolLimitMiB = resolvedPool.poolMemoryLimitsMiB;
   const maxActorMemBytes = (poolLimitMiB - 64) * 1024 * 1024;
   if (defaults.actorMemoryBytes > maxActorMemBytes) {
     throw new Error(
@@ -705,4 +708,30 @@ export function resolveImplementModel(cliModel, substrateCfg = substrate) {
     throw new Error(`--model ${cliModel} is not one of ${m.allowed.join(", ")}`);
   }
   return cliModel;
+}
+
+/** Whether an existing ActorTemplate already carries everything the desired manifest sets.
+ * Every field the desired manifest holds must equal the existing one; fields only the server adds (status,
+ * uid, resourceVersion, defaults) are ignored. A number and its decimal string are equal (protojson prints
+ * int64 as a string), and an empty value the server leaves out equals one the manifest holds.
+ * @param {any} desired
+ * @param {any} existing
+ * @returns {boolean}
+ */
+export function actorTemplateUnchanged(desired, existing) {
+  const empty = (v) =>
+    v === undefined || v === null || v === "" ||
+    (Array.isArray(v) && v.length === 0) ||
+    (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
+  const same = (d, e) => {
+    if (empty(d)) return empty(e);
+    if (Array.isArray(d)) {
+      return Array.isArray(e) && d.length === e.length && d.every((x, i) => same(x, e[i]));
+    }
+    if (typeof d === "object") {
+      return typeof e === "object" && e !== null && !Array.isArray(e) && Object.keys(d).every((k) => same(d[k], e[k]));
+    }
+    return String(d) === String(e);
+  };
+  return same(desired, existing);
 }

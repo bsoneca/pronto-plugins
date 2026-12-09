@@ -80,6 +80,8 @@ import "strings"
 	evict:      #EvictConfig
 	cueMemGB:   #PositiveInt
 	slotWeight: #PositiveInt
+	macMemGiB:  #PositiveInt
+	systemReserveMiB: #PositiveInt
 	kind:       #SubstrateKind
 
 	atespace:  string & =~"^[a-z0-9-]+$"
@@ -168,6 +170,8 @@ import "strings"
 	_distinctActors:   (actors.implement.workerSlot != actors.verify.workerSlot) & true
 	_actor1Cred:       (actors.implement.injectCredential == true) & true
 	_actor2NoCred:     (actors.verify.injectCredential == false) & true
+	_cueFitsBesideVm:  (cueMemGB + vm.memoryGiB <= macMemGiB / 2) & true
+	_poolLimitsFitVm:  (workerPools.a.poolMemoryLimitsMiB + workerPools.b.poolMemoryLimitsMiB + systemReserveMiB <= vm.memoryGiB * 1024) & true
 	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.a.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
 	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.b.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
 }
@@ -194,8 +198,10 @@ substrate: #Substrate & {
 		swapAboveGB:  8
 		forSeconds:   60
 	}
-	cueMemGB:   52
+	cueMemGB:   40
 	slotWeight: 2
+	macMemGiB:  128
+	systemReserveMiB: 4096
 
 	kind: {
 		clusterName: "kind"

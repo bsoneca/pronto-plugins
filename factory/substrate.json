@@ -18,8 +18,10 @@
         "swapAboveGB": 8,
         "forSeconds": 60
     },
-    "cueMemGB": 52,
+    "cueMemGB": 40,
     "slotWeight": 2,
+    "macMemGiB": 128,
+    "systemReserveMiB": 4096,
     "kind": {
         "clusterName": "kind",
         "apiVersion": "kind.x-k8s.io/v1alpha4",
