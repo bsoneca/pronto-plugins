@@ -13,6 +13,11 @@ _subTpl: {
 	containers: [{name: "actor", image: *"x@sha256:1" | string}]
 }
 
+_subEnv: {
+	metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
+	containers: [{name: "actor"}]
+}
+
 _subNodesReady: {
 	items: [
 		{
@@ -238,11 +243,22 @@ cases: {
 		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"},
 	]}
 	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
-		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl], expect: true, why: "same"},
-		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: false, why: "image differs"},
-		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl & {resources: limits: memoryBytes: 8589934592}, _subTpl], expect: false, why: "memoryBytes differs"},
-		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl & {metadata: {uid: "u1", resourceVersion: "9"}, status: {phase: "Ready"}}], expect: true, why: "server-only fields differ"},
-		{call: "factoryrun.actorTemplateUnchanged", args: [_subTpl, _subTpl & {resources: limits: memoryBytes: "4294967296"}], expect: true, why: "int64 printed as a string"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl], expect: null, why: "same"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: "containers[0].image", why: "image differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {resources: limits: memoryBytes: 8589934592}, _subTpl], expect: "resources.limits.memoryBytes", why: "memoryBytes differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {metadata: {uid: "u1", resourceVersion: "9"}, status: {phase: "Ready"}}], expect: null, why: "server-only fields differ"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {resources: limits: memoryBytes: "4294967296"}], expect: null, why: "int64 printed as a string"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "B", value: "2"}, {name: "A", value: "1"}]}]}], expect: "containers[0].env[0].name", why: "a reordered env"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "3"}]}]}], expect: "containers[0].env[1].value", why: "a nested array element differs"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1", b: "2"}}], expect: "workerSelector.matchLabels.b", why: "an extra key in an owned map"},
+		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1"}, extra: {k: "v"}}], expect: null, why: "a server-added top-level field"},
+	]}
+	"factory substrate: a template with live actors is never recreated": {suite: "factory", steps: [
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", []], expect: null, why: "no actors"},
+		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", [{metadata: name: "fb-1"}]], throws: "factory-actor-a differs at resources.limits.memoryBytes but actors are live \\(fb-1\\)"},
+	]}
+	"factory substrate: an actor whose slot has no worker pool is refused": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-z", workerSelector: {}}, fy.substrate, fy.substrate.actorImage, null], throws: "no worker pool for slot worker-z"},
 	]}
 	"factory substrate: egressPolicyManifest injects Bearer only for Actor 1 and rejects non-443 or disallowed hosts": {suite: "factory", steps: [
 		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true}], holds: {

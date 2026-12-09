@@ -710,28 +710,64 @@ export function resolveImplementModel(cliModel, substrateCfg = substrate) {
   return cliModel;
 }
 
-/** Whether an existing ActorTemplate already carries everything the desired manifest sets.
- * Every field the desired manifest holds must equal the existing one; fields only the server adds (status,
- * uid, resourceVersion, defaults) are ignored. A number and its decimal string are equal (protojson prints
- * int64 as a string), and an empty value the server leaves out equals one the manifest holds.
+/** Maps of an ActorTemplate the manifest owns whole: a key only the existing one holds there is a change. */
+const OWNED_MAPS = ["workerSelector.matchLabels"];
+
+/** The first path at which an existing ActorTemplate differs from the desired manifest, or null when it carries
+ * everything the manifest sets. Fields only the server adds (status, uid, resourceVersion, defaults) are ignored,
+ * except inside an owned map (workerSelector.matchLabels), where a non-empty extra key counts. A number and its
+ * decimal string are equal (protojson prints int64 as a string), and an empty value the server leaves out equals
+ * one the manifest holds. Arrays compare in order.
  * @param {any} desired
  * @param {any} existing
- * @returns {boolean}
+ * @returns {string | null}
  */
-export function actorTemplateUnchanged(desired, existing) {
+export function actorTemplateDiff(desired, existing) {
   const empty = (v) =>
     v === undefined || v === null || v === "" ||
     (Array.isArray(v) && v.length === 0) ||
     (typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === 0);
-  const same = (d, e) => {
-    if (empty(d)) return empty(e);
+  /** @returns {string | null} */
+  const walk = (d, e, path) => {
+    if (empty(d)) return empty(e) ? null : path;
     if (Array.isArray(d)) {
-      return Array.isArray(e) && d.length === e.length && d.every((x, i) => same(x, e[i]));
+      if (!Array.isArray(e) || d.length !== e.length) return path;
+      for (let i = 0; i < d.length; i++) {
+        const r = walk(d[i], e[i], `${path}[${i}]`);
+        if (r !== null) return r;
+      }
+      return null;
     }
     if (typeof d === "object") {
-      return typeof e === "object" && e !== null && !Array.isArray(e) && Object.keys(d).every((k) => same(d[k], e[k]));
+      if (typeof e !== "object" || e === null || Array.isArray(e)) return path;
+      for (const k of Object.keys(d)) {
+        const r = walk(d[k], e[k], path ? `${path}.${k}` : k);
+        if (r !== null) return r;
+      }
+      if (OWNED_MAPS.includes(path)) {
+        for (const k of Object.keys(e)) {
+          if (!(k in d) && !empty(e[k])) return `${path}.${k}`;
+        }
+      }
+      return null;
     }
-    return String(d) === String(e);
+    return String(d) === String(e) ? null : path;
   };
-  return same(desired, existing);
+  return walk(desired, existing, "");
+}
+
+/** Refuses to delete an ActorTemplate while any actor lives in the atespace: names the template, the actors and
+ * the differing field. `actorsJson` is the parsed `ate get actors -o json` (a list, or an object holding one).
+ * @param {string} templateName
+ * @param {string} diffPath
+ * @param {any} actorsJson
+ * @returns {null}
+ */
+export function assertNoLiveActors(templateName, diffPath, actorsJson) {
+  const list = Array.isArray(actorsJson) ? actorsJson : (actorsJson?.actors ?? actorsJson?.items ?? []);
+  if (list.length === 0) return null;
+  const names = list.map((a) => a?.metadata?.name ?? a?.name ?? "?");
+  throw new Error(
+    `actor-template ${templateName} differs at ${diffPath} but actors are live (${names.join(", ")}): not recreating it`,
+  );
 }

@@ -23,7 +23,8 @@ import {
 } from "./run.js";
 import {
   actorTemplateManifest,
-  actorTemplateUnchanged,
+  actorTemplateDiff,
+  assertNoLiveActors,
   buildProntoWorkflowCommands,
   capTranscriptEntries,
   classifyHttpsResult,
@@ -646,13 +647,26 @@ async function ensureActorTemplates(transport: "host" | "colima", profile: strin
       "ate", "get", "actor-template", cfg.templateName, "-a", substrateCfg.atespace, "-o", "json",
     ]);
     if (getRes.ok) {
+      let diffPath: string | null = "";
       try {
         const existing = JSON.parse(getRes.stdout);
-        if (actorTemplateUnchanged(manifest, existing)) continue;
-      } catch { /* recreate */ }
-      await runKubectl(transport, profile, [
+        diffPath = actorTemplateDiff(manifest, existing);
+        if (diffPath === null) continue;
+      } catch { diffPath = "(unreadable existing template)"; }
+      const actorsRes = await runKubectl(transport, profile, [
+        "ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json",
+      ]);
+      if (!actorsRes.ok) {
+        throw new Error(`cannot list actors before recreating actor-template ${cfg.templateName}: ${actorsRes.stderr.trim()}`);
+      }
+      assertNoLiveActors(cfg.templateName, diffPath, JSON.parse(actorsRes.stdout || "[]"));
+      console.error(`actor-template ${cfg.templateName}: differs at ${diffPath}; recreating`);
+      const delRes = await runKubectl(transport, profile, [
         "ate", "delete", "actor-template", cfg.templateName, "-a", substrateCfg.atespace,
       ]);
+      if (!delRes.ok) {
+        throw new Error(`failed to delete actor-template ${cfg.templateName}: ${delRes.stderr.trim()}`);
+      }
     }
     const createRes = await runKubectl(transport, profile, [
       "ate", "create", "actor-template", "-f", "-",
