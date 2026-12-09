@@ -110,9 +110,9 @@ export def app-meta [cue_path: string, preview: string, --tenant: string = "", -
 
 # The services whose images the release builds: the runtime's, the base five, migrate and render
 # where the project has them, and vector and the lake writer where it runs events (as upstream's main builds them).
-export def build-services [compose: record, has_render: bool, own: list<string> = []]: nothing -> list<string> {
+export def build-services [compose: record, has_render: bool, own: list<string> = [], facts: record = {}]: nothing -> list<string> {
 	let names = ($compose.services | columns)
-	(runtime-names $compose) | append [database crud electric auth caddy]
+	(runtime-names $compose $facts) | append [database crud electric auth caddy]
 		| append (if "migrate" in $names { ["migrate"] } else { [] })
 		| append (if $has_render { ["render"] } else { [] })
 		| append (if "vector" in $names { ["vector" "lake"] } else { [] })
@@ -125,8 +125,8 @@ export def own-images [node: record]: nothing -> list<string> {
 	($node.services? | default {} | columns) | append (if ($node.blobs? | default null) != null { [rclone-s3 imgproxy] } else { [] })
 }
 
-def runtime-names [compose: record]: nothing -> list<string> {
-	runtime-services $compose | columns
+def runtime-names [compose: record, facts: record]: nothing -> list<string> {
+	runtime-services $compose $facts | columns
 }
 
 # The providers compose gives the auth service, and each one's client: as upstream's main reads them
@@ -161,7 +161,7 @@ export def migrate-environment [dir: string, compose: record]: nothing -> record
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
 # `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
 export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = ""]: nothing -> record {
-	let runtime = (runtime-services $compose)
+	let runtime = (runtime-services $compose $facts)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
 	if ($bad | is-not-empty) { error make {msg: $"Node.auth.oidc names ($bad | str join ', '): only OIDC_* settings, never a client secret"} }
