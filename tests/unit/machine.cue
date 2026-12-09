@@ -1287,3 +1287,13 @@ cases: "the release's local pre-gate runs the gate without the caller's SLOW (PR
 		{get: "said", expect: ["slow=unset all=unset only=unset absent=unset queue=unset tester=unset drivers=all", "@@gate-exit 0"], why: "an exported SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE or FLAGS_TESTER does not reach the gate"},
 	]
 }
+cases: "the flake filer's pinned board.ts reads the devflow schema main has": {
+	suite: "machine"
+	steps: [
+		{call: "machine.flakeBoardPin"},
+		{keep: "r"},
+		{get: "pins", expect: 1, why: "schema.cue names one board.ts commit"},
+		{use: "r"},
+		{get: "current", expect: [true], why: "the pinned commit's devflow/schema.cue is origin/main's: after a pull request changes devflow/schema.cue, move the pin to its merge"},
+	]
+}

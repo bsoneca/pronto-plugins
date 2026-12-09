@@ -1300,3 +1300,27 @@ export async function releaseGateEnv() {
     return { found: true, said: new TextDecoder().decode(o.stdout).trim().split("\n") };
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+
+// The scenario runner's flake filer runs devflow/board.ts at the commit harness/files/tests/scenarios/schema.cue pins
+// (`flakes.file`). That commit's devflow/schema.cue must be main's: a repository's devflow.cue newer than the pinned
+// schema fails the filing, so a flake fails the whole run (the `released` field, PRONTO-740). Compared with origin/main's,
+// not this tree's, so a pull request that changes the schema is green and the pin moves after it merges. Objects a shallow
+// checkout lacks are fetched.
+export function flakeBoardPin() {
+  const text = Deno.readTextFileSync(new URL("../../harness/files/tests/scenarios/schema.cue", import.meta.url));
+  const shas = [...text.matchAll(/pronto-plugins\/([0-9a-f]{40})\/devflow\/board\.ts/g)].map((m) => m[1]);
+  const cwd = new URL("../../", import.meta.url).pathname;
+  const git = (...args) => {
+    const o = new Deno.Command("git", { args, cwd, stdout: "piped", stderr: "piped" }).outputSync();
+    return o.success ? new TextDecoder().decode(o.stdout).trim() : `error: ${new TextDecoder().decode(o.stderr).trim()}`;
+  };
+  git("fetch", "-q", "--depth=1", "origin", "main");
+  const main = git("rev-parse", "FETCH_HEAD:devflow/schema.cue");
+  const blob = (sha) => {
+    const b = git("rev-parse", `${sha}:devflow/schema.cue`);
+    if (!b.startsWith("error")) return b;
+    git("fetch", "-q", "--depth=1", "origin", sha);
+    return git("rev-parse", `${sha}:devflow/schema.cue`);
+  };
+  return { pins: shas.length, current: shas.map((s) => blob(s) === main) };
+}
