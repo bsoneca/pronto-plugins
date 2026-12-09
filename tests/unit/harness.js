@@ -455,6 +455,25 @@ export const names = async () => {
 
 // The scheduler's rules (harness/files/tests/slot.ts): what other pools' releases take of a release claim's budget, and the admission rule.
 export { foreignReleaseLoad, admits, admitsCores, claimEnv } from "../../harness/files/tests/slot.ts";
+import { layout as slotLayout } from "../../harness/files/tests/slot.ts";
+// A slot's layout of a stand-in .bayt/process-compose.yaml: the literal ports it moved (by number), and the text it wrote.
+export const layoutMoved = (compose, n) => Object.fromEntries(slotLayout(compose, n).moved);
+export const layoutText = (compose, n) => slotLayout(compose, n).text;
+export const layoutFixed = (compose, n) => slotLayout(compose, n).fixed;
+import { fixedHeld, listeningOn } from "../../harness/files/tests/slot.ts";
+// Whether the holder lookup by exact port names the one port asked, whatever else listens (lsof and ps may be missing: then it is the port alone).
+export async function holderByPort() {
+  const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  try { const r = await listeningOn([up.addr.port]); return r.length === 1 && r[0].port === up.addr.port; } finally { up.close(); }
+}
+// Whether a claim finds held the listening one of a listening port and a free one, and only it: a stack of the app is up on the first.
+export async function fixedAnswering() {
+  const up = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const free = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  const [upPort, freePort] = [up.addr.port, free.addr.port];
+  free.close();
+  try { const held = await fixedHeld([upPort, freePort]); return held.length === 1 && held[0] === upPort; } finally { up.close(); }
+}
 
 // The database step's psql as scenarios.ts starts it (clearEnv, gate.ts's psqlEnv over the parent's environment), a stand-in psql printing its PG* variables.
 export async function psqlSeen() {

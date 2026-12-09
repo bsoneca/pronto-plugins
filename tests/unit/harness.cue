@@ -1006,3 +1006,125 @@ cases: "the resolver reads the build graph's targets and the shell the same from
 		{call: "harness.layoutAt", args: ["loadShell", {}], expect: {error: ".: missing .pronto/shell/index.json (or shell/shell.json); regenerate the application"}, why: "neither layout has a shell"},
 	]
 }
+
+// A literal port moves with a slot only where a process reads it; one only a probe or a url names is a service's own fixed port, which it listens on whatever the slot.
+_slotCompose: """
+	processes:
+	  api:
+	    entrypoint: [mise, x, --, serve, --port 24706]
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:24706/health
+	  lake:
+	    environment:
+	    - LAKE_CATALOG=postgresql://lake@127.0.0.1:${DATABASE_PG_PORT:-30976}/lake
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:8700/health
+	  vector:
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck portcheck --port 8686
+	  caddy:
+	    environment:
+	    - PRONTO_UPSTREAM_EVENTS=127.0.0.1:8686
+	"""
+cases: "a slot moves a port a process reads, wherever it appears, and leaves a fixed port a service listens on as it is": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose, 1], expect: {"24706": 33002}, why: "the api's --port is read by a process: it moves, after the one variable the file names"},
+		{call: "harness.layoutText", args: [_slotCompose, 1]},
+		{keep: "l"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:33002/health"},
+		{use: "l", matches: "--port 33002\\b"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:8700/health", why: "lake's probe names the port the writer fixes for itself: no process of the file carries it"},
+		{use: "l", matches: "portcheck --port 8686\\b", why: "vector's probe, the same"},
+		{use: "l", matches: "PRONTO_UPSTREAM_EVENTS=127\\.0\\.0\\.1:8686\\b"},
+		{use: "l", matches: "\\$\\{DATABASE_PG_PORT:-33001\\}", why: "a port variable moves by name, as before"},
+	]
+}
+
+// What counts as a process reading a port (a slot moves only those), and what is only named by a probe or a url (the app's fixed ports).
+_readers: """
+	    entrypoint: [srv, --port=9000]
+	    entrypoint: [srv, --db.port 9001]
+	    entrypoint: [srv, "--port", "9006"]
+	    entrypoint:
+	    - srv
+	    - --port
+	    - "9002"
+	    environment:
+	    - LISTEN_ADDR=127.0.0.1:9003
+	    - SRV_PORT=9004
+	    - PORT=9005
+	"""
+_notReaders: """
+	    entrypoint: [x, --import 12345, --export 12346, --report 12347]
+	    environment:
+	    - TRANSPORT=4317
+	    - SUPPORT=4318
+	"""
+cases: "a slot moves a port a flag, an argv list, PORT=, ADDR= or LISTEN= gives a process, in every spelling": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_readers, 1], expect: {"9000": 33001, "9001": 33002, "9002": 33003, "9003": 33004, "9004": 33005, "9005": 33006, "9006": 33007}},
+	]
+}
+cases: "a slot keeps what only looks like a port flag or variable: --import, --export, --report, TRANSPORT=": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_notReaders, 1], expect: {}},
+		{call: "harness.layoutFixed", args: [_notReaders, 1], expect: []},
+	]
+}
+cases: "a probe's command, folded over lines or not, names no port a process reads, and the ports left are the app's fixed ones": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose + "\n  folded:\n    readiness_probe:\n      exec:\n        command: >-\n          bayt microcheck portcheck\n          --port 8688\n      period_seconds: 1\n    entrypoint: [srv]\n", 1], expect: {"24706": 33002}, why: "the folded --port is the probe's, not a process's"},
+		{call: "harness.layoutFixed", args: [_slotCompose, 1], expect: [8686, 8700], why: "the lake's and Vector's, which a stack of the app holds whatever its slot"},
+	]
+}
+cases: "a claim finds an app's fixed port held when something answers on it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.fixedAnswering", expect: true, why: "the listening port is held, the free one is not"},
+	]
+}
+
+// Only a port a probe checks is the app's fixed one: a url a process reads (a machine's own service) is left alone, and never blocks a claim.
+_urlOnly: _slotCompose + """
+
+	  app:
+	    environment:
+	    - OLLAMA=http://127.0.0.1:11434
+	"""
+cases: "a url alone leaves a port out of the app's fixed ports; a probe's port is in": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutFixed", args: [_urlOnly, 1], expect: [8686, 8700]},
+		{call: "harness.layoutMoved", args: [_urlOnly, 1], expect: {"24706": 33002}},
+	]
+}
+// The other spellings: single-quoted argv items, and a *_ADDR with no host.
+_quoted: """
+	    entrypoint:
+	    - srv
+	    - '--port'
+	    - '9010'
+	    entrypoint: [srv, '--db.port', '9011']
+	    environment:
+	    - HTTP_ADDR=:9003
+	    - GRPC_ADDR=[::1]:9012
+	"""
+cases: "a slot moves a port given as a single-quoted argv item or by an ADDR with no host": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_quoted, 1], expect: {"9003": 33001, "9010": 33002, "9011": 33003, "9012": 33004}},
+	]
+}
+cases: "a held fixed port is named by its own port, not through a slot's range": {
+	suite: "harness"
+	steps: [
+		{call: "harness.holderByPort", expect: true},
+	]
+}
