@@ -419,6 +419,17 @@ function transferSignal(signal: AbortSignal | undefined, ms: number): AbortSigna
   return AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]);
 }
 
+/** The image's npm cache was warmed for one hatch-src lockfile (sandbox/actor/hatch-deps.sh): null when /work/repo matches it, else why not. */
+async function hatchDepsFailure(proxyUrl: string, signal?: AbortSignal): Promise<string | null> {
+  const r = await actorRunProcess(proxyUrl, {
+    command: "/usr/local/lib/factory-actor/hatch-deps.sh check /work/repo",
+    cwd: "/work",
+    timeoutMs: 60_000,
+  }, { abortSignal: signal });
+  if (r.code === 0) return null;
+  return r.stderr.trim() || `hatch-deps check failed (status ${r.status}, code ${r.code})`;
+}
+
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
   const st = Deno.lstatSync(localPath);
   if (!st.isFile || st.isSymlink || st.size > MAX_TRANSFER_BYTES) {
@@ -1529,13 +1540,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
 
     // Before any spend: main's hatch-src lockfile must be the one the image's npm cache was warmed with (sandbox/actor/hatch-deps.sh).
-    const depsA = await actorRunProcess(proxyA.url, {
-      command: "/usr/local/lib/factory-actor/hatch-deps.sh check /work/repo",
-      cwd: "/work",
-      timeoutMs: 60_000,
-    }, { abortSignal: phase.signal });
-    if (depsA.code !== 0) {
-      throw new Error(depsA.stderr.trim());
+    const depsA = await hatchDepsFailure(proxyA.url, phase.signal);
+    if (depsA !== null) {
+      throw new Error(depsA);
     }
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
@@ -1573,6 +1580,15 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     if (exitCode !== 0) {
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason: reason ?? "claude failed" }), [claudeToken]));
+      return exitCode;
+    }
+
+    // The same check on what Claude left: a change to hatch-src's dependencies fails here, before Actor 2 is created.
+    const depsA2 = await hatchDepsFailure(proxyA.url, phase.signal);
+    if (depsA2 !== null) {
+      exitCode = 6;
+      reason = depsA2;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
       return exitCode;
     }
 
@@ -1753,15 +1769,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    // The image's npm cache was warmed for one hatch-src lockfile (sandbox/actor/hatch-deps.sh); a checkout with another fails here by name.
-    const depsB = await actorRunProcess(proxyB.url, {
-      command: "/usr/local/lib/factory-actor/hatch-deps.sh check /work/repo",
-      cwd: "/work",
-      timeoutMs: 60_000,
-    }, { abortSignal: phase.signal });
-    if (depsB.code !== 0) {
+    // The image's npm cache was warmed for one hatch-src lockfile; a checkout with another fails here by name.
+    const depsB = await hatchDepsFailure(proxyB.url, phase.signal);
+    if (depsB !== null) {
       exitCode = 6;
-      reason = depsB.stderr.trim();
+      reason = depsB;
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
       return exitCode;
     }

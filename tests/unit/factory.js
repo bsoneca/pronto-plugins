@@ -415,3 +415,50 @@ export function publishArgsAudit(branch, lease) {
     base: create[create.indexOf('--base') + 1],
   };
 }
+
+/** Runs factory/sandbox/actor/hatch-deps.sh `check` on a temporary checkout and reports its exit and which message it gave.
+ * `spec`: `main` and `files` (each `null` or `{ lock, pkg, pkgLock }`: main's committed copy, the working tree's), and `baked`
+ * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). */
+export function hatchDepsCheck(spec) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-hatchdeps-' });
+  const script = new URL('../../factory/sandbox/actor/hatch-deps.sh', import.meta.url).pathname;
+  const env = { XDG_CACHE_HOME: `${dir}/cache`, PATH: Deno.env.get('PATH') ?? '', HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+  const run = (cmd, args, cwd) => {
+    const o = new Deno.Command(cmd, { args, cwd, env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    return { code: o.code, stderr: new TextDecoder().decode(o.stderr).trim() };
+  };
+  try {
+    const repo = `${dir}/repo`;
+    const hs = `${repo}/apps/brawl-chess/hatch-src`;
+    const put = (files) => {
+      Deno.mkdirSync(hs, { recursive: true });
+      for (const [name, key] of [['deno.lock', 'lock'], ['package.json', 'pkg'], ['package-lock.json', 'pkgLock']]) {
+        if (files[key] === undefined) { try { Deno.removeSync(`${hs}/${name}`); } catch { /* absent */ } } else Deno.writeTextFileSync(`${hs}/${name}`, files[key]);
+      }
+    };
+    Deno.mkdirSync(repo, { recursive: true });
+    run('git', ['init', '-q', '-b', 'main'], repo);
+    if (spec.main) {
+      put(spec.main);
+      run('git', ['add', '-A'], repo);
+      run('git', ['-c', 'user.email=a@b.invalid', '-c', 'user.name=x', 'commit', '-qm', 'main'], repo);
+      if (spec.baked === 'main') run('sh', [script, 'write', repo], repo);
+    }
+    if (spec.baked === 'other') {
+      Deno.mkdirSync(`${dir}/cache/factory-actor`, { recursive: true });
+      Deno.writeTextFileSync(`${dir}/cache/factory-actor/hatch-deps.sha256`, 'not-the-hash\n');
+    }
+    if (spec.files) put(spec.files);
+    else if (spec.main) Deno.removeSync(hs, { recursive: true });
+    const r = run('sh', [script, 'check', repo], repo);
+    const kind = r.code === 0 ? 'pass'
+      : /edits hatch-src's dependencies/.test(r.stderr) ? 'edits'
+      : /no hatch-deps record/.test(r.stderr) ? 'norecord'
+      : /is missing/.test(r.stderr) ? 'missing'
+      : /has a hatch-deps record but/.test(r.stderr) ? 'nosrc'
+      : /image is stale/.test(r.stderr) ? 'stale' : 'other';
+    return { code: r.code, kind };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}

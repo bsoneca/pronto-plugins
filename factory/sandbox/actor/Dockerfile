@@ -131,8 +131,9 @@ RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
   && install -o 1000 -g 1000 -m 0755 /tmp/sayt "/home/dev/.cache/sayt/${SAYT_VERSION}-github/sayt-linux-${SAYT_ARCH}" \
   && rm -f /tmp/sayt
 
-COPY --chown=dev:dev factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
-COPY --chown=dev:dev factory/sandbox/actor/hatch-deps.sh /usr/local/lib/factory-actor/hatch-deps.sh
+# Root-owned: an actor's own user cannot rewrite its runner or the staleness check.
+COPY --chmod=0644 factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
+COPY --chmod=0755 factory/sandbox/actor/hatch-deps.sh /usr/local/lib/factory-actor/hatch-deps.sh
 
 # vector, for lint's journeys-collector check (`vector test`). The app's mise config lists it under the aqua backend, which its own
 # settings disable (MISE_DISABLE_TOOLS below), so it is installed here, at the app's version, with the checksums its mise.lock holds.
@@ -256,6 +257,8 @@ RUN --mount=type=bind,from=pronto,source=.,target=/ctx \
     && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
     && test -z "$(git status --porcelain --untracked-files=all)" \
     && rm -f hatch-src/.bundle-sha && ./saytw generate \
+    && test -f hatch-src/.bundle-sha \
+    && test -d "${DENO_DIR}/npm/registry.npmjs.org/vite" \
     && /usr/local/lib/factory-actor/hatch-deps.sh write /tmp/pronto-warm \
     && cd / && rm -rf /tmp/pronto-warm
 
@@ -296,6 +299,7 @@ RUN --network=none --mount=type=bind,from=pronto,source=.,target=/ctx \
       && ./saytw generate && ./saytw lint && UNIT_ALL=1 ./saytw test \
       && test -z "$(git status --porcelain --untracked-files=all)" \
       && rm -f hatch-src/.bundle-sha && ./saytw generate \
+      && test -f hatch-src/.bundle-sha \
       && /usr/local/lib/factory-actor/hatch-deps.sh check /tmp/pronto-offline \
       && cd / && rm -rf /tmp/pronto-offline; \
     fi
