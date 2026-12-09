@@ -158,9 +158,20 @@ cases: {
 	"a ledger that cannot be written is said and passed over, never thrown: the by-hand side is untouched": {suite: "harness", steps: [
 		{call: "harness.ledgerRun", args: [{INTEGRATE_LOCAL_DRIVERS: "all", SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a"], ["b"], {blocked: true}]},
 		{keep: "r"},
-		{get: "said", expect: ["scenarios: the rehearsal ledger is not written: <os error>", "scenarios: the rehearsal ledger is not written: <os error>"], why: "the removal of b's record and the write of a's each fail and are said; nothing throws"},
+		{get: "said", expect: ["scenarios: the rehearsal ledger is not written: <error>", "scenarios: the rehearsal ledger is not written: <error>"], why: "the ledger folder cannot be made (a file is there): the removal of b's record and the write of a's each fail and are said as failures, not as the decision's skips (those lines keep their reasons); nothing throws"},
 		{use: "r"},
 		{get: "byHand", expect: ["a."], why: "the gate's own record is written as ever"},
+	]}
+	"a setup failure in ledger mode is said, nothing is thrown, and every scenario runs": {suite: "harness", steps: [
+		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a"], [], {more: {outside: ["("]}}]},
+		{keep: "r"},
+		{get: "said", expect: ["scenarios: the rehearsal ledger is not written: <error>"], why: "a pattern that is no regular expression, found while keying the tree"},
+		{use: "r"},
+		{get: "run", expect: ["a", "b", "c"]},
+		{use: "r"},
+		{get: "ledger", expect: ["b.json"], why: "nothing written or removed"},
+		{use: "r"},
+		{get: "byHand", expect: []},
 	]}
 	"an id the ledger refuses is skipped with a line, the other ids are still written": {suite: "harness", steps: [
 		{call: "harness.ledgerRun", args: [{SCENARIOS_ALL: "1", SCENARIOS_LEDGER: "$DIR/ledger", SCENARIOS_LEDGER_COMMIT: "$HEAD", SCENARIOS_LEDGER_REHEARSAL: "r1"}, ["a", "bad/id"], [], {ids: ["a", "bad/id"]}]},

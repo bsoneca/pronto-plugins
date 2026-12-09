@@ -452,6 +452,23 @@ export function fullTreeKey(root: string, env: string, more: { outside?: string[
 // calls them inert (Studio's Publish starts a game through tests/slot.ts: PRONTO-291, found by no scenario).
 // `more.outside`, regular expressions of sibling apps' files (`../<other>/…`) the app reads, which concern it (Studio's builder).
 export function select<S extends Keyed>(runner: string, url: string, scenarios: S[], client: string[] = [], more: { derived?: string[]; inert?: string[]; live?: string[]; outside?: string[] } = {}) {
+  // In ledger mode nothing here may fail a release pass: a setup failure (the CUE export, git, a path, a pattern) is said and the no-op is returned.
+  let ledgerOnly = false;
+  try { ledgerOnly = modeOf(url) === "ledger"; } catch { /* the gate's own code says */ }
+  if (!ledgerOnly) return build(runner, url, scenarios, client, more);
+  try { return build(runner, url, scenarios, client, more); } catch (e) {
+    console.log(`scenarios: the rehearsal ledger is not written: ${e instanceof Error ? e.message : String(e)}`);
+    return {
+      run: scenarios,
+      cached: [] as S[],
+      observe: (_id: string, _method: string, _path: string, _body?: string) => {},
+      verify: async (_get: (path: string) => Promise<string | null>) => {},
+      commit: (_ran: string[], _failed: string[]) => {},
+    };
+  }
+}
+const modeOf = (url: string) => selectMode({ local: ["localhost", "127.0.0.1"].includes(new URL(url).hostname), drivers: Deno.env.get("INTEGRATE_LOCAL_DRIVERS"), reuse: Deno.env.get("SCENARIOS_REUSE"), ledger: Deno.env.get("SCENARIOS_LEDGER"), ledgerCommit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), ledgerRehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL") });
+function build<S extends Keyed>(runner: string, url: string, scenarios: S[], client: string[], more: { derived?: string[]; inert?: string[]; live?: string[]; outside?: string[] }) {
   const appDir = Deno.realPathSync(new URL("..", runner).pathname);
   const root = Deno.env.get("PRONTO_GATE_DIR") ? Deno.realPathSync(Deno.env.get("PRONTO_GATE_DIR")!) : appDir;
   const local = ["localhost", "127.0.0.1"].includes(new URL(url).hostname);
@@ -583,10 +600,12 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
       if (byHand) for (const id of failed) try { Deno.removeSync(recordOf(id)); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) throw e; }
       // A rehearsal's ledger (rehearsalPlan): a failed scenario loses its record at once, before any other check; a green one is written only
       // when ledgerDecision allows (the folder, commit and rehearsal named, HEAD that commit, the app folder clean, the tree unchanged).
-      const dir = Deno.env.get("SCENARIOS_LEDGER");
-      const treeSame = tree() === before;
       // Nothing of the ledger may throw: the runner commits before it writes its verdict, and a full disk or a refused id must not fail a release.
       const soft = (f: () => void) => { try { f(); } catch (e) { console.log(`scenarios: the rehearsal ledger is not written: ${e instanceof Error ? e.message : String(e)}`); } };
+      const dir = Deno.env.get("SCENARIOS_LEDGER");
+      // By hand the tree is read as ever; in ledger mode a failure to read it is nothing recorded green.
+      let treeSame = false;
+      if (byHand) treeSame = tree() === before; else soft(() => { treeSame = tree() === before; });
       let plan: ReturnType<typeof ledgerDecision> | null = null;
       if (dir) soft(() => {
         plan = ledgerDecision({ commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT"), rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL"), head: git(root, "rev-parse", "HEAD")?.trim() ?? null, clean: git(root, "status", "--porcelain", "-uall", "--", ".")?.trim() === "", treeSame, ran, failed });
@@ -607,8 +626,10 @@ const recordOf = (id: string) => join(ledger, `${id}.${envNow.slice(0, 12)}`);
           const o = seen(s.id);
           const rec: LedgerRecord = { commit: Deno.env.get("SCENARIOS_LEDGER_COMMIT")!, tree: before, rehearsal: Deno.env.get("SCENARIOS_LEDGER_REHEARSAL")!, env: envNow, steps: stepsOf(s), served: [...o.served].sort(), assets: Object.fromEntries([...o.assets].sort()) };
           const path = ledgerPath(dir, s.id);
-          Deno.writeTextFileSync(`${path}.tmp`, JSON.stringify(rec));
-          Deno.renameSync(`${path}.tmp`, path);
+          try {
+            Deno.writeTextFileSync(`${path}.tmp`, JSON.stringify(rec));
+            Deno.renameSync(`${path}.tmp`, path);
+          } catch (e) { try { Deno.removeSync(`${path}.tmp`); } catch { /* none left */ } throw e; }
         });
       });
     },

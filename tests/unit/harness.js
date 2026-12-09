@@ -572,13 +572,13 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     const log = console.log; console.log = (...a) => { said.push(a.join(" ")); };
     let sel;
     try {
-      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, []);
+      sel = select(`file://${app}/tests/scenarios.ts`, "http://localhost:1/", scenarios, [], opts.more ?? {});
       sel.observe("a", "GET", "/x.js", "h1");
       sel.commit(ran, failed);
     } finally { console.log = log; }
     const list = async (d) => { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } };
     const rec = await Deno.readTextFile(`${dir}/ledger/a.json`).then((t) => JSON.parse(t), () => null);
-    return { said: said.filter((l) => l.startsWith("scenarios: the rehearsal ledger")).map((l) => (l.includes("not a scenario id") ? l : "scenarios: the rehearsal ledger is not written: <os error>")), run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: await list(`${dir}/ledger`), byHand: (await list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
+    return { said: said.filter((l) => l.startsWith("scenarios: the rehearsal ledger")).map((l) => (/not a scenario id|is not set|HEAD is not|uncommitted|tree changed/.test(l) ? l : "scenarios: the rehearsal ledger is not written: <error>")), run: sel.run.map((s) => s.id), cached: sel.cached.map((s) => s.id), ledger: await list(`${dir}/ledger`), byHand: (await list(`${home}/.cache/pronto/scenarios/app`)).map((n) => n.replace(/\.[0-9a-f]{12}$/, ".")), served: rec?.served ?? null, assets: rec?.assets ?? null, commitOk: rec?.commit === head, steps: rec?.steps === stepsHash(scenarios[0]) };
   } finally {
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) Deno.env.delete(k); else Deno.env.set(k, v); }
     await Deno.remove(dir, { recursive: true });
