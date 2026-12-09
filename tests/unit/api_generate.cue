@@ -431,7 +431,7 @@ cases: {
 	]}
 	"pronto-api installs its plugin, generator and rules, and seeds the spec once": {suite: "api", steps: [
 		{call: "apigen.installed"}, {keep: "i"},
-		{get: "first", expect: ["pronto-api: wrote api_plugin.cue", "pronto-api: wrote pronto/api.cue", "pronto-api: wrote api/generate.ts", "pronto-api: wrote api_spec.cue"]},
+		{get: "first", expect: ["pronto-api: wrote api_plugin.cue", "pronto-api: wrote pronto/api.cue", "pronto-api: wrote api/generate.ts", "pronto-api: wrote pronto/layout.ts", "pronto-api: wrote api_spec.cue"]},
 		{call: "apigen.installed", holds: {again: [], spec: "package fixture\n\napi: entities: {}\n", plugin: "package fixture", generator: "// copied by pronto-api from api/generate.ts — do not edit"}, why: "a second install writes nothing; the app's spec is its own"},
 		{call: "apigen.installed"}, {get: "rules", matches: #""api-generate": \{"priority":0,[\s\S]*"api-route": \{"priority":4,"#},
 	]}

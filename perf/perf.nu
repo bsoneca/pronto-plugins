@@ -1,6 +1,9 @@
 # The perf host's generate step, run by the rule pronto/perf.cue adds, after
 # pronto's writer. Written by pronto-perf; regenerated, do not edit.
 
+# Where pronto wrote the door's Caddyfile, on either layout (pronto-plugins' common/layout, written into the app as pronto/layout.nu).
+use ../common/layout.nu
+
 const begin = "  # pronto-perf:begin — the reporter's batches, to the perf collector"
 const end = "  # pronto-perf:end"
 
@@ -35,7 +38,7 @@ export def route [endpoint: string] {
 		"  }"
 		$end
 	]
-	let all = open --raw docker/Caddyfile | lines
+	let all = open --raw (layout caddyfile) | lines
 	let from = $all | enumerate | where item == $begin | get index.0?
 	let to = $all | enumerate | where item == $end | get index.0?
 	let lines = if $from == null or $to == null { $all } else { [...($all | first $from) ...($all | skip ($to + 1))] }
@@ -45,7 +48,7 @@ export def route [endpoint: string] {
 	if $at == null { error make {msg: "docker/Caddyfile has no `handle /auth/*` to place the perf route before"} }
 	# Another host's block ends with its end marker, which is no comment of this route's.
 	let start = $at - ($lines | first $at | reverse | take while {|l| ($l | str starts-with "  #") and not ($l | str ends-with ":end")} | length)
-	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed docker/Caddyfile
+	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed (layout caddyfile)
 }
 
 # The program's `perf.out`, as `cue export -e perf.out --out json` gives it:

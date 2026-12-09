@@ -294,3 +294,26 @@ Deno.test("route replaces the file a linked Caddyfile names and keeps the link",
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("route puts the guard into .pronto/docker/Caddyfile on pronto 1.34's layout, and makes no docker/Caddyfile", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.pronto/docker`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.pronto/manifest.json`, JSON.stringify({ written: [".pronto/docker/Caddyfile"] }));
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), guarded(caddy));
+    await assertRejects(() => Deno.stat(`${dir}/docker/Caddyfile`), Deno.errors.NotFound);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route fails where the app has no Caddyfile on either layout", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await assertRejects(() => route(dir), Error, "the app has no docker/Caddyfile");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});

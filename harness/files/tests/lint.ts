@@ -18,7 +18,7 @@
 // is what makes that enough: its check names every app whose copy differs.
 //
 // schema: the two ways a release breaks the live database that no scenario sees (AGENTS.md; once
-// only in brawl-chess, PRONTO-173). The replayed SQL of services/database/migrations: Postgres cannot
+// only in brawl-chess, PRONTO-173). The replayed SQL of services/database/migrations (.pronto/database/migrations and each raw migration's source from pronto 1.34): Postgres cannot
 // change a function's row type in place, so a function that returns rows is dropped before it is
 // created again (#619). And the pgroll migrations of .bayt/Dockerfile.migrate: migrate.sh refuses
 // one that sorts (plain byte order) before the last one the live database applied (#624). The live
@@ -85,6 +85,47 @@ const walk = async(dir: string): Promise<string[]> => {
   return out;
 };
 
+// ---- layout -------------------------------------------------------------------------------
+
+// Upstream pronto's writer put the build graph in bayt.json and the database's SQL in services/database/migrations until
+// 1.32, and writes them under .pronto/ (bayt/project.json with bayt/targets/*.json, database/migrations) from 1.34, where
+// .pronto/manifest.json lists every file it wrote. This file is the same in every app, so it reads both: an app is on the new
+// layout when that manifest lists a file under a moved folder. (common/layout.ts of pronto-plugins says the same to the plugins'
+// own readers; this copy is the harness's, since a shared test file imports nothing an app may not hold.)
+const MOVED = [".pronto/bayt/", ".pronto/shell/", ".pronto/docker/", ".pronto/database/"];
+export const movedLayout = (manifest: string | null): boolean => {
+  if (manifest === null) return false;
+  const written = (JSON.parse(manifest).written ?? []) as string[];
+  return written.some((f) => MOVED.some((p) => f.startsWith(p)));
+};
+const onNewLayout = async (): Promise<boolean> => movedLayout(await text(".pronto/manifest.json"));
+
+// The build graph: its name, and its targets by name.
+const baytGraph = async (): Promise<{ name?: string; targets: Record<string, unknown> }> => {
+  if (!await onNewLayout()) {
+    const old = JSON.parse(await text("bayt.json") ?? "{}");
+    return { name: old.name, targets: old.targets ?? {} };
+  }
+  const project = JSON.parse(await text(".pronto/bayt/project.json") ?? "{}");
+  const targets: Record<string, unknown> = {};
+  if (await exists(".pronto/bayt/targets") === "dir") {
+    for (const e of [...Deno.readDirSync(`${app}/.pronto/bayt/targets`)].filter((e) => e.isFile && e.name.endsWith(".json")).sort((a, b) => byteOrder(a.name, b.name))) {
+      targets[e.name.slice(0, -".json".length)] = JSON.parse(await text(`.pronto/bayt/targets/${e.name}`) ?? "{}");
+    }
+  }
+  return { name: project.name, targets };
+};
+
+// The folders whose SQL the replay check reads: the migrations the app's writer emitted, and on the new layout each raw
+// migration at its source too (generate no longer copies it into the emitted folder).
+const sqlFolders = async (): Promise<string[]> => {
+  if (!await onNewLayout()) return ["services/database/migrations"];
+  const dirs = [".pronto/database/migrations"];
+  const raw = (JSON.parse(await text(".pronto/check-inputs.json") ?? "{}").rawMigrations ?? []) as { src: string }[];
+  for (const r of raw) if (!r.src.startsWith(".pronto/database/migrations/")) dirs.push(r.src);
+  return dirs;
+};
+
 // ---- generated ----------------------------------------------------------------------------
 
 // A generated file announces itself in its first lines, or is one of the few JSON/TOML files
@@ -108,7 +149,7 @@ export async function generated(): Promise<string[]> {
   // History pronto keeps under .pronto/ is not generate's output: lint's inputs write
   // proto-baseline.json, with main's commit only where CI is set. bayt.json names it
   // `pronto-history`, which every target already leaves out of its inputs.
-  const targets = JSON.parse(await text("bayt.json") ?? "{}").targets ?? {};
+  const targets = (await baytGraph()).targets;
   const history = new Set<string>(Object.values(targets).flatMap((t) =>
     (t as { srcs?: { defaultExclude?: Record<string, { glob?: string } | null> } }).srcs?.defaultExclude?.["pronto-history"]?.glob ?? []
   ));
@@ -303,8 +344,7 @@ const scriptsIn = async (command: string): Promise<string[]> => {
 };
 
 export async function missingFromImages(): Promise<string[]> {
-  const bayt = JSON.parse(await text("bayt.json") ?? "{}");
-  const project: string = bayt.name ?? "";
+  const project: string = (await baytGraph()).name ?? "";
   const targets = new Map<string, string>(); // name -> compose command
   if (await exists(".bayt") === "dir") {
     for (const e of Deno.readDirSync(`${app}/.bayt`)) {
@@ -450,9 +490,10 @@ const migrationBytes = async (dockerfile: string, commit: string | null): Promis
 
 export async function schemaProblems(): Promise<string[]> {
   const bad: string[] = [];
-  const dir = "services/database/migrations";
-  if (await exists(dir) === "dir") {
-    for (const f of (await walk(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+  for (const dir of await sqlFolders()) {
+    const kind = await exists(dir);
+    if (kind === null) continue;
+    for (const f of (kind === "dir" ? await walk(dir) : [dir]).filter((f) => f.endsWith(".sql")).sort()) {
       const u = undropped(await text(f) ?? "");
       if (u.length) bad.push(`${f}: ${u.join(", ")} returns rows and is created without a DROP FUNCTION IF EXISTS before it`);
     }

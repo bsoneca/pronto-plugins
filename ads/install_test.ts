@@ -19,7 +19,9 @@ Deno.test("an app gets the module, at ads/ads.js or where it names, regenerated"
   eq(await Deno.readTextFile(`${app}/ads/ads.js`), written, "the host's file regenerated");
   await install(app, "web/src/ads.js");
   eq(await Deno.readTextFile(`${app}/web/src/ads.js`), written, "where the app names");
-  for (const f of ["pronto/ads.cue", "ads/ads.nu", "ads/server.ts", "ads_plugin.cue", "ads/ads_site.js", "pronto/exports.nu"]) await Deno.stat(`${app}/${f}`);
+  for (const f of ["pronto/ads.cue", "ads/ads.nu", "ads/server.ts", "ads_plugin.cue", "ads/ads_site.js", "pronto/exports.nu", "pronto/layout.nu"]) await Deno.stat(`${app}/${f}`);
+  const adsNu = await Deno.readTextFile(`${app}/ads/ads.nu`);
+  if (!adsNu.includes("use ../pronto/layout.nu\n") || adsNu.includes("common/layout.nu")) throw new Error("ads.nu imports the layout resolver the app holds beside exports.nu");
   eq((await Deno.readTextFile(`${app}/ads_plugin.cue`)).includes("package shop\n"), true, "the ad document's CUE in the program's package");
   // The rule says where the page's module is, so that generate writes the origins beside it.
   eq((await Deno.readTextFile(`${app}/pronto/ads.cue`)).includes('ads route \\"web/src\\"'), true, "the rule names the module's folder");

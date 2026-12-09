@@ -292,6 +292,48 @@ export async function testsGuard(files) {
   }
 }
 
+// The shared tests/lint.ts on a stand-in app of either layout (pronto's writer up to 1.32 put the build graph in bayt.json and the SQL in
+// services/database/migrations; from 1.34 they are under .pronto/, listed in .pronto/manifest.json): `lint <which>` run in the app's folder
+// over `files` (path -> text), and, for `generated`, over a git repository whose tracked files are `files` and whose untracked ones are `loose`.
+const lintFile = new URL("../../harness/files/tests/lint.ts", import.meta.url).pathname;
+async function standIn(files, run) {
+  const dir = await Deno.makeTempDir();
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      await Deno.mkdir(`${dir}/${path.split("/").slice(0, -1).join("/") || "."}`, { recursive: true });
+      await Deno.writeTextFile(`${dir}/${path}`, text);
+    }
+    return await run(dir);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+}
+export const lintIn = (which, files) => standIn(files, async (dir) => {
+  const out = await new Deno.Command(Deno.execPath(), { args: ["run", "-A", "--no-config", lintFile, which], cwd: dir, stdout: "piped", stderr: "piped" }).output();
+  const say = new TextDecoder();
+  return { code: out.code, out: say.decode(out.stdout).trim(), err: say.decode(out.stderr).split("\n").slice(0, 2).join("|") };
+});
+export const generatedIn = (tracked, loose) => standIn({ ...tracked, ...loose }, async (dir) => {
+  const git = (...args) => new Deno.Command("git", { args, cwd: dir, stdout: "null", stderr: "null" }).output();
+  await git("init", "-q");
+  await git("add", "-f", ...Object.keys(tracked));
+  const script = `import { generated } from ${JSON.stringify("file://" + lintFile)}; console.log(JSON.stringify(await generated()));`;
+  const out = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", script], cwd: dir, stdout: "piped", stderr: "piped" }).output();
+  return JSON.parse(new TextDecoder().decode(out.stdout));
+});
+
+// The plugins' resolver of where pronto wrote a file (common/layout.ts, which pronto/layout.ts is in an app): `fn` called on a stand-in app holding
+// `files` (path -> text), the app's folder made relative in what it answers, or the error's message as {error}.
+import * as layout from "../../common/layout.ts";
+export const layoutAt = (fn, files, ...args) => standIn(files, async (dir) => {
+  const rel = (v) => JSON.parse(JSON.stringify(v ?? null).replaceAll(`${dir}/`, ""));
+  try {
+    return rel(await layout[fn](dir, ...args));
+  } catch (e) {
+    return { error: String(e.message).replaceAll(`${dir}/`, "").replaceAll(dir, ".") };
+  }
+});
+
 // How a close ends (harness/files/tests/scenarios/verdict.ts closing): a close that finishes, one Playwright rejects (with a stack behind its
 // first line) and one that never answers, waited for 20 ms.
 import { closing, settleRun } from "../../harness/files/tests/scenarios/verdict.ts";

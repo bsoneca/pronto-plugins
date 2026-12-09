@@ -21,14 +21,19 @@
 //                        is left once its migration is made
 //
 // The model is read from what pronto's generate writes: schema/entities.proto, .pronto/check-inputs.json,
-// services/database/migrations/005_create_tables.sql and 010_machines.sql. What it decides is
+// the database's migrations/005_create_tables.sql and 010_machines.sql (services/database/ or .pronto/database/). What it decides is
 // plan.js's. migrations_ledger.cue, the host's, embeds every migrations/*.json but the snapshot.
 import * as rules from "./plan.js";
+// Where pronto wrote the baseline's SQL, on either layout of the pronto that wrote the app (common/layout.ts, written
+// into the app as pronto/layout.ts).
+import { migrationsDir } from "../common/layout.ts";
 
 const PROTO = "schema/entities.proto";
 const FACTS = ".pronto/check-inputs.json";
-const MACHINES = "services/database/migrations/010_machines.sql";
-const TABLES = "services/database/migrations/005_create_tables.sql";
+const MACHINES = `${migrationsDir()}/010_machines.sql`;
+const TABLES = `${migrationsDir()}/005_create_tables.sql`;
+// The same two files as an earlier commit held them: where this tree has them, or where the other layout did.
+const heldNames = (file: string) => [...new Set([`${migrationsDir()}/${file}`, `services/database/migrations/${file}`, `.pronto/database/migrations/${file}`])];
 const DIR = "migrations";
 const SNAPSHOT = `${DIR}/${rules.SNAPSHOT_FILE}`;
 const SUM = `${DIR}/migrations.sum`;
@@ -74,8 +79,9 @@ function modelAt(ref?: string) {
   const sha = run("git", ["rev-parse", "--verify", `${ref}^{commit}`]).trim();
   const prefix = run("git", ["rev-parse", "--show-prefix"]).trim();
   const at = (p: string) => run("git", ["show", `${sha}:${prefix}${p}`]);
-  const held = run("git", ["ls-tree", "-r", "--name-only", "--full-tree", sha, "--", `${prefix}${MACHINES}`]).trim();
-  return rules.model(at(PROTO), JSON.parse(at(FACTS)), { tables: at(TABLES), machines: held ? at(MACHINES) : "" });
+  const heldPath = (file: string) => heldNames(file).find((p) => run("git", ["ls-tree", "-r", "--name-only", "--full-tree", sha, "--", `${prefix}${p}`]).trim());
+  const machines = heldPath("010_machines.sql");
+  return rules.model(at(PROTO), JSON.parse(at(FACTS)), { tables: at(heldPath("005_create_tables.sql") ?? TABLES), machines: machines ? at(machines) : "" });
 }
 
 const files = () => exists(DIR) ? [...Deno.readDirSync(DIR)].map((e) => e.name) : [];

@@ -2832,9 +2832,22 @@ def test_the_door_image_is_built_only_with_the_dapr_guard [] {
 	assert ($stale.exit_code != 0) "a case-sensitive guard fails the build"
 	assert (has $stale.stderr "case-sensitive") $stale.stderr
 	assert (has $stale.stderr "doorguard") $stale.stderr
+	# An app that builds a door and has no Caddyfile on either layout fails closed: the check once passed it unseen (pronto 1.34 moved the file).
 	rm -rf ($w.app | path join docker)
 	let none = (in-world $w $release_nu --app $w.app --check --build)
-	assert equal $none.exit_code 0 "an app with no Caddyfile is not asked for a guard"
+	assert ($none.exit_code != 0) "an app with a door and no Caddyfile fails the build"
+	assert (has $none.stderr "has no docker/Caddyfile") $none.stderr
+	assert (has $none.stderr ".pronto/docker/Caddyfile") $none.stderr
+	# On pronto 1.34's layout (the manifest lists the file under .pronto/) the door's Caddyfile is read there: a guarded one passes, one without the guard fails.
+	mkdir ($w.app | path join .pronto docker)
+	{written: [".pronto/docker/Caddyfile"]} | to json | save -f ($w.app | path join .pronto manifest.json)
+	"(app) {\n  handle /img/* {\n    respond 200\n  }\n}\n" | save -f ($w.app | path join .pronto docker Caddyfile)
+	let moved_bad = (in-world $w $release_nu --app $w.app --check --build)
+	assert ($moved_bad.exit_code != 0) "a Caddyfile under .pronto/ without the guard fails the build"
+	assert (has $moved_bad.stderr "lacks the Dapr guard") $moved_bad.stderr
+	"(app) {\n  # PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar\n  @daprapi path_regexp daprapi (?i)^/(crud|img|blobs|electric)/v1\\.0(-alpha1)?(/|$)\n  handle @daprapi {\n    respond 404\n  }\n  handle /img/* {\n    respond 200\n  }\n}\n\n:{$PORT:8080} {\n  bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}\n  import app\n}\n" | save -f ($w.app | path join .pronto docker Caddyfile)
+	let moved_ok = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $moved_ok.exit_code 0 $"($moved_ok.stdout)\n($moved_ok.stderr)"
 	rm -rf $w.dir
 }
 

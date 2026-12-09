@@ -6,6 +6,8 @@
 // and a local broker run (billing/). Written once, then the app's own: what it
 // sells (billing_spec.cue), owned by the author's payout secret.
 import { RULES } from "./rules.ts";
+import { migrationsDir } from "../common/layout.ts";
+
 const here = new URL(".", import.meta.url).pathname;
 const [appArg, owner] = Deno.args;
 if (!appArg) throw new Error("usage: install.ts <app-dir> [owner-hash]");
@@ -22,11 +24,13 @@ async function write(path: string, text: string, seed = false) {
   await Deno.writeTextFile(to, text);
   console.log(`pronto-billing: wrote ${path}`);
 }
-const template = async (name: string) => (await Deno.readTextFile(`${here}app/${name}`)).replaceAll("__PACKAGE__", pkg);
+const template = async (name: string) => (await Deno.readTextFile(`${here}app/${name}`)).replaceAll("__PACKAGE__", pkg).replace(/(\.\.\/)+common\/layout\.nu/, "../pronto/layout.nu");
 
 await write("billing_plugin.cue", await template("billing_plugin.cue"));
 await write("pronto/billing.cue", await template("pronto_billing.cue"));
 await write("billing/billing.nu", await template("billing.nu"));
+// Where pronto wrote the door's Caddyfile, on either layout (common/layout.nu), which billing.nu reads.
+await write("pronto/layout.nu", await Deno.readTextFile(`${here}../common/layout.nu`));
 // rules.cue itself, as the app's _billingRules: its billing_plugin.cue holds the spec to it, and its
 // generate writes billing/rules.ts from it (billing.nu's rules), so the app holds the source.
 const rules = (await Deno.readTextFile(`${here}rules.cue`)).replace(/^package billing$/m, `package ${pkg}`).replace(/^rules:/gm, "_billingRules:");
@@ -47,13 +51,14 @@ billingClaimStates: ${list(RULES.claimStates)}
 // The broker's tables are NOT written into the app: its database is the operator's, and an app's roles would reach
 // them. An earlier install wrote them as a raw migration (<n>_billing_broker.sql); it is removed here.
 {
-  const dir = `${app}/services/database/migrations`;
+  const dir = migrationsDir(app);
+  const shown = dir.slice(app.length + 1);
   try {
     for await (const e of Deno.readDir(dir)) {
       if (!e.isFile || !e.name.endsWith("_billing_broker.sql")) continue;
       if ((await Deno.readTextFile(`${dir}/${e.name}`)).includes("The billing broker's tables")) {
         await Deno.remove(`${dir}/${e.name}`);
-        console.log(`pronto-billing: removed services/database/migrations/${e.name} (the broker's schema is applied to the broker's database by metal.nu release)`);
+        console.log(`pronto-billing: removed ${shown}/${e.name} (the broker's schema is applied to the broker's database by metal.nu release)`);
       }
     }
   } catch { /* no migrations dir */ }

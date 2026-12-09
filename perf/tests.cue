@@ -73,3 +73,8 @@ firstLoadReadsBucket: strings.Contains([for r in _budgetedRules if r.alert != _|
 firstLoadBoundaryJoins: _budgeted.loadSeconds & [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 12.0, 20.0, 40.0]
 firstLoadBoundaryOnce: (#Perf & {firstLoad: {under: "6s"}}).loadSeconds & [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 20.0, 40.0]
 firstLoadCollected: strings.Contains(_p.collector.transforms.reports.source, "perf_first_load_seconds_bucket") & true
+
+// The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
+layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
+layoutImported: strings.Contains(_h.files["perf/perf.nu"].text, "use ../pronto/layout.nu\n") & true
+layoutNotSourcePath: !strings.Contains(_h.files["perf/perf.nu"].text, "common/layout.nu") & true

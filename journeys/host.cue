@@ -194,8 +194,9 @@ _dashboardCompose: """
 
 				"""
 		}
-		"journeys/journeys.nu": {seed: false, text: _journeysNu}
+		"journeys/journeys.nu": {seed: false, text: strings.Replace(_journeysNu, "use ../common/layout.nu", "use ../pronto/layout.nu", 1)}
 		"pronto/exports.nu":    {seed: false, text: common.exportsNu}
+		"pronto/layout.nu": {seed: false, text: common.layoutNu}
 		// The local dashboard `journeys up` starts on the app's network:
 		// VictoriaMetrics scraping the collector, vmalert burning the budget
 		// with the generated rules, Grafana drawing the generated dashboard.

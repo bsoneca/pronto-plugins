@@ -4,6 +4,8 @@
 // the site, an earlier copy of it taken out first (idempotent), and a `bind` as the first line of every
 // site block (PRONTO-669). Throws where there is no anchor.
 // bin/pronto-doorguard copies this file into the app, where its generate step runs it.
+import { caddyfilePath } from "../common/layout.ts";
+
 export const BEGIN = "  # doorguard:begin — no public prefix reaches a Dapr API path of its sidecar (PRONTO-1307)";
 export const END = "  # doorguard:end";
 /** What the engine looks for in a Caddyfile before it builds the door's image. */
@@ -108,7 +110,7 @@ async function replace(path: string, text: string) {
 
 /** Puts the guard into the app's docker/Caddyfile, written only when its text changes. */
 export async function route(app: string) {
-  const path = `${app}/docker/Caddyfile`;
+  const path = caddyfilePath(app);
   const held = await Deno.readTextFile(path);
   const text = guarded(held);
   if (text !== held) await replace(path, text);

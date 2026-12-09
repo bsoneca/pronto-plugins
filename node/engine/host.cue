@@ -34,6 +34,7 @@ _tenant:   _ @embed(file="tenant.nu", type=text)
 _rollback: _ @embed(file="rollback.nu", type=text)
 _restore:  _ @embed(file="restore.nu", type=text)
 _cluster:  _ @embed(file="cluster.nu", type=text)
+_layout:   _ @embed(file="layout.nu", type=text)
 _schema:   _ @embed(file="schema/node.cue", type=text)
 
 // The engine's files, from the app's root.
@@ -51,6 +52,7 @@ _schema:   _ @embed(file="schema/node.cue", type=text)
 	"node/rollback.nu":     _rollback
 	"node/restore.nu":      _restore
 	"node/cluster.nu":      _cluster
+	"node/layout.nu":       _layout
 	"node/schema/node.cue": _schema
 }
 
