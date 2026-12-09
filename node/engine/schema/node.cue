@@ -2476,9 +2476,13 @@ import (
 		SQL
 
 		"""
-	// The kubelet reads `$$` in a container command as an escaped `$`, so the script's dollar-quoted DO blocks (upstream's generated-SQL bundle, 1.32) reached psql as `DO $` and the Job failed with a syntax error.
-	// Every `$$` is written as `$$$$` in the command, which the kubelet turns back into `$$`.
 	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+	// The kubelet reads a container's command as it reads `$(NAME)` references: `$$` becomes `$`. Upstream's script (pronto 1.32 on) embeds initdb.#Functions, whose
+	// `DO $$ ... END $$;` reached psql as `DO $` and failed the Job (aprende's 1.32.1 release). The engine hands the kubelet the script with every `$` doubled,
+	// so bash gets it byte for byte. Upstream's fix (bonisoft3/pronto#31) doubles them itself: a script with no lone `$` is read as already doubled and undoubled first,
+	// so the tuning below works on the script bash will run and the result is doubled once, never twice (a `$$` reaching bash would be its process id). A heuristic:
+	// every upstream script from 1.32 to 1.35 has a lone `$` (`"$@"`, `$f`, `$(psql`); a raw one with none would be undoubled wrongly, and the cases would show it.
+	let lone = "(^|[^$])(\\$\\$)*\\$([^$]|$)"
 	out: {
 		for k, v in in if k != "spec" {(k): v}
 		spec: {
@@ -2492,16 +2496,17 @@ import (
 						if c.command != _|_ {
 							// ["bash", "-c", script]: the script is the one to wait before; any other shape is left alone
 							if len(c.command) == 3 if c.command[1] == "-c" {
-								let replayed = [if len(release.replays) > 0 {strings.Replace(c.command[2], anchor, replayLoop + anchor, 1)}, c.command[2]][0]
+								let script = [if regexp.Match(lone, c.command[2]) {c.command[2]}, strings.Replace(c.command[2], "$$", "$", -1)][0]
+								let replayed = [if len(release.replays) > 0 {strings.Replace(script, anchor, replayLoop + anchor, 1)}, script][0]
 								if len(release.replays) > 0 {
 									// hidden: it constrains (the initdb script has the text the raw migrations' replay goes before, node.cue #TuneInitdb anchor) without being emitted into the container
-									_initdbScriptHasAnchor: true & strings.Contains(c.command[2], anchor)
+									_initdbScriptHasAnchor: true & strings.Contains(script, anchor)
 								}
 								if release._publisher {
 									// hidden, likewise: the script has the text a tenant's roles step goes in place of (node.cue #TuneInitdb rolesAnchor)
-									_rolesAnchor: true & strings.Contains(c.command[2], rolesAnchor)
+									_rolesAnchor: true & strings.Contains(script, rolesAnchor)
 								}
-								command: [c.command[0], "-c", strings.Replace(wait + [if release._publisher {waitRoles + strings.Replace(replayed, rolesAnchor, rolesStep, 1)}, replayed][0], "$$", "$$$$", -1)]
+								command: [c.command[0], "-c", strings.Replace(wait + [if release._publisher {waitRoles + strings.Replace(replayed, rolesAnchor, rolesStep, 1)}, replayed][0], "$", "$$", -1)]
 							}
 							if len(c.command) != 3 {command: c.command}
 							if len(c.command) == 3 if c.command[1] != "-c" {command: c.command}

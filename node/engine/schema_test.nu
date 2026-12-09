@@ -88,7 +88,8 @@ def test_a_tenants_initdb_filters_the_roles_migration_to_exactly_the_superuser_s
 	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
 	let r = (cue-in export ./node/engine/tests -e $expr --out text)
 	assert ($r.exit_code == 0) $r.stderr
-	let script = $r.stdout
+	# what bash runs: the engine doubles every `$` of the script, which the kubelet reads as one (node.cue #TuneInitdb)
+	let script = ($r.stdout | str replace -a '$$' '$')
 	# the step: from the copy of the directory to the run of the copy
 	let from = ($script | str index-of "initdir=$(mktemp -d)")
 	let to = (($script | str index-of 'docker_process_init_files "$initdir"/*') + ('docker_process_init_files "$initdir"/*' | str length))
@@ -124,7 +125,8 @@ def test_a_tenants_timeout_step_fails_closed [] {
 	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
 	let r = (cue-in export ./node/engine/tests -e $expr --out text)
 	assert ($r.exit_code == 0) $r.stderr
-	let script = $r.stdout
+	# what bash runs (the kubelet reads `$$` in a command as `$`)
+	let script = ($r.stdout | str replace -a '$$' '$')
 	let from = ($script | str index-of "psql -Xq -v ON_ERROR_STOP=1")
 	let end = (($script | str index-of "\nSQL\n") + 5)
 	assert ($from >= 0 and $end > $from) "the timeout step is not in the tuned script"
