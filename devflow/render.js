@@ -59,12 +59,25 @@ const never = (forbid, ...ruled) => rules("Never:", (forbid ?? []).filter((f) =>
 /** `states`, an object `{name: {says, next, src}}` or a list `[{name, says, steps, src}]`, as bullets. */
 function statesMd(states) {
   const entries = Array.isArray(states) ? states.map((s) => [s.name, s]) : Object.entries(states);
-  return entries.map(([name, s]) => {
+  return entries.flatMap(([name, s]) => {
     const next = s.next ?? (s.steps ? s.steps.map((x) => (x.actor ? `${x.name} (${x.actor})` : x.name)) : []);
     const mine = s.actor && s.actor !== "none" ? ` Default actor: ${s.actor}.` : "";
-    return `- **${name}**: ${next.length ? `${stop(s.says)} Next: ${next.join(" | ")}.${mine}` : s.says}${cite(s.src)}`;
+    return [`- **${name}**: ${next.length ? `${stop(s.says)} Next: ${next.join(" | ")}.${mine}` : s.says}${cite(s.src)}`, ...subStepsMd(s)];
   });
 }
+
+/** The ordered steps of a state that is a sub-machine (an object `steps` with `stepExits`, the lane's `implementing`), nested under its bullet. */
+function subStepsMd(s) {
+  if (!s.steps || Array.isArray(s.steps)) return [];
+  const who = (x) => `${x.actor}${x.model ? `, ${x.model}` : ""}`;
+  return [
+    ...Object.entries(s.steps).map(([n, x], i) => `  ${i + 1}. **${n}** (${who(x)}): ${stop(x.says)} When: ${x.when}. Next: ${x.next.length ? x.next.join(" | ") : "the pull request"}.${cite(x.src)}`),
+    ...(s.stepExits?.length ? [`  Exits from any step: ${s.stepExits.join(" | ")}.`] : []),
+  ];
+}
+
+/** The compact line of a state's sub-machine: its step names in order, then the exits. */
+const stepsLine = (title, s) => (s?.steps ? [`${title}: ${Object.keys(s.steps).join(" -> ")}; exits from any step: ${(s.stepExits ?? []).join(", ")}.`] : []);
 
 /** The moves of the issue machine grouped as `event: roles -> how it ends: target`. */
 function movesMd(issue) {
@@ -217,7 +230,7 @@ export function workflowMd(w) {
     "",
     ...machine("Issue", { lines: [`States, in order: ${i.roles.join(" -> ")}. Ends: ${i.dones.join(", ")}.`], rules: i.rules }),
     ...machine("Queue", { rules: w.queue.rules }),
-    ...machine("Lane (one session's turn)", { states: w.lane.states, rules: w.lane.rules, never: w.lane.forbid }),
+    ...machine("Lane (one session's turn)", { states: w.lane.states, lines: stepsLine("Implementing steps", w.lane.states.implementing), rules: w.lane.rules, never: w.lane.forbid }),
     ...machine("Pull request", {
       states: w.pr.states,
       lines: [...w.pr.states.filter((s) => s.short).map((s) => `${s.name}: ${s.short}.`), "Checks before it merges: the agent's duty; automerge enforces none of them (`pronto-devflow prstate <owner/repo>#<n>`):", ...w.pr.before.map((b) => `- ${b.name}: ${said(b)}`)],
@@ -345,7 +358,15 @@ export function journeyDiagram(w) {
     if (Array.isArray(m)) L.push(`  note right of ${c.id}`, `    guards, first that holds: ${m.map((s) => mm(s.name)).join(", ")}`, ...(c.detail ? [`    detail: ${mm(c.detail)}`] : []), "  end note");
     else if (m) {
       const names = Object.keys(m);
-      L.push(`  state ${c.id} {`, ...names.map((n) => `    state "${mm(n)}" as ${id(c.id, n)}`), ...names.flatMap((n) => (m[n].next ?? []).map((x) => `    ${id(c.id, n)} --> ${id(c.id, x)}`)), "  }");
+      // a state that is itself a sub-machine (`steps`) is a composite inside: its steps in order, entered at the first and left by the state's own `next`
+      const sub = (n) => (m[n].steps && !Array.isArray(m[n].steps) ? Object.keys(m[n].steps) : []);
+      L.push(
+        `  state ${c.id} {`,
+        ...names.map((n) => `    state "${mm(n)}" as ${id(c.id, n)}`),
+        ...names.flatMap((n) => (m[n].next ?? []).map((x) => `    ${id(c.id, n)} --> ${id(c.id, x)}`)),
+        ...names.flatMap((n) => (sub(n).length ? [`    state ${id(c.id, n)} {`, `      [*] --> ${id(id(c.id, n), sub(n)[0])}`, ...sub(n).map((k) => `      state "${mm(k)}" as ${id(id(c.id, n), k)}`), ...sub(n).flatMap((k) => m[n].steps[k].next.map((x) => `      ${id(id(c.id, n), k)} --> ${id(id(c.id, n), x)}`)), `      ${id(id(c.id, n), sub(n).at(-1))} --> [*]`, "    }"] : [])),
+        "  }",
+      );
     }
   }
   for (const l of w.journey.links) L.push(`  ${end(l.from)} --> ${end(l.to)}: ${mm(l.says)}`);

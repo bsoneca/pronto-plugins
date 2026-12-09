@@ -267,10 +267,25 @@ workflow: {
 	// What an engineer's session is doing, as states: `next` are the states it may go to. A lane
 	// has one slot a person, and a session in no state of these is lost.
 	lane: {
+		// One step of the `implementing` state, in the order the session takes them: `actor` is who does it
+		// (`agent` the session itself), `when` says in words when the step applies, `next` the steps it may go to.
+		#Step: {
+			says!:  string
+			next!:  [...string]
+			actor!: "agent" | "architect" | "engineer" | "reviewer"
+			// The model the actor runs on, where the rules name one.
+			model?: "opus" | "sonnet"
+			when!:  string & !=""
+			src!:   #Source
+		}
 		states: [string]: {
 			says!: string
 			next!: [...string]
 			src!: #Source
+			// The state as an ordered sub-machine: its steps in order (the first is where it starts), and the states of
+			// the lane any step may leave it for.
+			steps?: [string]: #Step
+			stepExits?: [...string]
 		}
 		states: {
 			idle: {
@@ -282,6 +297,58 @@ workflow: {
 				says: "one key being built in a branch named for it, its slot taken"
 				next: ["prWaiting", "blocked", "stuck"]
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
+				// What the session runs from the pull to the pull request, in order. A step goes back to `build` when a gate or a
+				// reviewer confirms a problem; past usage.contextTokens an agent hands over at any step (the rule below).
+				stepExits: ["blocked", "stuck"]
+				steps: {
+					_names: or([for n, _ in steps {n}])
+					[string]: next: [..._names]
+					branch: {
+						says:  "a worktree and a branch named for the key, the slot taken (tests/slot.ts weight)"
+						next:  ["design", "build"]
+						actor: "agent"
+						when:  "always: the first step once the session has pulled the key"
+						src:   {file: "devflow/dev-flow.md", quote: "takes its lane's slot (Implementing), builds it on a branch named"}
+					}
+					design: {
+						says:  "an Opus architect gives the approach, the files and interfaces, the risks and the checks"
+						next:  ["build"]
+						actor: "architect"
+						model: "opus"
+						when:  "only for a feature, a multi-file change, a new interface or data model, or a fix whose cause is unknown; skipped for a one-file fix with a known cause"
+						src:   {file: "pronto:AGENTS.md", quote: "Opus designs before a change and runs the local review passes."}
+					}
+					build: {
+						says:  "Sonnet writes the change: app facts in CUE emitted by `generate`, tests as cases in tests/unit/*.cue or scenarios, and a change in behaviour behind a flag (`default: false` where released, `local: true`) with its cases and a `production: true` scenario in the same change"
+						next:  ["local-gate"]
+						actor: "engineer"
+						model: "sonnet"
+						when:  "always: the change is written here, and again whenever a gate or a reviewer confirms a problem"
+						src:   {file: "pronto:AGENTS.md", quote: "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."}
+					}
+					"local-gate": {
+						says:  "in the app's folder through tests/slot.ts: `generate` (and `git add` what it wrote), `lint`, `test` with `UNIT_ALL=1`, then the engineer's local gate `deno run -A tests/slot.ts ./saytw integrate@host`; a change that adds or changes a scenario also runs `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` and says so in the pull request"
+						next:  ["pre-review", "build"]
+						actor: "agent"
+						when:  "always, before the review; the scenario run only when the change adds or changes a scenario"
+						src:   {file: "pronto:AGENTS.md", quote: "To check a running stack before pushing, use `deno run -A tests/slot.ts ./saytw integrate@host`; merging doesn't require it."}
+					}
+					"pre-review": {
+						says:  "an Opus code-reviewer (and a security-reviewer when the change touches auth, secrets, money or user data) and an Opus pass with pronto's Codex prompts, which leaves the codex-pre marker; what they confirm is fixed"
+						next:  ["open-pr", "build"]
+						actor: "reviewer"
+						model: "opus"
+						when:  "always, before the pull request opens ready; the security-reviewer only for auth, secrets, money or user data"
+						src:   {file: "pronto:AGENTS.md", quote: "Run its Opus review, then open it ready for review"}
+					}
+					"open-pr": {
+						says:  "push, open the pull request ready with the key in its title and its body through be-concise; the issue moves to Review and the lane to prWaiting"
+						next:  []
+						actor: "agent"
+						when:  "always, last: the lane then starts its next key in a fresh branch"
+						src:   {file: "pronto:AGENTS.md", quote: "The title starts with the issue's key (`PRONTO-n: ...`)."}
+					}
+				}
 			}
 			prWaiting: {
 				says: "key K is in Review on its checks and the next key K2 is Implementing in a fresh branch"
