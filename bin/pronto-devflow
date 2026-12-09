@@ -9,7 +9,7 @@
 #   bin/pronto-devflow usage <repo> [--used <percent> --resets <time>]  records the agents' weekly usage on this machine, or prints it with the cap it gives the lanes (pull and start obey it)
 #   bin/pronto-devflow prs <repo>                         the open pull requests nobody is driving (`forgotten PRs:`); exit 1 when there are any, for an hourly check
 #   bin/pronto-devflow flags <repo> [--new] [--notes]     the flags merged to main and not on for everyone in production (`pending flags:`), minus those the owner holds; exit 1 when there are any, for an hourly check; --new: only those not reported before
-#   bin/pronto-devflow workflow --md|--full|--diagram|--check-md <pronto-checkout>|--check-quotes <pronto-checkout>  the workflow's rules section for pronto's AGENTS.md (generated from devflow/workflow*.cue), and its drift checks; needs no <repo>
+#   bin/pronto-devflow workflow --md|--full|--diagram|--journey|--check-md <pronto-checkout>|--check-quotes <pronto-checkout>  the workflow's rules section for pronto's AGENTS.md (generated from devflow/workflow*.cue), and its drift checks; needs no <repo>
 #   bin/pronto-devflow flow <repo> [--days N] [--json] [--html <file>]  (see devflow/board.ts)
 #   bin/pronto-devflow flow --from <snapshot.json> --html <file>   renders a saved snapshot; needs no <repo> (a flag right after flow is no repository)
 #   bin/pronto-devflow why <owner/repo>#<n> | <KEY> [<repo>] [--json]   why a pull request is held or an issue stuck (devflow/board.ts); and

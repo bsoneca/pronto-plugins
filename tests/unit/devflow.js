@@ -25,7 +25,7 @@ import { marksOf } from '../../devflow/replay.js';
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, journeyDiagram, JOURNEY_LINKS, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -399,6 +399,49 @@ export function prDiagramShape() {
     stepFactsNote: lines.includes(`  steps["any open state: ${m.stepFacts.join(', ')}"]:::note`),
     guards: m.states.slice(0, -1).every((s, i) => lines.some((l) => l.startsWith(`  ${i === 0 ? 'start --> ' : `d${i - 1} -- no --> `}d${i}{`) && l.endsWith(`{"${esc(s.when.map(guardText).join(' | '))}"}`))),
     stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
+  };
+}
+
+/** Whether devflow/journey.md is what `journeyDiagram` renders from workflow.json. */
+export function journeyDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/journey.md', import.meta.url));
+  return { same: file === journeyDiagram(workflowJson()) };
+}
+
+/** The journey against workflow.json: a state for each issue state (the machine's `issue.moves` states and ends), each of the three done kinds named in the legend and on a transition into
+ * `done`, a state for each lane, pull request and release state, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
+export function journeyShape() {
+  const w = workflowJson();
+  const text = journeyDiagram(w);
+  const lines = text.split('\n');
+  const fence = lines.filter((l) => l === '```mermaid' || l === '```').length;
+  const has = (l) => lines.includes(l);
+  const issueStates = ['backlog', 'refine', 'ready', 'implementing', 'review', 'merged', 'live', 'done'];
+  const idOf = (p, n) => `${p}_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  const broken = JSON.parse(JSON.stringify(w));
+  delete broken.release.states;
+  let threw = false;
+  try {
+    journeyDiagram(broken);
+  } catch (e) {
+    threw = /release\.states/.test(e.message);
+  }
+  const intoDone = lines.filter((l) => / --> i_done: /.test(l)).join('\n');
+  return {
+    fences: fence,
+    stateDiagram: has('stateDiagram-v2'),
+    issueStates: issueStates.filter((n) => !lines.some((l) => l.trim() === `state "${n}" as i_${n}`)),
+    doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.includes(k) && k !== 'flip'),
+    flipEnds: intoDone.includes('flipped'),
+    laneMissing: Object.keys(w.lane.states).filter((n) => !has(`    state "${n}" as ${idOf('lane', n)}`)),
+    prMissing: w.pr.states.map((s) => s.name).filter((n) => !has(`    state "${n}" as ${idOf('pr', n)}`)),
+    releaseMissing: Object.keys(w.release.states).filter((n) => !has(`    state "${n}" as ${idOf('rel', n)}`)),
+    releaseEdges: Object.entries(w.release.states).flatMap(([n, s]) => (s.next ?? []).map((m) => `    ${idOf('rel', n)} --> ${idOf('rel', m)}`)).filter((l) => !has(l)),
+    links: JOURNEY_LINKS.length,
+    linksMissing: JOURNEY_LINKS.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
+    threw,
+    heading: lines[0] === '# The journey of a piece of work',
+    link: text.includes('(pr-machine.md)'),
   };
 }
 

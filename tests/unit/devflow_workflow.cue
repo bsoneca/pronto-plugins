@@ -769,6 +769,12 @@ cases: {
 	"devflow workflow: the mermaid has one node for each state and the decision chain in state order": {suite: "devflow", steps: [
 		{call: "queue.prDiagramShape", holds: {states: len(df.workflow.pr.states), allNodes: true, nodeLines: len(df.workflow.pr.states), chain: strings.Join([for i, _ in df.workflow.pr.states if i < len(df.workflow.pr.states)-1 {"d\(i)"}], ","), yes: true, last: true, fences: 2, heading: true, noStepFactsUnderStates: true, stepFactsOnce: true, stepFactsNote: true, guards: true}},
 	]}
+	"devflow workflow: journey.md is what journeyDiagram renders from workflow.json": {suite: "devflow", steps: [
+		{call: "queue.journeyDrift", expect: {same: true}},
+	]}
+	"devflow workflow: the journey has every issue state, the three done kinds, every lane, pull request and release state, and each cross link's keys in the JSON": {suite: "devflow", steps: [
+		{call: "queue.journeyShape", expect: {fences: 2, stateDiagram: true, issueStates: [], doneKinds: [], flipEnds: true, laneMissing: [], prMissing: [], releaseMissing: [], releaseEdges: [], links: 8, linksMissing: 0, threw: true, heading: true, link: true}},
+	]}
 	"devflow workflow: workflowMd is under 1650 words and keeps every State: line, the Owner ask line and, in its own section, every rule, Never line and PR check (by its short or its whole text), each short shorter than its text, and no source quote": {suite: "devflow", steps: [
 		{call: "queue.workflowMdCompact", expect: {under: true, missingStateLines: [], missing: [], askMissing: [], missingChecks: [], longShorts: [], missingNeedles: [], cites: false, accepted: true, fullHeader: true}},
 	]}

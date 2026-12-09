@@ -296,6 +296,79 @@ export function prDiagram(m) {
   return wrap(["# The PR machine", "", GENERATED_DIAGRAM, "", "A pull request is in the first state, top to bottom, whose guard holds on the facts read for its head; each node is coloured by the state's default actor (a step's own actor, in brackets, takes over when it holds).", "", ...L]);
 }
 
+const GENERATED_JOURNEY = "<!-- Generated from pronto-plugins devflow/workflow.json by `pronto-devflow workflow --journey` (deno run -A devflow/workflow_cli.ts --journey > devflow/journey.md). Not edited by hand. -->";
+/** The cross-machine links of the journey that workflow.json cannot express, each with the keys it relies on: `journeyDiagram` throws, and the `devflow` suite fails, when one is gone. */
+export const JOURNEY_LINKS = [
+  { from: "ready", to: "Lane", keys: ["issue.moves.opened.ready", "lane.states"], says: "the session pulls the issue" },
+  { from: "Lane", to: "review", keys: ["lane.states", "issue.moves.opened.implementing"], says: "pull request opened" },
+  { from: "review", to: "PullRequest", keys: ["issue.moves.merged.review", "pr.states"], says: "checks and automerge" },
+  { from: "PullRequest", to: "merged", keys: ["pr.states", "issue.moves.merged.review"], says: "merged" },
+  { from: "merged", to: "Release", keys: ["issue.moves.released.merged", "release.states"], says: "release-cron" },
+  { from: "Release", to: "live", keys: ["release.states", "issue.moves.released.merged"], says: "released" },
+  { from: "live", to: "Flip", keys: ["issue.moves.flipped.live", "issue.doneKinds"], says: "flag on for everyone" },
+  { from: "Flip", to: "done", keys: ["issue.moves.flipped.live", "issue.dones"], says: "ends" },
+];
+const at = (o, path) => path.split(".").reduce((x, k) => (x == null ? undefined : x[k]), o);
+
+/** The whole path of a piece of work as a mermaid state diagram (devflow/journey.md; `--journey`), from workflow.json alone: the issue's states in `ORDER`, a transition for each
+ * `issue.moves` entry (an event from a state, per done kind; the kinds that agree are one transition, the events that agree are one label, the states that agree on everything are one
+ * composite `Working`), and the lane, pull request, release and flag flip as composite states entered and left by `JOURNEY_LINKS`. Ids: `i_<state>` issue, `lane_`, `pr_`, `rel_`. */
+export function journeyDiagram(w) {
+  for (const l of JOURNEY_LINKS) for (const k of l.keys) if (at(w, k) === undefined) throw new Error(`journey: ${k} (used by the link ${l.from} -> ${l.to}) is not in workflow.json`);
+  const id = (p, n) => `${p}_${String(n).replace(/[^A-Za-z0-9]/g, "_")}`;
+  const { moves, doneKinds } = w.issue;
+  const kinds = w.issue.dones;
+  const out = (st) => Object.fromEntries(Object.entries(moves).filter(([, f]) => f[st]).map(([e, f]) => [e, f[st]]));
+  const sig = (st) => JSON.stringify(out(st));
+  const group = [];
+  for (const st of ORDER) {
+    if (!Object.keys(out(st)).length || (group.length && sig(st) !== sig(group[0]))) break;
+    group.push(st);
+  }
+  const node = (st) => id("i", st);
+  const L = ["```mermaid", "stateDiagram-v2", "  direction TB", ...ORDER.map((x) => `  state "${mm(x)}" as ${node(x)}`), `  [*] --> ${node(ORDER[0])}`];
+  L.push("  state Working {", ...group.slice(1).map((x, i) => `    ${node(group[i])} --> ${node(x)}`), "  }");
+  const edges = new Map();
+  for (const st of ORDER) {
+    if (group.includes(st) && st !== group[0]) continue;
+    const src = group.includes(st) ? "Working" : node(st);
+    for (const [ev, byKind] of Object.entries(out(st))) {
+      const to = {};
+      for (const [k, t] of Object.entries(byKind)) (to[t] ??= []).push(k);
+      for (const [t, ks] of Object.entries(to)) {
+        const key = `${src}|${t}|${ks.join(",")}`;
+        if (!edges.has(key)) edges.set(key, { src, t, ks, evs: [] });
+        edges.get(key).evs.push(ev);
+      }
+    }
+  }
+  for (const { src, t, ks, evs } of edges.values()) {
+    const label = evs.join(" / ") + (kinds.every((k) => ks.includes(k)) ? "" : ` (${kinds.filter((k) => ks.includes(k)).join(", ")})`);
+    L.push(`  ${src} --> ${node(t)}: ${mm(label)}`);
+  }
+  // composites
+  const comp = (name, title, prefix, ids, edgesOf) => {
+    L.push(`  state "${mm(title)}" as ${name}`, `  state ${name} {`);
+    for (const n of ids) L.push(`    state "${mm(n)}" as ${id(prefix, n)}`);
+    for (const [a, b] of edgesOf) L.push(`    ${id(prefix, a)} --> ${id(prefix, b)}`);
+    L.push("  }");
+  };
+  const laneNames = Object.keys(w.lane.states);
+  comp("Lane", "Lane", "lane", laneNames, laneNames.flatMap((n) => (w.lane.states[n].next ?? []).map((m) => [n, m])));
+  const prNames = w.pr.states.map((s) => s.name);
+  comp("PullRequest", "Pull request, guards in order", "pr", prNames, prNames.slice(1).map((n, i) => [prNames[i], n]));
+  const relNames = Object.keys(w.release.states);
+  comp("Release", "Release", "rel", relNames, relNames.flatMap((n) => (w.release.states[n].next ?? []).map((m) => [n, m])));
+  L.push(`  state "flag flip" as Flip`);
+  const comps = ["Lane", "PullRequest", "Release", "Flip"];
+  const end = (n) => (comps.includes(n) ? n : node(n));
+  for (const l of JOURNEY_LINKS) L.push(`  ${end(l.from)} --> ${end(l.to)}: ${mm(l.says)}`);
+  L.push(`  ${node("done")} --> [*]`);
+  L.push("```");
+  const legend = Object.entries(doneKinds).map(([k, d]) => `- **${k}**: ${d.says}`);
+  return wrap(["# The journey of a piece of work", "", GENERATED_JOURNEY, "", "From an issue's creation to production, drawn as one state machine. The issue's own states run left to right, top to bottom; the lane, the pull request and the release are composite states it enters and leaves; an issue ends in one of three ways, each its own transition into `done`. Every state, transition and label comes from `workflow.json` (the CUE export of `workflow*.cue`); only the layout is code. The pull request machine is in detail in [pr-machine.md](pr-machine.md).", "", "How an issue ends (`issue.doneKinds`):", ...legend, "", ...L]);
+}
+
 /** The `[begin, end]` line numbers of each generated block of `lines`: a marker counts only as a whole line. */
 function pairsOf(lines) {
   const pairs = [];
