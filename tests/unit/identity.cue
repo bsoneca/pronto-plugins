@@ -7,7 +7,7 @@ cases: {
 	"publish.sh copies every file the published .ts files import: the front's lazy import of fake_facebook.ts included": {suite: "identity", steps: [
 		{call: "identity.unpublishedImports"}, {keep: "out"},
 		{get: "missing", expect: [], why: "an image missing a file front.ts imports crashes every app's local broker"},
-		{use: "out"}, {get: "scanned", expect: true, why: "guard against the scan finding nothing"},
+		{use: "out"}, {get: "scanned", expect: true, why: "hydra/front.ts and broker/main.ts were both read: a cp line the scan stopped seeing would otherwise pass for want of anything to check"},
 	]}
 	"the keys routes name the keys app to the door's Dapr sidecar on all three of its forward_auth and proxy lines, and a client's own app id cannot win": {suite: "identity", steps: [
 		{call: "identity.keysRoute", holds: {appId: ["header_up dapr-app-id keys", "header_up dapr-app-id keys", "header_up dapr-app-id keys"], bounded: 3, nonReplacing: 0}, why: "the guard, the keys paths and the scope guard set the header with header_up, which replaces a client's value"},
