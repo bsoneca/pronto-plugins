@@ -2,6 +2,7 @@ package tests
 
 import (
 	"list"
+	"strings"
 
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
 )
@@ -58,6 +59,41 @@ cases: {
 	"the jobs run in jobOrder": {
 		_got:  _production.jobs
 		_want: ["app-initdb", "app-migrate"]
+	}
+	"an empty replaysAfterMigrate (the default) renders exactly what a release without the field renders": {
+		_empty: schema.#Manifests & {
+			release:  schema.#Release & _base & {replaysAfterMigrate: []}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got:  {objects: _empty.objects, jobs: _empty.jobs, violations: _empty.violations}
+		_want: {objects: _production.objects, jobs: _production.jobs, violations: _production.violations}
+	}
+	"PRONTO-740: raw migrations named in replaysAfterMigrate run in the postmigrate Job, after migrate and before restate, in the initdb Job's image": {
+		_late: schema.#Manifests & {
+			release:  schema.#Release & _base & {replaysAfterMigrate: ["721_actor_reconnect.sql", "700_a.sql"]}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_job:  [for o in _late.objects if o.metadata.name == "app-postmigrate" {o}][0]
+		_init: [for o in _late.objects if o.metadata.name == "app-initdb" {o}][0]
+		_got: {
+			jobs:       _late.jobs
+			violations: _late.violations
+			image:      _job.spec.template.spec.containers[0].image == _init.spec.template.spec.containers[0].image
+			// what bash runs: the kubelet reads `$$` as `$`
+			script: strings.Replace(_job.spec.template.spec.containers[0].command[2], "$$", "$", -1)
+			others: [for o in _late.objects if o.metadata.name != "app-postmigrate" {o}]
+		}
+		_want: {
+			jobs:       ["app-initdb", "app-migrate", "app-postmigrate"]
+			violations: []
+			image:      true
+			script:     "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n  for f in 700_a.sql 721_actor_reconnect.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n"
+			others:     _production.objects
+		}
+	}
+	"PRONTO-740: the default jobOrder runs postmigrate between migrate and restate": {
+		_got:  _production.release.jobOrder
+		_want: ["initdb", "migrate", "postmigrate", "restate"]
 	}
 }
 

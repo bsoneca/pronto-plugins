@@ -456,6 +456,7 @@ def main [] {
 	test_database_base
 	test_the_clusters_spec_does_not_move_with_the_databases_files
 	test_the_initdb_job_replays_the_apps_raw_migrations
+	test_a_raw_migration_marked_after_migrate_replays_in_the_postmigrate_job
 	test_oidc_clients_are_registered_by_a_runtime_that_has_it_and_never_by_an_older_one
 	test_the_programs_release_refusals_stop_a_release
 	test_a_program_with_realms_is_refused
@@ -5206,6 +5207,58 @@ def test_the_initdb_job_replays_the_apps_raw_migrations [] {
 	# the script differs from the other only by that loop and what it needs
 	# (upstream's own re-run loop now skips the raw migrations by name: release data's database.applied, mirrored from check-inputs.json, fills its `case` line)
 	assert equal ($after | str replace -r '  for f in 680_flags.sql 780_turmas.sql; do\n(?:    [^\n]*\n)+  done\n' "" | str replace ' 680_flags.sql 780_turmas.sql ' '  ') $before "nothing else of upstream's script moves"
+	rm -rf $w.dir
+}
+
+def test_a_raw_migration_marked_after_migrate_replays_in_the_postmigrate_job [] {
+	print "test a raw migration marked `after: migrate` replays in the postmigrate Job, between migrate and restate, never in the initdb Job, and the Job fails closed on a file the image lacks (PRONTO-740)..."
+	let w = (sandbox)
+	let pushed = (["database" "crud" "electric" "auth" "caddy" "migrate"] | each {|s| [$s {tag: (if $s == "database" { "17" } else { "release" }), digest: ("sha256:" + ("a" | fill -c "a" -w 64))}] } | into record)
+	let render = {|| let r = (in-world $w -c (script $w $"(inputs $w) render objects $app_info.cue_path \(render release-data $app_info.dir $compose $facts ($pushed | to nuon) ''\) '' | to json --raw")); assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"; $r.stdout | from json }
+	let job_of = {|objs, name| $objs | where kind == Job and metadata.name == $name }
+	mkdir ($w.app | path join .pronto)
+	let inputs = ($w.app | path join .pronto check-inputs.json)
+	# an app that marks none: no postmigrate Job
+	{rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}]} | to json | save -f $inputs
+	let none = (do $render)
+	assert equal (do $job_of $none "aprende-postmigrate" | length) 0 "an app that marks no migration has no postmigrate Job"
+	# one marked
+	{rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}, {name: "721_actor_reconnect.sql", src: "sql/721_actor_reconnect.sql", after: "migrate"}]} | to json | save -f $inputs
+	let objs = (do $render)
+	let init = (do $job_of $objs "aprende-initdb" | first | get spec.template.spec.containers.0.command.2)
+	assert ($init | str contains "for f in 680_flags.sql; do") $init
+	# (the name stays in upstream's own `case` of applied names, which skips it there: database.applied lists every raw migration)
+	assert (not ($init | str contains "for f in 680_flags.sql 721")) "nor listed in its loop"
+	let post = (do $job_of $objs "aprende-postmigrate")
+	assert equal ($post | length) 1 "the postmigrate Job is rendered"
+	let script = ($post | first | get spec.template.spec.containers.0.command.2 | str replace -a '$$' '$')
+	assert ($script | str contains "for f in 721_actor_reconnect.sql; do") $script
+	assert (not ($script | str contains "680_flags.sql")) "and holds only the marked file"
+	assert equal ($post | first | get spec.template.spec.containers.0.image) (do $job_of $objs "aprende-initdb" | first | get spec.template.spec.containers.0.image) "in the initdb Job's image"
+	# the order (initdb, migrate, postmigrate, restate) is the schema's jobOrder, held by tests/manifests.cue; here the Job is there beside migrate
+	assert ((($objs | where kind == Job | get metadata.name) | sort) == ["aprende-initdb" "aprende-migrate" "aprende-postmigrate"]) "the migrate Job is rendered beside it"
+	# fail closed, run as bash runs it: a file the image lacks fails the Job, naming it; one it has is replayed
+	let dir = ($w.dir | path join initdb.d)
+	let bin = ($w.dir | path join fakepsql)
+	mkdir $dir $bin
+	"#!/bin/sh\necho psql \"$@\" >> \"$FAKE_LOG\"\n" | save -f ($bin | path join psql)
+	^chmod +x ($bin | path join psql)
+	let run = {||
+		let s = ($script | str replace -a "/docker-entrypoint-initdb.d" $dir)
+		with-env {PATH: ([$bin] | append $env.PATH), FAKE_LOG: ($w.dir | path join psql.log)} { do { ^bash -c $s } | complete }
+	}
+	let missing = (do $run)
+	assert equal $missing.exit_code 1 "a file the database image lacks fails the Job"
+	assert ($missing.stderr | str contains "721_actor_reconnect.sql, a raw migration of the app, is not in the database image") $missing.stderr
+	"select 1;" | save -f ($dir | path join 721_actor_reconnect.sql)
+	let present = (do $run)
+	assert equal $present.exit_code 0 $present.stderr
+	assert ((open --raw ($w.dir | path join psql.log)) | str contains "721_actor_reconnect.sql") "and one it has is replayed"
+	# an `after` the engine does not know is refused, never read as the initdb list
+	{rawMigrations: [{name: "721_actor_reconnect.sql", src: "sql/721.sql", after: "later"}]} | to json | save -f $inputs
+	let bad = (in-world $w -c (script $w $"(inputs $w) render release-data $app_info.dir $compose $facts ($pushed | to nuon) '' | to json --raw"))
+	assert ($bad.exit_code != 0) "an unknown `after` is refused"
+	assert (($bad.stdout + $bad.stderr) | str contains "name an `after` the engine does not know") $"($bad.stdout)($bad.stderr)"
 	rm -rf $w.dir
 }
 

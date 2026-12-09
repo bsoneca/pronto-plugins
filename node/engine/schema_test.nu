@@ -155,6 +155,11 @@ def test_a_replay_name_must_be_nnn_snake_sql [] {
 	}
 	let shared = (refused replaySharedPrefix)
 	assert ($shared | str contains "does not satisfy list.UniqueItems") $"replaySharedPrefix: ($shared)"
+	# PRONTO-740: the after-migrate list is held to the same rule, across both lists
+	let late = (refused replayLateBadName)
+	assert ($late | str contains "out of bound") $"replayLateBadName: ($late)"
+	let across = (refused replayLateSharedPrefix)
+	assert ($across | str contains "does not satisfy list.UniqueItems") $"replayLateSharedPrefix: ($across)"
 }
 
 def test_an_origin_must_be_https [] {
