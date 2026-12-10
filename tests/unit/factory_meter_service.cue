@@ -6,7 +6,8 @@ package unit
 _mToken: "real-token-for-the-cases"
 _mKey:   "run-key-0123456789abcdef0123456789abcdef"
 _mRun: {runId: "run-aaaaaaaa-1111", issue: "PRONTO-1", key: _mKey, caps: {attempt: 1, issue: 2, week: 5}}
-_mAuth: {authorization: "Bearer \(_mKey)", "anthropic-beta": "oauth-2025-04-20,claude-code-20250219", "x-api-key": "an-actor-supplied-key"}
+_mCred: {authorization: "Bearer \(_mKey)", "x-api-key": "an-actor-supplied-key"}
+_mAuth: {_mCred, "anthropic-beta": "oauth-2025-04-20,claude-code-20250219"}
 // 102 bytes: it reserves 102 x $8/M + 100 x $20/M = $0.002816
 _mBody: {model: "claude-opus-5-5", max_tokens: 100, stream: true, messages: [{role: "user", content: "hi"}]}
 _mBodyPlain: {model: "claude-opus-5-5", max_tokens: 100, stream: false, messages: [{role: "user", content: "hi"}]}
@@ -94,16 +95,93 @@ cases: {
 			tokenEchoed: false, keyEchoed: false
 		}, why: "the upstream's own body carried the token and the relay redacted it"},
 	]}
-	"factory meter service: an upstream error settles the call at worst case and is passed on": {suite: "factory", steps: [
+	"factory meter service: a failed request (an upstream error, or no answer) is not billed: it settles at nothing and the error is passed on": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{
 			token: _mToken, run: _mRun, upstream: {kind: "error", status: 529, leak: true}
 			steps: [_mMessages]
-		}], holds: {steps: [{status: 529}], calls: [{source: "worst", status: 529}], reservations: 0, tokenEchoed: false}},
-		{get: "calls.0.usd", near: {value: 0.002816, within: 1e-9}},
+		}], holds: {steps: [{status: 529}], calls: [{source: "none", status: 529, usd: 0}], reservations: 0, tokenEchoed: false}},
 		{call: "factoryrun.meterRun", args: [{
 			token: _mToken, run: _mRun, upstream: {kind: "throw"}
 			steps: [_mMessages]
-		}], holds: {steps: [{status: 502}], calls: [{source: "worst", status: null}], reservations: 0}, why: "a call that never reached the API settles at worst case too"},
+		}], holds: {steps: [{status: 502}], calls: [{source: "none", status: null, usd: 0}], reservations: 0}},
+	]}
+	"factory meter service: an answer whose body fails mid-read is 502 and never leaks the reservation": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "bodyfail", status: 200}
+			steps: [{_mReq, path: _mPath, headers: _mAuth, body: _mBodyPlain}]
+		}], holds: {steps: [{status: 502}], calls: [{source: "worst", status: 200}], reservations: 0}, why: "a 2xx that never reported usage settles at worst case"},
+		{get: "calls.0.usd", near: {value: 0.002824, within: 1e-9}},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "bodyfail", status: 529}
+			steps: [_mMessages]
+		}], holds: {steps: [{status: 502}], calls: [{source: "none", status: 529, usd: 0}], reservations: 0}, why: "a non-2xx whose body fails is still not billed"},
+	]}
+	"factory meter service: image and document blocks by url or file are refused, and a base64 one reserves a full window": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "throw"}
+			steps: [
+				{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "image", source: {type: "url", url: "https://example.test/a.png"}}]}]}},
+				{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "document", source: {type: "url", url: "https://example.test/a.pdf"}}]}]}},
+				{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "document", source: {type: "file", file_id: "file_1"}}]}]}},
+				{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "tool_result", tool_use_id: "t", content: [{type: "image", source: {type: "url", url: "https://example.test/a.png"}}]}]}]}},
+				{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "image"}]}]}},
+			]
+		}], holds: {steps: [{status: 403}, {status: 403}, {status: 403}, {status: 403}, {status: 403}], sent: [], reservations: 0}, why: "a nested one too, and one with no source"},
+		// 200000 x $8/M + 100 x $20/M = $1.602 past the attempt cap of $1, though the body is a few hundred bytes
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "throw"}
+			steps: [{_mReq, path: _mPath, headers: _mAuth, body: {model: "claude-opus-5-5", max_tokens: 100, messages: [{role: "user", content: [{type: "document", source: {type: "base64", media_type: "application/pdf", data: "JVBERi0="}}]}]}}]
+		}], holds: {steps: [{status: 402, json: {error: {limiting: "attempt"}}}], sent: []}},
+	]}
+	"factory meter service: only allow-listed request headers are forwarded, and none of the actor's forwarding or credential headers": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "json", body: {usage: {input_tokens: 1, output_tokens: 1}}}
+			steps: [{_mReq, path: _mPath, body: _mBodyPlain, headers: {
+				_mCred
+				"content-type":              "application/json"
+				"anthropic-version":         "2023-06-01"
+				"anthropic-beta":            "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,claude-code-20250219"
+				"user-agent":                "claude-cli/2.1.0"
+				"x-app":                     "cli"
+				"x-stainless-lang":          "js"
+				"anthropic-dangerous-direct-browser-access": "true"
+				"x-forwarded-for":           "10.0.0.9"
+				via:                         "1.1 envoy"
+				"x-envoy-original-path":     "/v1/messages"
+				"x-real-ip":                 "10.0.0.9"
+				"x-claude-code-session-id":  "abc"
+				cookie:                      "a=b"
+			}}]
+		}], holds: {sent: [{
+			names: ["anthropic-beta", "anthropic-dangerous-direct-browser-access", "anthropic-version", "authorization", "content-type", "user-agent", "x-app", "x-stainless-lang"]
+			beta: "oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,claude-code-20250219"
+			authorization: "Bearer \(_mToken)"
+		}]}},
+	]}
+	"factory meter service: an anthropic-beta feature that pulls unbounded input is refused 403": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "throw"}
+			steps: [
+				{_mReq, path: _mPath, body: _mBody, headers: {_mCred, "anthropic-beta": "oauth-2025-04-20,files-api-2025-04-14"}},
+				{_mReq, path: _mPath, body: _mBody, headers: {_mCred, "anthropic-beta": "MCP-Client-2025-04-04"}},
+				{_mReq, path: "/v1/messages/count_tokens", body: _mBody, headers: {_mCred, "anthropic-beta": "code-execution-2025-05-22"}},
+			]
+		}], holds: {steps: [{status: 403}, {status: 403}, {status: 403}], sent: [], reservations: 0}},
+	]}
+	"factory meter service: only allow-listed response headers come back, and never the organization id": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "sse", events: _mSse}
+			steps: [_mMessages]
+		}], holds: {steps: [{headers: {
+			"content-type": "text/event-stream", "request-id": "req_1"
+			"anthropic-ratelimit-unified-5h-utilization": "0.42", "anthropic-ratelimit-unified-status": "allowed"
+		}, headerNames: ["anthropic-ratelimit-unified-5h-utilization", "anthropic-ratelimit-unified-status", "content-type", "request-id"]}]}, why: "x-other and anthropic-organization-id stay behind"},
+	]}
+	"factory meter service: a body past the size limit is 413 even without a content-length": {suite: "factory", steps: [
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRun, upstream: {kind: "throw"}, maxBodyBytes: 50
+			steps: [_mMessages]
+		}], holds: {steps: [{status: 413}], sent: [], calls: [], reservations: 0}},
 	]}
 	"factory meter service: HEAD /api/hello is answered locally, with no key and nothing forwarded": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{

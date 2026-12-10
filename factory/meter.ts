@@ -10,7 +10,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import {
-  cutDecision, errorBody, exhausted, feedStream, forwardHeaders, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth,
+  betaDenied, cutDecision, errorBody, exhausted, feedStream, forwardHeaders, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth,
   runningUsd, settleCall, stateRoute, streamUsage, usageFromJson, validateRegistration, admitCall,
 } from "./meter.js";
 import { callCount, figures, getRatelimit, getRun, markStopped, open, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation, setRatelimit } from "./ledger.ts";
@@ -36,12 +36,30 @@ const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bearer = (h: string | null) => /^bearer +(\S+)$/i.exec((h ?? "").trim())?.[1] ?? null;
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-/** A response body read whole, refused past `max` bytes. */
+/** A request body read whole, counting its bytes as they arrive: null once it passes `max` (whatever `content-length` said or did not). */
 async function readLimited(req: Request, max: number): Promise<Uint8Array | null> {
-  const declared = Number(req.headers.get("content-length") ?? 0);
-  if (declared > max) return null;
-  const buf = new Uint8Array(await req.arrayBuffer());
-  return buf.length > max ? null : buf;
+  if (Number(req.headers.get("content-length") ?? 0) > max) return null;
+  if (!req.body) return new Uint8Array();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  const reader = req.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
 }
 
 /** The relay's request handler. */
@@ -67,6 +85,9 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     const run = auth.run as NonNullable<typeof known>;
     if (run.stopped) return json(402, errorBody("cap_exceeded", `run is stopped: ${run.stopReason ?? "stopped"}`, { limiting: null }));
 
+    const denied = betaDenied(req.headers.get("anthropic-beta"), rules);
+    if (denied.length) return json(403, errorBody("permission_error", `anthropic-beta feature not allowed: ${denied.join(", ")}`));
+
     let token = "";
     try {
       token = readToken().trim();
@@ -85,7 +106,11 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
         return json(502, errorBody("api_error", "the model API is unreachable"));
       }
       setRatelimit(db, ratelimitOf([...up.headers], rules));
-      return new Response(redact(await up.text()), { status: up.status, headers: responseHeaders([...up.headers]) });
+      try {
+        return new Response(redact(await up.text()), { status: up.status, headers: responseHeaders([...up.headers], rules) });
+      } catch {
+        return json(502, errorBody("api_error", "the model API's answer could not be read"));
+      }
     }
 
     const buf = await readLimited(req, rules.relay.maxBodyBytes);
@@ -107,11 +132,12 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     const id = reserve(db, run, worst, model, url.pathname, iso());
 
     let done = false;
-    const settle = (usage: ReturnType<typeof streamUsage>, status: number | null, error: string | null) => {
+    // `free`: a failed request (the API answered non-2xx, or never answered) is not billed, so it settles at nothing; every other call with no usage settles at worst case.
+    const settle = (usage: ReturnType<typeof streamUsage>, status: number | null, error: string | null, free = false) => {
       if (done) return;
       done = true;
-      const s = settleCall({ usage, model, worst });
-      const call: CallRecord = { usd: s.usd, source: s.source as "usage" | "worst", status, error, usage: usage ? { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cache5m: usage.cache5m, cache1h: usage.cache1h } : null };
+      const s = free && !usage ? { usd: 0, source: "none" } : settleCall({ usage, model, worst });
+      const call: CallRecord = { usd: s.usd, source: s.source as "usage" | "worst" | "none", status, error, usage: usage ? { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cache5m: usage.cache5m, cache1h: usage.cache1h } : null };
       settleReservation(db, id, call, iso());
       const spent = exhausted({ settled: figures(db, run, weekFrom()).settled, caps: run.caps });
       if (spent) markStopped(db, run.runId, `cap: ${spent}`, iso());
@@ -122,19 +148,31 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     try {
       up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: buf as unknown as BodyInit } as RequestInit);
     } catch {
-      settle(null, null, "upstream unreachable");
+      settle(null, null, "upstream unreachable", true);
       return json(502, errorBody("api_error", "the model API is unreachable"));
     }
     setRatelimit(db, ratelimitOf([...up.headers], rules));
-    const headers = responseHeaders([...up.headers]);
+    const headers = responseHeaders([...up.headers], rules);
 
     if (!up.ok) {
-      const body = redact(await up.text());
-      settle(null, up.status, `upstream status ${up.status}`);
+      let body: string;
+      try {
+        body = redact(await up.text());
+      } catch {
+        settle(null, up.status, `upstream status ${up.status}`, true);
+        return json(502, errorBody("api_error", "the model API's answer could not be read"));
+      }
+      settle(null, up.status, `upstream status ${up.status}`, true);
       return new Response(body, { status: up.status, headers });
     }
     if (!(up.headers.get("content-type") ?? "").includes("text/event-stream") || !up.body) {
-      const body = redact(await up.text());
+      let body: string;
+      try {
+        body = redact(await up.text());
+      } catch {
+        settle(null, up.status, "answer body failed");
+        return json(502, errorBody("api_error", "the model API's answer could not be read"));
+      }
       const usage = usageFromJson(body);
       settle(usage, up.status, usage ? null : "no usage reported");
       return new Response(body, { status: up.status, headers });

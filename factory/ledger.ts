@@ -410,7 +410,7 @@ export function reserve(db: DatabaseSync, run: { runId: string; issue: string },
 
 export interface CallRecord {
   usd: number;
-  source: "usage" | "worst";
+  source: "usage" | "worst" | "none";
   status: number | null;
   error?: string | null;
   usage?: { input: number; output: number; cacheRead: number; cache5m: number; cache1h: number } | null;

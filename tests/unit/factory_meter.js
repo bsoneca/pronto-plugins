@@ -12,9 +12,13 @@ const NOW = new Date('2026-12-10T15:00:00Z');
 
 /** An upstream answer from its spec: `json` (a body), `sse` (events, sent in chunks of `chunk` characters), `error` (a status and a body) or `throw`. */
 function upstreamAnswer(spec, token) {
-  const headers = { 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-status': 'allowed', 'x-other': 'kept' };
+  const headers = { 'anthropic-ratelimit-unified-5h-utilization': '0.42', 'anthropic-ratelimit-unified-status': 'allowed', 'x-other': 'dropped', 'anthropic-organization-id': 'org-secret', 'request-id': 'req_1' };
   const leak = spec.leak ? ` ${token}` : '';
   if (spec.kind === 'throw') throw new Error('connection refused');
+  if (spec.kind === 'bodyfail') {
+    const body = new ReadableStream({ pull(c) { c.error(new Error('connection reset')); } });
+    return new Response(body, { status: spec.status ?? 200, headers: { ...headers, 'content-type': 'application/json' } });
+  }
   if (spec.kind === 'error') return new Response(JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: `overloaded${leak}` } }), { status: spec.status ?? 529, headers: { ...headers, 'content-type': 'application/json' } });
   if (spec.kind === 'json') return new Response(JSON.stringify({ ...spec.body, note: leak }), { status: 200, headers: { ...headers, 'content-type': 'application/json' } });
   const text = spec.events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
@@ -58,12 +62,12 @@ export async function meterRun(scenario) {
     const specs = Array.isArray(scenario.upstream) ? [...scenario.upstream] : null;
     const token = scenario.token ?? '';
     const relay = createRelay({
-      db, now: () => NOW,
+      db, now: () => NOW, rules: scenario.maxBodyBytes ? { ...meter, relay: { ...meter.relay, maxBodyBytes: scenario.maxBodyBytes } } : meter,
       readToken: () => token,
       fetchUpstream: (url, init) => {
         const h = new Headers(init.headers);
         const body = init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : null;
-        sent.push({ url, method: init.method, authorization: h.get('authorization'), beta: h.get('anthropic-beta'), apiKey: h.has('x-api-key'), host: h.get('host'), body });
+        sent.push({ url, method: init.method, authorization: h.get('authorization'), beta: h.get('anthropic-beta'), apiKey: h.has('x-api-key'), host: h.get('host'), names: [...h.keys()].sort(), body });
         try {
           return Promise.resolve(upstreamAnswer(specs ? (specs.shift() ?? scenario.upstream[0]) : (scenario.upstream ?? { kind: 'throw' }), token));
         } catch (e) {
@@ -82,7 +86,7 @@ export async function meterRun(scenario) {
       try {
         json = JSON.parse(text);
       } catch { /* not JSON */ }
-      out.push({ status: res.status, text, json, errorEvent: /^event: error$/m.test(text), headers: Object.fromEntries(res.headers) });
+      out.push({ status: res.status, text, json, errorEvent: /^event: error$/m.test(text), headers: Object.fromEntries(res.headers), headerNames: [...res.headers.keys()].sort() });
     }
     const calls = db.prepare('SELECT run_id, status, usd_nano, source, error FROM calls ORDER BY id').all().map((c) => ({ ...c, usd: Number(c.usd_nano) / 1e9, usd_nano: undefined }));
     const reservations = Number(db.prepare('SELECT COUNT(*) AS n FROM reservations').get().n);

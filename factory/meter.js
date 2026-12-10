@@ -179,6 +179,10 @@ export function pathAllowed(path, method = "POST", rules = meter) {
  * what the body holds, so a body that declares a server-side tool (any `tools[].type` but a missing one, `bodyRules.plainTypes` (`custom`) or a
  * `<name>_<YYYYMMDD>` whose name is a client-executed `bodyRules.clientTools`) or a key in `bodyRules.deniedKeys` (`mcp_servers`) is refused 403: its results
  * are input the body never held, and it may charge per use. A body that is not a JSON object is refused too (fail closed).
+ * Media: an `image` or `document` block (anywhere in the body) whose `source.type` is in `bodyRules.deniedSources` (`url`, `file`: fetched by the API, so a
+ * few bytes can pull a whole window of tokens), or that has no source, is refused 403; a `base64` one is allowed and reported as `media: true`, which
+ * `reservationFor` prices as a full window of input (a PDF's tokens are not bounded by its bytes either).
+ * @returns {{ allowed: boolean, status: number, reason: string, media?: boolean }}
  */
 export function bodyAllowed(body, rules = meter) {
   const b = parse(body);
@@ -193,7 +197,28 @@ export function bodyAllowed(body, rules = meter) {
     const m = typeof type === "string" ? re.exec(type) : null;
     if (!m || !rules.bodyRules.clientTools.includes(m[1])) return no(`tool type ${JSON.stringify(type)} is not allowed`);
   }
-  return { allowed: true, status: 200, reason: "" };
+  const media = mediaIn(b, rules);
+  if (media.refused) return no(media.refused);
+  return { allowed: true, status: 200, reason: "", media: media.found };
+}
+
+/** Walks a body for media blocks: `{ found, refused }` (`refused` is the reason, or null). */
+function mediaIn(root, rules) {
+  const { mediaTypes, deniedSources } = rules.bodyRules;
+  let found = false;
+  const stack = [[root, 0]];
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (!v || typeof v !== "object") continue;
+    if (depth > 64) return { found, refused: "body is nested too deeply" };
+    if (!Array.isArray(v) && mediaTypes.includes(v.type)) {
+      const t = v.source && typeof v.source === "object" ? v.source.type : null;
+      if (t === null || deniedSources.includes(t)) return { found, refused: `${v.type} source ${JSON.stringify(t)} is not allowed` };
+      found = true;
+    }
+    for (const c of Array.isArray(v) ? v : Object.values(v)) stack.push([c, depth + 1]);
+  }
+  return { found, refused: null };
 }
 
 // --- The relay's decisions (PRONTO-3361, the service): meter.ts does the I/O and asks these what to do. ---
@@ -203,31 +228,42 @@ export function errorBody(type, message, extra = {}) {
   return { type: "error", error: { type, message, ...extra } };
 }
 
+const named = (name, list) => list.allow.includes(name) || list.prefixes.some((p) => name.startsWith(p));
+
 /**
- * The headers a forwarded request carries: the caller's, minus `relay.dropHeaders` (its credential, the hop-by-hop ones, the host),
- * with `Authorization` set to `Bearer <token>` (the real credential, which only the relay holds). `anthropic-beta` and every other
- * header pass as they came. `headers` is `[name, value]` pairs; the result is a plain object with lower-case names.
+ * The headers a forwarded request carries: only those `relay.requestHeaders` allows (`content-type`, `anthropic-version`, `anthropic-beta`, `user-agent`, `x-stainless-*` ...),
+ * lower-cased, with `Authorization` set to `Bearer <token>` (the real credential, which only the relay holds). Everything else is left behind: the run key,
+ * the actor's own credentials, forwarding and proxy headers (`x-forwarded-*`, `via`, `x-envoy-*`, `x-real-ip`), and whatever a `Connection` header names.
+ * `headers` is `[name, value]` pairs; the result is a plain object.
  * @returns {Record<string, string>}
  */
 export function forwardHeaders(headers, token, rules = meter) {
   if (typeof token !== "string" || token === "") throw new Error("no credential to forward");
-  const drop = new Set(rules.relay.dropHeaders);
   const out = {};
   for (const [k, v] of headers) {
     const name = String(k).toLowerCase();
-    if (!drop.has(name)) out[name] = String(v);
+    if (named(name, rules.relay.requestHeaders)) out[name] = String(v);
   }
   out.authorization = `Bearer ${token}`;
   return out;
 }
 
-/** The response headers a client gets back: the upstream's, minus the ones the relay's own framing replaces (a re-streamed body is no longer
- * that length or encoding) and the hop-by-hop ones.
+/** The `anthropic-beta` features of a request that `relay.betaDeny` refuses (a feature is denied when it starts with a listed name, such as `files-api-2025-04-14`): the list, empty when none.
+ * @returns {string[]} */
+export function betaDenied(value, rules = meter) {
+  if (typeof value !== "string") return [];
+  return value.split(",").map((f) => f.trim().toLowerCase()).filter((f) => f && rules.relay.betaDeny.some((d) => f.startsWith(d)));
+}
+
+/** The response headers a client gets back: only those `relay.responseHeaders` allows (content type, request id, retry hints, cache control, the rate-limit family); the
+ * organization id and the relay's own framing (length, encoding) stay behind.
  * @returns {Record<string, string>} */
-export function responseHeaders(headers) {
-  const drop = new Set(["content-length", "content-encoding", "transfer-encoding", "connection", "keep-alive", "set-cookie"]);
+export function responseHeaders(headers, rules = meter) {
   const out = {};
-  for (const [k, v] of headers) if (!drop.has(String(k).toLowerCase())) out[String(k).toLowerCase()] = String(v);
+  for (const [k, v] of headers) {
+    const name = String(k).toLowerCase();
+    if (named(name, rules.relay.responseHeaders)) out[name] = String(v);
+  }
   return out;
 }
 
@@ -254,7 +290,8 @@ export function reservationFor(bodyText, bodyBytes, prices = pricesJson, day = n
   const b = parse(bodyText);
   if (typeof b.model !== "string") return { ok: false, status: 400, error: errorBody("invalid_request_error", "model is required") };
   try {
-    const worst = worstCaseUsd({ bodyBytes, maxTokens: b.max_tokens }, b.model, prices, day, rules);
+    const bytes = allowed.media ? Math.max(bodyBytes, (Object.hasOwn(rules.contextTokens, b.model) ? rules.contextTokens[b.model] : 0)) : bodyBytes;
+    const worst = worstCaseUsd({ bodyBytes: bytes, maxTokens: b.max_tokens }, b.model, prices, day, rules);
     return { ok: true, model: b.model, stream: b.stream === true, worst };
   } catch (e) {
     return { ok: false, status: 400, error: errorBody("invalid_request_error", e.message) };

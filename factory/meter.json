@@ -40,6 +40,14 @@
         ],
         "deniedKeys": [
             "mcp_servers"
+        ],
+        "mediaTypes": [
+            "image",
+            "document"
+        ],
+        "deniedSources": [
+            "url",
+            "file"
         ]
     },
     "contextTokens": {
@@ -96,24 +104,39 @@
     "relay": {
         "upstream": "https://api.anthropic.com",
         "maxBodyBytes": 33554432,
-        "dropHeaders": [
-            "host",
-            "authorization",
-            "x-api-key",
-            "content-length",
-            "connection",
-            "keep-alive",
-            "proxy-authorization",
-            "proxy-connection",
-            "te",
-            "trailer",
-            "transfer-encoding",
-            "upgrade",
-            "accept-encoding",
-            "x-forwarded-for",
-            "x-forwarded-host",
-            "x-forwarded-proto",
-            "x-envoy-original-path"
+        "requestHeaders": {
+            "allow": [
+                "content-type",
+                "accept",
+                "anthropic-version",
+                "anthropic-beta",
+                "user-agent",
+                "x-app",
+                "anthropic-dangerous-direct-browser-access"
+            ],
+            "prefixes": [
+                "x-stainless-"
+            ]
+        },
+        "responseHeaders": {
+            "allow": [
+                "content-type",
+                "request-id",
+                "retry-after",
+                "x-should-retry",
+                "cache-control",
+                "x-accel-buffering"
+            ],
+            "prefixes": [
+                "anthropic-ratelimit-"
+            ]
+        },
+        "betaDeny": [
+            "files-api",
+            "mcp-client",
+            "code-execution",
+            "web-fetch",
+            "skills"
         ],
         "ratelimitPrefix": "anthropic-ratelimit-unified-",
         "charsPerToken": 4,

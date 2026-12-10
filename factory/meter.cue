@@ -32,6 +32,11 @@ package factory
 		plainTypes: [...string]
 		clientTools: [...string]
 		deniedKeys: [...string]
+		// Media blocks (`image`, `document`, anywhere in the body): a token count the body's size does not bound. A `source.type` in
+		// `deniedSources` (`url`, `file`: the API fetches it, a few bytes of body can pull a whole window) is refused 403; a `base64` one is
+		// priced as a full context window of input.
+		mediaTypes: [...string]
+		deniedSources: [...string]
 	}
 	// The spend scopes a call is admitted against, in the order a refusal names them.
 	scopes: ["attempt", "issue", "week"]
@@ -43,7 +48,12 @@ package factory
 	relay: {
 		upstream:     =~"^https://[a-z0-9.-]+$"
 		maxBodyBytes: int & >0
-		dropHeaders: [...=~"^[a-z0-9-]+$"]
+		// Allow-lists: a request header passes only when named in `requestHeaders.allow` or starting with one of its `prefixes`, a response header
+		// likewise through `responseHeaders` (the run key, the actor's credentials, forwarding and proxy headers never do, nor do headers
+		// a Connection header names). `betaDeny` are `anthropic-beta` feature prefixes the call is refused 403 for: they pull inputs the body does not bound.
+		requestHeaders: {allow: [...=~"^[a-z0-9-]+$"], prefixes: [...=~"^[a-z0-9-]+$"]}
+		responseHeaders: {allow: [...=~"^[a-z0-9-]+$"], prefixes: [...=~"^[a-z0-9-]+$"]}
+		betaDeny: [...=~"^[a-z0-9-]+$"]
 		ratelimitPrefix: =~"^[a-z0-9-]+$"
 		charsPerToken:   int & >0
 		weekDays:        int & >0
@@ -109,11 +119,21 @@ meter: #Meter & {
 		toolType: "^([a-z][a-z0-9_]*)_[0-9]{8}$"
 		clientTools: ["bash", "text_editor", "computer", "memory"]
 		deniedKeys: ["mcp_servers"]
+		mediaTypes: ["image", "document"]
+		deniedSources: ["url", "file"]
 	}
 	relay: {
 		upstream:     "https://api.anthropic.com"
 		maxBodyBytes: 33554432
-		dropHeaders: ["host", "authorization", "x-api-key", "content-length", "connection", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "accept-encoding", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-envoy-original-path"]
+		requestHeaders: {
+			allow: ["content-type", "accept", "anthropic-version", "anthropic-beta", "user-agent", "x-app", "anthropic-dangerous-direct-browser-access"]
+			prefixes: ["x-stainless-"]
+		}
+		responseHeaders: {
+			allow: ["content-type", "request-id", "retry-after", "x-should-retry", "cache-control", "x-accel-buffering"]
+			prefixes: ["anthropic-ratelimit-"]
+		}
+		betaDeny: ["files-api", "mcp-client", "code-execution", "web-fetch", "skills"]
 		ratelimitPrefix: "anthropic-ratelimit-unified-"
 		charsPerToken:   4
 		weekDays:        7

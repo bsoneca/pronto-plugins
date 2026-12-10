@@ -195,7 +195,7 @@ cases: {
 		{call: "factorymeter.bodyAllowed", args: [{model: "claude-opus-5-5", max_tokens: 10, tools: [{name: "web_search", type: "web_search_20250305"}]}], expect: {allowed: false, status: 403, reason: "tool type \"web_search_20250305\" is not allowed"}},
 		{call: "factorymeter.bodyAllowed", args: ["{\"tools\":[{\"type\":\"code_execution_20250522\",\"name\":\"code_execution\"}]}"], holds: {allowed: false, status: 403}, why: "text bodies too"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, mcp_servers: [{type: "url", url: "https://example.invalid", name: "x"}]}], holds: {allowed: false, status: 403}},
-		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{name: "Read", input_schema: {type: "object"}}, {type: "custom", name: "x", input_schema: {type: "object"}}, {type: "bash_20250124", name: "bash"}]}], expect: {allowed: true, status: 200, reason: ""}, why: "client tools: no type, custom, or the client-executed Anthropic ones"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{name: "Read", input_schema: {type: "object"}}, {type: "custom", name: "x", input_schema: {type: "object"}}, {type: "bash_20250124", name: "bash"}]}], expect: {allowed: true, status: 200, reason: "", media: false}, why: "client tools: no type, custom, or the client-executed Anthropic ones"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10}], holds: {allowed: true}},
 		{call: "factorymeter.bodyAllowed", args: ["not json"], holds: {allowed: false, status: 403}, why: "fail closed"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: "web_search_20250305"}], holds: {allowed: false, status: 403}},
