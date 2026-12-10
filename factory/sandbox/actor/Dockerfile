@@ -2,7 +2,9 @@
 # Built from the repository root, with the trimmed pronto context (git archive of origin/main, see pronto-context.sh):
 #   factory/sandbox/actor/pronto-context.sh <pronto-checkout> <ctx-dir>
 #   docker build -f factory/sandbox/actor/Dockerfile --build-context pronto=<ctx-dir> \
-#     -t localhost:5001/pronto-factory-actor:local .
+#     -t localhost:5000/pronto-factory-actor:local .
+# then `docker push` it through `kubectl -n pronto-factory-registry port-forward svc/factory-registry 5000:5000` (README, in-cluster registry);
+# the actor image ref is localhost:30500/pronto-factory-actor@sha256:<digest>.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 ARG TARGETARCH

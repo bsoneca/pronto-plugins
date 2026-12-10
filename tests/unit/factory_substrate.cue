@@ -244,6 +244,49 @@ cases: {
 			}
 		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"},
 	]}
+	"factory substrate: an image ref must be on the in-cluster registry host and carry a digest": {suite: "factory", steps: [
+		{call: "factoryrun.assertRegistryRef", args: [fy.substrate.actorImage, fy.substrate.registry], expect: fy.substrate.actorImage, why: "the committed ref"},
+		{call: "factoryrun.assertRegistryRef", args: ["localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.registry], throws: "must start with localhost:30500/"},
+		{call: "factoryrun.assertRegistryRef", args: ["localhost:30500/pronto-factory-actor:local", fy.substrate.registry], throws: "must carry @sha256"},
+		{call: "factoryrun.assertRegistryRef", args: ["ghcr.io/x/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.registry], throws: "must start with localhost:30500/"},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"], throws: "in-cluster registry"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.workerPools.a], throws: "in-cluster registry"},
+	]}
+	"factory substrate: the registry is one replica on a PVC behind a NodePort, non-root, with no hostPath": {suite: "factory", steps: [
+		{call: "factoryrun.registryManifests", args: [fy.substrate.registry]},
+		{keep: "m"},
+		{get: "length", expect: 4},
+		{use: "m"},
+		{pick: ["0.kind", "1.kind", "2.kind", "3.kind"], expect: ["Namespace", "PersistentVolumeClaim", "Deployment", "Service"]},
+		{use: "m"},
+		{get: "1", holds: {spec: resources: requests: storage: fy.substrate.registry.pvcSize}},
+		{use: "m"},
+		{get: "2", holds: {
+			spec: {
+				replicas: 1
+				strategy: type: "Recreate"
+				template: spec: {
+					securityContext: {runAsNonRoot: true, runAsUser: fy.substrate.registry.uid}
+					containers: [{image: fy.substrate.registry.image}]
+					volumes: [{persistentVolumeClaim: claimName: fy.substrate.registry.name}]
+				}
+			}
+		}},
+		{use: "m"},
+		{get: "3", holds: {spec: {type: "NodePort", ports: [{port: 5000, nodePort: 30500}]}}},
+		{use: "m"},
+		{matches: "^(?![\\s\\S]*hostPath)", why: "no host path anywhere"},
+	]}
+	"factory substrate: every node pulls the registry host over plain HTTP": {suite: "factory", steps: [
+		{call: "factoryrun.registryNodeHosts", args: [fy.substrate.registry], holds: {
+			path:    "/etc/containerd/certs.d/localhost:30500/hosts.toml"
+			content: "server = \"http://localhost:30500\"\n\n[host.\"http://localhost:30500\"]\n  capabilities = [\"pull\", \"resolve\"]\n"
+		}},
+	]}
+	"factory substrate: up applies the registry before the pools and actor templates that pull from it": {suite: "factory", steps: [
+		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "registry-nodes", "worker-pools", "actor-templates"]},
+		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "registry-nodes", "worker-pools", "actor-templates"], why: "no registry block, none applied"},
+	]}
 	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
 		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl], expect: null, why: "same"},
 		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: "containers[0].image", why: "image differs"},

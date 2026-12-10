@@ -43,6 +43,8 @@ import {
   parseNodeStatuses,
   planMultiNodeActors,
   POST_BUDGET_MIN,
+  registryManifests,
+  registryNodeHosts,
   SETUP_BUDGET_MIN,
   substrate as substrateCfg,
   tokenMarginMs,
@@ -1047,6 +1049,31 @@ async function cmdStatus(): Promise<number> {
   return 0;
 }
 
+/** Applies the in-cluster registry (substrate.cue `registry`) and waits for it: the pools and actor templates pull from it. */
+async function applyRegistry(transport: "host" | "colima", profile: string) {
+  const r = substrateCfg.registry;
+  for (const m of registryManifests(r)) {
+    const res = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(m) });
+    if (!res.ok) throw new Error(`failed to apply registry ${m.kind}: ${res.stderr.trim()}`);
+  }
+  const wait = await runKubectl(transport, profile, [
+    "-n", r.namespace, "rollout", "status", `deployment/${r.name}`, "--timeout=180s",
+  ]);
+  if (!wait.ok) throw new Error(`registry did not become Ready: ${wait.stderr.trim()}`);
+}
+
+/** Writes containerd's hosts.toml for the registry on every kind node (a running containerd reads it on the next pull; no restart). */
+async function applyRegistryNodeHosts(profile: string, nodeNames: string[]) {
+  const { path, content } = registryNodeHosts(substrateCfg.registry);
+  for (const node of nodeNames) {
+    const res = await runCmd("colima", [
+      "ssh", "--profile", profile, "--",
+      "docker", "exec", "-i", node, "sh", "-c", `mkdir -p ${shellQuote(dirname(path))} && cat > ${shellQuote(path)}`,
+    ], { stdinText: content, timeoutMs: 30_000 });
+    if (!res.ok) throw new Error(`failed to write ${path} on ${node}: ${res.stderr.trim()}`);
+  }
+}
+
 /** Command: `up` */
 async function cmdUp(): Promise<number> {
   const profile = substrateCfg.vm.profile;
@@ -1078,6 +1105,9 @@ async function cmdUp(): Promise<number> {
     throw new Error(`need >= 2 Ready worker nodes, got ${nodes.readyWorkers}`);
   }
   await ensureNamespaceAndAtespace(transport, profile);
+  // upOrder (substrate.js): the registry and the nodes' hosts.toml come before the pools and templates that pull from it.
+  await applyRegistry(transport, profile);
+  await applyRegistryNodeHosts(profile, JSON.parse(nodesRes.stdout).items.map((n: { metadata: { name: string } }) => n.metadata.name));
 
   for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
     const wp = workerPoolManifest(pool, substrateCfg.workerImage);

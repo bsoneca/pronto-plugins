@@ -71,8 +71,21 @@
             "system-roots.ate.dev"
         ]
     },
-    "workerImage": "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
-    "actorImage": "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0",
+    "registry": {
+        "image": "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373",
+        "namespace": "pronto-factory-registry",
+        "name": "factory-registry",
+        "replicas": 1,
+        "port": 5000,
+        "nodePort": 30500,
+        "pvcSize": "40Gi",
+        "uid": 1000,
+        "pull": "localhost:30500",
+        "push": "localhost:5000",
+        "portForward": "factory-registry"
+    },
+    "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
+    "actorImage": "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0",
     "workerPools": {
         "a": {
             "name": "factory-worker-a",

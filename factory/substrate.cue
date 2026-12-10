@@ -20,6 +20,23 @@ import "strings"
 	mountDir:  string & =~"^[a-z0-9][a-z0-9_-]*$"
 }
 
+// The in-cluster image registry (PRONTO-3374): every node pulls `pull`/<name>@sha256:... over plain HTTP through the NodePort.
+#Registry: {
+	image:     #ImageDigestRef
+	namespace: string & =~"^[a-z0-9-]+$"
+	name:      string & =~"^[a-z0-9-]+$"
+	replicas:  1
+	port:      int & >=1 & <=65535
+	nodePort:  int & >=30000 & <=32767
+	pvcSize:   string & =~"^[0-9]+(Mi|Gi|Ti)$"
+	uid:       int & >=1
+	// Host:port containerd on every node pulls from (a plain-HTTP localhost registry).
+	pull: string & =~"^localhost:[0-9]+$"
+	// Host:port the operator pushes to, through `kubectl port-forward` to the Service.
+	push:        string & =~"^localhost:[0-9]+$"
+	portForward: string & =~"^[a-z0-9-]+$"
+}
+
 #SubstrateKind: {
 	clusterName:              string & =~"^[a-z0-9-]+$"
 	apiVersion:               "kind.x-k8s.io/v1alpha4"
@@ -30,7 +47,7 @@ import "strings"
 	ipFamily:                 "ipv4"
 	serializeImagePulls:      false
 	maxParallelImagePulls:    #PositiveInt
-	registryHost:             string
+	registryHost:             string // the node-local kind-registry that bootstrapped the cluster; images are pulled from `registry.pull`
 	registryContainerName:    string
 	registryInternalEndpoint: string
 	minReadyWorkers:          int & >=2
@@ -107,8 +124,11 @@ import "strings"
 		names:      [string, ...string]
 	}
 
-	workerImage: #ImageDigestRef
-	actorImage:  #ImageDigestRef
+	registry: #Registry
+
+	// Images come from the in-cluster registry only: a ref on another host (the old localhost:5001) is refused.
+	workerImage: #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
+	actorImage:  #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
 
 	workerPools: {
 		a: #SubstratePool
@@ -255,8 +275,22 @@ substrate: #Substrate & {
 		names: ["egress-mitm.ate.dev", "system-roots.ate.dev"]
 	}
 
-	workerImage: "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
+	registry: {
+		image:       "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373" // registry:2, the multi-arch index
+		namespace:   "pronto-factory-registry"
+		name:        "factory-registry"
+		replicas:    1
+		port:        5000
+		nodePort:    30500
+		pvcSize:     "40Gi"
+		uid:         1000
+		pull:        "localhost:30500"
+		push:        "localhost:5000"
+		portForward: "factory-registry"
+	}
+
+	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
 
 	workerPools: {
 		a: {

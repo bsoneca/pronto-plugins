@@ -5,6 +5,9 @@
 # uncommitted file, no .env*, key, .claude, .omc or .codex folder can come along. The app's folder and the small
 # folders its gate reads are kept (apps/studio too: a unit suite runs its release-cron); the rest of the repository (parked/, forks/ and the other apps) is not sent.
 # Sops-encrypted secrets files are left out too: the gate never decrypts them.
+# After it: build with `-t localhost:5000/pronto-factory-actor:local`, run
+#   kubectl -n pronto-factory-registry port-forward svc/factory-registry 5000:5000   (in the VM)
+# and `docker push` that tag to the in-cluster registry; nodes pull localhost:30500/pronto-factory-actor@sha256:<digest> (factory/README.md).
 set -euo pipefail
 
 checkout=${1:?usage: pronto-context.sh <pronto-checkout> <out-dir>}
@@ -44,3 +47,4 @@ fi
 
 git -C "$checkout" rev-parse "$ref" > "$out/.pronto-context-commit"
 echo "pronto context: $(cat "$out/.pronto-context-commit") -> $out ($(du -sh "$out" | cut -f1))"
+echo "next: docker build ... -t localhost:5000/pronto-factory-actor:local ., then docker push it through the registry port-forward (factory/sandbox/actor/Dockerfile)"
