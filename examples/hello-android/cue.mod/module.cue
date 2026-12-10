@@ -1,6 +1,6 @@
 module: "github.com/bsoneca/hello-android@v0"
 language: {
-	version: "v0.16.1"
+	version: "v0.18.0"
 }
 deps: {
 	"github.com/bonisoft3/bayt@v0": {
