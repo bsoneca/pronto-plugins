@@ -1965,7 +1965,7 @@ def runtime-dir-1-36 []: nothing -> string {
 	$d
 }
 
-# The 1.37 runtime and module (module v1.37.1 and v1.37.0 name the 1.37.0 tool): PRONTO_RUNTIME_1_37 (ci installs it), else mise's.
+# The 1.37 runtime and module (module v1.37.1 names the 1.37.0 tool; module v1.37.0 names 1.36.0, never pinned): PRONTO_RUNTIME_1_37 (ci installs it), else mise's.
 def runtime-dir-1-37 []: nothing -> string {
 	let d = if ($env.PRONTO_RUNTIME_1_37? | is-not-empty) { $env.PRONTO_RUNTIME_1_37 } else { ^mise where "github:bonisoft3/pronto@1.37.0" | str trim }
 	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.37.0 at ($d): set PRONTO_RUNTIME_1_37 or install github:bonisoft3/pronto@1.37.0"
