@@ -13,7 +13,7 @@ const hold_seconds = 3600
 # How long the collector's lock holds without a renewal before it is taken for a dead collector's. A whole prune (the
 # cluster read, the keep tags, the garbage collection of a 20G registry and its restart) took several minutes on the node,
 # and the collector renews the lock between its phases, so ten minutes is a margin over the whole of it, while
-# a collector killed mid-prune blocks the node's releases for ten minutes, not an hour (a release waits 180 s for it). A lock
+# a collector killed mid-prune blocks the node's releases for ten minutes, not an hour (a release waits out a collection, see `lease-acquire`). A lock
 # an older engine wrote (leaseDurationSeconds 3600) is honoured for the hold it states, admission and takeover alike.
 const lock_hold_seconds = 600
 # A renewal is refused this close to the end of the lock's hold: a release that reads the lock at the hold's end must not slip in
@@ -326,9 +326,11 @@ export def lock-release [build: record, holder: string] {
 }
 
 # A release's lease on the registry, taken before it pushes: its own Lease (labelled in the one call that makes it), then a
-# look for the collector's lock, waited out (a collection is minutes) and else a failure, since a push under a collection
-# could lose its layers.
-export def lease-acquire [build: record, app: string, namespace: string, --wait: int = 180]: nothing -> string {
+# look for the collector's lock, waited out and else a failure, since a push under a collection could lose its layers. Releases of
+# different apps run in parallel on the node, so another app's collection can begin after this release started: the wait is as long as
+# a collection may run (`gc_max`, 3600 s, which the renewer stops it at) plus the lock's hold (600 s), so a live collector never
+# fails a release, and a dead one is taken over at the hold's end.
+export def lease-acquire [build: record, app: string, namespace: string, --wait: int = 4200]: nothing -> string {
 	let ns = $build.registry.namespace
 	let name = $"registry-lease-($namespace)-(random chars --length 6 | str lowercase)"
 	let made = (kubectl-stdin create (lease-object $name $ns $name true $hold_seconds))
