@@ -332,9 +332,13 @@ def test_a_preview_cannot_take_the_production_host [] {
 	}
 	let ok = (cue-in export ./node/engine/tests/refused -e previewOwnHost --out json)
 	assert equal $ok.exit_code 0 $ok.stderr
-	for e in [previewDefaultHostIsProduction previewOriginIsProduction] {
-		assert (refused $e | str contains "_preview") $e
+	# each rule is held by a case of its own: the host cases carry another origin, so the origin rule cannot be what refuses them
+	for e in [previewDefaultHostIsProduction previewOwnHostIsProductionApartFromOrigin] {
+		let r = (refused $e)
+		assert ($r | str contains "_previewHostIsNotProduction") $"($e): ($r)"
+		assert (not ($r | str contains "_previewOriginIsNotProduction")) $"($e) was refused by the origin rule too: ($r)"
 	}
+	assert ((refused previewOriginIsProduction) | str contains "_previewOriginIsNotProduction") "previewOriginIsProduction"
 	let long = (cue-in export ./node/engine/tests/refused -e hostMaxLength --out json)
 	assert equal $long.exit_code 0 $long.stderr
 }

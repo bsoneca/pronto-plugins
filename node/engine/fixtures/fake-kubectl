@@ -154,11 +154,13 @@ if verb == "patch" and len(args) > 1 and args[1] == "lease":
         time.sleep(int(read("lease_patch_slow")))
     if exists("lease_patch_fail"):
         fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
-    if exists("lease_patch_fail_from") or exists("lease_patch_fail_once") or exists("lease_patch_notfound_from"):
+    if exists("lease_patch_fail_from") or exists("lease_patch_fail_once") or exists("lease_patch_notfound_from") or exists("lease_patch_conflict_from"):
         n = int(read("lease_patch_count", "0")) + 1
         open(d + "/lease_patch_count", "w").write(str(n))
         if exists("lease_patch_fail_from") and n >= int(read("lease_patch_fail_from")):
             fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
+        if exists("lease_patch_conflict_from") and n >= int(read("lease_patch_conflict_from")):
+            fail(f'Error from server (Conflict): Operation cannot be fulfilled on leases.coordination.k8s.io "{args[2]}": the object has been modified; please apply your changes to the latest version and try again')
         if exists("lease_patch_fail_once") and n == int(read("lease_patch_fail_once")):
             fail("Error from server (ServiceUnavailable): the server is currently unable to handle the request")
         if exists("lease_patch_notfound_from") and n >= int(read("lease_patch_notfound_from")) and os.path.exists(lease_path(args[2])):

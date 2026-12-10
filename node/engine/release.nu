@@ -1628,6 +1628,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 					# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
 					let verdict = if $ns_lease == "" { "ours" } else { nslease verdict $ns $ns_lease }
 					if $verdict == "ours" {
+						# the Lease is renewed before the patch, not after it: a release that stalled past its Lease may have lost the namespace in the
+						# meantime, and a patch made then would be another release's Cluster put back to this one's image
+						if $ns_lease != "" {
+							let renewed = (try { nslease renew $ns $ns_lease; null } catch {|e| $e.msg })
+							if $renewed != null { error make {msg: $"($waited.msg); the pronto-release Lease of ($ns) could not be renewed, so ($previous_image) was not put back: ($renewed)"} }
+						}
 						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
 						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
 						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
@@ -1863,7 +1869,10 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 		error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 	}
 	# The rollout is done and the lease is not released: the release says so as a failure (the stale lease holds the registry's collection until it expires).
-	if $lease_failure != null { error make {msg: $"the release completed, but the registry lease ($lease) was not released: ($lease_failure)"} }
+	if $lease_failure != null {
+		if $check { error make {msg: $"the check completed and released nothing, but the registry lease ($lease) was not released: ($lease_failure)"} }
+		error make {msg: $"the release completed, but the registry lease ($lease) was not released: ($lease_failure)"}
+	}
 }
 
 # The text of a caught error: its msg and, for an external command's failure, what nushell keeps outside msg. A command that could not
@@ -2132,7 +2141,6 @@ def main [
 						let why = $"the registry lease ($lease) was not released: ($lease_failure)"
 						$maintenance = $why
 						# a check released nothing: the live release's record says nothing of it, so no outcome is written there
-						if not $check { try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" } }
 					}
 					if $live and $body_failure == null {
 						$maintenance = (settle-maintenance $node $lease $holder $pruned.failure $pruned.pending)
