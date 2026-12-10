@@ -36,6 +36,7 @@ bin/pronto-factory substrate run <KEY> [--repo <path>] [--cap <usd>] [--ledger-d
 ## Files
 
 - [`prices.cue`](prices.cue) / [`prices.json`](prices.json) — dated list prices (CUE source of truth, verified by unit case).
+- [`meter.cue`](meter.cue) / [`meter.json`](meter.json) / [`meter.js`](meter.js) — the meter relay's rules (PRONTO-3361): worst-case reservation, cap admission (a call exactly at a cap is admitted), usage from JSON and SSE, settlement (no usage settles at worst case), run keys, allowed paths (`HEAD /api/hello` answered locally). Pure; the relay service comes later.
 - [`config.cue`](config.cue) / [`config.json`](config.json) — spend caps, VM & job sizes, admit/evict thresholds, egress allow-list, slot weight.
 - [`substrate.cue`](substrate.cue) / [`substrate.json`](substrate.json) — multi-node `kind` cluster, `WorkerPool`, `ActorTemplate`, least-privilege `EgressPolicy`, and isolation thresholds.
 - [`substrate.js`](substrate.js) / [`substrate.ts`](substrate.ts) — pure manifest/placement/isolation logic & effectful multi-node CLI (`status`, `up`, `provision-secret`, `verify-isolation`, `run`).

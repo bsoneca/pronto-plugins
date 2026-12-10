@@ -91,6 +91,7 @@ jobs:
           sayt --script tools.nu cue vet -c=false ./devflow
           sayt --script tools.nu cue vet -c ./factory
           sayt --script tools.nu cue export ./factory -e prices --out json | diff - factory/prices.json
+          sayt --script tools.nu cue export ./factory -e meter --out json | diff - factory/meter.json
           sayt --script tools.nu cue vet -c ./harness
           sayt --script tools.nu cue vet -c -t scenarios=true ./harness/export
           sayt --script tools.nu cue vet -c ./graph

@@ -6,6 +6,7 @@ import {
   buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
   planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
 } from '../../factory/publish.js';
+import { meter, settleCall, usageFromSse } from '../../factory/meter.js';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
@@ -113,6 +114,21 @@ function canonSame(a, b) {
 /** Whether the committed prices.json is what factory/prices.cue exports. */
 export function pricesSame(exported) {
   return canonSame(exported, prices);
+}
+
+/** Whether the committed meter.json is what factory/meter.cue exports. */
+export function meterSame(exported) {
+  return canonSame(exported, meter);
+}
+
+/** The models the meter has a window for and `prices` has no entry for. */
+export function modelsUnpriced() {
+  return Object.keys(meter.contextTokens).filter((m) => !Object.hasOwn(prices, m));
+}
+
+/** What a streamed response settles at: its events' usage priced, or `worst` when the stream never finished. */
+export function settleStream(events, model, worst) {
+  return settleCall({ usage: usageFromSse(events), model, worst });
 }
 
 /** Whether the committed config.json is what factory/config.cue exports. */
