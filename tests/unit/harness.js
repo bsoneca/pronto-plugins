@@ -511,10 +511,13 @@ export async function slowOf(slowEnv, fromGate = false) {
 
 // The rehearsal's plan (select.ts rehearsalPlan, PRONTO-3381) on plain data, and the runner's ONLY selection (onlySelection).
 import { rehearsalPlan, onlySelection as onlySel } from "../../harness/files/tests/scenarios/select.ts";
+import { migrationDirs as defaultMigs } from "../../harness/files/tests/scenarios/migrations.ts";
 const rec = (commit, over = {}) => ({ commit, tree: "t", rehearsal: "r1", env: "e", steps: "s", served: ["GET /"], assets: {}, ...over });
 // Three scenarios a, b, c, each last green at base `b1`, steps and env as now, last full run an hour ago: `over` changes the input.
+// The caller passes migrationDirs(root) (here an app with no check-inputs.json: the defaults); `migrations: null` is a caller that gave none.
 const planAll = (over = {}) => {
   const r = rehearsalPlan({
+    migrations: defaultMigs("/nonexistent-app"),
     scenarios: [{ id: "a" }, { id: "b" }, { id: "c" }],
     records: { a: rec("b1"), b: rec("b1"), c: rec("b1") },
     greenRehearsals: ["r1"],
@@ -525,6 +528,7 @@ const planAll = (over = {}) => {
     lastFull: { at: "2026-12-09T11:00:00Z", releases: 1 },
     now: "2026-12-09T12:00:00Z",
     ...over,
+    ...(over.migrations === null ? { migrations: undefined } : {}),
   });
   return { run: r.run, skip: r.skip, full: r.full, why: r.why };
 };
@@ -584,7 +588,7 @@ export async function ledgerRun(env, ran, failed, opts = {}) {
     await Deno.remove(dir, { recursive: true });
   }
 }
-import { migrationDirs as migDirs } from "../../harness/files/tests/scenarios/select.ts";
+import { migrationDirs as migDirs } from "../../harness/files/tests/scenarios/migrations.ts";
 // migrationDirs on an app folder holding `.pronto/check-inputs.json` with `text` (null: no file).
 export async function migrationDirsOf(text) {
   const dir = await Deno.makeTempDir({ dir: await Deno.realPath(Deno.env.get("TMPDIR") ?? "/tmp") });

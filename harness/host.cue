@@ -22,6 +22,7 @@ _verdict:    _ @embed(file="files/tests/scenarios/verdict.ts", type=text)
 _load:       _ @embed(file="files/tests/scenarios/load.ts", type=text)
 _gap:        _ @embed(file="files/tests/scenarios/gap.ts", type=text)
 _stack:      _ @embed(file="files/tests/scenarios/stack.ts", type=text)
+_migrations: _ @embed(file="files/tests/scenarios/migrations.ts", type=text)
 _slow:       _ @embed(file="files/tests/slow.ts", type=text)
 _upgrade:    _ @embed(file="files/tests/gate/upgrade-from-released.ts", type=text)
 
@@ -49,6 +50,7 @@ _upgrade:    _ @embed(file="files/tests/gate/upgrade-from-released.ts", type=tex
 			"tests/scenarios/load.ts": {seed: false, text: _load}
 			"tests/scenarios/gap.ts": {seed: false, text: _gap}
 			"tests/scenarios/stack.ts": {seed: false, text: _stack}
+			"tests/scenarios/migrations.ts": {seed: false, text: _migrations}
 			"tests/slow.ts": {seed: false, text: _slow}
 		}
 	}
