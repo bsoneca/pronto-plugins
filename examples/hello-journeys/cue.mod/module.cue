@@ -1,6 +1,6 @@
 module: "github.com/bsoneca/hello-journeys@v0"
 language: {
-	version: "v0.18.0"
+	version: "v0.16.1"
 }
 deps: {
 	"github.com/bonisoft3/bayt@v0": {
