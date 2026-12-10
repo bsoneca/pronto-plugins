@@ -249,3 +249,26 @@ usageRefused: {
 	risingEngine: ((#DevFlow & {usage: stages: [{from: 70, engineers: 1}, {from: 85, engineers: 2}]}).usage == _|_) & true
 	overHundred:  ((#DevFlow & {usage: stages: [{from: 101, engineers: 0}]}).usage == _|_) & true
 }
+
+// A Buzz block (PRONTO-3398): a route names a declared channel, a key is 64 hex digits, the secret is a devflow/secrets.*.enc.yaml.
+_buzzUuid: "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d"
+_buzzKey:  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+// Each value is a default, so a refusal below overrides one.
+_buzzOk: {relay: *"wss://buzz.example.com" | _, bot: {pubkey: _buzzKey, name: "flow"}, owner: *_buzzKey | _, secret: *"devflow/secrets.buzz.enc.yaml" | _, channels: dev: _buzzUuid, routes: {prMerged: "dev", released: *"dev" | _}}
+_buzz:           #Buzz & _buzzOk
+buzz: {
+	routed:     _buzz.routes.prMerged & "dev"
+	secret:     _buzz.secret & "devflow/secrets.buzz.enc.yaml"
+	listens:    _buzz.listen & ["dev"]
+	model:      _buzz.model & "sonnet"
+	files:      _buzz.fileIssues & {perDay: 5, state: "Backlog", label: "buzz"}
+	// Issues the bot files for the owner go through the board at high priority (the owner, 2026-12-09).
+	priority: _buzz.fileIssues.priority & "P1"
+	undeclared: ((#Buzz & {_buzzOk, routes: released: "ops"}).routes.released == _|_) & true
+	shortKey:   ((#Buzz & {_buzzOk, owner: "0123abcd"}).owner == _|_) & true
+	badSecret:  ((#Buzz & {_buzzOk, secret: "secrets/buzz.yaml"}).secret == _|_) & true
+	badPeer:    ((#Buzz & {_buzzOk, peers: [{name: "a b", pubkey: _buzzKey, why: "x"}]}).peers == _|_) & true
+	perDay:     (#Buzz & {_buzzOk, fileIssues: perDay: 3}).fileIssues.perDay & 3
+	noPerDay:   ((#Buzz & {_buzzOk, fileIssues: perDay: 0}).fileIssues == _|_) & true
+	notWss:     ((#Buzz & {_buzzOk, relay: "https://buzz.example.com"}).relay == _|_) & true
+}

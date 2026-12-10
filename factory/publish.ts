@@ -3,10 +3,10 @@
 import { join } from "node:path";
 import { redactSecrets } from "./run.js";
 import {
-  buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prEditArgs,
+  buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, ghKeychainService, parseGithubRemote, planPublish, prCreateArgs, prEditArgs,
   planHoldSteps, prViewHeldArgs, pushArgs,
 } from "./publish.js";
-import { childEnvFrom } from "./substrate.js";
+import { childEnvFrom, substrate } from "./substrate.js";
 
 const RUN_TIMEOUT_MS = 120_000;
 
@@ -45,11 +45,14 @@ async function run(
 export type PublishResult = { ok: boolean; published: boolean; action: string; pr: number | null; pushedHead: string | null; reason: string | null };
 
 /** Pushes `branch` (already verified at `verifiedHead` in `verifyClone`) and opens or updates its PR. Never throws: a failure is `ok: false`.
- * The token is never read into a log: the factory's scoped Keychain token goes only to the child's GIT_ASKPASS / GH_TOKEN env.
- * Without that item the publish fails closed, unless the controller's PRONTO_FACTORY_ALLOW_GH_FALLBACK=1 lets git ask `gh auth git-credential`. */
+ * The token is never read into a log: the factory's scoped token goes only to the child's GIT_ASKPASS / GH_TOKEN env.
+ * It is read from a file (`ghTokenFile`, else PRONTO_FACTORY_GH_TOKEN_FILE: a mounted Secret in the cluster); only when neither is set, on a Mac,
+ * from the Keychain item. Without a fine-grained token the publish fails closed ("no scoped token"); gh's own login is never used. */
 export async function publishVerified(o: {
   repoDir: string; verifyClone: string; key: string; title: string; branch: string; verifiedHead: string; actor2Head: string | null;
   lastPushedHead: string | null; noPublish: boolean; claudeToken: string;
+  /** File holding the scoped GitHub token (a mounted Secret); defaults to PRONTO_FACTORY_GH_TOKEN_FILE. */
+  ghTokenFile?: string;
   /** Stops the publish (the controller's publish phase deadline, eviction, a signal): children are killed. */
   signal?: AbortSignal;
   /** Called right after a successful push, so a later failure or a signal still records the pushed head. */
@@ -66,25 +69,28 @@ export async function publishVerified(o: {
     const ghRepo = remote.ok ? parseGithubRemote(remote.stdout.trim()) : null;
     if (!ghRepo) return fail("origin is not a GitHub remote");
 
-    // Credentials: the factory's scoped token from the Keychain. Without it the publish fails closed (gh's own login is the owner's broad token),
-    // unless the controller's own environment sets PRONTO_FACTORY_ALLOW_GH_FALLBACK=1 (read here, never passed to a child).
-    const service = Deno.env.get("PRONTO_FACTORY_GIT_KEYCHAIN") ?? `pronto-factory-gh-${ghRepo.replace("/", "-")}`;
-    const kc = await run("security", ["find-generic-password", "-s", service, "-w"], undefined, { timeoutMs: 30_000, signal: o.signal }).catch(() => ({ ok: false, stdout: "", stderr: "" }));
-    if (!(kc.ok && kc.stdout.trim()) && Deno.env.get("PRONTO_FACTORY_ALLOW_GH_FALLBACK") !== "1") return fail(`no scoped token in Keychain item ${service}`);
-    const env: Record<string, string> = childEnvFrom((n) => Deno.env.get(n), { GIT_TERMINAL_PROMPT: "0" });
-    let credArgs = credentialArgs(false);
-    let url = `https://github.com/${ghRepo}.git`;
-    let secrets = [o.claudeToken];
-    if (kc.ok && kc.stdout.trim()) {
-      const askpass = join(tmp, "askpass.sh");
-      Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
-      env.GIT_ASKPASS = askpass;
-      env.PRONTO_FACTORY_ASKPASS_TOKEN = kc.stdout.trim();
-      env.GH_TOKEN = kc.stdout.trim();
-      credArgs = credentialArgs(true);
-      url = `https://x-access-token@github.com/${ghRepo}.git`;
-      secrets = [...secrets, kc.stdout.trim()];
+    // Credentials: the factory's scoped token, from a file when one is named (the in-cluster path: file only), else on a Mac from the Keychain.
+    // No token, or one that is not fine-grained, fails closed: gh's own login is the owner's broad token and is never consulted.
+    const tokenFile = o.ghTokenFile ?? Deno.env.get("PRONTO_FACTORY_GH_TOKEN_FILE");
+    const [owner, name] = ghRepo.split("/");
+    const service = Deno.env.get("PRONTO_FACTORY_GIT_KEYCHAIN") ?? ghKeychainService(owner, name);
+    let token = "";
+    if (tokenFile) {
+      try { token = Deno.readTextFileSync(tokenFile).trim(); } catch { /* absent: fails closed below */ }
+    } else if (Deno.build.os === "darwin") {
+      const kc = await run("security", ["find-generic-password", "-s", service, "-w"], undefined, { timeoutMs: 30_000, signal: o.signal }).catch(() => ({ ok: false, stdout: "", stderr: "" }));
+      if (kc.ok) token = kc.stdout.trim();
     }
+    if (!token || !token.startsWith(substrate.ghToken.patPrefix)) return fail("no scoped token");
+    const env: Record<string, string> = childEnvFrom((n) => Deno.env.get(n), { GIT_TERMINAL_PROMPT: "0" });
+    const credArgs = credentialArgs();
+    const url = `https://x-access-token@github.com/${ghRepo}.git`;
+    const secrets = [o.claudeToken, token];
+    const askpass = join(tmp, "askpass.sh");
+    Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
+    env.GIT_ASKPASS = askpass;
+    env.PRONTO_FACTORY_ASKPASS_TOKEN = token;
+    env.GH_TOKEN = token;
     const scrub = (s: string) => redactSecrets(s, secrets);
 
     const ls = await run("git", [...credArgs, "ls-remote", url, `refs/heads/${o.branch}`], env, sig);

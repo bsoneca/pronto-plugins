@@ -1,5 +1,5 @@
 // Multi-node Agent Substrate (ate.dev) CLI & orchestrator for pronto-factory.
-// Subcommands: status | up | provision-secret | run <KEY> | verify-isolation
+// Subcommands: status | up | provision-secret | provision-gh-secret | run <KEY> | verify-isolation
 // Pure planning, manifest generation, and verdicts live in factory/substrate.js.
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
@@ -48,7 +48,7 @@ import {
   tokenMarginMs,
   workerPoolManifest,
 } from "./substrate.js";
-import { verifyDeadlineMin } from "./publish.js";
+import { checkGhToken, ghKeychainService, ghSecretManifest, verifyDeadlineMin } from "./publish.js";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
 
@@ -1133,6 +1133,56 @@ async function cmdProvisionSecret(): Promise<number> {
   return 0;
 }
 
+/** Command: `provision-gh-secret --repo <owner/name>`: the scoped GitHub token from the Keychain into Secret pronto-factory/github-token-<owner>-<repo>.
+ * Interactive only (a TTY and the repo typed back); the token goes to GitHub's API and to `kubectl apply` on stdin, never argv, never logged. */
+async function cmdProvisionGhSecret(args: string[]): Promise<number> {
+  const i = args.indexOf("--repo");
+  const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(i >= 0 ? args[i + 1] ?? "" : "");
+  if (!m) {
+    console.error("usage: pronto-factory substrate provision-gh-secret --repo <owner/name>");
+    return 2;
+  }
+  const [, owner, repo] = m;
+  if (!Deno.stdin.isTerminal()) {
+    console.error("provision-gh-secret refused: it needs a terminal (stdin is not a TTY)");
+    return 2;
+  }
+  const typed = prompt(`Type the repo name (${owner}/${repo}) to provision its scoped token:`);
+  if (typed?.trim() !== `${owner}/${repo}`) {
+    console.error("provision-gh-secret refused: the typed repo name does not match");
+    return 2;
+  }
+  const token = (await keychainSecret(ghKeychainService(owner, repo))).trim();
+  const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    console.error(`provision-gh-secret refused: GitHub answered ${res.status} for ${owner}/${repo}`);
+    return 2;
+  }
+  const perms = ((await res.json()) as { permissions?: { push?: boolean; admin?: boolean } }).permissions ?? null;
+  const verdict = checkGhToken({ prefix: token.slice(0, substrateCfg.ghToken.patPrefix.length), perms });
+  if (!verdict.ok) {
+    console.error(`provision-gh-secret refused: ${verdict.reason}`);
+    return 2;
+  }
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  await ensureNamespaceAndAtespace(transport, profile);
+  const manifest = ghSecretManifest(owner, repo);
+  const apply = await runKubectl(transport, profile, ["apply", "-f", "-"], {
+    stdinText: JSON.stringify({ ...manifest, stringData: { [substrateCfg.ghToken.key]: token } }),
+    timeoutMs: 20_000,
+  });
+  if (!apply.ok) {
+    console.error(`kubectl apply secret failed: ${redactSecrets(apply.stderr.trim(), [token])}`);
+    return 1;
+  }
+  console.log(JSON.stringify({ ok: true, namespace: manifest.metadata.namespace, secret: manifest.metadata.name }));
+  return 0;
+}
+
 /** Command: `verify-isolation` */
 async function cmdVerifyIsolation(): Promise<number> {
   const profile = substrateCfg.vm.profile;
@@ -1988,6 +2038,7 @@ export async function main(args: string[]): Promise<number> {
   if (verb === "status") return await cmdStatus();
   if (verb === "up") return await cmdUp();
   if (verb === "provision-secret") return await cmdProvisionSecret();
+  if (verb === "provision-gh-secret") return await cmdProvisionGhSecret(rest);
   if (verb === "check-token") return await cmdCheckToken(rest);
   if (verb === "verify-isolation") return failOnLeaks(await cmdVerifyIsolation());
   if (verb === "run") {
@@ -1998,7 +2049,7 @@ export async function main(args: string[]): Promise<number> {
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));
   }
-  console.error("usage: pronto-factory substrate status|up|provision-secret|check-token|verify-isolation|run <KEY> [options]");
+  console.error("usage: pronto-factory substrate status|up|provision-secret|provision-gh-secret|check-token|verify-isolation|run <KEY> [options]");
   return 2;
 }
 

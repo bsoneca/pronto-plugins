@@ -92,6 +92,14 @@ import "strings"
 		key:       string & =~"^[A-Za-z0-9._-]+$"
 		uri:       #SecretUri
 	}
+	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
+	ghToken: {
+		keychainPrefix: string & =~"^[a-z0-9-]+$"
+		secretPrefix:   string & =~"^[a-z0-9-]+$"
+		namespace:      string & =~"^[a-z0-9-]+$"
+		key:            string & =~"^[A-Za-z0-9._-]+$"
+		patPrefix:      string & =~"^[a-z_]+$"
+	}
 	trustBundle: {
 		volumeName: string & =~"^[a-z0-9-]+$"
 		mountPath:  string & =~"^/[a-zA-Z0-9/_-]+$"
@@ -232,6 +240,13 @@ substrate: #Substrate & {
 		namespace: "pronto-factory"
 		key:       "oauth-token"
 		uri:       "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+	}
+	ghToken: {
+		keychainPrefix: "pronto-factory-gh"
+		secretPrefix:   "github-token"
+		namespace:      "pronto-factory"
+		key:            "token"
+		patPrefix:      "github_pat_"
 	}
 	trustBundle: {
 		volumeName: "system-info"
