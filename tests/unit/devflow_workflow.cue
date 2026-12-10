@@ -297,7 +297,7 @@ _prViews: {
 			baseRefName: "pronto-1/base"
 			headRefOid:  _sha2
 			labels: [{name: "no-automerge"}]
-			author: {login: "someone"}
+			author: {login: "bsoneca"}
 			files: [{path: ".github/a.yml"}, {path: "apps/x/y.cue"}]
 			changedFiles:     2
 			autoMergeRequest: null
@@ -354,6 +354,39 @@ _prViews: {
 			]
 		}
 		facts: {opusCode: false, opusSecurity: false}
+	}
+	"one Opus review a pull request, owner's own only: the owner's pull request takes a marker of an earlier head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			author: {login: "bsoneca"}
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: true, opusSecurity: true}
+	}
+	"one Opus review a pull request, owner's own only: another author's pull request takes no marker of an earlier head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			author: {login: "luisgutobh-dev"}
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: false, opusSecurity: false}
+	}
+	"one Opus review a pull request, owner's own only: another author's pull request takes a marker of its head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			author: {login: "luisgutobh-dev"}
+			comments: [
+				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: true, opusSecurity: true}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
@@ -484,7 +517,7 @@ _prViews: {
 			baseRefName: "pronto-1/base"
 			headRefOid:  _sha2
 			labels: [{name: "no-automerge"}]
-			author: {login: "someone"}
+			author: {login: "bsoneca"}
 			files: [{path: ".github/a.yml"}, {path: "apps/x/y.cue"}]
 			changedFiles:     2
 			autoMergeRequest: null

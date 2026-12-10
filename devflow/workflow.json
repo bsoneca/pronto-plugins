@@ -378,13 +378,13 @@
                 }
             },
             "released": {
-                "live": {
-                    "release": "done"
-                },
                 "merged": {
                     "release": "done",
                     "flip": "live",
                     "merge": "live"
+                },
+                "live": {
+                    "release": "done"
                 }
             },
             "flipped": {
@@ -2202,8 +2202,8 @@
         "before": [
             {
                 "name": "opus-review",
-                "says": "no passing opus-review marker on this pull request, for its head or an earlier head of it, from the owner, a member or a collaborator (the newest decides; one Opus review a pull request): the agent posts it after its one Opus review; status reports it, automerge does not check it",
-                "short": "no passing marker on this pull request (any head; newest decides) from the owner, a member or a collaborator: the agent runs its one Opus review and posts the marker before it arms the merge",
+                "says": "no passing opus-review marker on this pull request, from the owner, a member or a collaborator (the newest decides; an earlier head's counts only on the owner's own pull request, any other author's needs the head's; one Opus review a pull request): the agent posts it after its one Opus review; status reports it, automerge does not check it",
+                "short": "no passing marker on this pull request from the owner, a member or a collaborator (newest decides; an earlier head's counts only on the owner's own pull request, any other author's needs the head's): the agent runs its one Opus review and posts the marker before it arms the merge",
                 "src": {
                     "owner": "2026-12-04",
                     "says": "the Opus marker is reported by status, not enforced by automerge"
@@ -2300,7 +2300,7 @@
             {
                 "name": "round-warn",
                 "says": "Codex reviewed 5 or more heads of this pull request: it keeps going round; status warns, nothing blocks the merge",
-                "short": "Codex reviewed 5 or more heads: status warns, nothing blocks the merge",
+                "short": "Codex reviewed 5 or more heads: status warns only",
                 "src": {
                     "owner": "2026-12-04",
                     "says": "no Codex round cap; status warns from round 5"
@@ -2710,10 +2710,10 @@
                         },
                         "rules": [
                             {
-                                "says": "the pull request carries a passing opus-review marker, for its head or an earlier one, before it merges: one Opus code review a pull request",
+                                "says": "the pull request carries a passing opus-review marker before it merges, for its head or, on the owner's own pull request only, an earlier one: one Opus code review a pull request",
                                 "src": {
                                     "file": "devflow/dev-flow.md",
-                                    "quote": "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or any earlier head of it"
+                                    "quote": "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or, on the owner's own pull request only, any earlier head of it"
                                 }
                             },
                             {
@@ -2729,7 +2729,7 @@
                         "says": "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch",
                         "next": [],
                         "actor": "agent",
-                        "when": "once the opus-review marker (any head) and the codex-pre marker for the head are posted",
+                        "when": "once the opus-review marker (any head on the owner's own pull request, the head's on any other author's) and the codex-pre marker for the head are posted",
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "then open it ready for review and arm auto-merge (never arm a held or stacked one)"
