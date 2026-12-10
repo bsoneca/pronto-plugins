@@ -91,23 +91,64 @@ cases: {
 		{call: "factoryrun.credentialArgs", args: [], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="]},
 		{call: "factoryrun.credentialArgs", args: [false], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="], why: "a stale caller's flag changes nothing"},
 	]}
-	"factory publish: checkGhToken takes a fine-grained token with push and no admin": {suite: "factory", steps: [
-		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: false, pull: true}}], holds: {ok: true, reason: null}},
+	"factory publish: checkGhToken takes a fine-grained token whose admin reads are refused and whose dry-run push works": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 404], pushDryRun: {ok: true}}], holds: {ok: true, reason: null}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 403], pushDryRun: {ok: true}}], holds: {ok: true}},
 	]}
-	"factory publish: checkGhToken refuses a classic ghp_ token even with the right permissions": {suite: "factory", steps: [
-		{call: "factoryrun.checkGhToken", args: [{prefix: "ghp_abcdefgh", perms: {push: true, admin: false}}], holds: {ok: false}},
+	"factory publish: checkGhToken ignores the account's role: only the token's grants decide": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: true}, adminStatuses: [403, 403], pushDryRun: {ok: true}}], holds: {ok: true}, why: "GET /repos permissions is the owner's role, so an owner-made token must not be refused for it"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: false}, adminStatuses: [403, 403], pushDryRun: {ok: false}}], holds: {ok: false}, why: "push:true from the account does not make a read-only token pass"},
+	]}
+	"factory publish: checkGhToken refuses a classic ghp_ token even with the right grants": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "ghp_abcdefgh", adminStatuses: [403, 403], pushDryRun: {ok: true}}], holds: {ok: false}},
 		{get: "reason", matches: "not a fine-grained"},
-		{call: "factoryrun.checkGhToken", args: [{perms: {push: true, admin: false}}], holds: {ok: false}, why: "no prefix is no token"},
+		{call: "factoryrun.checkGhToken", args: [{adminStatuses: [403, 403], pushDryRun: {ok: true}}], holds: {ok: false}, why: "no prefix is no token"},
 	]}
-	"factory publish: checkGhToken refuses a token with admin on the repo": {suite: "factory", steps: [
-		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: true}}], holds: {ok: false}},
-		{get: "reason", matches: "admin"},
-		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true}}], holds: {ok: false}, why: "admin must be reported false, not absent"},
+	"factory publish: checkGhToken refuses a token that reads an admin-only endpoint": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [200, 403], pushDryRun: {ok: true}}], holds: {ok: false}},
+		{get: "reason", matches: "admin or secrets access"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 200], pushDryRun: {ok: true}}], holds: {ok: false}},
 	]}
-	"factory publish: checkGhToken refuses a token that cannot push": {suite: "factory", steps: [
-		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: false, admin: false}}], holds: {ok: false}},
+	"factory publish: checkGhToken refuses an admin check that did not run or could not be confirmed": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", pushDryRun: {ok: true}}], holds: {ok: false}},
+		{get: "reason", matches: "not checked"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [], pushDryRun: {ok: true}}], holds: {ok: false}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 401], pushDryRun: {ok: true}}], holds: {ok: false}},
+		{get: "reason", matches: "could not be confirmed"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 0], pushDryRun: {ok: true}}], holds: {ok: false}, why: "a network failure is not a denial"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 502], pushDryRun: {ok: true}}], holds: {ok: false}},
+	]}
+	"factory publish: checkGhToken refuses a token whose dry-run push fails": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 404], pushDryRun: {ok: false}}], holds: {ok: false}},
 		{get: "reason", matches: "cannot push"},
-		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: null}], holds: {ok: false}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 404], pushDryRun: null}], holds: {ok: false}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [403, 404]}], holds: {ok: false}},
+	]}
+	"factory publish: adminProbePaths are the repo's admin-only reads": {suite: "factory", steps: [
+		{call: "factoryrun.adminProbePaths", args: ["bsoneca", "pronto"], expect: ["/repos/bsoneca/pronto/actions/permissions", "/repos/bsoneca/pronto/actions/secrets/public-key"]},
+	]}
+	"factory publish: pushProbeArgs is a dry-run push of HEAD to a throwaway ref, helpers cleared, the token never in argv": {suite: "factory", steps: [
+		{call: "factoryrun.pushProbeArgs", args: ["/tmp/p", "https://x-access-token@github.com/o/r.git", ["-c", "credential.helper="]], expect: ["-C", "/tmp/p", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "push", "--dry-run", "https://x-access-token@github.com/o/r.git", "HEAD:refs/heads/pronto-factory-token-probe"]},
+	]}
+	"factory publish: tokenSource reads a named file only, even an empty name; the Keychain only on a Mac with none named": {suite: "factory", steps: [
+		{call: "factoryrun.tokenSource", args: [{file: "", os: "darwin"}], expect: "file", why: "an empty PRONTO_FACTORY_GH_TOKEN_FILE fails closed, never falls to the Keychain"},
+		{call: "factoryrun.tokenSource", args: [{file: "/run/secrets/t", os: "darwin"}], expect: "file"},
+		{call: "factoryrun.tokenSource", args: [{os: "darwin"}], expect: "keychain"},
+		{call: "factoryrun.tokenSource", args: [{file: null, os: "darwin"}], expect: "keychain"},
+		{call: "factoryrun.tokenSource", args: [{os: "linux"}], expect: "none"},
+	]}
+	"factory publish: an empty token-file name in the environment fails closed with no scoped token": {suite: "factory", steps: [
+		{call: "factoryrun.publishWithEmptyEnvTokenFile", args: [], holds: {ok: false, published: false}},
+		{get: "reason", matches: "^publish: no scoped token$"},
+	]}
+	"factory publish: publishEnvExtras gives git the askpass and its token var, gh only GH_TOKEN": {suite: "factory", steps: [
+		{call: "factoryrun.publishEnvExtras", args: ["github_pat_x", "/t/askpass.sh"], holds: {git: {GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/t/askpass.sh", PRONTO_FACTORY_ASKPASS_TOKEN: "github_pat_x"}, gh: {GH_TOKEN: "github_pat_x"}}},
+		{get: "gh", expect: {GH_TOKEN: "github_pat_x"}, why: "no askpass token var for gh"},
+		{call: "factoryrun.publishEnvExtras", args: ["github_pat_x", "/t/askpass.sh"]},
+		{get: "git", matches: "^(?![\\s\\S]*GH_TOKEN)", why: "no GH_TOKEN for git"},
+	]}
+	"factory publish: secretApplyArgs applies server-side so the token is not copied into last-applied-configuration": {suite: "factory", steps: [
+		{call: "factoryrun.secretApplyArgs", args: [], expect: ["apply", "--server-side", "--field-manager=pronto-factory", "-f", "-"]},
 	]}
 	"factory publish: ghSecretManifest is the Secret in pronto-factory with no token in it, its name safe for Kubernetes": {suite: "factory", steps: [
 		{call: "factoryrun.ghSecretManifest", args: ["bsoneca", "pronto"], holds: {apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "github-token-bsoneca-pronto", namespace: "pronto-factory"}}},

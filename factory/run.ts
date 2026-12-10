@@ -24,6 +24,9 @@ import {
   textContainsSecret,
   validateTranscriptEntry,
 } from "./run.js";
+import { credentialArgs, publishEnvExtras } from "./publish.js";
+import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
+import { childEnvFrom } from "./substrate.js";
 import { dockerContextName } from "./vm.js";
 import { listColimaVms, readMacMemory, vmDown, vmUp } from "./vm.ts";
 
@@ -39,11 +42,12 @@ function flag(args: string[], name: string): string | null {
   return i >= 0 && i + 1 < args.length && !args[i + 1].startsWith("--") ? args[i + 1] : null;
 }
 
-async function runCmd(cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string>; stdinText?: string } = {}) {
+async function runCmd(cmd: string, args: string[], opts: { cwd?: string; env?: Record<string, string>; clearEnv?: boolean; stdinText?: string } = {}) {
   const p = new Deno.Command(cmd, {
     args,
     cwd: opts.cwd,
     env: opts.env,
+    clearEnv: opts.clearEnv,
     stdin: opts.stdinText !== undefined ? "piped" : "null",
     stdout: "piped",
     stderr: "piped",
@@ -319,26 +323,34 @@ async function publishWork(opts: {
     const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [opts.claudeToken]);
     const secretFindings = gl.ok && !literalLeak ? 0 : 1;
 
+    // The factory's scoped token only (file or Keychain item, fine-grained, grants tested), as in publishVerified; never gh's own login.
+    const [ghOwner, ghName] = opts.ghRepo.split("/");
+    const token = await readScopedToken({ ghRepo: opts.ghRepo });
+    if (!token) return { ok: false, exit: 8, reason: "no scoped token", pr: null, head, pushedHead: null, changedFiles, diffText };
+    const caps = await checkTokenCapabilities({ owner: ghOwner, repo: ghName, token });
+    if (!caps.ok) return { ok: false, exit: 8, reason: redactSecrets(`token refused: ${caps.reason}`, [token, opts.claudeToken]), pr: null, head, pushedHead: null, changedFiles, diffText };
+    const askpass = join(tmpDir, "askpass.sh");
+    Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
+    const extras = publishEnvExtras(token, askpass);
+    const baseEnv = childEnvFrom((n) => Deno.env.get(n));
+    const gitEnv = { ...baseEnv, ...extras.git };
+    const ghEnv = { ...baseEnv, ...extras.gh };
+    const secrets = [token, opts.claudeToken];
+
     // Ignore fork PRs (isCrossRepository) that happen to share the branch name.
-    const prList = await runCmd("gh", ["pr", "list", "-R", opts.ghRepo, "--head", opts.branch, "--state", "open", "--json", "number,isCrossRepository"]);
+    const prList = await runCmd("gh", ["pr", "list", "-R", opts.ghRepo, "--head", opts.branch, "--state", "open", "--json", "number,isCrossRepository"], { env: ghEnv, clearEnv: true });
     const ownPrs = prList.ok ? (JSON.parse(prList.stdout) as { number: number; isCrossRepository?: boolean }[]).filter((p) => !p.isCrossRepository) : [];
     const existing = ownPrs[0]?.number ?? null;
 
     const gate = checkPublish({ changedFiles, secretFindings, existingPr: existing });
     if (!gate.ok) return { ok: false, exit: 8, reason: gate.reason!, pr: existing, head, pushedHead: null, changedFiles, diffText };
 
-    const tokenService = Deno.env.get("PRONTO_FACTORY_GIT_KEYCHAIN") ?? `pronto-factory-gh-${opts.ghRepo.replace("/", "-")}`;
-    const token = Deno.env.get("PRONTO_FACTORY_GIT_TOKEN") ?? await keychainSecret(tokenService);
-    const askpass = join(tmpDir, "askpass.sh");
-    Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
     const pushUrl = `https://x-access-token@github.com/${opts.ghRepo}.git`;
-    const pushArgs = ["-C", cloneDir, "-c", "core.hooksPath=/dev/null", "push"];
+    const pushArgs = ["-C", cloneDir, "-c", "core.hooksPath=/dev/null", ...credentialArgs(), "push"];
     if (opts.lastHead) pushArgs.push(`--force-with-lease=refs/heads/${opts.branch}:${opts.lastHead}`);
     pushArgs.push(pushUrl, `refs/heads/${opts.branch}:refs/heads/${opts.branch}`);
-    const push = await runCmd("git", pushArgs, {
-      env: { ...Deno.env.toObject(), GIT_ASKPASS: askpass, GIT_TERMINAL_PROMPT: "0", PRONTO_FACTORY_ASKPASS_TOKEN: token },
-    });
-    if (!push.ok) return { ok: false, exit: 8, reason: `git push failed: ${push.stderr.trim()}`, pr: existing, head, pushedHead: null, changedFiles, diffText };
+    const push = await runCmd("git", pushArgs, { env: gitEnv, clearEnv: true });
+    if (!push.ok) return { ok: false, exit: 8, reason: redactSecrets(`git push failed: ${push.stderr.trim()}`, secrets), pr: existing, head, pushedHead: null, changedFiles, diffText };
 
     let prNumber: number | null = existing;
     if (gate.action === "create") {
@@ -348,8 +360,8 @@ async function publishWork(opts: {
         "--base", "main", "--head", opts.branch,
         "--title", safeTitle,
         "--body", `Automated factory run for ${opts.key}.\n\nHead: \`${head}\``,
-      ]);
-      if (!prCreate.ok) return { ok: false, exit: 8, reason: redactSecrets(`gh pr create failed: ${prCreate.stderr.trim()}`, [opts.claudeToken]), pr: null, head, pushedHead: head, changedFiles, diffText };
+      ], { env: ghEnv, clearEnv: true });
+      if (!prCreate.ok) return { ok: false, exit: 8, reason: redactSecrets(`gh pr create failed: ${prCreate.stderr.trim()}`, secrets), pr: null, head, pushedHead: head, changedFiles, diffText };
       const m = /\/pull\/(\d+)/.exec(prCreate.stdout);
       prNumber = m ? Number(m[1]) : null;
     }

@@ -48,7 +48,8 @@ import {
   tokenMarginMs,
   workerPoolManifest,
 } from "./substrate.js";
-import { checkGhToken, ghKeychainService, ghSecretManifest, verifyDeadlineMin } from "./publish.js";
+import { ghKeychainService, ghSecretManifest, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
+import { checkTokenCapabilities } from "./ghtoken.ts";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
 
@@ -608,14 +609,14 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
       "--dry-run=client", "-o", "json",
     ], { stdinText: token, timeoutMs: 20_000 });
     if (!dry.ok) throw new Error(`kubectl create secret dry-run failed: ${dry.stderr.trim()}`);
-    const apply = await runCmd("kubectl", ["apply", "-f", "-"], { stdinText: dry.stdout, timeoutMs: 20_000 });
+    const apply = await runCmd("kubectl", secretApplyArgs(), { stdinText: dry.stdout, timeoutMs: 20_000 });
     if (!apply.ok) throw new Error(`kubectl apply secret failed: ${apply.stderr.trim()}`);
     return;
   }
   const cmdLine = [
     `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
     "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
-    `kubectl create secret generic ${shellQuote(substrateCfg.secret.name)} -n ${shellQuote(substrateCfg.secret.namespace)} --from-file=${shellQuote(`${substrateCfg.secret.key}=/dev/stdin`)} --dry-run=client -o yaml | kubectl apply -f -`,
+    `kubectl create secret generic ${shellQuote(substrateCfg.secret.name)} -n ${shellQuote(substrateCfg.secret.namespace)} --from-file=${shellQuote(`${substrateCfg.secret.key}=/dev/stdin`)} --dry-run=client -o yaml | kubectl ${secretApplyArgs().join(" ")}`,
   ].join("; ");
   const res = await runCmd("colima", ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], {
     stdinText: token,
@@ -1134,7 +1135,7 @@ async function cmdProvisionSecret(): Promise<number> {
 }
 
 /** Command: `provision-gh-secret --repo <owner/name>`: the scoped GitHub token from the Keychain into Secret pronto-factory/github-token-<owner>-<repo>.
- * Interactive only (a TTY and the repo typed back); the token goes to GitHub's API and to `kubectl apply` on stdin, never argv, never logged. */
+ * Interactive only (a TTY and the repo typed back); the token goes to GitHub's API (admin-only reads), a dry-run `git push` (askpass env) and `kubectl apply --server-side` on stdin, never argv, never logged. */
 async function cmdProvisionGhSecret(args: string[]): Promise<number> {
   const i = args.indexOf("--repo");
   const m = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(i >= 0 ? args[i + 1] ?? "" : "");
@@ -1153,16 +1154,7 @@ async function cmdProvisionGhSecret(args: string[]): Promise<number> {
     return 2;
   }
   const token = (await keychainSecret(ghKeychainService(owner, repo))).trim();
-  const res = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
-    signal: AbortSignal.timeout(30_000),
-  });
-  if (!res.ok) {
-    console.error(`provision-gh-secret refused: GitHub answered ${res.status} for ${owner}/${repo}`);
-    return 2;
-  }
-  const perms = ((await res.json()) as { permissions?: { push?: boolean; admin?: boolean } }).permissions ?? null;
-  const verdict = checkGhToken({ prefix: token.slice(0, substrateCfg.ghToken.patPrefix.length), perms });
+  const verdict = await checkTokenCapabilities({ owner, repo, token });
   if (!verdict.ok) {
     console.error(`provision-gh-secret refused: ${verdict.reason}`);
     return 2;
@@ -1171,7 +1163,7 @@ async function cmdProvisionGhSecret(args: string[]): Promise<number> {
   const transport = await resolveKubeTransport(profile);
   await ensureNamespaceAndAtespace(transport, profile);
   const manifest = ghSecretManifest(owner, repo);
-  const apply = await runKubectl(transport, profile, ["apply", "-f", "-"], {
+  const apply = await runKubectl(transport, profile, secretApplyArgs(), {
     stdinText: JSON.stringify({ ...manifest, stringData: { [substrateCfg.ghToken.key]: token } }),
     timeoutMs: 20_000,
   });

@@ -136,14 +136,55 @@ export function ghKeychainService(owner, repo) {
   return `${gh.keychainPrefix}-${owner}-${repo}`;
 }
 
-/** Whether a token may be provisioned: fine-grained (`github_pat_` prefix, never a classic `ghp_`), and, from GET /repos/<owner>/<repo> made with it,
- * `permissions.push` true and `permissions.admin` false.
- * @param {{ prefix?: string, perms?: { push?: boolean, admin?: boolean } | null }} o @returns {{ ok: boolean, reason: string|null }} */
+/** Where the scoped token is read from. A named file is the only source, even when its name is empty (an unreadable file then fails closed);
+ * with none named, on a Mac, the Keychain item; anywhere else, nowhere.
+ * @param {{ file?: string|null, os?: string }} o @returns {"file"|"keychain"|"none"} */
+export function tokenSource(o) {
+  if (o?.file !== undefined && o?.file !== null) return "file";
+  return o?.os === "darwin" ? "keychain" : "none";
+}
+
+/** Admin-only reads (the token must be refused one of these: GitHub answers 403 or 404 to a fine-grained token without Administration or Secrets).
+ * The repo's `permissions` field is the account's role, not the token's grants, so it proves nothing about the token.
+ * @param {string} owner @param {string} repo */
+export function adminProbePaths(owner, repo) {
+  return [`/repos/${owner}/${repo}/actions/permissions`, `/repos/${owner}/${repo}/actions/secrets/public-key`];
+}
+
+/** `git push --dry-run` of the local HEAD to a throwaway branch name: it reaches git-receive-pack, which refuses a token without write access,
+ * and sends nothing (no ref is created). `credArgs` clear the inherited helpers.
+ * @param {string} dir @param {string} url @param {string[]} [credArgs] */
+export function pushProbeArgs(dir, url, credArgs = []) {
+  return ["-C", dir, "-c", "core.hooksPath=/dev/null", ...credArgs, "push", "--dry-run", url, "HEAD:refs/heads/pronto-factory-token-probe"];
+}
+
+/** Whether a token may be used or provisioned, from what it can do: fine-grained (`github_pat_` prefix, never a classic `ghp_`);
+ * every admin-only read refused (403 or 404; a 2xx means admin or secrets access, anything else is unconfirmed and refused too);
+ * and a `git push --dry-run` over https that succeeded.
+ * @param {{ prefix?: string, adminStatuses?: number[]|null, pushDryRun?: { ok?: boolean }|null }} o @returns {{ ok: boolean, reason: string|null }} */
 export function checkGhToken(o) {
   if (typeof o?.prefix !== "string" || !o.prefix.startsWith(gh.patPrefix)) return { ok: false, reason: `token is not a fine-grained ${gh.patPrefix}… token` };
-  if (o.perms?.push !== true) return { ok: false, reason: "token cannot push to the repo" };
-  if (o.perms?.admin !== false) return { ok: false, reason: "token has admin on the repo" };
+  const st = o.adminStatuses;
+  if (!Array.isArray(st) || st.length === 0) return { ok: false, reason: "token's admin access was not checked" };
+  if (st.some((c) => Number.isInteger(c) && c >= 200 && c < 300)) return { ok: false, reason: "token has admin or secrets access on the repo" };
+  if (!st.every((c) => c === 403 || c === 404)) return { ok: false, reason: "token's admin access could not be confirmed denied" };
+  if (o.pushDryRun?.ok !== true) return { ok: false, reason: "token cannot push to the repo" };
   return { ok: true, reason: null };
+}
+
+/** The only extra environment git and gh get: git the askpass script and the token it echoes, gh `GH_TOKEN`; never each other's.
+ * @param {string} token @param {string} askpass */
+export function publishEnvExtras(token, askpass) {
+  return {
+    git: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: askpass, PRONTO_FACTORY_ASKPASS_TOKEN: token },
+    gh: { GH_TOKEN: token },
+  };
+}
+
+/** `kubectl apply` arguments for a Secret carrying a token: server-side, so no `last-applied-configuration` annotation copies the token.
+ * `kubectl apply -f -` (client-side) would store the whole manifest, token included, in that annotation. */
+export function secretApplyArgs() {
+  return ["apply", "--server-side", "--field-manager=pronto-factory", "-f", "-"];
 }
 
 /** The Secret of the scoped token, without the token: provision-gh-secret adds `stringData` on stdin.
