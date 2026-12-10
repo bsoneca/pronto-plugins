@@ -1,6 +1,9 @@
 // Publish step of the factory (gap 4): the pure decisions and argument lists for pushing a verified branch and opening its PR
 // from the controller, outside the sandbox. Effects live in factory/publish.ts; tests in tests/unit/factory_publish.cue.
 import { redactSecrets } from "./run.js";
+import { substrate } from "./substrate.js";
+
+const gh = substrate.ghToken;
 
 /** `owner/repo` of a GitHub remote url (https or ssh), or null.
  * @param {string} url */
@@ -115,12 +118,47 @@ export function checkPrHeld(json) {
   return miss.length ? { held: false, reason: `PR not held (${miss.join(", ")})` } : { held: true, reason: null };
 }
 
-/** `git -c` options that clear every inherited credential helper (global and github.com-scoped), then, without a Keychain token,
- * add gh's helper. With a token the askpass env supplies it and no helper is added.
- * @param {boolean} keychainToken */
-export function credentialArgs(keychainToken) {
-  const clear = ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="];
-  return keychainToken ? clear : [...clear, "-c", "credential.helper=!gh auth git-credential"];
+/** `git -c` options that clear every inherited credential helper (global and github.com-scoped). Nothing is added: the scoped token reaches git
+ * only through GIT_ASKPASS, and there is no `gh auth git-credential` fallback. */
+export function credentialArgs() {
+  return ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="];
+}
+
+/** `<owner>-<repo>` as a Kubernetes name part: lowercase, anything but a-z 0-9 `-` becomes `-`.
+ * @param {string} owner @param {string} repo */
+function nameOf(owner, repo) {
+  return `${owner}-${repo}`.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Keychain item holding the scoped token of `owner/repo`.
+ * @param {string} owner @param {string} repo */
+export function ghKeychainService(owner, repo) {
+  return `${gh.keychainPrefix}-${owner}-${repo}`;
+}
+
+/** Whether a token may be provisioned: fine-grained (`github_pat_` prefix, never a classic `ghp_`), and, from GET /repos/<owner>/<repo> made with it,
+ * `permissions.push` true and `permissions.admin` false.
+ * @param {{ prefix?: string, perms?: { push?: boolean, admin?: boolean } | null }} o @returns {{ ok: boolean, reason: string|null }} */
+export function checkGhToken(o) {
+  if (typeof o?.prefix !== "string" || !o.prefix.startsWith(gh.patPrefix)) return { ok: false, reason: `token is not a fine-grained ${gh.patPrefix}… token` };
+  if (o.perms?.push !== true) return { ok: false, reason: "token cannot push to the repo" };
+  if (o.perms?.admin !== false) return { ok: false, reason: "token has admin on the repo" };
+  return { ok: true, reason: null };
+}
+
+/** The Secret of the scoped token, without the token: provision-gh-secret adds `stringData` on stdin.
+ * @param {string} owner @param {string} repo */
+export function ghSecretManifest(owner, repo) {
+  return {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name: `${gh.secretPrefix}-${nameOf(owner, repo)}`.slice(0, 253).replace(/-+$/, ""),
+      namespace: gh.namespace,
+      labels: { "app.kubernetes.io/managed-by": "pronto-factory" },
+    },
+    type: "Opaque",
+  };
 }
 
 const cell = (s) => String(s).replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
