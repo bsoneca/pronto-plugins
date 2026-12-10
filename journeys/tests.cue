@@ -51,7 +51,7 @@ quietOffBurns: len([for a in _never.alerts if a.alert == "JourneyAvailabilityBur
 _runs: "journey_runs_total{journey=\"checkout\",outcome=~\"good|bad\"}"
 _arr:  "perf_loads_total"
 _week: {m: string, w: string, k: string, o: string, out: "label_replace(sum(increase(\(m)[\(w)] offset \(o))), \"week\", \"\(k)\", \"\", \"\")"}
-_weeks: {m: string, w: *"3h" | string, out: "\((_week & {"m": m, "w": w, k: "1", o: "7d"}).out) or \((_week & {"m": m, "w": w, k: "2", o: "14d"}).out)"}
+_weeks: {m: string, w: *"24h" | string, out: "\((_week & {"m": m, "w": w, k: "1", o: "7d"}).out) or \((_week & {"m": m, "w": w, k: "2", o: "14d"}).out)"}
 _arrWeeks: (_weeks & {m: _arr}).out
 _arrDay:   (_weeks & {m: _arr, w: "24h"}).out
 
@@ -112,7 +112,7 @@ dropFloorSpec: strings.Contains([for a in _floored.alerts if a.alert == "Journey
 _withArrivals: #Journeys & {app: "shop", gestures: _j.gestures, spec: first: _j.spec.first & {arrivals: _arr}}
 _pages: {for a in _withArrivals.alerts {(a.alert): a}}
 noArrivalsNoPages: len([for a in _j.alerts if a.alert == "JourneyDropWithArrivals" || a.alert == "JourneyArrivedNoRun" {a}]) & 0
-dropWithArrivalsPages: _pages.JourneyDropWithArrivals & {severity: "page", owner: "growth", for: "2m", hours: 339}
+dropWithArrivalsPages: _pages.JourneyDropWithArrivals & {severity: "page", owner: "growth", for: "2m", hours: 360}
 arrivedNoRunPages: _pages.JourneyArrivedNoRun & {severity: "page", owner: "growth", for: "2h", hours: 12}
 _firstRuns: "journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}"
 arrivedNoRunExpr: _pages.JourneyArrivedNoRun.expr & "(sum(increase(perf_loads_total[12h])) or vector(0)) >= 30 and (sum(increase(\(_firstRuns)[12h])) or vector(0)) < 0.5"
@@ -120,7 +120,7 @@ arrivedNoRunExpr: _pages.JourneyArrivedNoRun.expr & "(sum(increase(perf_loads_to
 _floorSet: #Journeys & {app: "shop", gestures: _j.gestures, arrivedFloor: 80, spec: first: _j.spec.first & {arrivals: _arr}}
 arrivedFloorDefault: _withArrivals.arrivedFloor & 30
 arrivedFloorOverride: [for a in _floorSet.alerts if a.alert == "JourneyArrivedNoRun" {a.expr}][0] & "(sum(increase(perf_loads_total[12h])) or vector(0)) >= 80 and (sum(increase(\(_firstRuns)[12h])) or vector(0)) < 0.5"
-dropWithArrivalsExpr: _pages.JourneyDropWithArrivals.expr & "(sum(increase(\(_firstRuns)[3h])) or vector(0)) < 0.5 * min(\((_weeks & {m: _firstRuns}).out)) and min(\((_weeks & {m: _firstRuns}).out)) >= 200 and count(\((_weeks & {m: _firstRuns}).out)) == 2 and (sum(increase(perf_loads_total[3h])) or vector(0)) >= 0.5 * min(\(_arrWeeks)) and min(\(_arrWeeks)) >= 10 and count(\(_arrWeeks)) == 2"
+dropWithArrivalsExpr: _pages.JourneyDropWithArrivals.expr & "(sum(increase(\(_firstRuns)[24h])) or vector(0)) < 0.5 * min(\((_weeks & {m: _firstRuns}).out)) and min(\((_weeks & {m: _firstRuns}).out)) >= 200 and count(\((_weeks & {m: _firstRuns}).out)) == 2 and (sum(increase(perf_loads_total[24h])) or vector(0)) >= 0.5 * min(\(_arrWeeks)) and min(\(_arrWeeks)) >= 10 and count(\(_arrWeeks)) == 2"
 // Cloud Monitoring holds a `for` on the 12 h look-back (it holds none past 25 h): the hold is 7200 s, evaluated every minute.
 arrivedNoRunPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-arrivednorun"{p}][0] & {severity: "page", duration: "7200s", interval: "60s"}
 dropWithArrivalsPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-dropwitharrivals"{p}][0] & {severity: "page", duration: "0s", interval: "3600s"}

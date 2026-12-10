@@ -55,7 +55,7 @@ import (
 	quiet: *"1h" | false | =~"^[1-9][0-9]*(m|h|d)$"
 	// The fewest runs the quietest of the week-ago windows must hold
 	// (`_journeysDrop`) for JourneyDropWithArrivals to page on today's: below it
-	// the baseline is a quiet spell, whose half is noise. 200 in 3 hours keeps
+	// the baseline is a quiet spell, whose half is noise. 200 in a day keeps
 	// every journey but the busiest from ever paging; a journey with many
 	// readers at any hour can raise it, a rare one has too few runs to page.
 	dropFloor: *200 | int & >0
@@ -148,24 +148,29 @@ _journeysWindows: {
 
 // JourneyDropWithArrivals's numbers (and the ticket's weeks), once. Runs are bursty (a busy journey swings from
 // none to hundreds in 3 hours, and has whole hours with none), so
-// the rate is read over `window`, long enough to ride a burst out, and held
-// against the same window `weeks` ago, never a single one: a week that ran
-// twice the usual would page for a fortnight of normal traffic, so the alert judges only when
-// EVERY one of the `weeks` has data (a count of the tagged weeks equals their
+// the rate is read over `window`, a whole day, and held against the same
+// window `weeks` ago, never a shorter one. A 3 h window let one burst arm the
+// rule: 177 of a week's 216 runs came in one hour, so that week alone held the
+// baseline over its floor, and any quiet 3 h after it fell under half of it
+// (PRONTO-3469). A day holds the same hours on both sides, so a night neither
+// opens nor closes it, and a burst is one hour of a day's baseline, not all
+// of it. The alert judges only when EVERY one of the `weeks` has data (a count of the tagged weeks equals their
 // number): a journey with one week of history would be held to that week alone,
 // which may be the busy one. The baseline is the MINIMUM of
 // those weeks, the conservative pick: a median of three still paged
-// on ordinary bursts, and the minimum of two weeks evaluated hourly far less, and a real drop below half
+// on ordinary bursts, and a real drop below half
 // of even the quietest recent week is a drop whichever week is taken.
-// Two weeks, not three: the look-back is 14 days and 3 hours (339 h), inside
+// Two weeks, not three: the look-back is 14 days and 24 hours (360 h), inside
 // Cloud Monitoring's 1 hour evaluation tier (`_journeysTiers`); a third week
-// would be 507 h, the 2 hour tier. That is acceptable: traffic-drop is no
-// fast outage signal (uptime, the heartbeat and the availability burns are),
-// so noticing a drop within the hour is enough.
+// would be 528 h, the 2 hour tier. That is acceptable: traffic-drop is no
+// fast outage signal (uptime, the heartbeat, the availability burns and
+// JourneyArrivedNoRun are), so noticing a drop within the hour is enough. The
+// cost of the day is that a stop of runs pages about half a day in, when the
+// day's sum has fallen under half of its baseline.
 // `ratio` is the fraction of the baseline below which it pages: 0.5 pages an
 // 80% drop with room to spare.
 _journeysDrop: {
-	window: "3h"
+	window: "24h"
 	ratio:  0.5
 	weeks:  [1, 2]
 	// JourneyDropWithArrivals: arrivals held when the arrivals in `window` are at
@@ -454,9 +459,9 @@ _journeysHours: {
 		// and arrivals held is the same window's arrivals at least `held.ratio`
 		// of the least of the same window `weeks` ago, which held `held.floor`
 		// and has every week's data. When arrivals held it pages; when arrivals fell
-		// with the runs it does not. It keeps the runs
-		// baseline and its floor of 200, so it can still close overnight the way the
-		// old runs alert did, when the baseline slides under the floor.
+		// with the runs it does not. The runs baseline keeps its floor of 200, now a
+		// day's runs: a whole day has the same hours on both sides, so a night no
+		// longer slides it under the floor.
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.window
 			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
