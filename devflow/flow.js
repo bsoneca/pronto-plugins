@@ -1939,7 +1939,7 @@ export function prFactsOf(view, opts) {
   // Reviews: the distinct heads of the bot's codex-state markers, in the bodies a comment had (`edits`: its earlier bodies, from GraphQL `userContentEdits`; absent when they could not be read) and has. `round` is the floor.
   const reviewed = new Set(bots.flatMap((c) => [c.body, ...c.edits].flatMap((b) => [...b.matchAll(CODEX_HEAD_RE)].map((m) => m[1].toLowerCase()))));
   const reviews = Math.max(reviewed.size, ...rounds, 0);
-  // Pre-review: the newest trusted codex-pre marker for this head decides (as opus-review does), so a later block revokes.
+  // Pre-review: the newest trusted codex-pre marker for this head decides (opus-review is per pull request, not per head), so a later block revokes.
   const pre = trusted.flatMap((c) => [...c.body.matchAll(CODEX_PRE_RE)]).filter((m) => m[1] === headFull).at(-1);
   const prereviewed = pre?.[2] === "pass" && pre?.[3] === "pass";
   const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));

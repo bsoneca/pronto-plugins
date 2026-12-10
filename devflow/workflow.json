@@ -2729,7 +2729,7 @@
                         "says": "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch",
                         "next": [],
                         "actor": "agent",
-                        "when": "once both markers are posted for the head",
+                        "when": "once the opus-review marker (any head) and the codex-pre marker for the head are posted",
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "then open it ready for review and arm auto-merge (never arm a held or stacked one)"
