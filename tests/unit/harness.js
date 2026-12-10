@@ -604,7 +604,7 @@ import { whenSession } from "../../harness/files/tests/scenarios/session.ts";
 export const sessionWaited = async (missing, seconds = 30) => {
   let t = 0, reads = 0, pauses = 0;
   try {
-    const value = await whenSession("pax's session", seconds, async () => { reads++; if (reads <= missing) throw new Error("pax has no session yet"); return { id: "u1" }; }, async (s) => { pauses++; t += s * 1000; }, () => t);
+    const value = await whenSession("pax's session", seconds, () => { reads++; return reads <= missing ? Promise.reject(new Error("pax has no session yet")) : Promise.resolve({ id: "u1" }); }, (s) => { pauses++; t += s * 1000; return Promise.resolve(); }, () => t);
     return { value, reads, pauses };
   } catch (e) { return { error: e.message, reads, pauses }; }
 };
