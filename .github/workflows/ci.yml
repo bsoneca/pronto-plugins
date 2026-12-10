@@ -507,7 +507,7 @@ jobs:
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow factory release-cron release-notes prod-watch status probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow factory release-cron release-notes prod-watch status probe alerts runners migrations graph vault tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -531,7 +531,7 @@ jobs:
           test -s "$cases"
           chmod a-w "$cases"
           export UNIT_CASES_FROM="$cases"
-          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries graph ads factory"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries graph ads factory vault"
           # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
           want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
           have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
@@ -540,6 +540,8 @@ jobs:
             diff <(echo "$want") <(echo "$have") >&2 || true
             exit 1
           fi
+          # vault/deno.lock holds the hashes of the vault's three npm packages (hpke-js), pinned exactly: a changed tarball fails this check before any suite loads them.
+          deno check --no-config --lock=vault/deno.lock --frozen vault/vault.ts vault/emit.ts
           for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.

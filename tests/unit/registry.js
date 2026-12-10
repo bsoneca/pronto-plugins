@@ -63,7 +63,8 @@ import * as factorygw from '../../factory/sandbox/gateway/gateway.js';
 import * as factoryjob from '../../factory/run.js';
 import * as factorymeter from '../../factory/meter.js';
 import * as factoryrun from './factory.js';
+import * as vault from './vault.js';
 
 export function registry(_suite) {
-  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factorymeter, factoryrun, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, buzz, buzztell, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
+  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factorymeter, factoryrun, vault, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, buzz, buzztell, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
 }

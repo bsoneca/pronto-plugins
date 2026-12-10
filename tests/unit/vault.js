@@ -1,0 +1,60 @@
+// What the vault cases call (vault/vault.ts, vault/emit.ts): the vault on the three fixed keys
+// below, named a, b and c in the cases. TEST-ONLY keys, generated once for these cases: they
+// protect nothing and appear nowhere else.
+import { kidsOf, MAX_PLAINTEXT, open, rewrap, seal } from "../../vault/vault.ts";
+import { emitChecked, emitJs } from "../../vault/emit.ts";
+
+const TEST_ONLY_KEYS = {
+  a: { kid: "test-a@1", publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", privateKey: "sk1.Pv4iC0tB6uyJqkbj2b72SY0T7CL01rjlaIKDMyVUU74" },
+  b: { kid: "test-b@1", publicKey: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4", privateKey: "sk1.f5FjgmJ5ugdsjCkppovNdheluddgc_JnLWr4uMM-DcU" },
+  c: { kid: "test-c@1", publicKey: "pk1.9HjphuqfP3QZLr9hafH2rFW0SW3jAciYsJZGE7CdcEQ", privateKey: "sk1.K85b8YBhLTqHXnKY5bi_UX_Q6uQ057pZd4GxxL9pRR0" },
+};
+const pub = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].publicKey });
+const priv = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].privateKey });
+const bytes = (u8) => Array.from(u8);
+
+export const sealTo = (names, context, plaintext) => seal({ recipients: names.map(pub), context, plaintext });
+export const sealBytes = (names, context, ints) => seal({ recipients: names.map(pub), context, plaintext: Uint8Array.from(ints) });
+export const openText = async (name, context, sealed) => new TextDecoder().decode(await open({ key: priv(name), context, sealed }));
+export const openBytes = async (name, context, sealed) => bytes(await open({ key: priv(name), context, sealed }));
+export const rewrapTo = (name, context, sealed, names) => rewrap({ key: priv(name), context, sealed, recipients: names.map(pub) });
+export const kids = (sealed) => kidsOf(sealed);
+
+// The parts of a sealed value, by position: `pv1.<n>.(<kid>.<enc>.<wrapped>)*.<iv>.<ct>`.
+const partIndex = (f, part) => {
+  const n = Number(f[1]);
+  return { enc: 3, wrapped: 4, iv: 2 + 3 * n, ct: 3 + 3 * n }[part];
+};
+const B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+// One part with its first character changed to another of the alphabet (a whole byte of it, as 6 bits are).
+export const flip = (sealed, part) => {
+  const f = sealed.split(".");
+  const i = partIndex(f, part);
+  const c = f[i][0];
+  f[i] = B[(B.indexOf(c) + 16) % 64] + f[i].slice(1);
+  return f.join(".");
+};
+export const truncate = (sealed, cut) => sealed.slice(0, sealed.length - cut);
+export const dropField = (sealed) => sealed.split(".").slice(0, -1).join(".");
+export const reprefix = (sealed, from, to) => to + sealed.slice(from.length);
+export const differs = async (names, context, plaintext) =>
+  (await sealTo(names, context, plaintext)) !== (await sealTo(names, context, plaintext));
+// The same ciphertext and iv, whichever way it is wrapped.
+export const sameData = (a, b) => a.split(".").slice(-2).join(".") === b.split(".").slice(-2).join(".");
+
+export const emitted = (spec) => emitChecked(spec);
+export const emitRefusesChecked = async (spec) => { try { await emitChecked(spec); return false; } catch { return true; } };
+export const emitRefuses = (spec) => { try { emitJs(spec); return false; } catch { return true; } };
+
+// Keys of the wrong half, and sealed values altered in their header.
+export const sealWithPrivate = (name, context, plaintext) => seal({ recipients: [{ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].privateKey }], context, plaintext });
+export const openWithPublic = (name, context, sealed) => open({ key: { kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].publicKey }, context, sealed });
+export const rewrapBadRecipients = (name, context, sealed, recipients) => rewrap({ key: priv(name), context, sealed, recipients });
+// Entries of a two-recipient value: the whole (kid, enc, wrapped) triples.
+const entries = (sealed) => { const f = sealed.split("."); return { f, e: [f.slice(2, 5), f.slice(5, 8)], tail: f.slice(8) }; };
+export const strip = (sealed, kidIndex) => { const { e, tail } = entries(sealed); return ["pv1", "1", ...e[1 - kidIndex], ...tail].join("."); };
+export const reorder = (sealed) => { const { e, tail } = entries(sealed); return ["pv1", "2", ...e[1], ...e[0], ...tail].join("."); };
+export const oversize = (n) => "pv1.1." + "a".repeat(n);
+export const oversizePlaintext = (name, context) => seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT + 1) });
+export const maxPlaintextWorks = async (name, context) => (await open({ key: priv(name), context, sealed: await seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT) }) })).length;
+export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name)], context: { ...context, row: "r\ud800" }, plaintext: "x" });
