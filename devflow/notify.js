@@ -19,6 +19,7 @@ const ROUTES = {
   releaseFailed: { channel: 'notes file', audience: 'the lead', dedup: 'once per run', closedBy: 'the fix-first issue' },
   criticalAlert: { channel: 'ntfy, `<display name>: <state>` only', audience: "the owner's phone", dedup: 'once per id:state', closedBy: 'none' },
   alertBug: { channel: 'board bug', audience: 'the lanes', dedup: 'once per policy and class', closedBy: 'the issue is Done' },
+  buzz: { channel: 'the Buzz channel routed in devflow.cue `buzz.routes`', audience: 'the community and peer bots', dedup: 'once per hook run', closedBy: 'none' },
   stuck: { channel: 'SendMessage', audience: 'that session, else a new session', dedup: 'once per status pass', closedBy: 'a pull, a push or a move' },
   loopReport: { channel: 'chat, "Do not wait for an answer."', audience: 'the owner', dedup: 'once per pass', closedBy: 'none' },
   ownerAsk: { channel: 'chat naming the PR, its head and its diff, and the PR comment `<!-- owner-ask: <kind> <sha40> -->`', audience: 'the owner', dedup: 'once per ask and head', closedBy: "a settle marker `<!-- owner-yes: <kind> <sha40> -->` posted after the owner's yes in chat; a push voids it" },

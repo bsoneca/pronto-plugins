@@ -97,6 +97,14 @@ workflow: notify: {
 			closedBy: "the issue is Done"
 			src: {file: "devflow/README.md", quote: "each is filed once as a bug"}
 		}
+		buzz: {
+			event:    "a PR opens or merges, a release confirms, a flag flips or rolls back, or an alert bug is filed"
+			channel:  "the Buzz channel routed in devflow.cue `buzz.routes`"
+			audience: "the community and peer bots"
+			dedup:    "once per hook run"
+			closedBy: "none"
+			src: {owner: "2026-12-09", says: "I build a community on buzz. How can we make a plugin that our development process post there."}
+		}
 		stuck: {
 			event:    "an idle session, a forgotten PR or a stuck issue"
 			channel:  "SendMessage"

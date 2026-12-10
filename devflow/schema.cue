@@ -194,6 +194,9 @@ devFlow: #DevFlow
 	// A Plane board alone holds an inbox: another kind's board has no second project to make.
 	suggestions?: #Suggestions & {project: !=board.project.identifier, _plane: board.kind & "plane"}
 
+	// Where the flow talks to a Buzz community (PRONTO-3397): an absent block tells nothing.
+	buzz?: #Buzz
+
 	// The states, in order, each in one of the board's groups: the flow's own, or a repository's
 	// list of its own (then every role below names one of them).
 	states: *(_states & [...#State]) | [...#State]
@@ -243,6 +246,33 @@ devFlow: #DevFlow
 		signup: *false | bool
 		github?: secrets!: string & =~"(^|/)secrets\\.[a-z0-9-]+\\.enc\\.yaml$"
 	}
+}
+
+#Hex64: =~"^[0-9a-f]{64}$"
+#Uuid:  =~"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+// What the flow tells a Buzz community (a Nostr relay, a workspace of humans and agents): devflow/buzz.ts `tell`.
+#BuzzEvent: "prOpened" | "prMerged" | "prClosed" | "released" | "flipped" | "rolledback" | "alertBug" | "upstreamPr"
+
+#Buzz: {
+	relay!: =~"^wss://[^/ ]+$"
+	// The bot's identity, and the one human it answers to.
+	bot!: {pubkey!: #Hex64, name!: string & !=""}
+	owner!: #Hex64
+	// The other bots in the community, and why each is listened to. `handles` are the GitHub owners whose
+	// open pull requests (event upstreamPr) are handed to that peer: the post mentions it (the owner, 2026-12-09).
+	peers: [...{name!: string, pubkey!: #Hex64, why!: string, handles?: [...string]}]
+	// Channel names to their Buzz channel UUIDs.
+	channels!: [string]: #Uuid
+	// The channel (by name) each event is posted to; an event with no route is not told.
+	routes: [#BuzzEvent]: or([for k, _ in channels {k}])
+	// The channels (by name) the bot listens on.
+	listen: *[for k, _ in channels {k}] | [...or([for k, _ in channels {k}])]
+	// The SOPS Secret (stringData `private_key`) holding the bot's key.
+	secret: *"devflow/secrets.buzz.enc.yaml" | =~"^devflow/secrets\\.[a-z0-9-]+\\.enc\\.yaml$"
+	model:  *"sonnet" | "haiku"
+	// The bugs the bot may file from what it hears: at most `perDay`, into `state`, labelled; null: none.
+	fileIssues: *{perDay: 5, state: "Backlog", label: "buzz", priority: *"P1" | "P0" | "P2" | "P3"} | null
 }
 
 #Suggestions: {

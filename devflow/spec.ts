@@ -44,6 +44,8 @@ export interface DevFlow {
   /** The repository whose apps' flags the pending-flags watch reads, and the flags the owner holds back (schema.cue). */
   flagsRepo: string;
   flagsHeld: { app: string; flag: string; why: string }[];
+  /** The Buzz community the flow tells, when the repository has one (schema.cue #Buzz; devflow/buzz.ts). */
+  buzz?: { relay: string; bot: { pubkey: string; name: string }; owner: string; peers: { name: string; pubkey: string; why: string; handles?: string[] }[]; channels: Record<string, string>; routes: Record<string, string>; listen: string[]; secret: string; model: string; fileIssues: { perDay: number; state: string; label: string; priority: string } | null };
   /** The alerts watch, when the repository has one (schema.cue). */
   alerts?: { projects: string[]; flapOpens: number; flapCloseMin: number; staleHours: number; apps: Record<string, string>; ignore: string[]; sources: { prefix: string; cue: string }[]; priority: { outage: string; flapping: string; stale: string } };
   /** Hours without a commit or a pull request after which an issue holding a slot is stuck. */
