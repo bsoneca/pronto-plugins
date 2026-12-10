@@ -361,14 +361,14 @@ workflow: {
 						]
 					}
 					"pre-review": {
-						says:  "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review and codex-pre markers are posted for its head, and what the reviews confirm is fixed, back to build"
+						says:  "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review marker is posted once and the codex-pre marker for its head, and what the reviews confirm is fixed, back to build"
 						next:  ["ready", "build"]
 						actor: "reviewer"
 						model: "opus"
 						when:  "while the pull request is a draft"
 						src:   {file: "pronto:AGENTS.md", quote: "Run its Opus review, then open it ready for review"}
 						rules: [
-							{says: "the head carries a passing opus-review marker before it merges", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker for the head's full 40-hex SHA"}},
+							{says: "the pull request carries a passing opus-review marker, for its head or an earlier one, before it merges: one Opus code review a pull request", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or any earlier head of it"}},
 							{says: "the Opus pass with pronto's Codex prompts leaves the codex-pre marker", src: {file: "devflow/dev-flow.md", quote: "the record of an Opus pass with pronto's Codex prompts"}},
 						]
 					}
@@ -376,7 +376,7 @@ workflow: {
 						says:  "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch"
 						next:  []
 						actor: "agent"
-						when:  "once both markers are posted for the head"
+						when:  "once the opus-review marker (any head) and the codex-pre marker for the head are posted"
 						src:   {file: "pronto:AGENTS.md", quote: "then open it ready for review and arm auto-merge (never arm a held or stacked one)"}
 					}
 				}

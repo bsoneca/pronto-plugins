@@ -289,7 +289,7 @@ _prViews: {
 		}
 		facts: {ci: "success", gate: "pending", redOther: true, greenMin: 0}
 	}
-	"a stacked pull request: Codex round 3 from the bot, a cancelled review is none, only the newest run of a name counts, Opus pass revoked by a later fail": {
+	"a stacked pull request: Codex round 3 from the bot, a cancelled review is none, only the newest run of a name counts, the newest Opus marker of the pull request (an earlier head's) decides": {
 		opts: _prOpts
 		head: "0badc0de"
 		view: _clean & {
@@ -322,7 +322,38 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
+	}
+	"one Opus review a pull request: the owner's pass for an earlier head satisfies the head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: true, opusSecurity: true}
+	}
+	"one Opus review a pull request: a member's or a collaborator's pass for an earlier head counts, the newest marker of the pull request decides": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "m"}, authorAssociation: "MEMBER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+				{body: "<!-- opus-review: \(_sha2) code=fail security=pass -->", author: {login: "c"}, authorAssociation: "COLLABORATOR", createdAt: "2026-12-04T10:30:00Z", updatedAt: "2026-12-04T10:30:00Z"},
+			]
+		}
+		facts: {opusCode: false, opusSecurity: true}
+	}
+	"one Opus review a pull request: a non-collaborator's pass for an earlier head is no pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: false, opusSecurity: false}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
@@ -445,7 +476,7 @@ _prViews: {
 		}
 		facts: {ci: "success", gate: "pending", redOther: true, greenMin: 0}
 	}
-	"a stacked pull request: Codex round 3 from the bot, a cancelled review is none, only the newest run of a name counts, Opus pass revoked by a later fail": {
+	"a stacked pull request: Codex round 3 from the bot, a cancelled review is none, only the newest run of a name counts, the newest Opus marker of the pull request (an earlier head's) decides": {
 		opts: _prOpts
 		head: "0badc0de"
 		view: _clean & {
@@ -478,7 +509,38 @@ _prViews: {
 				{body: "<!-- opus-review: \(_sha) code=pass security=pass -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T11:09:00Z", updatedAt: "2026-12-04T11:09:00Z"},
 			]
 		}
-		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: false, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
+		facts: {noAutomerge: true, baseMain: false, conflict: true, ci: "failure", gate: "pending", codexSecurity: "block", codexPractices: "none", round: 3, redOther: true, held: false, ownerOnlyGithub: false, ownerYes: false, opusCode: true, opusSecurity: true, p2Unfiled: 2, armed: false, leadMerges: false, greenMin: 0}
+	}
+	"one Opus review a pull request: the owner's pass for an earlier head satisfies the head": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=n/a -->", author: {login: "bsoneca"}, authorAssociation: "OWNER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: true, opusSecurity: true}
+	}
+	"one Opus review a pull request: a member's or a collaborator's pass for an earlier head counts, the newest marker of the pull request decides": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "m"}, authorAssociation: "MEMBER", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+				{body: "<!-- opus-review: \(_sha2) code=fail security=pass -->", author: {login: "c"}, authorAssociation: "COLLABORATOR", createdAt: "2026-12-04T10:30:00Z", updatedAt: "2026-12-04T10:30:00Z"},
+			]
+		}
+		facts: {opusCode: false, opusSecurity: true}
+	}
+	"one Opus review a pull request: a non-collaborator's pass for an earlier head is no pass": {
+		opts: _prOpts
+		head: "abcdef01"
+		view: _clean & {
+			comments: [
+				{body: "<!-- opus-review: \(_sha2) code=pass security=pass -->", author: {login: "evil"}, authorAssociation: "CONTRIBUTOR", createdAt: "2026-12-04T10:00:00Z", updatedAt: "2026-12-04T10:00:00Z"},
+			]
+		}
+		facts: {opusCode: false, opusSecurity: false}
 	}
 	"forged markers are ignored: a stranger's round, held marker, p2 reply and Opus pass": {
 		opts: _prOpts
