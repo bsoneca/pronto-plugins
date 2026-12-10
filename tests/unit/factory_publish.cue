@@ -87,9 +87,42 @@ cases: {
 		{call: "factoryrun.checkPrHeld", args: ["{\"isDraft\":false,\"labels\":[],\"autoMergeRequest\":null}"]},
 		{get: "reason", matches: "^PR not held"},
 	]}
-	"factory publish: credentialArgs clears every inherited helper, and adds gh's only without a Keychain token": {suite: "factory", steps: [
-		{call: "factoryrun.credentialArgs", args: [true], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="]},
-		{call: "factoryrun.credentialArgs", args: [false], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper=", "-c", "credential.helper=!gh auth git-credential"]},
+	"factory publish: credentialArgs only clears the inherited helpers; gh's helper is never added": {suite: "factory", steps: [
+		{call: "factoryrun.credentialArgs", args: [], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="]},
+		{call: "factoryrun.credentialArgs", args: [false], expect: ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="], why: "a stale caller's flag changes nothing"},
+	]}
+	"factory publish: checkGhToken takes a fine-grained token with push and no admin": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: false, pull: true}}], holds: {ok: true, reason: null}},
+	]}
+	"factory publish: checkGhToken refuses a classic ghp_ token even with the right permissions": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "ghp_abcdefgh", perms: {push: true, admin: false}}], holds: {ok: false}},
+		{get: "reason", matches: "not a fine-grained"},
+		{call: "factoryrun.checkGhToken", args: [{perms: {push: true, admin: false}}], holds: {ok: false}, why: "no prefix is no token"},
+	]}
+	"factory publish: checkGhToken refuses a token with admin on the repo": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true, admin: true}}], holds: {ok: false}},
+		{get: "reason", matches: "admin"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: true}}], holds: {ok: false}, why: "admin must be reported false, not absent"},
+	]}
+	"factory publish: checkGhToken refuses a token that cannot push": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: {push: false, admin: false}}], holds: {ok: false}},
+		{get: "reason", matches: "cannot push"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", perms: null}], holds: {ok: false}},
+	]}
+	"factory publish: ghSecretManifest is the Secret in pronto-factory with no token in it, its name safe for Kubernetes": {suite: "factory", steps: [
+		{call: "factoryrun.ghSecretManifest", args: ["bsoneca", "pronto"], holds: {apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "github-token-bsoneca-pronto", namespace: "pronto-factory"}}},
+		{call: "factoryrun.ghSecretManifest", args: ["bsoneca", "pronto"], matches: "^(?![\\s\\S]*(stringData|\"data\"|github_pat_))", why: "the token is added on stdin by provision-gh-secret, never in the manifest"},
+		{call: "factoryrun.ghSecretManifest", args: ["Some_Org", "My.Repo"], holds: {metadata: {name: "github-token-some-org-my-repo"}}, why: "uppercase, underscore and dot are not name characters"},
+	]}
+	"factory publish: no token file fails closed with no scoped token, never falling back to gh": {suite: "factory", steps: [
+		{call: "factoryrun.publishWithTokenFile", args: [null], holds: {ok: false, published: false}},
+		{get: "reason", matches: "^publish: no scoped token$"},
+	]}
+	"factory publish: an empty or classic token file fails closed the same way": {suite: "factory", steps: [
+		{call: "factoryrun.publishWithTokenFile", args: [""], holds: {ok: false, published: false}},
+		{get: "reason", matches: "^publish: no scoped token$"},
+		{call: "factoryrun.publishWithTokenFile", args: ["ghp_abcdefghijklmnopqrstuvwxyz0123456789"], holds: {ok: false, published: false}},
+		{get: "reason", matches: "^publish: no scoped token$"},
 	]}
 	"factory publish: buildPrBody lists every gate step with exit and duration, the head and the hold, and redacts a token": {suite: "factory", steps: [
 		{call: "factoryrun.buildPrBody", args: [{key: "PP-12", attempt: 2, base: _pubBranch, head: _pubSha, isolation: true, steps: [

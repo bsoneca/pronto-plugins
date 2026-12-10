@@ -55,6 +55,13 @@
         "key": "oauth-token",
         "uri": "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
     },
+    "ghToken": {
+        "keychainPrefix": "pronto-factory-gh",
+        "secretPrefix": "github-token",
+        "namespace": "pronto-factory",
+        "key": "token",
+        "patPrefix": "github_pat_"
+    },
     "trustBundle": {
         "volumeName": "system-info",
         "mountPath": "/run/ate",

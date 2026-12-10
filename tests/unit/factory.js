@@ -3,9 +3,10 @@
 import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {
-  buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
+  buildPrBody, buildPrTitle, checkGhToken, checkPrHeld, credentialArgs, ghSecretManifest, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
   planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
 } from '../../factory/publish.js';
+import { publishVerified } from '../../factory/publish.ts';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
@@ -39,6 +40,8 @@ export {
   buildPrTitle,
   checkPrHeld,
   credentialArgs,
+  checkGhToken,
+  ghSecretManifest,
   planHoldSteps,
   verifyDeadlineMin,
   prDisableAutoArgs,
@@ -460,6 +463,28 @@ export function hatchDepsCheck(spec) {
       : /has a hatch-deps record but/.test(r.stderr) ? 'nosrc'
       : /image is stale/.test(r.stderr) ? 'stale' : 'other';
     return { code: r.code, kind };
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** publishVerified on a repo whose origin is a GitHub remote, with the scoped token read from a file holding `tokenText` (null: no such file).
+ * Both refusals come before any network use, so nothing leaves the machine; the Keychain is never asked, as a file is always named. */
+export async function publishWithTokenFile(tokenText) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-pubtoken-' });
+  try {
+    const git = (args) => new Deno.Command('git', { args: ['-C', dir, ...args], stdout: 'null', stderr: 'null' }).outputSync();
+    git(['init', '-b', 'main']);
+    git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
+    const file = `${dir}/token`;
+    if (tokenText !== null) Deno.writeTextFileSync(file, tokenText);
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    const res = await publishVerified({
+      repoDir: dir, verifyClone: dir, key: 'PP-12', title: 't', branch: 'pp-12/x', verifiedHead: sha, actor2Head: sha,
+      lastPushedHead: null, noPublish: false, claudeToken: 'sk-ant-oat01-fakeTestToken1234567890', ghTokenFile: file,
+      body: { attempt: 1, steps: [], isolation: true, costUsd: null, ledgerCostUsd: null, model: null },
+    });
+    return { ok: res.ok, published: res.published, reason: res.reason };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
