@@ -193,6 +193,9 @@ export def verify-door-guard [staged: string, services: list<string>] {
 	}
 }
 
+# How many targets one bake builds at once (see `images`).
+const bake_batch = 6
+
 # Builds the services' images on the node's buildkitd and pushes them to its registry, tagged `tag`
 # (`release`, a preview's name, or `check`). Answers {<svc>: {tag, digest}}, the database's tag being
 # its Postgres major (CloudNativePG reads it as one). `fwd` is the tunnel's local ports.
@@ -219,8 +222,21 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 			# and no other may be in flight) and bakes once more.
 			for attempt in 1..2 {
 			with-env {SOURCE_DATE_EPOCH: "0"} {
-				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $meta $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$services } | complete)
+				# In batches of `bake_batch` targets, not all at once: every target opens its own session to the buildkitd over the one ssh
+				# tunnel, each sending its context through it. Eighteen at once on a node under load stretched a context's transfer from 1 s
+				# to 50 s and ended in an http2 PROTOCOL_ERROR that cancelled every job ("no such job", 2026-12-10, twice). The batches' metadata are merged
+				# into `meta`, as one bake would have written it.
+				mut r = {exit_code: 0, stdout: "", stderr: ""}
+				mut merged = {}
+				for batch in ($services | chunks $bake_batch | enumerate) {
+					let part = ($work | path join $"meta-($batch.index).json")
+					let rb = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --push --provenance=false --progress=plain --metadata-file $part $"--allow=fs.read=($staged)" --set $"*.platform=($node.environment.platform)" ...$sets ...$batch.item } | complete)
+					$r = {exit_code: $rb.exit_code, stdout: ($r.stdout + $rb.stdout), stderr: ($r.stderr + $rb.stderr)}
+					if $rb.exit_code != 0 { break }
+					$merged = ($merged | merge (open $part))
+				}
 				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the node's buildkitd failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
+				$merged | to json | save -f $meta
 				# what the client sent to the buildkitd, as buildx counted it
 				let sent = (($r.stdout + $r.stderr) | lines | where {|l| $l =~ 'transferring context: [0-9.]+[kMG]?B ' } | each {|l| $l | str replace -r '^#[0-9]+ ' '' } | uniq)
 				if ($sent | is-not-empty) { print $"node: (stamp) ($sent | str join '; ')" }
