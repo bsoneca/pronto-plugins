@@ -14,7 +14,7 @@ _bzKey:   strings.Repeat("a", 64)
 _bzPeer:  strings.Repeat("b", 64)
 _bzOwner: strings.Repeat("c", 64)
 
-_bz: df.#Buzz & {
+_bzBase: {
 	relay: "wss://buzz.example.com"
 	bot: {pubkey: _bzKey, name: "flow"}
 	owner: _bzOwner
@@ -22,6 +22,8 @@ _bz: df.#Buzz & {
 	channels: {dev: _bzDev, ops: _bzOps}
 	routes: {prOpened: "dev", prMerged: "dev", released: "ops", flipped: "ops", rolledback: "ops", alertBug: "ops", upstreamPr: "dev"}
 }
+_bz:  df.#Buzz & _bzBase
+_bz3: df.#Buzz & {_bzBase, fileIssues: perDay: 3}
 
 _bzFlow: {buzz: _bz}
 _bzSent: ["buzz", "messages", "send", "--channel", _bzDev, "--content", "-"]
@@ -54,7 +56,7 @@ cases: {
 		{call: "buzz.messageOf", args: ["prOpened", {key: "PRONTO-1", title: "t", body: "SECRET-BODY the whole description", description: "SECRET-BODY"}], matches: "^(?!.*SECRET-BODY).*$"},
 	]}
 	"devflow buzz: a post says the key, the title, the pull request, the state, the app, the flag and the short commit": {suite: "devflow", steps: [
-		{call: "buzz.messageOf", args: ["prMerged", _bzFacts], expect: "PR merged PRONTO-3398 - the Buzz schema · bsoneca/pronto-plugins#7 · Merged · brawl-chess · flag buzz_on · ddddddd · 16:44 BRT"},
+		{call: "buzz.messageOf", args: ["prMerged", _bzFacts], expect: "PR merged PRONTO-3398 - the Buzz schema · bsoneca/pronto-plugins\\#7 · Merged · brawl-chess · flag buzz\\_on · ddddddd · 16:44 BRT"},
 	]}
 	"devflow buzz: only a mentioned peer keeps a readable @name": {suite: "devflow", steps: [
 		{call: "buzz.messageOf", args: ["upstreamPr", {key: "K-1", title: "cc @mallory"}, ["bonkdev"]], matches: "^[^@]*mallory[^@]* @bonkdev$"},
@@ -73,13 +75,45 @@ cases: {
 	"devflow buzz: the schema's default for the bot's issues is P1": {suite: "devflow", steps: [
 		{value: _bz.fileIssues.priority, expect: "P1"},
 	]}
+	"devflow buzz: the bot's issues may be configured: three a day is accepted": {suite: "devflow", steps: [
+		{value: _bz3.fileIssues.perDay, expect: 3},
+		{value: _bz3.fileIssues.priority, expect: "P1"},
+	]}
+	"devflow buzz: a fullwidth or small @, a fullwidth colon and bidi or zero-width characters hide no mention": {suite: "devflow", steps: [
+		{call: "buzz.messageOf", args: ["prOpened", {key: "K-1", title: "ＡＢ ＠alice ﹫bob @carol nostr：npub1xyz NOSTR:q nos\u200Btr:z \u202Enostr:\u202C"}], matches: "^[^@＠﹫]*$"},
+		{call: "buzz.messageOf", args: ["prOpened", {key: "K-1", title: "ＡＢ ＠alice ﹫bob @carol nostr：npub1xyz NOSTR:q nos\u200Btr:z \u202Enostr:\u202C"}], matches: "^(?!.*[Nn][Oo][Ss][Tt][Rr]\\s*:)(?!.*[\u200B-\u200F\u202A-\u202E]).*$"},
+	]}
+	"devflow buzz: a bare npub, nprofile or note id is broken so no client links it": {suite: "devflow", steps: [
+		{call: "buzz.messageOf", args: ["prOpened", {key: "K-1", title: "see npub1qqqqqq nprofile1abc NPUB1zzz note1abc"}], matches: "^(?!.*[Nn][Pp][Uu][Bb]1)(?!.*nprofile1)(?!.*[Nn][Oo][Tt][Ee]1).*$"},
+	]}
+	"devflow buzz: markdown characters of a title are escaped": {suite: "devflow", steps: [
+		{call: "buzz.messageOf", args: ["prOpened", {key: "K-1", title: "[x](http://a) *b* `c` <d> #e | ~f \\g !h _i"}], matches: "^(?:[^\\[\\]()!<>`*_#|~\\\\]|\\\\.)*$"},
+	]}
+	"devflow buzz: a post with a mention stays within 500 characters": {suite: "devflow", steps: [
+		{call: "buzz.messageOf", args: ["upstreamPr", {key: "K-1", title: strings.Repeat("x", 4096)}, [strings.Repeat("n", 32)]], matches: " @n{32}$"},
+		{get: "length", expect: 500},
+	]}
+	"devflow buzz: the cap counts and cuts by code point, never inside an emoji": {suite: "devflow", steps: [
+		{call: "buzz.messageOf", args: ["prOpened", {key: "K-1", title: strings.Repeat("😀", 600)}], matches: "^(?!.*[\\uD800-\\uDBFF]([^\\uDC00-\\uDFFF]|$))(?!.*(^|[^\\uD800-\\uDBFF])[\\uDC00-\\uDFFF])"},
+		{get: "length", expect: 983},
+	]}
+	"devflow buzz: every event of the schema has its words": {suite: "devflow", steps: [
+		{call: "buzz.unworded", args: [df.#BuzzEvents], expect: []},
+	]}
+	"devflow buzz tell: neither the SOPS age key nor the board's token reaches the buzz call, only the allowed variables": {suite: "devflow", steps: [
+		{call: "buzztell.tellRuns", args: [_bzFlow, "prMerged", {}, {env: {BUZZ_PRIVATE_KEY: "k", SOPS_AGE_KEY: "age-x", PLANE_TOKEN: "tok", PATH: "/bin", HOME: "/h", EXTRA: "e"}}], holds: {line: "buzz: told prMerged", calls: [{env: ["BUZZ_PRIVATE_KEY", "BUZZ_RELAY_URL", "HOME", "PATH"]}]}},
+		{call: "buzztell.tellRuns", args: [_bzFlow, "prMerged", {}, {env: {SOPS_AGE_KEY: "age-x", PLANE_TOKEN: "tok", PATH: "/bin", EXTRA: "e"}, sops: "nsec-sops"}], holds: {line: "buzz: told prMerged", sopsEnv: [["PATH", "SOPS_AGE_KEY"]], calls: [{env: ["BUZZ_PRIVATE_KEY", "BUZZ_RELAY_URL", "PATH"], key: "nsec-sops"}]}},
+	]}
+	"devflow buzz tell: an environment that throws is still said, never thrown": {suite: "devflow", steps: [
+		{call: "buzztell.tellRuns", args: [_bzFlow, "prMerged", {}, {envThrows: true}], holds: {threw: false, line: "buzz: not told (send failed: boom)"}},
+	]}
 	"devflow buzz tell: no key is told as not told, and does not throw": {suite: "devflow", steps: [
 		{call: "buzztell.tellRuns", args: [_bzFlow, "prMerged", _bzFacts, {env: {}}], holds: {threw: false, line: "buzz: not told (no key)", said: ["buzz: not told (no key)"], calls: []}},
 	]}
 	"devflow buzz tell: a key in the environment posts the content on stdin, in the flow's relay": {suite: "devflow", steps: [
 		{call: "buzztell.tellRuns", args: [_bzFlow, "prMerged", _bzFacts, {env: {BUZZ_PRIVATE_KEY: "nsec-test"}}], holds: {
 			threw: false, line: "buzz: told prMerged"
-			calls: [{cmd: _bzSent, stdin: "PR merged PRONTO-3398 - the Buzz schema · bsoneca/pronto-plugins#7 · Merged · brawl-chess · flag buzz_on · ddddddd · 16:44 BRT", key: "nsec-test", relay: "wss://buzz.example.com"}]
+			calls: [{cmd: _bzSent, stdin: "PR merged PRONTO-3398 - the Buzz schema · bsoneca/pronto-plugins\\#7 · Merged · brawl-chess · flag buzz\\_on · ddddddd · 16:44 BRT", key: "nsec-test", relay: "wss://buzz.example.com"}]
 		}},
 	]}
 	"devflow buzz tell: with no key in the environment it is the SOPS secret's, opened with the Keychain's age key": {suite: "devflow", steps: [

@@ -98,7 +98,7 @@ workflow: notify: {
 			src: {file: "devflow/README.md", quote: "each is filed once as a bug"}
 		}
 		buzz: {
-			event:    "a PR opens or merges, a release confirms, a flag flips or rolls back, or an alert bug is filed"
+			event:    "a PR opens, merges or closes, a release confirms, a flag flips or rolls back, an alert bug is filed, or an upstream PR opens (prOpened, prMerged, prClosed, released, flipped, rolledback, alertBug, upstreamPr); the hooks call it from PRONTO-3399 on, nothing calls it yet"
 			channel:  "the Buzz channel routed in devflow.cue `buzz.routes`"
 			audience: "the community and peer bots"
 			dedup:    "once per hook run"

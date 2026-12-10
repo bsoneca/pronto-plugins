@@ -252,7 +252,8 @@ devFlow: #DevFlow
 #Uuid:  =~"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 
 // What the flow tells a Buzz community (a Nostr relay, a workspace of humans and agents): devflow/buzz.ts `tell`.
-#BuzzEvent: "prOpened" | "prMerged" | "prClosed" | "released" | "flipped" | "rolledback" | "alertBug" | "upstreamPr"
+#BuzzEvents: ["prOpened", "prMerged", "prClosed", "released", "flipped", "rolledback", "alertBug", "upstreamPr"]
+#BuzzEvent:  or(#BuzzEvents)
 
 #Buzz: {
 	relay!: =~"^wss://[^/ ]+$"
@@ -261,7 +262,7 @@ devFlow: #DevFlow
 	owner!: #Hex64
 	// The other bots in the community, and why each is listened to. `handles` are the GitHub owners whose
 	// open pull requests (event upstreamPr) are handed to that peer: the post mentions it (the owner, 2026-12-09).
-	peers: [...{name!: string, pubkey!: #Hex64, why!: string, handles?: [...string]}]
+	peers: [...{name!: =~"^[A-Za-z0-9_-]{1,32}$", pubkey!: #Hex64, why!: string, handles?: [...string]}]
 	// Channel names to their Buzz channel UUIDs.
 	channels!: [string]: #Uuid
 	// The channel (by name) each event is posted to; an event with no route is not told.
@@ -272,7 +273,7 @@ devFlow: #DevFlow
 	secret: *"devflow/secrets.buzz.enc.yaml" | =~"^devflow/secrets\\.[a-z0-9-]+\\.enc\\.yaml$"
 	model:  *"sonnet" | "haiku"
 	// The bugs the bot may file from what it hears: at most `perDay`, into `state`, labelled; null: none.
-	fileIssues: *{perDay: 5, state: "Backlog", label: "buzz", priority: *"P1" | "P0" | "P2" | "P3"} | null
+	fileIssues: *{perDay: *5 | (int & >0), state: *"Backlog" | string, label: *"buzz" | string, priority: *"P1" | "P0" | "P2" | "P3"} | null
 }
 
 #Suggestions: {

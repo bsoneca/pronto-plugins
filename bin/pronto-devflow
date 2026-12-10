@@ -66,7 +66,7 @@ case "${1:-}:${2:-}" in
 esac
 if [ "${1:-}" = buzz ]; then
 	[ "${2:-}" = tell ] && [ $# -ge 4 ] || { echo "usage: pronto-devflow buzz tell <repo> <event> [key=value...]" >&2; exit 2; }
-	repo=$(cd "$3" && pwd)
+	repo=$(cd "$3" 2>/dev/null && pwd) || { echo "buzz: not told (no repo)"; exit 0; }
 	shift 3
 	cd "$here"
 	exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/buzz.ts tell "$repo" "$@"

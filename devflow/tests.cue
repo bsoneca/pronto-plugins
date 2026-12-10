@@ -267,5 +267,8 @@ buzz: {
 	undeclared: ((#Buzz & {_buzzOk, routes: released: "ops"}).routes.released == _|_) & true
 	shortKey:   ((#Buzz & {_buzzOk, owner: "0123abcd"}).owner == _|_) & true
 	badSecret:  ((#Buzz & {_buzzOk, secret: "secrets/buzz.yaml"}).secret == _|_) & true
+	badPeer:    ((#Buzz & {_buzzOk, peers: [{name: "a b", pubkey: _buzzKey, why: "x"}]}).peers == _|_) & true
+	perDay:     (#Buzz & {_buzzOk, fileIssues: perDay: 3}).fileIssues.perDay & 3
+	noPerDay:   ((#Buzz & {_buzzOk, fileIssues: perDay: 0}).fileIssues == _|_) & true
 	notWss:     ((#Buzz & {_buzzOk, relay: "https://buzz.example.com"}).relay == _|_) & true
 }

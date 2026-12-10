@@ -19,7 +19,7 @@ import * as events from '../../devflow/events.ts';
 import * as fixfirst from '../../devflow/fixfirst.js';
 import * as notify from '../../devflow/notify.js';
 import * as buzz from '../../devflow/buzz.js';
-import * as buzztell from './buzz.js';
+import * as buzztell from './devflow_buzz.js';
 import * as render from '../../devflow/render.js';
 import * as ghboard from '../../devflow/board/github.js';
 import * as inbox from './devflow.js';

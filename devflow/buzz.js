@@ -23,7 +23,8 @@ export function mentionsOf(buzz, event, facts = {}) {
   return peersOf(buzz, event, facts).map((p) => p.pubkey);
 }
 
-const WORDS = {
+/** What each event is called in a post: one for every `#BuzzEvent` (held by a unit case). */
+export const WORDS = {
   upstreamPr: 'Upstream PR open',
   prOpened: 'PR opened',
   prMerged: 'PR merged',
@@ -34,9 +35,24 @@ const WORDS = {
   alertBug: 'Alert bug filed',
 };
 
-/** `text` that cannot mention anyone: an `@` or `nostr:` is written so no Buzz or Nostr client reads a mention, and a line break is a space. */
+/** The events of `events` that have no words. */
+export function unworded(events) {
+  return events.filter((e) => !Object.hasOwn(WORDS, e));
+}
+
+/** `text` that cannot mention anyone or format a post: NFKC-normalised (a fullwidth `@` or `:` is the plain one first), bidi and zero-width
+ * characters taken out, `@` written `‹at›` (a character with no NFKC mapping back), `nostr:` in any case written `nostr·`, a bare
+ * npub1, nprofile1, nsec1, note1, nevent1 or naddr1 broken after its prefix, markdown characters escaped, and a line break a space. */
 export function plain(text) {
-  return String(text ?? '').replace(/@/g, '＠').replace(/nostr:/gi, 'nostr·').replace(/\s+/g, ' ').trim();
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '')
+    .replace(/@/g, '‹at›')
+    .replace(/nostr\s*:/gi, 'nostr·')
+    .replace(/\b(npub|nprofile|nsec|note|nevent|naddr)1(?=[a-z0-9])/gi, '$1·1')
+    .replace(/[\\[\]()!<>`*_#|~]/g, '\\$&')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /** An instant as `HH:MM BRT` (America/Sao_Paulo); '' for none or a bad one. */
@@ -48,15 +64,15 @@ export function brt(at) {
 }
 
 /** The post for `event` from `facts` ({key, title, repo, n, state, app, flag, commit, at}; any may be absent; a `body` is ignored):
- * the event and its key and title, then what is known, at most MAX characters. `names` are the peers mentioned (mentionsOf's
- * peers): each is written `@name` after the rest, the only `@` a post holds. */
+ * the event and its key and title, then what is known, at most MAX code points. `names` are the peers mentioned (peersOf's; the schema
+ * bounds a name to 32 of [A-Za-z0-9_-]): each is written `@name` after the rest, the only `@` a post holds. */
 export function messageOf(event, facts = {}, names = []) {
   const f = facts ?? {};
   const ref = f.repo ? `${f.repo}${f.n ? `#${f.n}` : ''}` : '';
   const head = [WORDS[event] ?? event, f.key, f.title ? `- ${f.title}` : ''].filter(Boolean).join(' ');
   const rest = [ref, f.state, f.app, f.flag ? `flag ${f.flag}` : '', f.commit ? String(f.commit).slice(0, 7) : '', brt(f.at)].filter(Boolean);
-  const tail = names.map((n) => ` @${String(n).replace(/[^A-Za-z0-9_-]/g, '')}`).join('');
-  const text = plain([head, ...rest].join(' · '));
-  const room = MAX - tail.length;
-  return (text.length <= room ? text : `${text.slice(0, room - 1)}…`) + tail;
+  const tail = names.map((n) => ` @${String(n).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32)}`).join('');
+  const text = [...plain([head, ...rest].join(' · '))];
+  const room = MAX - [...tail].length;
+  return (text.length <= room ? text.join('') : `${text.slice(0, room - 1).join('')}…`) + tail;
 }
