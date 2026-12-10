@@ -19,7 +19,7 @@ use std/assert
 use runtime.nu [validated_pins]
 
 # The module version this test holds: CONTRACT_PIN, else the newest pin the engine says it is validated against (runtime.nu). ci runs it once for each shape of upstream's release
-# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb), each with its own PRONTO_RUNTIME.
+# (module v1.21.1 on runtime 1.21.0: the providers' names; module v1.28.3 on runtime 1.28.2: the deployment; module v1.31.2 on runtime 1.31.1: the named release; module v1.32.1 on runtime 1.32.0: the same release with 1.32's simulators, gateway address and generated-SQL initdb; module v1.34.1 on runtime 1.34.0: the same release that replaces the migrate service's PRONTO_DEPLOYMENT, held by the flagged fixture; module v1.36.1 on runtime 1.36.0: the same with the initdb script doubled by upstream), each with its own PRONTO_RUNTIME.
 def pronto-pin []: nothing -> string {
 	let pin = ($env.CONTRACT_PIN? | default ($validated_pins | last))
 	assert ($pin in $validated_pins) $"CONTRACT_PIN ($pin) is not in validated_pins"
@@ -30,6 +30,18 @@ def pronto-pin []: nothing -> string {
 def has-deployments []: nothing -> bool {
 	let v = (pronto-pin | split row "." | each { into int })
 	($v.0 * 1000 + $v.1) >= 1028
+}
+
+# Whether the pin's release replaces the migrate service's PRONTO_DEPLOYMENT with the deployment it runs as (1.34 on: `migrate-env`'s second argument; the flagged fixture holds it).
+def has-migrate-deployment []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1034
+}
+
+# Whether the pin's upstream hands the kubelet its initdb script with every `$` doubled itself (1.36 on: k8s.cue's #Verbatim, bonisoft3/pronto#31); before, only the engine's does.
+def has-verbatim-script []: nothing -> bool {
+	let v = (pronto-pin | split row "." | each { into int })
+	($v.0 * 1000 + $v.1) >= 1036
 }
 
 # Whether the pin has upstream's named release (1.29 on): its release is told the deployment's name (`--name`), the data carries `App.name`, and `App.namespace` is always the name.
@@ -53,9 +65,16 @@ def runtime-dir []: nothing -> string {
 # The fixture apps: what an app of each shape builds and runs. Studio's has the render service, flagd and the builder
 # (a jailed pod with a Google identity, its own egress and a workspace).
 def fixture-apps []: nothing -> list<record> {
+	(fixtures-all) | where {|fx| (not ($fx.flags? | default false) and not ($fx.events? | default false)) or (has-migrate-deployment) }
+}
+
+def fixtures-all []: nothing -> list<record> {
 	[
 		{name: "aprende", services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "brawl-chess", package: "brawlchess", tuned: {scaled: true, plane: true, clocks: [ticker], logins: [analytics_reader], parameters: [max_connections], resources: [electric caddy crud], env: {electric: [CLEANUP_REPLICATION_SLOTS_ON_SHUTDOWN ELECTRIC_TEMPORARY_REPLICATION_SLOT_USE_RANDOM_NAME]}, replicas: [crud auth caddy render], own: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter], images: [billing analyst flagd perf-collector journeys-collector ticker standin notifier exporter rclone-s3 imgproxy], secrets: [notify-vapid-private-key]}, services: [database crud electric caddy auth migrate render], build: [database crud electric auth caddy migrate render]}
+		# an app that runs events (meta.events): compose has vector and the lake writer, whose images the release builds and whose rollouts it waits on (the pin's, 1.34's, is the one held: the fixture runs under CONTRACT_PIN=1.34.1)
+		{name: "events", events: true, services: [database crud electric caddy auth migrate vector lake], build: [database crud electric auth caddy migrate vector lake]}
+		{name: "flagged", flags: true, services: [database crud electric caddy auth migrate], build: [database crud electric auth caddy migrate]}
 		{name: "studio", tuned: {backed: true, logins: [], parameters: [], resources: [electric], replicas: [], own: [flagd builder], images: [flagd builder], secrets: [studio-play studio-auth-secrets studio-llm-chatgpt studio-backup-s3]}, services: [database crud electric caddy auth migrate render flagd builder], build: [database crud electric auth caddy migrate render]}
 	]
 }
@@ -91,7 +110,8 @@ def sandbox [fx: record, --deployment: string = ""]: nothing -> record {
 	({services: ($services | each {|s| [$s (match $s {
 		# 1.28's generate gives auth the deployment's configuration, never the providers
 		"auth" => {environment: (if (has-deployments) { {PRONTO_CONFIG: "{\"deployments\":{}}"} } else { {OIDC_PROVIDERS: "google"} })}
-		"migrate" => {environment: {DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b"}}
+		# an app that declares flags has compose's dev deployment on migrate (mecha's cluster.cue), which the release replaces with the one it runs as
+		"migrate" => {environment: ({DATABASE_URL: "postgres://x", REQUIRED_TABLES: "a,b"} | if ($fx.flags? | default false) { insert PRONTO_DEPLOYMENT "dev" } else { $in })}
 		"ticker" => {environment: {SERVICE_JWT: "x", TICK: "1"}}
 		_ => {}
 	})] } | into record)} | to json | save -f ($d | path join compose.json))
@@ -174,7 +194,8 @@ def writes [w: record, logins: list<string> = [], own: list<string> = [], app: s
 		let a = $c.args
 		match ($a | first) {
 			"apply" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | each {|o| $"apply ($o.kind)/($o.name)" } })
-			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") { [$"delete job/($a.2)"] } else { [] })
+			# upstream's cleanup of an earlier airlock's upgrade Job: by name before 1.34, by label (`delete job -n <ns> -l ...component=airlock-upgrade`) from it
+			"delete" => (if $a.1 == "job" and not ($a.2 | str ends-with "-airlock-upgrade") and not ($a | any {|x| $x | str contains "app.kubernetes.io/component=airlock-upgrade" }) { [$"delete job/($a.2)"] } else { [] })
 			# a generator-backed ExternalSecret and its Password are created once (PRONTO-2624), where upstream applies them: the same line
 			"create" => (if ($a | any {|x| $x | str starts-with "--dry-run" }) { [] } else { $c.objects | where {|o| $o.kind in [ExternalSecret Password] } | each {|o| $"apply ($o.kind)/($o.name)" } })
 			"annotate" => [$"annotate ($a.1)"]
@@ -306,14 +327,19 @@ def restore-door-upstreams [o: record, own: list]: nothing -> record {
 }
 
 # The initdb Job's script as upstream renders it: the engine's wait for the database to take a connection (node.cue's
-# #TuneInitdb), undone only where the script begins with it.
+# #TuneInitdb), undone only where the script begins with it. The engine hands the kubelet the script with every `$` doubled (it reads `$$` as `$`),
+# so it is undoubled first: upstream's script before bonisoft3/pronto#31 (pins before 1.36). A pin whose upstream doubles it too (1.36 on) is compared doubled, as it is.
+# From 1.36 upstream doubles the script itself, so both sides are doubled and are compared as they are: the engine's wait is doubled to match, nothing is undoubled.
 def restore-initdb-wait [o: record]: nothing -> record {
 	let wait = "export PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n"
+	let doubled = (has-verbatim-script)
+	let wait = if $doubled { $wait | str replace -a '$' '$$' } else { $wait }
 	$o | update spec.template.spec.containers {|x|
 		$x.spec.template.spec.containers | each {|c|
-			if ($c | get -o command | default [] | length) == 3 and ($c.command.1 == "-c") and ($c.command.2 | str starts-with $wait) {
+			let ran = if ($c | get -o command | default [] | length) == 3 { if $doubled { $c.command.2 } else { $c.command.2 | str replace -a '$$' '$' } } else { "" }
+			if ($c | get -o command | default [] | length) == 3 and ($c.command.1 == "-c") and ($ran | str starts-with $wait) {
 				# and the replay of the app's raw migrations (PRONTO-2251), placed before upstream's `exit 0` on an already built database
-				let script = ($c.command.2 | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n(?:    [^\n]*\n)+  done\n' "")
+				let script = ($ran | str substring ($wait | str length).. | str replace -r '  for f in [A-Za-z0-9_. -]+; do\n(?:    [^\n]*\n)+  done\n' "")
 				$c | update command [$c.command.0 "-c" $script]
 			} else { $c }
 		}
@@ -446,7 +472,7 @@ def test_objects_change_only_as_declared [fx: record] {
 		let caddy = ($both.engine | where {|o| $o.kind == "Deployment" and ($o.metadata.name | str ends-with "-caddy") })
 		assert equal ($caddy | length) 1 "the door's Deployment"
 		assert equal ($caddy.0.spec.template.metadata.annotations | get "dapr.io/config") $own.0.metadata.name
-		let others = ($both.engine | where {|o| $o.kind == "Deployment" and not ($o.metadata.name | str ends-with "-caddy") } | each {|o| $o.spec.template.metadata.annotations | get -o "dapr.io/config" } | uniq)
+		let others = ($both.engine | where {|o| $o.kind == "Deployment" and not ($o.metadata.name | str ends-with "-caddy") } | each {|o| $o.spec.template.metadata | get -o annotations | default {} | get -o "dapr.io/config" } | uniq)
 		assert (not ($own.0.metadata.name in $others)) "crud, auth and the rest keep the shared configuration"
 		if ($variant | str contains "tenant") {
 			let added = ($both.engine | where kind in $own_kinds | get kind | sort)
@@ -485,6 +511,12 @@ def test_data_and_order_match_upstreams_main [fx: record] {
 		assert equal $upstream_data.App.auth.deployment.name "gcp"
 		assert equal $mine.App.auth.deployment.name "k8s"
 		$upstream_data | update App.auth.deployment.name "k8s"
+	} else { $upstream_data }
+	# 1.34 on, an app that declares flags has compose's dev deployment on migrate, which each release replaces with the one it runs as: upstream's gke gcp's, the engine k8s's
+	let upstream_data = if ($fx.flags? | default false) {
+		assert equal $upstream_data.App.migrate.env.PRONTO_DEPLOYMENT "gcp"
+		assert equal $mine.App.migrate.env.PRONTO_DEPLOYMENT "k8s"
+		$upstream_data | update App.migrate.env.PRONTO_DEPLOYMENT "k8s"
 	} else { $upstream_data }
 	assert equal ($mine | canon | to json) ($upstream_data | canon | to json) (differences $mine $upstream_data)
 	# 3. order, but for the engine's own Namespace and record

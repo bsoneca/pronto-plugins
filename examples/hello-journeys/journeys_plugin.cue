@@ -250,6 +250,7 @@ _journeysHours: {
 	let J_idleMs = _idleMs
 	let J_known = _known
 	let J_app = app
+	let J_arrivedFloor = arrivedFloor
 	let J_buckets = buckets
 	let J_errors = errors
 	let J_limit = limit
@@ -279,6 +280,10 @@ _journeysHours: {
 	// One budget window for the app's journeys, so the dashboard reads one
 	// series per journey.
 	window: *"28d" | =~"^[1-9][0-9]*d$"
+	// JourneyArrivedNoRun's floor: the loads in its window that no run follows, before
+	// it pages. One number for the app, the default for any that sets none: an app with
+	// more page loads than plays needs a higher floor.
+	arrivedFloor: *_journeysDrop.arrived.floor | int & >0
 	// How many events one session may post per window before the collector
 	// drops the rest. The door caps each batch's size; this caps their rate,
 	// which the door's stock Caddy cannot. A keydown gesture is an event per
@@ -476,10 +481,10 @@ _journeysHours: {
 			expr:     "\(now) < \(ratio) * \(before) and \(before) >= \(j.dropFloor) and \(have) and \(arrNow) >= \(held) * \(arrBefore) and \(arrBefore) >= \(_journeysDrop.held.floor) and \(arrHave)"
 			summary:  "\(n) has run under \(strconv.FormatFloat(_journeysDrop.ratio*100, 103, -1, 64))% as often in the last \(w) as the least of the same \(w) \(strings.Join([for k in _journeysDrop.weeks {"\(k)"}], " and ")) weeks ago while readers kept arriving: they arrive and cannot play"
 		}],
-		// Readers arrived and no run finished: the page. `arrived.floor`
+		// Readers arrived and no run finished: the page. `arrivedFloor`
 		// arrivals and no run in `arrived.window`, held `arrived.hold`. No
 		// baseline, but an arrivals floor: it closes when a run finishes, or when 12 h
-		// of arrivals fall under 30, even if play is still broken. It pages about 14 h
+		// of arrivals fall under `arrivedFloor`, even if play is still broken. It pages about 14 h
 		// after play breaks: 12 h is the time for the last finished run to leave the
 		// window, plus the 2 h hold. `increase()` reads a fraction on an idle counter (0.1), so
 		// "no run" is under half a run.
@@ -493,8 +498,8 @@ _journeysHours: {
 			owner:    j.owner
 			severity: "page"
 			for:      _journeysDrop.arrived.hold
-			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(_journeysDrop.arrived.floor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
-			summary:  "\(n): \(_journeysDrop.arrived.floor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
+			expr:     "(sum(increase(\(a)[\(w)])) or vector(0)) >= \(J_arrivedFloor) and (sum(increase(\(runs)[\(w)])) or vector(0)) < 0.5"
+			summary:  "\(n): \(J_arrivedFloor) or more readers arrived in the last \(w) and no run finished: readers arrive and cannot play"
 		}],
 		// A journey whose refusals are the player's own is not burned by them; most of its
 		// attempts refused is the server saying no to everyone (see `_journeysRefused`).
@@ -701,6 +706,7 @@ _journeysHours: {
 						"m = (string(.screen) ?? \"\") + \".\" + (string(.gesture) ?? \"\")",
 						"o = string(.outcome) ?? \"\"",
 						"if o == \"failed\" && .offline == true { o = \"offline\" }",
+						"if !includes([\"ok\", \"failed\", \"refused\", \"invalid\", \"offline\"], o) { abort }",
 						"base = { \"session\": .session, \"trace\": .trace, \"moment\": m, \"outcome\": o, \"late\": .type == \"refusal\" }",
 						"if is_integer(.ms) || is_float(.ms) { base.seconds = to_float!(.ms) / 1000.0 }",
 						"out = []"],
@@ -893,6 +899,13 @@ _journeysHours: {
 			name: "\(n): a failure while the browser was offline is an offline run, not a bad one"
 			inputs: [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "failed", offline: true, screen: p[0], gesture: p[1]}}]
 			outputs: [{extract_from: "ended", conditions: [{type: "vrl", source: ".journey == \"\(n)\" && .run == \"offline\""}]}]
+		}],
+		// A beacon is anyone's: an event whose outcome the reporter never sends is dropped, not read as ok.
+		[for n, j in J_spec
+		let p = strings.SplitN(j.moments[0], ".", 2) {
+			name:            "\(n): an event with an outcome the reporter never sends is no moment"
+			inputs:          [{insert_at: "moments", type: "log", log_fields: _event & {outcome: "forged", screen: p[0], gesture: p[1]}}]
+			no_outputs_from: ["moments"]
 		}],
 		[for n, j in J_spec if len(j.moments) == 1
 		let p = strings.SplitN(j.moments[0], ".", 2) {

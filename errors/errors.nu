@@ -1,6 +1,9 @@
 # The errors host's generate step, run by the rules pronto/errors.cue adds. Written by
 # pronto-errors; regenerated, do not edit.
 
+# Where pronto wrote the door's Caddyfile, on either layout (pronto-plugins' common/layout, written into the app as pronto/layout.nu).
+use ../common/layout.nu
+
 const begin = "  # pronto-errors:begin — the pages' error reports, to GlitchTip's ingest"
 const end = "  # pronto-errors:end"
 
@@ -85,7 +88,7 @@ export def route [prefix: string, upstream: string] {
 		"  }"
 		$end
 	]
-	let all = open --raw docker/Caddyfile | lines
+	let all = open --raw (layout caddyfile) | lines
 	let from = $all | enumerate | where item == $begin | get index.0?
 	let to = $all | enumerate | where item == $end | get index.0?
 	let lines = if $from == null or $to == null { $all } else { [...($all | first $from) ...($all | skip ($to + 1))] }
@@ -93,7 +96,7 @@ export def route [prefix: string, upstream: string] {
 	if $at == null { error make {msg: "docker/Caddyfile has no `handle /auth/*` to place the errors route before"} }
 	# Another host's block ends with its end marker, which is no comment of this route's.
 	let start = $at - ($lines | first $at | reverse | take while {|l| ($l | str starts-with "  #") and not ($l | str ends-with ":end")} | length)
-	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed docker/Caddyfile
+	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed (layout caddyfile)
 }
 
 # The plugin's scenarios, once the app names its project and key: the app's tests/scenarios package.

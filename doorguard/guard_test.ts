@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertThrows } from "jsr:@std/assert@1";
+import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1";
 import { BEGIN, BIND, BLOCK, bound, END, GUARD, guarded, has, hasBind, isSite, MARKER, route } from "./guard.ts";
 
 const caddy = `(app) {
@@ -228,5 +228,92 @@ Deno.test("a quoted or variable bind is a bind: dropped by the splice and refuse
     const withLine = caddy.replace(":{$PORT:8080} {", `:{$PORT:8080} {\n${line}`);
     assert(hasBind(guarded(withLine)) && guarded(withLine) === guarded(caddy), line);
     assert(!hasBind(withLine), line);
+  }
+});
+
+// The Caddyfile is replaced in one rename (PRONTO-3175): a failed write leaves the old file whole, and the file keeps its mode.
+Deno.test("route leaves the old Caddyfile whole when the new one cannot be written", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy);
+    // The folder takes no new file, so the write cannot start (a write in place would have succeeded: the file itself is writable).
+    await Deno.chmod(`${dir}/docker`, 0o555);
+    try {
+      await assertRejects(() => route(dir));
+      assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), caddy);
+    } finally {
+      await Deno.chmod(`${dir}/docker`, 0o755);
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route follows no link planted at a guessable temporary name", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy);
+    await Deno.writeTextFile(`${dir}/victim`, "mine\n");
+    const real = await Deno.realPath(`${dir}/docker`);
+    for (const name of [`Caddyfile.${Deno.pid}.tmp`, `Caddyfile.tmp`, `.Caddyfile.tmp`]) await Deno.symlink(`${dir}/victim`, `${real}/${name}`);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/victim`), "mine\n", "a planted link's target is not written");
+    assertEquals(await Deno.readTextFile(`${dir}/docker/Caddyfile`), guarded(caddy));
+    assertEquals([...Deno.readDirSync(`${dir}/docker`)].map((e) => e.name).filter((n) => n.startsWith(".door.")), [], "no private folder is left");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route keeps the Caddyfile's mode and leaves no temporary file", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/docker/Caddyfile`, caddy, { mode: 0o640 });
+    await Deno.chmod(`${dir}/docker/Caddyfile`, 0o640);
+    await route(dir);
+    assertEquals((await Deno.stat(`${dir}/docker/Caddyfile`)).mode! & 0o777, 0o640);
+    assertEquals([...Deno.readDirSync(`${dir}/docker`)].map((e) => e.name), ["Caddyfile"], "no temporary file or folder is left");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route replaces the file a linked Caddyfile names and keeps the link", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/docker`);
+    await Deno.writeTextFile(`${dir}/real.Caddyfile`, caddy);
+    await Deno.symlink(`${dir}/real.Caddyfile`, `${dir}/docker/Caddyfile`);
+    await route(dir);
+    assert((await Deno.lstat(`${dir}/docker/Caddyfile`)).isSymlink, "the link is still a link");
+    assertEquals(await Deno.readTextFile(`${dir}/real.Caddyfile`), guarded(caddy));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route puts the guard into .pronto/docker/Caddyfile on pronto 1.34's layout, and makes no docker/Caddyfile", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.pronto/docker`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.pronto/manifest.json`, JSON.stringify({ written: [".pronto/docker/Caddyfile"] }));
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), guarded(caddy));
+    await assertRejects(() => Deno.stat(`${dir}/docker/Caddyfile`), Deno.errors.NotFound);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
+Deno.test("route fails where the app has no Caddyfile on either layout", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await assertRejects(() => route(dir), Error, "the app has no docker/Caddyfile");
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 });

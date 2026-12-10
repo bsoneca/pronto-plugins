@@ -33,11 +33,11 @@ deployedParallel: int & >=parallel | *parallel
 // once per scenario a week (a marker in ~/.cache/pronto/flakes); FLAKES_FILE=0 files nothing.
 // The pin is also the schema the board reads the repository's devflow/devflow.cue with: a devflow.cue newer than the
 // pinned schema (the architect seat, against 17630bc5) fails `cue export`, so the filing fails (PRONTO-765). Move the pin
-// whenever devflow/schema.cue changes.
+// whenever devflow/schema.cue changes (tests/unit/machine.cue holds this pin at the schema main has, so move it in the pull request after the one that changed the schema).
 flakes: {
 	app?:     string
 	priority: "P0" | "P1" | *"P2" | "P3"
-	file: [...string] | *["deno", "run", "-A", "https://raw.githubusercontent.com/bsoneca/pronto-plugins/f998910e0f10e8a0a87289d0828025a6fa83f224/devflow/board.ts", "file"]
+	file: [...string] | *["deno", "run", "-A", "https://raw.githubusercontent.com/bsoneca/pronto-plugins/79542047e91e9abd92ddb8e96255de6984fbb87e/devflow/board.ts", "file"]
 	// Runs nothing any more: a failed scenario is never run again for its verdict, only a wedged renderer is
 	// (AGENTS.md). Kept so the apps that set it (Bonk Chess, Prontoweeper) still hold to this schema.
 	retry: bool | *false

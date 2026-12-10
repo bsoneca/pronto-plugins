@@ -25,5 +25,7 @@ const template = async (name: string) => (await Deno.readTextFile(`${here}app/${
 
 await write("api_plugin.cue", await template("api_plugin.cue"));
 await write("pronto/api.cue", await template("pronto_api.cue"));
-await write("api/generate.ts", `// copied by pronto-api from api/generate.ts — do not edit\n${await Deno.readTextFile(`${here}generate.ts`)}`);
+await write("api/generate.ts", `// copied by pronto-api from api/generate.ts — do not edit\n${(await Deno.readTextFile(`${here}generate.ts`)).replace(/(\.\.\/)+common\/layout\.ts/, "../pronto/layout.ts")}`);
+// Where pronto wrote the door's Caddyfile, on either layout (common/layout.ts), which generate.ts reads.
+await write("pronto/layout.ts", await Deno.readTextFile(`${here}../common/layout.ts`));
 await write("api_spec.cue", await template("api_spec.cue"), true);

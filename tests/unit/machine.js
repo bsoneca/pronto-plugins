@@ -749,11 +749,65 @@ export async function cueReserved() {
     nestedAdmitted: slot.memAdmits(0, slot.cueReserves(inLine, older, true, false).reduce((n, o) => n + o.mem, 0), 40, 64),
   };
 }
-// The default cue memory budget: half the physical memory in GB, or one evaluation at a time where it cannot be read.
+// The default cue memory budget: half the physical memory in GB (minus optional VM reserve), or one evaluation at a time where it cannot be read.
 export async function cueMemDefaults() {
-  const { cueMemDefault } = await import("../../harness/files/tests/slot.ts");
+  const { cueMemBudget, cueMemDefault } = await import("../../harness/files/tests/slot.ts");
   const GiB = 2 ** 30;
-  return { g128: cueMemDefault(128 * GiB), g36: cueMemDefault(36 * GiB), g8: cueMemDefault(8 * GiB), unknown: cueMemDefault(undefined), zero: cueMemDefault(0), nan: cueMemDefault(NaN) };
+  return {
+    g128: cueMemDefault(128 * GiB),
+    g128vm12: cueMemDefault(128 * GiB, 12),
+    g128vm24: cueMemDefault(128 * GiB, 24),
+    g36: cueMemDefault(36 * GiB),
+    g8: cueMemDefault(8 * GiB),
+    unknown: cueMemDefault(undefined),
+    zero: cueMemDefault(0),
+    nan: cueMemDefault(NaN),
+    envWins: cueMemBudget("40", "52", 128 * GiB, 12),
+    fileWins: cueMemBudget(undefined, "52", 128 * GiB, 0),
+    reserveFallback: cueMemBudget(undefined, undefined, 128 * GiB, 12),
+  };
+}
+// Fractional CUE_VM_RESERVE_GB in watchdog.sh and validation of --cue-mem-gb in install.sh (PRONTO-3339).
+export async function cueMemGuards() {
+  const tmp = await sh("mktemp -d");
+  const sleeper = new Deno.Command("sleep", { args: ["60"] }).spawn();
+  try {
+    const installPath = new URL("../../machine/install.sh", import.meta.url).pathname;
+    const watchdogPath = new URL("../../machine/watchdog.sh", import.meta.url).pathname;
+    const memFile = `${tmp}/cue-mem-gb`;
+    await Deno.writeTextFile(memFile, "52\n");
+    const badCodes = [];
+    for (const bad of ["52GB", "0", "-5", "abc", "1.2.3", ""]) {
+      const o = await new Deno.Command("sh", {
+        args: [installPath, "--cue-mem-gb", bad],
+        clearEnv: true,
+        env: { HOME: tmp, PRONTO_CUE_MEM_FILE: memFile, PATH: "/usr/bin:/bin" },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      badCodes.push(o.code);
+    }
+    const kept = (await Deno.readTextFile(memFile)).trim();
+    const log = `${tmp}/watchdog.log`;
+    const wd = await new Deno.Command("bash", {
+      args: [watchdogPath],
+      clearEnv: true,
+      env: {
+        HOME: tmp, PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
+        CUE_VM_RESERVE_GB: "12.5", CUE_WATCHDOG_DRY: "1",
+        CUE_WATCHDOG_LOG: log, CUE_WATCHDOG_DIR: `${tmp}/wd`,
+        CUE_WATCHDOG_ONLY_PIDS: String(sleeper.pid), CUE_WATCHDOG_NAME: "sleep",
+        CUE_WATCHDOG_LEVEL: "90", CUE_WATCHDOG_SWAP_GB_NOW: "0",
+      },
+      stdout: "piped", stderr: "piped",
+    }).output();
+    let logged = "";
+    try { logged = await Deno.readTextFile(log); } catch { /* nothing logged */ }
+    return { badCodes, kept, watchdogCode: wd.code, wouldKill: logged.includes("would kill") };
+  } finally {
+    try { sleeper.kill("SIGKILL"); } catch { /* gone */ }
+    await Deno.remove(tmp, { recursive: true });
+  }
 }
 // One pool for the machine (PRONTO-774): the warning for a STACK_POOL that is not the default, and the install's refusal of a shell file that sets one.
 export async function onePool() {
@@ -1040,4 +1094,233 @@ export async function holdAge() {
     const past = await run({ STACK_RELEASE_HOLD_MAX: "0.0028" });
     return { withinHolds: within !== 0, pastRuns: past === 0 };
   } finally { for (const p of procs) { try { p.kill("SIGKILL"); } catch { /* gone */ } } await sh(`rm -rf '${tmp}'`); }
+}
+
+// PRONTO-3175: the command a job launches is given the tracked mise config files of its own git worktree in MISE_TRUSTED_CONFIG_PATHS, and
+// only when the slot.ts that runs is itself inside that worktree: never a folder, a link, an ignored file, a foreign repository, a nested
+// worktree, or a top that git settings moved. Each probe runs slot.ts's --weight job as a process, its command printing what it was given.
+export async function miseTrust() {
+  const tmp = await sh("mktemp -d");
+  const rp = (p) => Deno.realPathSync(p);
+  const git = (dir, ...a) => sh(`git -C '${dir}' -c user.email=t@example.invalid -c user.name=t ${a.join(" ")}`);
+  const probe = async (slot, cwd, { trusted, home = `${tmp}/home`, more = {} } = {}) => {
+    const base = Deno.env.toObject();
+    delete base.MISE_TRUSTED_CONFIG_PATHS;
+    const o = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", "--no-lock", slot, "--weight", "1", "--what", "mise trust probe", "--", "sh", "-c", 'printf "%s" "$MISE_TRUSTED_CONFIG_PATHS"'],
+      cwd, clearEnv: true, env: { ...base, STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, HOME: home, ...(trusted === undefined ? {} : { MISE_TRUSTED_CONFIG_PATHS: trusted }), ...more },
+      stdout: "piped", stderr: "null", signal: AbortSignal.timeout(120_000),
+    }).output();
+    return decode(o.stdout);
+  };
+  const list = (v) => (v === "" ? [] : v.split(":"));
+  try {
+    await sh(`mkdir -p '${tmp}/home' '${tmp}/plain' '${tmp}/main' && git -C '${tmp}/main' init -q && : > '${tmp}/main/f'`);
+    await git(`${tmp}/main`, "add", "f");
+    await git(`${tmp}/main`, "commit", "-q", "-m", "x");
+    const wt = `${tmp}/a worktree`, colon = `${tmp}/a:colon`, foreign = `${tmp}/foreign`;
+    await git(`${tmp}/main`, "worktree", "add", "-q", `'${wt}'`, "-b", "w");
+    await git(`${tmp}/main`, "worktree", "add", "-q", `'${colon}'`, "-b", "c");
+    // The slot.ts of each worktree is a copy of this one, as the apps carry theirs.
+    const copy = async (dir) => { await sh(`mkdir -p '${dir}/tests' && cp '${slotUrl}' '${dir}/tests/slot.ts'`); return `${dir}/tests/slot.ts`; };
+    const mine = await copy(wt), shared = slotUrl;
+    // Tracked: two configs, one of them in a folder, one linked to a file outside. Not tracked: an ignored folder's config and a new one.
+    await sh(`cd '${wt}' && mkdir -p sub/dir ignored && printf '[tools]\n' > .mise.toml && printf '[tools]\n' > sub/mise.toml && printf '[tools]\n' > sub/notes.toml && printf '[env]\n' > '${tmp}/outside.toml' && ln -s '${tmp}/outside.toml' sub/dir/.mise.toml && printf 'ignored/\n' > .gitignore && printf '[tools]\n' > ignored/.mise.toml && printf '[tools]\n' > new.mise.toml.untracked && printf '[tools]\n' > mise.new.toml`);
+    await git(wt, "add", ".gitignore", ".mise.toml", "sub/mise.toml", "sub/notes.toml", "sub/dir/.mise.toml", "-f");
+    const top = rp(wt);
+    const files = [`${top}/.mise.toml`, `${top}/sub/mise.toml`];
+    // A foreign repository: someone else's clone with a config that must not run, run under the shared slot.ts, and under this worktree's own.
+    await sh(`mkdir -p '${foreign}' && git -C '${foreign}' init -q && printf '[tools]\\n' > '${foreign}/.mise.toml'`);
+    await git(foreign, "add", ".mise.toml");
+    // A foreign repository that holds a checkout of ours, run from its folder: inside its top, but not its worktree's own slot.ts.
+    const holder = `${tmp}/holder`;
+    await sh(`mkdir -p '${holder}' && git -C '${holder}' init -q && printf '[tools]\\n' > '${holder}/.mise.toml'`);
+    await git(holder, "add", ".mise.toml");
+    await sh(`mkdir -p '${holder}/vendor/ours' && git -C '${holder}/vendor/ours' init -q`);
+    const inHolder = await copy(`${holder}/vendor/ours`);
+    // A nested repository's own slot.ts, run from the outer worktree's top: inside that top, but not its worktree's own slot.ts.
+    await sh(`mkdir -p '${wt}/inner' && git -C '${wt}/inner' init -q && printf '[tools]\\n' > '${wt}/inner/.mise.toml'`);
+    await git(`${wt}/inner`, "add", ".mise.toml");
+    const innerSlot = await copy(`${wt}/inner`);
+    // A tracked config path replaced by a folder: the untracked config below it is not trusted.
+    await sh(`cd '${wt}' && mkdir -p asdir && printf '[tools]\\n' > asdir/.mise.toml`);
+    await git(wt, "add", "asdir/.mise.toml");
+    await sh(`cd '${wt}/asdir' && rm .mise.toml && mkdir -p .mise.toml/evil && printf '[tools]\\n' > .mise.toml/evil/.mise.toml`);
+    // A worktree nested in this one, with a config of its own.
+    await git(wt, "worktree", "add", "-q", `'${wt}/nested'`, "-b", "n");
+    await sh(`printf '[tools]\n' > '${wt}/nested/mise.nested.toml'`);
+    await git(`${wt}/nested`, "add", "mise.nested.toml");
+    const got = {
+      own: await probe(mine, wt),
+      ownSub: await probe(mine, `${wt}/sub/dir`),
+      shared: await probe(shared, wt),
+      foreign: await probe(shared, foreign),
+      foreignUnderMine: await probe(mine, foreign),
+      nested: await probe(mine, `${wt}/nested`),
+      outer: await probe(inHolder, holder),
+      inner: await probe(innerSlot, wt),
+      kept: await probe(mine, wt, { trusted: "/keep/one:/keep/two" }),
+      twice: await probe(mine, wt, { trusted: files.join(":") }),
+      outside: await probe(shared, `${tmp}/plain`),
+      outsideKept: await probe(shared, `${tmp}/plain`, { trusted: "/keep/one" }),
+      gitVars: await probe(mine, wt, { more: { GIT_DIR: `${tmp}/main/.git`, GIT_WORK_TREE: tmp } }),
+      home: await probe(mine, wt, { home: top }),
+    };
+    const colonCopy = await copy(colon);
+    await sh(`printf '[tools]\n' > '${colon}/.mise.toml'`);
+    await git(colon, "add", ".mise.toml");
+    got.colon = await probe(colonCopy, colon, { trusted: "/keep/one" });
+    return {
+      ownIsTheTrackedFiles: list(got.own).sort().join(":") === [...files].sort().join(":"),
+      ownSubSame: got.ownSub === got.own,
+      sharedNothing: got.shared,
+      foreignNothing: got.foreign,
+      foreignUnderMineNothing: got.foreignUnderMine,
+      nestedNothing: got.nested,
+      outerNothing: got.outer,
+      innerNothing: got.inner,
+      kept: got.kept.startsWith("/keep/one:/keep/two:") && list(got.kept).slice(2).sort().join(":") === files.join(":"),
+      twiceNotAgain: got.twice === files.join(":"),
+      outside: got.outside, outsideKept: got.outsideKept,
+      gitVarsSame: got.gitVars === got.own,
+      homeNothing: got.home,
+      colon: got.colon,
+    };
+  } finally { await sh(`git -C '${tmp}/main' worktree prune; rm -rf '${tmp}'`); }
+}
+
+// PRONTO-3245: a --weight job refuses a stack verb (integrate, launch) of saytw started with no slot: exit 2, before the claim, the
+// command never run. A nested claim (STACK_SLOT set), verify@local and `saytw test` run.
+export async function stackVerbJob() {
+  const tmp = await sh("mktemp -d");
+  try {
+    await sh(`mkdir -p '${tmp}/bin' && printf '#!/bin/sh\\necho ran\\n' > '${tmp}/bin/saytw' && chmod +x '${tmp}/bin/saytw'`);
+    const base = Deno.env.toObject();
+    delete base.STACK_SLOT;
+    const run = async (verb, more = {}, before = []) => {
+      const o = await new Deno.Command(Deno.execPath(), {
+        args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", "stack verb probe", "--", ...before, `${tmp}/bin/saytw`, verb],
+        clearEnv: true, env: { ...base, STACK_POOL: `${tmp}/pool`, STACK_RUNS: `${tmp}/runs`, ...more }, stdout: "piped", stderr: "piped", signal: AbortSignal.timeout(120_000),
+      }).output();
+      return { code: o.code, ran: decode(o.stdout).includes("ran"), err: decode(o.stderr) };
+    };
+    const [integrate, launch, verify, test, nested] = [await run("integrate@local"), await run("launch@local"), await run("verify@local"), await run("test"), await run("integrate@local", { STACK_SLOT: "3" })];
+    const [bare, hostHost, timed, envd, envSlot] = [await run("integrate"), await run("launch@host"), await run("integrate@local", {}, ["timeout", "60"]), await run("launch@local", {}, ["env", "-i", "A=b"]), await run("integrate@local", {}, ["env", "STACK_SLOT=3"])];
+    // The other hosts start no stack on the checkout's ports: they run under --weight.
+    const others = {};
+    for (const [v, k] of [["integrate@android", "android"], ["launch@android", "launchAndroid"], ["launch@ios", "ios"], ["launch@journeys", "journeys"], ["integrate@gcp", "gcp"], ["integrate@gcp-eu", "gcpEu"]]) { const r = await run(v); others[k] = r.code === 0 && r.ran; }
+    return {
+      integrateCode: integrate.code, integrateRan: integrate.ran, integrateSaid: /no stack slot/.test(integrate.err) && /tests\/slot\.ts .*saytw integrate@local/.test(integrate.err),
+      launchCode: launch.code, bareCode: bare.code, hostHostCode: hostHost.code, ...others,
+      verifyCode: verify.code, verifyRan: verify.ran, testCode: test.code, testRan: test.ran,
+      nestedNotRefused: !/no stack slot/.test(nested.err),
+      timedCode: timed.code, envCode: envd.code, envSlotNotRefused: !/no stack slot/.test(envSlot.err),
+    };
+  } finally { await sh(`rm -rf '${tmp}'`); }
+}
+// PRONTO-1076: a claim whose STACK_CANCEL_FILE exists gives up, exit 75 and a message naming the file: a queued one (budget 1, held by a job of its own) once the file exists and not before, one with room free
+// before its first try, and not with the variable unset (an existing file changes nothing); a command a claim admitted is never given the variable. The children are not CI jobs (GITHUB_ACTIONS empty: a job
+// there is admitted at once), their output goes nowhere (nothing reads it), and the holder is waited for in the pool.
+export async function queuedGivesUp() {
+  const tmp = await sh("mktemp -d");
+  const pool = `${tmp}/pool`;
+  const nap = (ms) => new Promise((r) => setTimeout(r, ms));
+  const run = (what, more, cancel, budget = "1", quiet = false) => new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", "--no-config", "--no-lock", slotUrl, "--weight", "1", "--what", what, "--", ...more],
+    env: { STACK_POOL: pool, STACK_BUDGET: budget, GITHUB_ACTIONS: "", ...(cancel ? { STACK_CANCEL_FILE: cancel } : {}) }, stdout: quiet ? "null" : "piped", stderr: quiet ? "null" : "piped",
+  }).spawn();
+  const kids = [];
+  const text = (o) => ({ code: o.code, out: decode(o.stdout), err: decode(o.stderr) });
+  try {
+    // The holder's output goes nowhere (a pipe cancelled but still open would end it on its next write, and the claim behind it would be admitted).
+    const holder = run("holder", ["sleep", "40"], "", "1", true); kids.push(holder);
+    for (let i = 0; i < 300 && !await Deno.stat(`${pool}/job-${holder.pid}`).then(() => true, () => false); i++) await nap(100);
+    const queued = run("queued", ["echo", "ran"], `${tmp}/cancel`); kids.push(queued);
+    let ended = false; const done = queued.output().then((o) => { ended = true; return o; });
+    await nap(5000);
+    // Still waiting, and what it waits behind is alive.
+    const waitingBefore = !ended && await sh(`kill -0 ${holder.pid} 2>/dev/null && echo y`) === "y";
+    await Deno.writeTextFile(`${tmp}/cancel`, "");
+    const o = text(await done);
+    // Unset: the same queued claim keeps waiting although a file of that name exists.
+    const plain = run("plain", ["echo", "ran"], ""); kids.push(plain);
+    let plainEnded = false; plain.output().then(() => { plainEnded = true; });
+    await nap(5000);
+    const unsetWaits = !plainEnded;
+    try { plain.kill("SIGKILL"); } catch { /* gone */ }
+    try { holder.kill("SIGKILL"); } catch { /* gone */ }
+    await holder.status.catch(() => {});
+    // Room free (the holder is gone, the budget 3): the cancelled claim is not granted, whatever the room.
+    const roomy = text(await run("roomy", ["echo", "ran"], `${tmp}/cancel`, "3").output());
+    // The admitted command is not given the variable, whatever file it names.
+    const kept = text(await run("kept", ["sh", "-c", 'echo "cancel=${STACK_CANCEL_FILE-unset}"'], `${tmp}/never`, "3").output());
+    return {
+      waitingBefore, code: o.code, ran: o.out.includes("ran"), says: /gave up waiting for a slot: .*cancel \(STACK_CANCEL_FILE\) exists/.test(o.err), unsetWaits,
+      roomCode: roomy.code, roomRan: roomy.out.includes("ran"), roomSays: /gave up before its first try: .*cancel \(STACK_CANCEL_FILE\) exists/.test(roomy.err), keptCode: kept.code, keptSays: kept.out.trim(),
+    };
+  } finally {
+    for (const k of kids) { try { k.kill("SIGKILL"); } catch { /* gone */ } }
+    await sh(`rm -rf '${tmp}'`);
+  }
+}
+// The slot granted to a claim that was cancelled meanwhile is given back, and the claim gives up; with no cancel the slot is kept.
+export async function grantedThenCancelled() {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  let released = 0;
+  const granted = { n: 1, release: () => { released++; } };
+  let said = "";
+  try { slot.keptUnlessCancelled(granted, "gave up the slot it was granted: /x exists"); } catch (e) { said = e instanceof slot.ClaimCancelled ? e.message : `other: ${e}`; }
+  const afterCancel = released;
+  const kept = slot.keptUnlessCancelled(granted, "") === granted;
+  return { said, afterCancel, kept, releasedInAll: released };
+}
+// PRONTO-1076: a command run as a plain child (every claim on Linux, a nested one on macOS) is given exactly the environment it is passed: a STACK_CANCEL_FILE the process itself holds does not reach it.
+export async function plainKeepsNoCancel() {
+  const code = `import { runPlain } from "${slotUrl}"; Deno.env.set("STACK_CANCEL_FILE", "/held"); await runPlain(["sh", "-c", 'echo "cancel=\${STACK_CANCEL_FILE-unset} keep=\${KEEP-unset}"'], {}, { PATH: Deno.env.get("PATH") ?? "", KEEP: "yes" });`;
+  const o = await new Deno.Command(Deno.execPath(), { args: ["eval", "--no-config", "--no-lock", code], stdout: "piped", stderr: "piped" }).output();
+  return { code: o.code, said: decode(o.stdout).trim() };
+}
+// PRONTO-1092: what becomes of a passing local gate's tree (slot.ts gateStamp, the one function the stamp line asks): [stamp, said].
+export async function stampChoice(env, before = "k1", after = "k1") {
+  const slot = await import("../../harness/files/tests/slot.ts");
+  const c = slot.gateStamp(env, before, after);
+  return { stamp: c.stamp, said: c.say.split(/, so|: /)[0] };
+}
+// PRONTO-1092: the release's local pre-gate runs the gate's own command (gcp/engine/release.nu) with INTEGRATE_LOCAL_DRIVERS=all and never the caller's SLOW:
+// that line run against a ./saytw that says what it saw, with SLOW=0 exported.
+export async function releaseGateEnv() {
+  const src = await Deno.readTextFile(new URL("../../gcp/engine/release.nu", import.meta.url));
+  const m = src.match(/\^sh -c '(\( cd "\$1" && [^']*integrate@local \); echo "@@gate-exit \$\?")'/);
+  if (!m) return { found: false };
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.writeTextFile(`${dir}/saytw`, '#!/bin/sh\necho "slow=${SLOW-unset} all=${SCENARIOS_ALL-unset} only=${ONLY-unset} absent=${ONLY_ABSENT-unset} queue=${SCENARIOS_QUEUE-unset} tester=${FLAGS_TESTER-unset} drivers=$INTEGRATE_LOCAL_DRIVERS"\n');
+    await Deno.chmod(`${dir}/saytw`, 0o755);
+    const o = await new Deno.Command("sh", { args: ["-c", m[1], "sh", dir], env: { SLOW: "1", SCENARIOS_ALL: "1", ONLY: "x", ONLY_ABSENT: "pass", SCENARIOS_QUEUE: "/q", FLAGS_TESTER: "t", PATH: Deno.env.get("PATH") }, clearEnv: true, stdout: "piped" }).output();
+    return { found: true, said: new TextDecoder().decode(o.stdout).trim().split("\n") };
+  } finally { await Deno.remove(dir, { recursive: true }); }
+}
+
+// The scenario runner's flake filer runs devflow/board.ts at the commit harness/files/tests/scenarios/schema.cue pins
+// (`flakes.file`). That commit's devflow/schema.cue must be main's: a repository's devflow.cue newer than the pinned
+// schema fails the filing, so a flake fails the whole run (the `released` field, PRONTO-740). Compared with origin/main's,
+// not this tree's, so a pull request that changes the schema is green and the pin moves after it merges. Objects a shallow
+// checkout lacks are fetched.
+export function flakeBoardPin() {
+  const text = Deno.readTextFileSync(new URL("../../harness/files/tests/scenarios/schema.cue", import.meta.url));
+  const shas = [...text.matchAll(/pronto-plugins\/([0-9a-f]{40})\/devflow\/board\.ts/g)].map((m) => m[1]);
+  const cwd = new URL("../../", import.meta.url).pathname;
+  const git = (...args) => {
+    const o = new Deno.Command("git", { args, cwd, stdout: "piped", stderr: "piped" }).outputSync();
+    return o.success ? new TextDecoder().decode(o.stdout).trim() : `error: ${new TextDecoder().decode(o.stderr).trim()}`;
+  };
+  git("fetch", "-q", "--depth=1", "origin", "main");
+  const main = git("rev-parse", "FETCH_HEAD:devflow/schema.cue");
+  const blob = (sha) => {
+    const b = git("rev-parse", `${sha}:devflow/schema.cue`);
+    if (!b.startsWith("error")) return b;
+    git("fetch", "-q", "--depth=1", "origin", sha);
+    return git("rev-parse", `${sha}:devflow/schema.cue`);
+  };
+  return { pins: shas.length, current: shas.map((s) => blob(s) === main) };
 }

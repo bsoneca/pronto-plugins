@@ -12,6 +12,8 @@
 # there, at its first call, naming it; the contract test (contract_test.nu) fails on a change of what
 # one answers. That list is the whole nushell dependency on upstream.
 
+use scratch.nu
+
 # Where each export lives, from the runtime's root.
 const exports = {
 	runtime-services: "k8s/release.nu"
@@ -22,6 +24,7 @@ const exports = {
 	release-tree: "k8s/release.nu"
 	roles-reconciled: "k8s/release.nu"
 	run-job: "k8s/release.nu"
+	rollouts: "k8s/release.nu"
 	register-clients: "k8s/release.nu"
 	fresh-schema-runtime: "release-schema.nu"
 }
@@ -45,8 +48,8 @@ const exports = {
 # 1.19.8 is the tool module v1.19.9 names, and 1.19.9 the tool an app's mise may pin beside it (k8s/, release.nu and release-schema.nu are
 # unchanged since 1.18.1: the contract test holds the module's against the engine). Module v1.19.8 names 1.19.7, so apps pin v1.19.9.
 # 1.20.0 is the tool module v1.20.1 names, and 1.20.1 the tool an app's mise may pin beside it. Upstream's k8s/ moved from 1.19.9 (events and the lake writer, realm subdomains,
-# a simulated environment, `rollouts`, `migrate-env`, `release-refusals`). The engine follows `release-refusals` and `migrate-env`, and refuses an app that runs events (vector) rather than
-# release it without waiting on vector and the lake. The contract test checks the engine's data, objects and order against upstream's on its fixtures (none runs events), which render with the newest pin's schema.
+# a simulated environment, `rollouts`, `migrate-env`, `release-refusals`). The engine follows `release-refusals` and `migrate-env`, and releases an app that runs events (vector and the lake writer),
+# waiting on both as upstream's `rollouts` says (the engine calls it); a pin below 1.20 has neither in its render, so the app is refused. The contract test checks the engine's data, objects and order against upstream's on its fixtures (the events fixture is held under CONTRACT_PIN 1.34.1), which render with the newest pin's schema.
 # 1.21.0 is the tool module v1.21.1 names (module x.y.1 names x.y.0), and 1.21.1 the tool an app's mise may pin beside it; k8s/ is unchanged since 1.20.0, which added the release-data
 # fields `database.applied` and `realms` (render.nu sends them from 1.20 on; the fixtures run neither). 1.19.8 stays validated for the apps that have not moved.
 # 1.22.0 to 1.27.1: upstream's k8s/release.nu and release-schema.nu are byte for byte 1.21.1's (1.25 changed k8s/schema's SQL alone), so they are validated as 1.21.1 is.
@@ -66,7 +69,19 @@ const exports = {
 # v1.32.1, which names tool 1.32.0. The tool's contract test runs it (CONTRACT_PIN=1.32.1). One thing is the engine's to hold: upstream's verify@k8s reads the k8s deployment's own `domain` (config.json;
 # deployments.cue refuses a k8s deployment without one), not meta.domain, and probes it, so `refuse` (release.nu) fails a production or tenant release whose deployment's `domain` is not the host the release serves (Node.host: hosts.production, or the tenant's)
 # (`deployment-domain` below); otherwise cd's verify would pass against a host the release did not serve.
-export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1"]
+# 1.34.0 to 1.34.1 (checked: module v1.34.1, tool 1.34.0, whose k8s/ are the same files; 1.33.x was not checked and is not pinned): upstream's release replaces the migrate service's PRONTO_DEPLOYMENT, which compose gives an app
+# that declares flags as "dev" (`migrate-env`'s second argument is the deployment released), and the engine does the same (render.nu's release-data, for every pin: the Job reads the flags' defaults of the deployment it runs as); the
+# contract test's flagged fixture holds it. The airlock's ledger upgrade is no longer a Job of its own (`airlock-upgrade` is gone from k8s/, which the engine refuses an airlock for anyway), initdb's replay list takes the
+# extensions, functions and validations files too (the text the engine's #TuneInitdb goes before is unchanged), and a Job's name past 63 characters is refused by upstream's schema. Module v1.34.0 names tool 1.33.0, which was not checked: never pin it, pin v1.34.1, which names tool 1.34.0 (the `1.34.0` entry below is that tool; `1.34.1` the module and the tool an app's mise may pin beside it).
+# 1.36.0 to 1.36.1 (checked: module v1.36.1, tool 1.36.0, whose k8s/ are the same files as the module's; module v1.36.0 names tool 1.35.0 and 1.35.x was not checked: never pin them, pin v1.36.1). Upstream's k8s/ between v1.34.1 and v1.36.1:
+# (1) `#Verbatim` (k8s/schema/k8s.cue) doubles every `$` of the initdb Job's script, and of the airlock's daprd command, so the kubelet's `$$` to `$` hands bash the script as written (bonisoft3/pronto#31, which the engine's #TuneInitdb
+# had patched since 1.32): from 1.36 upstream's script arrives doubled, which #TuneInitdb reads as already doubled (no lone `$`), undoubles, tunes and doubles once; the contract test compares a doubled upstream with the engine's doubled output as it is.
+# (2) the initdb script's replay list reads the applied names as `case ' ... '` filtered to `NNN_name.sql` files, and its timer-interpreter guard is gone: the text #TuneInitdb goes before (`exit 0` / `source docker-entrypoint.sh`, `docker_process_init_files`) is unchanged.
+# (3) `runtime-services` takes the app's facts and leaves out `hostOnlyServices`, and any compose service with `scale: 0`: the engine passes its facts from 1.36 (`has-host-only-services`), so a release runs the same services upstream's does.
+# (4) the airlock's daprd is doubled too (the engine refuses an airlock). Nothing else of k8s/ changed (release.nu's other exports, release-schema.nu and the Jobs' names are the same).
+# 1.36.1 to 1.37.1 (checked: module v1.37.1, tool 1.37.0; module v1.37.0 names tool 1.36.0, whose auth-provider-environment drops the two new variables: never pin it, pin v1.37.1): upstream's k8s/ changed in two lines. `auth-provider-environment` (release.nu) now also hands the auth service `AUTH_ACCOUNTS_ONLY` and `AUTH_ADMISSION`
+# when the app's environment has them (the engine calls it; an app with guests and no admission has neither), and schema/release.cue's `auth.env` pattern accepts both. Nothing else of k8s/ changed.
+export const validated_pins = ["1.5.0", "1.5.1", "1.6.0", "1.7.0", "1.10.0", "1.10.1", "1.11.0", "1.11.1", "1.14.0", "1.14.1", "1.15.0", "1.15.1", "1.16.0", "1.16.1", "1.17.0", "1.17.1", "1.18.0", "1.18.1", "1.19.8", "1.19.9", "1.20.0", "1.20.1", "1.21.0", "1.21.1", "1.22.0", "1.22.1", "1.23.0", "1.23.1", "1.24.0", "1.24.1", "1.25.0", "1.25.1", "1.26.0", "1.26.1", "1.27.0", "1.27.1", "1.28.0", "1.28.1", "1.28.2", "1.28.3", "1.29.0", "1.29.1", "1.30.0", "1.31.0", "1.31.1", "1.31.2", "1.32.0", "1.32.1", "1.34.0", "1.34.1", "1.36.0", "1.36.1", "1.37.0", "1.37.1"]
 
 # The pronto runtime's directory: PRONTO_RUNTIME (the app's release rule sets it from mise), else mise's.
 export def dir []: nothing -> string {
@@ -102,7 +117,7 @@ export def resolve-app [app_arg?: string]: nothing -> record {
 def call [fn: string, body: string, payload: any]: nothing -> any {
 	let file = ($exports | get -o $fn)
 	if $file == null { error make {msg: $"node: ($fn) is not among the upstream exports the engine imports"} }
-	let f = (mktemp -t node-upstream.XXXXXX | str trim)
+	let f = (mktemp --tmpdir-path (scratch temp-dir) node-upstream.XXXXXX | str trim)
 	$payload | to json | save -f $f
 	let script = $"use '((dir) | path join $file)' [($fn)]; let p = \(open --raw '($f)' | from json\); ($body)"
 	let r = (^$nu.current-exe --no-config-file -c $script | complete)
@@ -112,8 +127,20 @@ def call [fn: string, body: string, payload: any]: nothing -> any {
 }
 
 # upstream's runtime-services: the services of the compose project the release runs, with their environment.
-export def runtime-services [compose: record]: nothing -> record {
-	(call runtime-services 'runtime-services $p | to json' $compose).stdout | from json
+# From 1.36 upstream's takes the app's facts (`.pronto/cluster.json`) as a second argument and leaves out the services they name as `hostOnlyServices` (a service with `scale: 0` is left out from the compose alone).
+export def runtime-services [compose: record, facts: record = {}]: nothing -> record {
+	if (has-host-only-services) {
+		(call runtime-services 'runtime-services $p.compose $p.facts | to json' {compose: $compose, facts: $facts}).stdout | from json
+	} else {
+		(call runtime-services 'runtime-services $p | to json' $compose).stdout | from json
+	}
+}
+
+# Whether the runtime is 1.36 or later: its `runtime-services` takes the app's facts, whose `hostOnlyServices` it leaves out.
+export def has-host-only-services []: nothing -> bool {
+	let v = (version | parse -r '^(?<major>\d+)\.(?<minor>\d+)')
+	if ($v | is-empty) { return true }
+	(($v.0.major | into int) * 1000 + ($v.0.minor | into int)) >= 1036
 }
 
 # upstream's auth-provider-environment: the OIDC settings, secrets and their digest of the auth service's environment.
@@ -128,6 +155,11 @@ export def auth-provider-environment [environment: record, release_providers: an
 export def program-providers-expr []: nothing -> any {
 	let r = (^$nu.current-exe --no-config-file -c $"use '((dir) | path join k8s release.nu)' [PROGRAM_PROVIDERS]; print $PROGRAM_PROVIDERS" | complete)
 	if $r.exit_code == 0 { $r.stdout | str trim } else { null }
+}
+
+# upstream's rollouts (1.20 on): the Deployments a release waits on, `meshed` (each beside its Dapr sidecar) and `bare` (the lake writer, which only vector dials).
+export def rollouts [runtime_names: list<string>, has_render: bool, has_events: bool]: nothing -> record {
+	(call rollouts 'rollouts $p.names $p.render $p.events | to json' {names: $runtime_names, render: $has_render, events: $has_events}).stdout | from json
 }
 
 # upstream's release-tree: the compose project (YAML text) with the door's tree as a release ships it.

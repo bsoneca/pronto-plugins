@@ -1,0 +1,58 @@
+{
+    "host": "factory-meter.pronto-factory.svc.cluster.local",
+    "ports": {
+        "relay": 80,
+        "state": 8081
+    },
+    "paths": {
+        "forward": [
+            {
+                "path": "/v1/messages",
+                "metered": true
+            },
+            {
+                "path": "/v1/messages/count_tokens",
+                "metered": false
+            },
+            {
+                "path": "/v1/models",
+                "metered": false
+            }
+        ],
+        "local": [
+            {
+                "path": "/api/hello",
+                "method": "HEAD",
+                "status": 200
+            }
+        ]
+    },
+    "bodyRules": {
+        "toolType": "^([a-z][a-z0-9_]*)_[0-9]{8}$",
+        "plainTypes": [
+            "custom"
+        ],
+        "clientTools": [
+            "bash",
+            "text_editor",
+            "computer",
+            "memory"
+        ],
+        "deniedKeys": [
+            "mcp_servers"
+        ]
+    },
+    "contextTokens": {
+        "claude-opus-5-5": 200000,
+        "claude-sonnet-5-5": 200000,
+        "claude-sonnet-5": 200000,
+        "claude-haiku-5-5": 200000,
+        "claude-fable-5-2": 200000,
+        "claude-opus-4-8": 200000
+    },
+    "scopes": [
+        "attempt",
+        "issue",
+        "week"
+    ]
+}

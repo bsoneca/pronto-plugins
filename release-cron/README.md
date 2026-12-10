@@ -38,7 +38,7 @@ leaves at their defaults:
   <app dir> <what> (weight <w>)`) that marks the rehearsal's main slot. An app whose `verify@local` ends in
   `./saytw integrate@local` sets `holder: "./saytw integrate@local"` (read as
   `rehearsal.holder`, below).
-- For an app with a command target, the rehearsal's env carries `REHEARSE_LIVE=<the commit that serves>` (never for Cloud Run apps), read once when the rehearsal is started, before its slot wait (20 s at most, no retries; a failed read leaves it out), and, for every app (Cloud Run included), `REHEARSE_COMMIT=<the commit it rehearses>`. Both are provided for the rehearsal's selection; nothing reads them yet.
+- For an app with a command target, the rehearsal's env carries `REHEARSE_LIVE=<the commit that serves>` (never for Cloud Run apps), read once when the rehearsal is started, before its slot wait (20 s at most, no retries; a failed read leaves it out), and, for every app (Cloud Run included), `REHEARSE_COMMIT=<the commit it rehearses>`. Both are provided for the rehearsal's selection. `releaseCron.rehearsal.select` (`"off"` by default, `"shadow"`, `"on"`; PRONTO-3381) adds `REHEARSE_SELECT=shadow` to that env: the rehearse command will compute and log (PRONTO-3381's app half; nothing reads it yet) which scenarios the harness's `rehearsalPlan` would skip and still runs every one, counting what it would have missed. The env carries none of the runner's `SCENARIOS_LEDGER*`, `SCENARIOS_REUSE`, `SCENARIOS_BASE` or `ONLY_ABSENT`: the rehearse command sets `SCENARIOS_LEDGER*` itself, inside the child, on the last slowed pass alone. `"on"` is accepted and behaves as `"shadow"` until the follow-up change that lets a selection skip.
 
 ## What an app chooses
 
@@ -116,10 +116,19 @@ existed, so an app that names none of them runs as it did.
    `the rehearsal outran its ceiling (it ran N min after its slot, the ceiling is M min) and was ended: nothing released`. `hung` follows the no-verdict path (never bisected), is told to
    `notify`, and the record carries `hung: {ranMin, ceilingMin, exit, lastLines}`, the rehearsal's last 40 lines, since the log is rotated.
    **How a stop ends** (the ceiling's, a failed preview beside the rehearsal, and a signal to the driver alike): the child's tree is read, with each process's start time, before TERM and
-   every 250 ms while the grace runs. The run then waits until the processes read are gone or the grace is over, and KILLs the ones left (by pid and start time, and the child's own group
-   while it is still the child's), whether or not they hold the output, before the run goes on and before its lock is given back. A pid is signalled only while its start time is the one read
-   (the child's own is recorded when it is spawned), so a pid another process has taken since is never touched. The output pipes are waited for no longer than the grace and 10 s, so a
-   process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either.
+   every 250 ms while the grace runs, from the child's root and from each process already read that is still there (one that outlived its parent and started more). The run then waits until
+   the processes read are gone or the grace is over, and KILLs the ones left (by pid and start time, and the child's own group while it is still the child's), whether or not they hold the
+   output, before the run goes on and before its lock is given back. A process read is signalled only while its start time is the one read (`ps` runs in UTC and the C locale, so a change of the machine's zone or language is not a change of start time), so a pid
+   another process has taken since is never touched. The child's own pid is its to signal until it ends; a child that has ended (been waited for) is never signalled, whatever a process of that pid
+   shows, so a stop that comes late (a signal's, after the ceiling's) does not reach it, while a root that has ended but whose output is still held is still stopped (its grace and the pipes' wait bound the run). A reading of the processes that fails (`ps` exits nonzero or lists
+   nothing) is not "nothing is left": it is tried 3 times, then taken as every process read still being there until the grace is over (the lock waits), and a child that has not ended is
+   KILLed by its own group then. The output pipes are waited for no longer than the grace and 10 s, so a
+   process that left the tree and the group after TERM (out of reach: it stays, and the log says its output is still held) does not hold the run either. A log that cannot be written
+   ends the step with that error, after the child it was running is stopped (its teardown grace, for the rehearsal) and settled; the preview's `up` and `down` are never stopped for it: their
+   output is read and dropped, and the error goes up when they have exited.
+   **The preview's environment** (PRONTO-1076): `up` and `down` run with `STACK_PRIORITY=release` and the run's own slot wait (the plugin never sets `STACK_WAIT_MINUTES`: an app that wants a long wait sets it itself).
+   `up` alone gets `RELEASE_CRON_PREVIEW_CANCEL=<state>/preview.cancel.<pid>`, the run's own marker: removed before `up` starts (any failure but "not found" fails the preview before `up`, as `previewNotStarted`, a cause that is no verdict of the tree, so nothing is bisected), written when the preview is cancelled (the rehearsal beside it failed first, or a signal came) and removed again after `down`; the markers of runs that are gone are removed at the next preview's start.
+   The driver sets no `STACK_CANCEL_FILE`. The app's `up` sets it, from `RELEASE_CRON_PREVIEW_CANCEL`, on the one command that may be cancelled (its kill rehearsal, say; the slot claim of that command is the one that queues): harness `slot.ts` then gives that claim up with exit 75 and a message when the file exists, before its first try, while it queues, and after it was granted (the slot is given back), and the driver reads the 75 of a stopped run as the cancel, not a new failure. `slot.ts` does not pass `STACK_CANCEL_FILE` to the command it admits, so a claim that command starts never gives up halfway through a deploy.
    **3b. android** (optional, `releaseCron.android.command`): once the rehearsal passed, the app's phone
    scenarios on an emulator, run in the app's folder (no limit; the rehearsal's ceiling does not apply to it). Its exit says pass or
    fail; a failure ends the run **failed** with cause `androidFailed` (`the android step failed (exit N): <scenarios>: nothing
@@ -160,14 +169,14 @@ Each step's output goes to `runs/<start>.log`. Each run appends one line to `rel
 the `paused` file) is Brasília's, with its offset (`cron.js`'s `local`):
 
 ```
-2026-11-03T07:00:00-03:00 brawl-chess released 93d3ea73 bonk-chess-00065-abc: 29.4 min = prepare 0.3, slot 0.0, rehearse 17.6, release 9.4, confirm 0.4
+2026-01-02T03:04:05-03:00 demo released 0123abcd demo-00001-abc: 30.0 min = prepare 0.5, slot 0.0, rehearse 18.0, release 11.0, confirm 0.5
 ```
 
 ## Measured, every release
 
 The reasons release-cron itself gives a failed run are declared once, as `releaseCron.causes` (schema.cue; fixed, like `steps`, and tested in
 tests.cue): `noVerdict` "the rehearsal gave no verdict", `rehearsalFailed` "the rehearsal failed", `rehearsalStopped` "the rehearsal was stopped",
-`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `endedBeforeSlot` "ended before its slot", `signal`
+`previewFailed` "the release preview failed", `previewStopped` "the preview was stopped", `previewNotStarted` "the preview could not be started", `endedBeforeSlot` "ended before its slot", `signal`
 "stopped by a signal", `treeMoved` "the run's tree moved", `androidFailed` "the android step failed", `preReleaseRefused` "the pre-release check refused" and `hung` "the rehearsal outran its ceiling". `release-cron.ts` and `cron.js` build a run's `why` from these phrases (`failureOf` in `cron.js` chooses the reason and key), importing them from `release-cron/causes.js`, which `host.cue` emits from the schema (tests.cue checks the committed file is that text; it is written into the app beside `cron.js`), so neither loads the config for them. The
 record carries the key beside it as `run.cause` (`"noVerdict"`, `"rehearsalStopped"`, ...): a reader (the bisect, pronto's tools/metrics) matches
 the key; a record written before `cause` existed is read by its `why` and the phrases above. `why` is unchanged, byte for byte.
@@ -234,7 +243,7 @@ releases of two apps overlap, the first run keeps it and the other takes it at i
 `tests/slot.ts` holds the machine for a release too (PRONTO-894): while a release claim holds a slot or
 waits, other weighted claims wait. While the release holds a slot and no release waits for one, a claim
 is admitted beside it while the machine's load1 is under `STACK_HOLD_LOAD` (one per core) and its weight
-fits the budget (`besideRelease`; the owner, 2026-11-20: "Admit while there's room").
+fits the budget (`besideRelease`; the owner's rule: admit while there is room).
 
 ## A failed run is bisected
 
@@ -260,7 +269,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
    runs in that commit's tree with `ONLY=<the failed scenarios>`, `SCENARIOS_ALL=1` and `SLOW=1`, as a plain claim on the
    machine's slots (the app's `tests/slot.ts`): it waits for release-active like any job, never holds
    it, never carries `STACK_PRIORITY=release`. Neither a check nor the bisect has a time limit (an old `bisect.minutes` or
-   `bisect.check` is accepted and ignored; the bisect log says every 5 minutes that a check is still running). Every failure first runs it on the failing commit, and only a check that fails there too is bisected. A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead. A rehearsal failure that passes there came from the run's conditions (a service stopped from outside the stack, as when every flagd on the machine was killed mid-rehearsal on 2026-11-06), not from a commit: no pull request is named, and the lead is told so. A cloud-only failure (the
+   `bisect.check` is accepted and ignored; the bisect log says every 5 minutes that a check is still running). Every failure first runs it on the failing commit, and only a check that fails there too is bisected. A release failure that passes there shows only in the cloud: nothing is bisected and the range is told to the lead. A rehearsal failure that passes there came from the run's conditions (a service stopped from outside the stack, as when every flagd on the machine was killed mid-rehearsal), not from a commit: no pull request is named, and the lead is told so. A cloud-only failure (the
    rc preview) is approximated by the same scenarios run locally.
    What a check is judged by:
    - The check starts clean: nothing inherited narrows or hands it off (`ONLY`, `ONLY_ABSENT`, a scenario queue, a slot or
@@ -284,7 +293,7 @@ A squash's trailing `(#N)` is read before the merge form: a squash of a branch t
 Each bisect is a line of `bisect/bisects.jsonl` and a `bisect` line of `runs.jsonl` (`detail.bisect`),
 and `report` ends with them; it never reverts, never releases and never calls `release@gcp`.
 
-A failed release's fix is filed as a P1 bug that jumps the dev flow's queue (the owner, 2026-12-04), once:
+A failed release's fix is filed as a P1 bug that jumps the dev flow's queue (the owner's rule), once:
 `deno run -A <this repo>/devflow/fixfirst_cli.ts <pronto checkout> <app> <commit> <phase> [--notes <url>] [--culprit <PR>]`
 (`fixFirstIssue` in `devflow/fixfirst.js`) files it on the flow's board when it has one, unless an open issue already
 carries the release's key (an open issue of another release of the app gets a comment instead, so P1s do not pile up).
@@ -296,7 +305,7 @@ may call it as a `failed` hook once `#Hook` names that event. The loop's states 
 
 pronto's gcp release decides this, not release-cron: when only scenarios a release adds fail, it releases
 on stable features and prints `released on stable features; new-feature scenarios failed: a, b (absent from <commit8>, live release)`
-(gcp.85-87 printed `new-feature scenarios failed, released anyway: a, b ...`; both are read).
+(older versions printed `new-feature scenarios failed, released anyway: a, b ...`; both are read).
 When a run's release output has that line, the run's log line and `report` name the scenarios
 (`released; new-feature scenarios failing: a, b`), and the pull request that added each is told once
 (`new-feature.jsonl`), through the same path as a bisect's culprit: a comment, and the notes file of
@@ -339,6 +348,7 @@ deno run -A release-cron/release-cron.ts brawl-chess pause      # runs skip (log
 deno run -A release-cron/release-cron.ts brawl-chess resume
 deno run -A release-cron/release-cron.ts brawl-chess uninstall  # the launchd job (or systemd timer) removed
 ```
+The launchd job carries `ExitTimeOut` 420 (PRONTO-3268): launchd KILLs a driver that is still running that many seconds after its TERM, so a stop's grace (a minute, and 5 minutes for a rehearsal's teardown) is let run. `install` again writes it into an installed job.
 
 Run these from the app's folder (`apps/brawl-chess`), where mise supplies deno and cue.
 Pausing is a file, `~/.cache/pronto/release-cron/<app>/paused`, so `touch` and `rm` work too.

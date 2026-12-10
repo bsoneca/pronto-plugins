@@ -1,0 +1,29 @@
+# BuildKit reads <Dockerfile>.dockerignore for `docker build -f factory/sandbox/actor/Dockerfile .`.
+# The build context is the repository root. The Dockerfile bind-mounts it (RUN --mount=type=bind) for the one
+# `deno cache` step and copies only runner.ts, so nothing here is baked into a layer; this filter still keeps
+# history, local settings and secrets out of the context sent to the builder and out of that mount.
+**/.git
+**/.git/**
+.gitmodules
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.age
+**/.claude
+**/.claude/**
+**/.omc
+**/.omc/**
+**/.codex
+**/.wrangler
+**/settings.local.json
+**/*.bak*
+**/node_modules
+**/.DS_Store
+**/.envrc
+**/.netrc
+**/.npmrc
+**/id_rsa*
+**/id_ed25519*
+**/*.bundle

@@ -29,7 +29,7 @@
 // log (release-cron.log, a line a run), last (when the last spaced run ended), runs.jsonl (the same as JSON) and each run's output (runs/).
 import process from "node:process";
 import { causes, outcomes } from "./causes.js";
-import { latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
+import { bisectUnit, previewEnv, previewMarkersGone, previewMarkerReset, previewMarkerWrite, latchStop, ownRefusal, trustedPaths, keychainLocked, gitFailedWhy, lsTreeArgs, mainRefOf, runRef, memoHit, appendWhy, mutates, lockAcquire, lockRelease, liveRun, previewRecordStop, previewRecorded, previewRecord, aliveFromKill, rescueReadStep, failureOf, ranAfter, ceilingTick, hungTail, stillThere, rehearsalSpawn, flagsBookkeeping, nulPaths, lastFields, schedulerEnv, previewProbes, boardEnv, hookArgv, hooksOf, flagsReleasedDue, recordFlagsReleased, ledgerAppend, jsonlParse, damageAfter, verdictDoubt, channels, systemdUnits, lowPriority, activeLine, base, behind, bisectLine, changed, detail, due, holds, line, local, merges, next, plist, newFeatureNames, flakedNames, flakeNotices, introducedBy, untold, undecidable, unreproduced, probe, report, served, sessionOf, signature, spaced, retry, landed, rescuable, verdict, releaseModes, rehearsalBase, noVerdictExit, noVerdictRun, besideOutcome, besideTimes, inconclusiveExit, whole, fixedBy, stopsBisect, concerns, failedRehearsal, androidRuns, androidSkip, androidFailed, androidWhy, androidSpawn, endWhenInterrupted, signalStep, servingRetryable, flagsExit, fetchWait, previewPortAddresses, previewRun, rehearseAs, rehearsePool, rehearseDir, rehearseWrapper, wrapSpawn, handoffCode, rehearseInvalid, wrapLabel, wrapStop, holderPid } from "./cron.js";
 import { hotSql, touched } from "../tests/scenarios/select.ts";
 import { readVerdict } from "../tests/scenarios/verdict.ts";
 
@@ -58,7 +58,7 @@ const home = Deno.env.get("HOME")!;
 const state = `${home}/.cache/pronto/release-cron/${app}`;
 // The release checkout (and the bisect's) is outside ~/.cache and ~/.local, and its path sorts after the CUE module cache's (~/Library/Caches/cue on a Mac, ~/.cache/cue elsewhere):
 // cue orders the declarations of a package by the files' absolute paths, so a checkout whose path sorts before the module cache's byte-wise (where bayt's package lives:
-// "." before "L") flips the order of compose.<target>.yaml's `secrets:`, and the generate dirtied the tree (2026-11-30 22:24 and 00:17 BRT). A name that starts with a lowercase letter sorts after both.
+// "." before "L") flips the order of compose.<target>.yaml's `secrets:`, and the generate dirtied the tree. A name that starts with a lowercase letter sorts after both.
 // `oldWts` are where the run's checkout used to be (retired by retireWorktree on the first run). The rest of the state stays in `state`.
 const share = `${home}/pronto-release-cron/${app}`;
 const wt = `${share}/wt`;
@@ -274,8 +274,14 @@ const takeLock = (): { got: true } | { got: false; pid: number } => {
 };
 // Gives the lock back (cron.js lockRelease): a lock this run holds and cannot remove throws.
 const dropLock = () => { lockRelease(lockIo, lockPath, heldStage); };
+// `install` and `uninstall` stop the scheduler's job, and what launchd or systemd gives a run to stop is bounded (cron.js EXIT_TIMEOUT) where a preview's `up` and `down` are not: while a run holds the lock they refuse.
+const refuseWhileRunning = (what: string) => {
+  const pid = liveRun(lockIo, lockPath);
+  if (pid) throw new Error(`${label}: a run is under way (pid ${pid}, its lock ${lockPath}): ${what} would stop it. Try again when it has ended, or stop that run with: kill ${pid} (pause first, so none starts after it: release-cron.ts ${app} pause)`);
+};
 if (verb === "report") { console.log(report(jsonl(`${state}/runs.jsonl`, "runs"))); Deno.exit(0); }
 if (verb === "uninstall") {
+  refuseWhileRunning("uninstall");
   // Whichever scheduler installed it: its files say.
   if (exists(`${units}.timer`)) {
     must("systemctl", ["--user", "disable", "--now", `${label}.timer`]);
@@ -720,7 +726,7 @@ function config(dir: string) {
   const registry = Deno.readTextFileSync(`${appDir}/.mise.toml`).match(/^CUE_REGISTRY\s*=\s*['"]([^'"]+)['"]/m)?.[1];
   // The app's own cue, run through mise there: pronto's runtime puts its memory-budget wrapper first
   // (`mise which cue` names it), and the wrapper finds the real cue on the PATH mise gives it; called by
-  // its path from a run's own PATH, it finds none (2026-11-05, pronto gcp.98). Its memory claim is the
+  // its path from a run's own PATH, it finds none (seen with an older pronto runtime). Its memory claim is the
   // run's own (STACK_PRIORITY=release), ahead of the pull requests' evaluations in the budget's line.
   const cue = (args: string[]) => must(mise, ["exec", "--", "cue", ...args], appDir, { STACK_PRIORITY: "release", ...(registry ? { CUE_REGISTRY: registry } : {}) }, 900);
   // An app with no GCP in its release.cue, or no release.cue (a releaseCron.target of kind command, as Bonk Chess on its
@@ -740,6 +746,7 @@ if (verb === "install") {
     console.log(`${label}: nothing to install: releaseCron.scheduler is actions, so the app's workflow runs \`release-cron.ts ${app} run\` itself`);
     Deno.exit(0);
   }
+  refuseWhileRunning("install");
   const head = worktree();
   const { cron } = config(wt);
   // The scheduler's environment is bare: the tools the run calls by name are found as the app's mise finds
@@ -782,7 +789,7 @@ const say = (s: string) => { const l = `release-cron: ${Math.round((Date.now() -
 let head = "";
 let gcp: { name: string; service: string; project: string; region: string; domain?: string; rehearsal?: { job: string } } | undefined;
 type Command = { release: string[]; preRelease?: string[]; serving: string[]; servingAfterRelease: boolean; origin: string; preview?: { up: string[]; reach?: string[]; down: string[]; origin: string; when?: "after" | "first" | "beside" } };
-let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
+let cron!: { steps: { prepare: string; slot: string; rehearse: string; android: string; preview: string; beside: string; preRelease: string; release: string; confirm: string; error: string }; scheduler: { kind: string }; target: ({ kind: "command" } & Command) | { kind: "cloud-run" }; rehearsal: { command: string[] | null; slot: boolean; holder: string; ceiling?: number; select: "off" | "shadow" | "on" }; android?: { command: string[] }; notify: Notify; hooks: { on: string; command: string[] }[]; flagsReleased: string[] | null; gap: number; poll: number; watch: string[]; ready: string[]; holder: string; bisect: { command: string }; probes: Record<string, { path: string; agent?: string; status: number; has: string[]; location?: string; preview?: false }> };
 let before: string | null = null;
 const steps: Record<string, number> = {};
 let mark = Date.now();
@@ -856,7 +863,7 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   // release-active.
   const bisects = outcome === outcomes.failed && !!run.commit && !Deno.env.get("RELEASE_CRON_NO_BISECT");
   // Never in the cd job's foreground, which held pronto-release, and with it every release, for the
-  // bisect's hours (2026-11-07 12:12-15:12 BRT): its own process in its own session, run from the run's
+  // bisect's hours (a bisect once held it for hours): its own process in its own session, run from the run's
   // worktree (the job's checkout is the next job's), `gh` with the owner's login, not the job's token,
   // and out of the runner's reach (an empty RUNNER_TRACKING_ID: the runner ends a job's leftovers by it).
   const bisectEnv = () => {
@@ -868,7 +875,20 @@ const end = (outcome: string, why = "", code = 0, cause = "") => {
   const script = exists(`${wt}/${appRel}/release-cron/release-cron.ts`) ? `${wt}/${appRel}/release-cron/release-cron.ts` : `${here}release-cron.ts`;
   if (bisects && (keyless || badAs)) say("PRONTO_REHEARSE_AS is set: the bisect is not started (it would run old commits' code as the release account)");
   else if (bisects) {
-    try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os)], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
+    const argv = lowPriority([Deno.execPath(), "run", "-A", script, app, "bisect"], Deno.build.os);
+    // On Linux in a unit of its own, so the run's unit ending (KillMode=mixed) does not kill it; where systemd-run is absent, has no user manager to ask or does not answer in 30 s, or on a Mac, detached as before.
+    // systemd-run gets the whole environment (clearEnv, the names it passes on are bisectUnit's), with the runtime directory it finds the user manager by.
+    let unit = false;
+    if (Deno.build.os === "linux") {
+      const env = bisectEnv();
+      env.XDG_RUNTIME_DIR ??= `/run/user/${uid}`;
+      try {
+        const o = new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", "30", "systemd-run", ...bisectUnit(label, argv, env, home)], env, clearEnv: true, stdin: "null", stdout: "null", stderr: "piped" }).outputSync();
+        unit = o.success;
+        if (!unit) say(`bisect: systemd-run could not start its unit (${o.code === SIGALRM_EXIT ? "no answer in 30 s" : decode(o.stderr).trim().split("\n")[0] || `exit ${o.code}`}): started detached instead`);
+      } catch (e) { say(`bisect: systemd-run could not be run (${(e as Error).message}): started detached instead`); }
+    }
+    if (!unit) try { new Deno.Command("perl", { args: ["-e", "use POSIX; setsid(); exec @ARGV or die $!", "--", ...argv], env: bisectEnv(), clearEnv: true, cwd: home, stdin: "null", stdout: "null", stderr: "null" }).spawn().unref(); } catch (e) { say(`bisect not started: ${(e as Error).message}`); }
   }
   // The last 50 runs' output kept.
   const logs = [...Deno.readDirSync(`${state}/runs`)].map((e) => e.name).sort();
@@ -1004,6 +1024,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   Deno.addSignalListener(signal, async () => {
     if (interrupted) return;
     interrupted = true;
+    markCancelled();
     // The preview's `up` is never stopped (cancel's own rule, previewCheck): killing the local ssh would leave the node running
     // release@k8s while the preview's `down` starts on the same namespace. It runs to its end, the probes are skipped (`interrupted`),
     // `down` runs, and the lock waits for all of it (signalStep).
@@ -1026,68 +1047,156 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // its own, so the tree is read from ps (every descendant of the child) and each process and group
 // in it is signalled. Its output, both streams, is kept in the run's log, each line given to `watch`.
 type Proc = { pid: number; ppid: number; pgid: number; start: string };
-// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is.
-const procs = (): Proc[] => sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, {}, 30).out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
-// The start time each child had when it was spawned (child()): once it has ended, its pid may be another process's, whose tree must never be read as the child's.
-const rootStart = new Map<number, string>();
-const treeOf = (root: number, rows: Proc[]) => {
-  const was = rootStart.get(root);
-  if (was !== undefined && stillThere([{ pid: root, start: was }], rows).length === 0) return [] as Proc[];
-  const pids = new Set([root]);
+// Every process as `ps` reads it, with the start time it had: a pid is only the same process while its start time is. A read that fails (`ps` exits nonzero, or lists nothing, not even this
+// process) is null, never an empty list: nothing running and nothing known are not the same. It is tried 3 times before it is given up on (a read that hangs, once). Run in UTC and the C locale: the start time
+// `ps` prints is local time in the locale's words, and a change of the machine's zone or language between two readings must not make a process look like another.
+// A read that hangs is given PS_LIMIT seconds (not tried again: a `ps` that did not answer in that time is not asked three times over), so a stop's loop, which reads several times, is
+// never held for minutes by one.
+// The reads that decide a stop (what is left, what is reachable) are given one more try of PS_RETRY seconds when the first one hung: a machine under load answers late, and a stop that reads nothing
+// is blind. The sampler (`record`) is not: it reads again in a second.
+const PS_LIMIT = 5, PS_RETRY = 15, SIGALRM_EXIT = 142;
+const psRows = (out: string): Proc[] | null => {
+  const rows = out.split("\n").map((l) => /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(l)).filter((m): m is RegExpExecArray => !!m).map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), start: m[4] }));
+  return rows.some((r) => r.pid === Deno.pid) ? rows : null;
+};
+let psRetryOff = false;
+const procs = (tries = 3, limit = PS_LIMIT, retry = PS_RETRY): Proc[] | null => {
+  for (let i = 0; i < tries; i++) {
+    const o = sh("ps", ["-axo", "pid=,ppid=,pgid=,lstart="], undefined, { TZ: "UTC", LC_ALL: "C" }, limit);
+    if (o.code === SIGALRM_EXIT) {
+      if (retry && !psRetryOff) return procs(1, retry, 0);
+      if (!retry) psRetryOff = true; // the retry hung too: the rest of this stop reads once, at PS_LIMIT
+      return null;
+    }
+    if (!o.ok) continue;
+    const rows = psRows(o.out);
+    if (rows) return rows;
+  }
+  return null;
+};
+// The same read for the sampler, without blocking the event loop (the child's output is being relayed meanwhile): once, PS_LIMIT seconds, null when it failed or hung.
+const procsAsync = async (): Promise<Proc[] | null> => {
+  try {
+    const o = await new Deno.Command("perl", { args: ["-e", "alarm shift; exec @ARGV or die $!", String(PS_LIMIT), "ps", "-axo", "pid=,ppid=,pgid=,lstart="], env: { TZ: "UTC", LC_ALL: "C" }, stdout: "piped", stderr: "null" }).output();
+    return o.success ? psRows(decode(o.stdout).trim()) : null;
+  } catch { return null; }
+};
+// The children that have ended (waited for), until the next child spawned with that pid: from then on a pid is free for any process, whose tree must never be read as the child's nor be
+// signalled. A child that has not ended holds its pid, whatever its start time looks like.
+const rootEnded = new Set<number>();
+const rootIs = (root: number) => !rootEnded.has(root);
+// The processes of `rows` that are one of `roots` or descend from one.
+const descendants = (roots: number[], rows: Proc[]) => {
+  const pids = new Set(roots);
   for (let grew = true; grew;) { grew = false; for (const r of rows) if (pids.has(r.ppid) && !pids.has(r.pid)) { pids.add(r.pid); grew = true; } }
   return rows.filter((r) => pids.has(r.pid));
 };
-const tree = (root: number) => { const mine = treeOf(root, procs()); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
-const send = (root: number, sig: string) => {
-  const t = tree(root);
-  for (const g of t.groups) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
-  for (const p of t.pids) sh("kill", [`-${sig}`, String(p)], undefined, {}, 10);
+const treeOf = (root: number, rows: Proc[]) => rootIs(root) ? descendants([root], rows) : [] as Proc[];
+// The pids and groups of a child's tree now; empty when ps cannot be read.
+const tree = (root: number) => { const rows = procs(); const mine = rows === null ? [] : treeOf(root, rows); return { pids: mine.map((r) => r.pid), groups: [...new Set(mine.map((r) => r.pgid))] }; };
+const signalTree = (mine: Proc[], sig: string) => {
+  for (const g of new Set(mine.map((r) => r.pgid))) sh("kill", [`-${sig}`, "--", `-${g}`], undefined, {}, 10);
+  for (const r of mine) sh("kill", [`-${sig}`, String(r.pid)], undefined, {}, 10);
 };
-const alive = (root: number) => tree(root).pids.length > 0;
+// With ps unreadable a child that has not ended is signalled by its own group (it made one: its pid is its group, and the pid is its own until it is waited for); an ended one is not signalled.
+const send = (root: number, sig: string) => {
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(root)) sh("kill", [`-${sig}`, "--", `-${root}`], undefined, {}, 10); return; }
+  signalTree(treeOf(root, rows), sig);
+};
 const HEARTBEAT = 5 * 60_000;
 // `grace`: ms before KILL. A signal gets a minute; a rehearsal stopped for the preview's failure or its ceiling gets more, so its own teardown
 // (rehearse.ts's stacks, integrate@k8s's cluster) can finish.
 // The tree is read before TERM and again every 250 ms while the grace runs: a child that ignores TERM and outlives its parent is re-parented, so the tree read
 // after would no longer reach it. A child that is gone is one whose pid and start time are no longer there (`stillThere`): a pid taken again is never signalled.
-const reaches = new Map<number, { before: Proc[]; at: number; grace: number }>();
+// `blind`: a reading failed while the stop was under way, so what it holds may lack processes that exist: the run waits for the grace to end (`unknown`) before it believes nothing is left.
+const reaches = new Map<number, { before: Proc[]; at: number; grace: number; blind: boolean }>();
 const samplers = new Map<number, ReturnType<typeof setInterval>>();
+// The tree of each running child, read while it runs (every RECORD_EVERY ms, one read each, never tried again), so a stop that comes after the root has exited still knows what the root left
+// running: a stop reads the tree only while the root is there. What is kept is the processes in the root's tree now and those that descend from one read before and still there.
+const seen = new Map<number, Proc[]>();
+const RECORD_EVERY = 1000;
+const record = async (root: number) => {
+  while (children.has(root)) {
+    const rows = await procsAsync();
+    if (rows !== null) seen.set(root, descendants([...stillThere(seen.get(root), rows).map((q) => q.pid), ...(rootIs(root) ? [root] : [])], rows));
+    await new Promise((r) => setTimeout(r, RECORD_EVERY));
+  }
+  seen.delete(root);
+};
+// Added to the child's reading: the processes now in its tree and those that descend from a process already read and still there (one that outlived its parent and started more).
 const remember = (pgid: number) => {
   const r = reaches.get(pgid);
   if (!r) return;
-  for (const q of treeOf(pgid, procs())) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
+  const rows = procs();
+  if (rows === null) { r.blind = true; return; }
+  const roots = stillThere(r.before, rows).map((q) => q.pid);
+  if (rootIs(pgid)) roots.push(pgid);
+  for (const q of descendants(roots, rows)) if (!r.before.some((b) => b.pid === q.pid && b.start === q.start)) r.before.push(q);
 };
-// The processes of the child read before its stop that are still there.
+// The processes of the child read before its stop that are still there (every one when ps cannot be read).
 const survivors = (pgid: number) => stillThere(reaches.get(pgid)?.before, procs());
-const reachable = (pgid: number) => alive(pgid) || survivors(pgid).length > 0;
+const unknown = (pgid: number) => { const r = reaches.get(pgid); return !!r?.blind && Date.now() < r.at + r.grace; };
+// Unreadable counts as alive for a child that has not ended: nothing is known to be gone.
+const reachable = (pgid: number) => {
+  const rows = procs();
+  const live = rows === null ? !rootEnded.has(pgid) : treeOf(pgid, rows).length > 0;
+  return live || stillThere(reaches.get(pgid)?.before, rows).length > 0 || unknown(pgid);
+};
 // KILL: what the child's root still shows, then its group while it is the child's (the root is still the child or one of the processes read is in it: the kernel gives
 // no pid to another process while a group holds it, but a process that took the pid after the group ended could make a group of its own), then the processes read, by pid and start time.
+// With ps unreadable only a child that has not ended is killed, by its group.
 const killAll = (pgid: number) => {
-  if (alive(pgid)) send(pgid, "KILL");
-  const rows = procs(), left = stillThere(reaches.get(pgid)?.before, rows);
-  const was = rootStart.get(pgid);
-  if (rows.some((r) => r.pgid === pgid) && (was === undefined || stillThere([{ pid: pgid, start: was }], rows).length > 0 || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
+  const rows = procs();
+  if (rows === null) { if (!rootEnded.has(pgid)) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10); return; }
+  signalTree(treeOf(pgid, rows), "KILL");
+  const left = stillThere(reaches.get(pgid)?.before, rows);
+  if (rows.some((r) => r.pgid === pgid) && (rootIs(pgid) || left.some((r) => r.pgid === pgid))) sh("kill", ["-KILL", "--", `-${pgid}`], undefined, {}, 10);
   for (const r of left) sh("kill", ["-KILL", String(r.pid)], undefined, {}, 10);
 };
 const killers = new Map<number, ReturnType<typeof setTimeout>>();
 function stop(pgid: number, grace = 60_000) {
+  psRetryOff = false;
+  // A child that child() has finished with has nothing to stop, and its pid may be another process's. One whose root has ended but whose output is still waited for is still in `children`:
+  // its stop is recorded, since that bounds the wait (settle, the pipes).
+  if (!children.has(pgid)) return;
   // A second stop (a signal while the ceiling's is under way) replaces the first's timers, and keeps what it read.
   clearTimeout(killers.get(pgid));
   clearInterval(samplers.get(pgid));
   const old = reaches.get(pgid);
-  reaches.set(pgid, { before: old?.before ?? [], at: Date.now(), grace });
+  reaches.set(pgid, { before: old?.before ?? seen.get(pgid) ?? [], at: Date.now(), grace, blind: old?.blind ?? false });
   remember(pgid);
   send(pgid, "TERM");
+  // What the root left running (out of its tree now, read while it ran) is asked to stop as the rest of the tree is, and killed after the grace.
+  const rows = procs();
+  if (rows !== null) {
+    const inTree = new Set(treeOf(pgid, rows).map((r) => r.pid));
+    for (const r of stillThere(reaches.get(pgid)!.before, rows)) if (!inTree.has(r.pid)) sh("kill", ["-TERM", String(r.pid)], undefined, {}, 10);
+  }
   samplers.set(pgid, setInterval(() => remember(pgid), 250));
   killers.set(pgid, setTimeout(() => { clearInterval(samplers.get(pgid)); killAll(pgid); }, grace));
 }
 // After a child's root has ended and its pipes closed: what was read before its stop is waited for until it is gone or the grace is over, and KILLed then, so no process
-// of it is left when the run goes on (the lock goes after this).
+// of it is left when the run goes on (the lock goes after this). The grace is read each time round: a second stop sets a new one.
+// The KILL is sent again at every tick of the 3 s after the grace (a `ps` that fails when the grace ends makes the first one miss what is there), and what is left after them is said.
+const KILL_RETRY = 3000;
 const settle = async (pgid: number) => {
-  const r = reaches.get(pgid);
-  if (!r) return;
-  for (let killed = false;;) {
-    if (!survivors(pgid).length) return;
-    if (Date.now() >= r.at + r.grace + (killed ? 3000 : 0)) { if (killed) return; killAll(pgid); killed = true; }
+  for (let killedAt = 0;;) {
+    const r = reaches.get(pgid);
+    if (!r) return;
+    const left = survivors(pgid);
+    if (!left.length && !unknown(pgid)) return;
+    const now = Date.now();
+    if (now < r.at + r.grace) killedAt = 0;
+    else {
+      if (!killedAt) killedAt = now;
+      if (now >= killedAt + KILL_RETRY) {
+        // The log may be the thing that failed: saying what is left never throws.
+        try { say(`${pgid}: still running after the kill: ${left.map((q) => q.pid).join(" ") || "none read"}${unknown(pgid) ? " (ps could not be read)" : ""}`); } catch { /* the log */ }
+        return;
+      }
+      killAll(pgid);
+    }
     await new Promise((x) => setTimeout(x, 250));
   }
 };
@@ -1104,14 +1213,21 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
   // A file given as stdin (the wrapper's git bundle) is piped in and closed.
   if (stdinFile) { const f = Deno.openSync(stdinFile); f.readable.pipeTo(p.stdin).catch(() => {}); }
   children.set(p.pid, tag);
-  { const st = procs().find((r) => r.pid === p.pid)?.start; if (st) rootStart.set(p.pid, st); }
+  rootEnded.delete(p.pid);
   // No limit: a line every few minutes says it is still running and for how long.
   const beat = setInterval(() => say(`${wrapLabel(cmd, args)}: still running, ${Math.round((Date.now() - t0) / 60_000)} min into the run`), HEARTBEAT);
+  // The preview's `up` and `down` are never stopped by this driver (a signal's own rule): a log that cannot be written leaves them to finish, their output still read and dropped, and the
+  // error goes up once they have exited. Any other child is stopped when its log fails (below).
+  const undisturbed = tag === "preview" || tag === "down";
+  let logFailed: unknown;
   const relay = async (from: ReadableStream<Uint8Array>) => {
     const dec = new TextDecoder();
     let partial = "";
     for await (const chunk of from) {
-      log(chunk);
+      if (logFailed === undefined) {
+        try { log(chunk); } catch (e) { if (!undisturbed) throw e; logFailed = e; }
+      }
+      if (logFailed !== undefined) continue;
       const lines = (partial + dec.decode(chunk, { stream: true })).split("\n");
       partial = lines.pop()!;
       if (tag === "rehearsal") { outputTail.push(...lines); outputTail.splice(0, Math.max(0, outputTail.length - 200)); }
@@ -1119,27 +1235,45 @@ async function child(cmd: string, args: string[], cwd: string, env: Record<strin
     }
   };
   const pipes = Promise.all([relay(p.stdout), relay(p.stderr)]);
-  // A relay that throws (the log cannot be written) ends child() at once, with that error, as it did before the pipes were waited for after the status.
-  const { code } = await Promise.race([p.status, pipes.then(() => p.status)]);
-  // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
-  // only until its grace and PIPES_WAIT have passed, which is after its KILL.
-  for (;;) {
-    let t: ReturnType<typeof setTimeout> | undefined;
-    const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
-    clearTimeout(t);
-    if (closed) break;
-    const s = reaches.get(p.pid);
-    if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+  let code = 0, failure: unknown;
+  // A relay that throws (the log cannot be written) ends the wait at once, with that error, as it did before the pipes were waited for after the status; the child is not left running:
+  // it is stopped (with the grace its teardown gets, if it is the rehearsal) and settled first, whether the root is still there or has exited and left a child holding the output.
+  const fail = async (e: unknown) => {
+    failure = e;
+    if (tag && (wrappedLive.get(tag) ?? 0) > 0) stopWrapped();
+    stop(p.pid, tag === "rehearsal" ? TEARDOWN_GRACE : STOP_GRACE);
+    await p.status.catch(() => {});
+  };
+  if (!undisturbed) record(p.pid);
+  try {
+    try {
+      ({ code } = await Promise.race([p.status, pipes.then(() => p.status)]));
+    } catch (e) { await fail(e); }
+    rootEnded.add(p.pid);
+    // The pipes close when the child's whole tree has: one that ignored TERM and outlived its parent holds them. Once the child was stopped they are waited for
+    // only until its grace and PIPES_WAIT have passed, which is after its KILL.
+    if (failure === undefined) try {
+      for (;;) {
+        let t: ReturnType<typeof setTimeout> | undefined;
+        const closed = await Promise.race([pipes.then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => r(false), 1000); })]);
+        clearTimeout(t);
+        if (closed) break;
+        const s = reaches.get(p.pid);
+        if (s && Date.now() > s.at + s.grace + PIPES_WAIT) { say(`${wrapLabel(cmd, args)}: its output is still held open ${Math.round(PIPES_WAIT / 1000)} s after the kill: not waited for`); break; }
+      }
+    } catch (e) { await fail(e); }
+    await settle(p.pid);
+  } finally {
+    clearInterval(beat);
+    clearTimeout(killers.get(p.pid));
+    clearInterval(samplers.get(p.pid));
+    killers.delete(p.pid);
+    samplers.delete(p.pid);
+    reaches.delete(p.pid);
+    children.delete(p.pid);
   }
-  await settle(p.pid);
-  clearInterval(beat);
-  clearTimeout(killers.get(p.pid));
-  clearInterval(samplers.get(p.pid));
-  killers.delete(p.pid);
-  samplers.delete(p.pid);
-  reaches.delete(p.pid);
-  rootStart.delete(p.pid);
-  children.delete(p.pid);
+  if (failure !== undefined) throw failure;
+  if (logFailed !== undefined) throw logFailed;
   return { code };
 }
 
@@ -1160,18 +1294,40 @@ async function previewCheck(pv: NonNullable<Command["preview"]>, dir: string, ca
   });
   return bad;
 }
+// The cancel marker (previewBody sets its path, one per run): written when the rehearsal beside the preview fails first or a signal comes, so what `up` would still run for a run that is already over can skip itself,
+// and a queued slot claim of `up` gives up. A failure to write it is said once and changes nothing else.
+let previewCancelFile = "";
+const markerTold = { done: false };
+// Why the preview was not started (the cancel marker could not be made ready): the machine's fault, not the tree's, so the failure has a cause that is no verdict of it.
+let previewNotStarted = "";
+const previewFailure = (bad: string[], stopped: boolean) => previewNotStarted ? failureOf("previewNotStarted", { why: previewNotStarted }) : failureOf("previewFailed", { bad, stopped });
+const markCancelled = () => {
+  if (previewCancelFile) previewMarkerWrite({ write: (f: string, t: string) => Deno.writeTextFileSync(f, t), say }, previewCancelFile, `cancelled ${new Date().toISOString()}\n`, markerTold);
+};
 async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, cancel: { stopped: boolean }, out: { downCode: number | null }): Promise<string[]> {
-  const env = { ...Deno.env.toObject(), STACK_PRIORITY: "release" };
+  // One marker for this run, its own path; removed before `up` starts if it is there (an error but "not found" stops the preview before `up`), and written by markCancelled when the preview is cancelled (or a signal came), also if that was before this point.
+  previewCancelFile = `${state}/preview.cancel.${Deno.pid}`;
+  // The markers of runs that are gone (killed before they could remove theirs) go first.
+  try { for (const n of previewMarkersGone([...Deno.readDirSync(state)].map((e) => e.name), (pid: number) => lockIo.alive(pid))) Deno.removeSync(`${state}/${n}`); } catch (e) { say(`stale cancel markers not removed: ${(e as Error).message.split("\n")[0]}`); }
+  const unready = previewMarkerReset({ remove: (f: string) => Deno.removeSync(f) }, previewCancelFile);
+  if (unready) { previewNotStarted = unready; out.downCode = 0; return [unready]; }
+  if (cancel.stopped || interrupted) markCancelled();
+  // The commands get exactly these environments (clearEnv): the whole of this one, less what previewEnv leaves out, which a merge with the driver's own would bring back.
+  const env = previewEnv(Deno.env.toObject(), previewCancelFile, false);
+  const upEnv = previewEnv(Deno.env.toObject(), previewCancelFile, true);
   previews++;
   const reachOf = (cmd: string[]) => {
-    const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
+    const proc = new Deno.Command("perl", { args: ["-e", "setpgrp(0,0); exec @ARGV or die $!", "--", ...cmd], cwd: dir, env, clearEnv: true, stdin: "piped", stdout: "null", stderr: "null" }).spawn();
+    // Marked ended when its status resolves, the mark cleared at spawn: a stop that comes after it has gone never signals what holds its pid.
+    rootEnded.delete(proc.pid);
+    proc.status.then(() => rootEnded.add(proc.pid), () => rootEnded.add(proc.pid));
     return { status: proc.status, stop: async () => { send(proc.pid, "TERM"); await proc.stdin.close().catch(() => {}); } };
   };
   try {
     const { bad, downCode } = await previewRun(pv, {
       // A signal ends the preview as `cancel` does: its `down` still runs, and the run's lock waits for it.
-      up: () => child(pv.up[0], pv.up.slice(1), dir, env, undefined, "preview"),
-      down: () => child(pv.down[0], pv.down.slice(1), dir, env, undefined, "down"),
+      up: () => child(pv.up[0], pv.up.slice(1), dir, upEnv, undefined, "preview", true),
+      down: () => child(pv.down[0], pv.down.slice(1), dir, env, undefined, "down", true),
       heldOnce: async () => {
         const held: string[] = [];
         for (const a of previewPortAddresses(pv.origin)) {
@@ -1194,7 +1350,13 @@ async function previewBody(pv: NonNullable<Command["preview"]>, dir: string, can
     }, previewProbes(cron.probes), causes.signal);
     out.downCode = downCode;
     return bad;
-  } finally { previews--; }
+  } finally {
+    previews--;
+    // The run's marker goes with the preview, once `down` has run (a cancel after this finds none to write).
+    const file = previewCancelFile;
+    previewCancelFile = "";
+    try { Deno.removeSync(file); } catch (e) { if (!(e instanceof Deno.errors.NotFound)) say(`the preview's cancel marker ${file} could not be removed: ${(e as Error).message}`); }
+  }
 }
 const sayPreview = (bad: string[]) => say(bad.length ? `preview failed: ${bad.join("; ")}` : "preview answered every probe");
 
@@ -1221,7 +1383,7 @@ try {
   run.gap = cron.gap;
   // What production serves: the commit the target's serving command prints, else Cloud Run's traffic.
   const target = cron.target.kind === "command" ? cron.target : undefined;
-  // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758, 07:05 BRT) is tried twice more, 20 s apart, before
+  // Read over ssh: a transport failure (exit 255, a connect that timed out, PRONTO-758) is tried twice more, 20 s apart, before
   // it fails the run; any other failure fails it at once, with its exit status and stderr (servingRetryable).
   const servingNow = () => {
     for (let i = 1; ; i++) {
@@ -1339,7 +1501,7 @@ try {
     const readLive = (() => { if (!target || !own || dry) return live; const r = sh(target.serving[0], target.serving.slice(1), `${wt}/${appRel}`, Deno.env.toObject(), 20); const c = r.ok ? r.out.split(/\s+/)[0] : ""; return c && sh("git", ["cat-file", "-e", `${c}^{commit}`], wt).ok ? c : undefined; })();
     const base0 = rehearsalBase(readLive, live, head);
     if (base0.moved) say(`production moved since this run read it: ${live?.slice(0, 8)} then, ${base0.live?.slice(0, 8)} now; the rehearsal takes ${base0.live?.slice(0, 8)} as its baseline`);
-    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed, Deno.realPathSync(dir));
+    const spawn = rehearsalSpawn(Deno.env.toObject(), base0.live, !!target, base0.rehearsed, Deno.realPathSync(dir), cron.rehearsal.select);
     const watchLine = (l: string) => { newFailing = [...new Set([...newFailing, ...newFeatureNames(l)])]; flaked = [...new Set([...flaked, ...flakedNames(l)])]; };
     const gate = !own || dry ? { code: 0 } : keyless ? await wrapped("rehearsal", rehearse!, spawn, watchLine, "rehearsal") : await child(rehearse![0], rehearse!.slice(1), dir, spawn.env, watchLine, "rehearsal", spawn.clearEnv);
     clearInterval(look);
@@ -1358,7 +1520,7 @@ try {
     const bad = await previewCheck(pv, dir, { stopped: false });
     step(cron.steps.preview);
     sayPreview(bad);
-    if (bad.length) { const f = failureOf("previewFailed", { bad, stopped: false }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (bad.length) { const f = previewFailure(bad, false); end(outcomes.failed, f.why, 1, f.cause); }
   }
   const beside = !!pv && when === "beside" && !dry;
   let outcome: Awaited<ReturnType<typeof rehearsalRun>>;
@@ -1374,7 +1536,7 @@ try {
     // Once one has ended, the other is stopped when that is the verdict (cron.js besideOutcome).
     const decide = () => {
       const o = besideOutcome(race.r ?? null, race.p ?? null);
-      if (o.stop === "preview") { cancel.stopped = true; say(`${o.why}`); }
+      if (o.stop === "preview") { cancel.stopped = true; markCancelled(); say(`${o.why}`); }
       if (o.stop === "rehearsal") { rehearsalStopped = true; stopTagged("rehearsal", TEARDOWN_GRACE); say(`${o.why}`); }
     };
     const rP = rehearsalRun().then((x) => { rehearsalResult = x; race.r = { code: x.gate.code, at: Date.now() - t }; decide(); });
@@ -1384,6 +1546,7 @@ try {
     } catch (e) {
       // One of them threw: the rehearsal is stopped and the preview's `down` awaited before the run's own handler sees it.
       cancel.stopped = true;
+      markCancelled();
       stopTagged("rehearsal", TEARDOWN_GRACE);
       await Promise.allSettled([rP, pP]);
       throw e;
@@ -1400,7 +1563,7 @@ try {
     // no bisect (noVerdictRun). One that passed before the stop landed is a verdict.
     const stopped = rehearsalStopped && r.code !== 0;
     const o = besideOutcome(r, p, stopped);
-    if (o.failed === "preview") { const f = failureOf("previewFailed", { bad: p.bad, stopped }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (o.failed === "preview") { const f = previewFailure(p.bad, stopped); end(outcomes.failed, f.why, 1, f.cause); }
     // The rehearsal failed first: the preview was cut short, but a failed `down` (a preview left standing) is said in the run's reason.
     if (cancel.stopped) downFailed = p.bad.filter((b) => b.startsWith("removing the preview")).map((b) => `; ${b}`).join("");
     outcome = rehearsalResult!;
@@ -1447,7 +1610,7 @@ try {
     const bad = await previewCheck(pv, dir, { stopped: false });
     step(cron.steps.preview);
     sayPreview(bad);
-    if (bad.length) { const f = failureOf("previewFailed", { bad, stopped: false }); end(outcomes.failed, f.why, 1, f.cause); }
+    if (bad.length) { const f = previewFailure(bad, false); end(outcomes.failed, f.why, 1, f.cause); }
   }
 
   // The tree the rehearsal and the preview ran on is the tree released: the preview ran before or beside the rehearsal, so

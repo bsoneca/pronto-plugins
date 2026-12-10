@@ -1,7 +1,7 @@
 package unit
 
 // The node host's Dapr sidecar repair (node/host/dapr-heal.sh, PRONTO-2191): aprende's flagd pod was created while the Dapr injector
-// was down (the 2026-11-27 disk outage), annotated dapr.io/enabled=true and running flagd alone, so Dapr's calls to it were refused
+// was down (a disk outage), annotated dapr.io/enabled=true and running flagd alone, so Dapr's calls to it were refused
 // and every OFREP evaluation answered 500. tests/unit/daprheal.js runs the real script on a stand-in kubectl: a pod that asks for
 // a sidecar and has none rolls its owner, once the injector can add it.
 

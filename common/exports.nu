@@ -17,6 +17,8 @@ const exports = [
 	{name: "perf", expr: "perf.out", rule: "perf"}
 	{name: "flagd", expr: "flagd.document", rule: "flags"}
 	{name: "flagsql", expr: "flagd.sql", rule: "flags"}
+	{name: "flagupstream", expr: "[if flagd.upstream != _|_ {flagd.upstream}, null][0]", rule: "flags"}
+	{name: "flagmigration", expr: "[if flagd.migration != _|_ {flagd.migration}, null][0]", rule: "flags"}
 	{name: "adsense", expr: "adsense", rule: "ads"}
 	{name: "umami", expr: "analytics.umami", rule: "analytics"}
 	{name: "errors", expr: "errors", rule: "errors"}
@@ -24,12 +26,13 @@ const exports = [
 	{name: "alertpolicies", expr: "alerts.policies", rule: "alerts"}
 ]
 
-# Every file the evaluation reads: the program's CUE, and what it embeds (bayt.json, DESIGN.md,
-# messages/*.json). The rules' own outputs (observability/, the door, flags/) are none of them.
+# Every file the evaluation reads: the program's CUE, and what it embeds (the build graph, DESIGN.md,
+# messages/*.json): bayt.json, or on pronto 1.34's layout .pronto/bayt/project.json and its targets/*.json. The rules' own outputs (observability/, the door, flags/) are none of them.
 def tree-key []: nothing -> string {
 	let files = (glob **/*.cue --exclude [**/node_modules/** **/.task/** **/.git/** **/.omc/** **/.claude/**]
-		| append (["bayt.json" "DESIGN.md" "mise.lock"] | each {|f| $env.PWD | path join $f })
+		| append (["bayt.json" ".pronto/bayt/project.json" "DESIGN.md" "mise.lock"] | each {|f| $env.PWD | path join $f })
 		| append (glob messages/*.json)
+		| append (glob .pronto/bayt/targets/*.json)
 		| where {|f| ($f | path type) == "file" }
 		| sort)
 	let hashes = ($files | str join (char nl) | ^git hash-object --stdin-paths | lines)

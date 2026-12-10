@@ -26,7 +26,10 @@ its outcome from the screen's `data-state`.
 
 ## Adding it
 
-From a bootstrapped pronto app whose four verbs are green, with the plugin's
+From a bootstrapped pronto app on pronto 1.1.0 or later (the installer stops on an
+older one: the collector is the app's service peer in the `{peer, port}` form; 1.1.0 is
+the first release on bayt 0.71.0, whose schema accepts it, and 1.0.10's bayt 0.68.2 rejects
+it) whose four verbs are green, with the plugin's
 toolchain installed once (`./saytw --script tools.nu mise install` in
 `${CLAUDE_PLUGIN_ROOT}`):
 
@@ -57,7 +60,8 @@ Then:
    readers take rarely, or `false` for one too rare to say). `arrivals` names the
    counter of readers arriving (`perf_loads_total`) on the one journey that stands
    for the app's traffic; without it a regenerated app has no traffic ticket and
-   no arrivals pages. `refusals: "player"` for a journey whose server "no" is the
+   no arrivals pages. `arrivedFloor: n` (app level, default 30) sets how many loads in 12 h with no run
+   page JourneyArrivedNoRun: an app with more page loads than plays needs a higher one. `refusals: "player"` for a journey whose server "no" is the
    player's own (an illegal move: counted as a `refused` run outside the SLI, read by
    JourneyRefused), the default `"fault"` counts it bad; `burnBad: n` holds the
    availability burns until n runs failed (a journey with many runs whose failures are rare);

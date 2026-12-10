@@ -8,6 +8,48 @@ def check [what: string, ok: bool] {
 	print $"ok  ($what)"
 }
 
+# The exit code and message of min-pronto.sh for an app whose cue.mod/module.cue is this text.
+def module-exit [min: string, text: string] {
+	let app = mktemp --directory
+	mkdir ($app | path join cue.mod)
+	$text | save ($app | path join cue.mod module.cue)
+	let r = ^sh $min $app | complete
+	rm --recursive $app
+	{code: $r.exit_code, err: $r.stderr}
+}
+
+# ... for one pin of the pronto (null: names none), laid out as the module file does.
+def pin-exit [min: string, pin: any] {
+	let deps = if $pin == null { "" } else { $"deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"($pin)\"\n\t}\n}\n" }
+	module-exit $min $"module: \"example.com/app@v0\"\n($deps)"
+}
+
+# The same app as pronto 1.34 writes it: the shell is .pronto/shell/index.json with a file a route, the door's Caddyfile under
+# .pronto/docker/, and .pronto/manifest.json lists what it wrote. The gestures and the door's route are the old layout's.
+def new-layout [] {
+	let dir = mktemp --directory
+	cd $dir
+	mkdir shell/screens .pronto/docker .pronto/shell/routes
+	{written: [".pronto/docker/Caddyfile" ".pronto/shell/index.json" ".pronto/shell/routes/cart.json" ".pronto/shell/routes/done.json"]} | to json | save .pronto/manifest.json
+	{_generated_from: "x", routeOrder: ["cart" "done"]} | to json | save .pronto/shell/index.json
+	{screen: "cart", files: {html: "shell/screens/cart.html"}} | to json | save .pronto/shell/routes/cart.json
+	{screen: "done", files: {html: "shell/screens/done.html"}} | to json | save .pronto/shell/routes/done.json
+	'<button data-on-click="pick"></button><form id="coupon"></form>' | save shell/screens/cart.html
+	'<p>{msg.thanks}</p>' | save shell/screens/done.html
+	"(app) {\n  # The auth service, unstripped.\n  handle /auth/* {\n    reverse_proxy auth:9999\n  }\n}\n" | save .pronto/docker/Caddyfile
+
+	journeys derive shop "click,submit"
+	let derived = open --raw journeys_gestures.cue
+	let gestures = $derived | str substring ($derived | str index-of "_journeyGestures: ")..
+		| str replace "_journeyGestures: " "" | from json
+	check "layout 1.34: the gestures are read from the shell's route files" ($gestures == {cart: ["coupon" "pick"], done: []})
+	journeys route "/t"
+	check "layout 1.34: the route goes into .pronto/docker/Caddyfile" ((open --raw .pronto/docker/Caddyfile) | str contains "handle /t {")
+	check "layout 1.34: and no docker/Caddyfile is made" (not ("docker/Caddyfile" | path exists))
+	cd -
+	rm --recursive $dir
+}
+
 def main [] {
 	let dir = mktemp --directory
 	cd $dir
@@ -66,6 +108,49 @@ def main [] {
 	"(app) {\n}\n" | save --force docker/Caddyfile
 	check "a door with no auth route refuses" (try { journeys route "/t"; false } catch { true })
 
+	new-layout
+
 	cd -
 	rm --recursive $dir
+
+	# The installer's minimum pronto: 1.1.0 (only 0.14.0 was run to a failure).
+	let min = $env.FILE_PWD | path join min-pronto.sh
+	for old in ["v0.14.0" "v1.0.9"] {
+		let r = pin-exit $min $old
+		check $"an app on pronto ($old) is refused, naming it and the minimum" ($r.code == 2 and ($r.err | str contains ($old | str substring 1..)) and ($r.err | str contains "1.1.0 or later"))
+	}
+	for ok in ["v1.1.0" "v1.1.4-gcp.4" "v1.2.0" "v2.0.0"] {
+		check $"an app on pronto ($ok) passes" ((pin-exit $min $ok).code == 0)
+	}
+	check "an app whose cue.mod names no pronto passes" ((pin-exit $min null).code == 0)
+	# The installer runs it before anything else: an app on 0.14.0 stops there, with nothing written.
+	let app = mktemp --directory
+	mkdir ($app | path join cue.mod)
+	"package shop\n" | save ($app | path join program.cue)
+	"module: \"example.com/app@v0\"\ndeps: {\n\t\"github.com/bonisoft3/pronto@v0\": {\n\t\tv: \"v0.14.0\"\n\t}\n}\n" | save ($app | path join cue.mod module.cue)
+	let installed = ^sh ($env.FILE_PWD | path join .. bin pronto-journeys) $app | complete
+	check "the installer stops on an old pronto with the message and writes nothing" ($installed.exit_code == 2 and ($installed.stderr | str contains "update it to 1.1.0 or later") and ((ls $app | length) == 2))
+	rm --recursive $app
+	# CUE reads the file, so its layout does not matter: only the newest pin of the pronto counts.
+	let head = "module: \"example.com/app@v0\"\n"
+	check "an old @v0 pin listed before a new @v1 one passes" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.4-gcp.4\"}\n}\n").code == 0)
+	check "a new pin listed before an old one passes" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.2.0\"}\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n}\n").code == 0)
+	let twoOld = module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.0.10\"}\n}\n"
+	check "two old pins together are refused, the newer named" ($twoOld.code == 2 and ($twoOld.err | str contains "1.0.10"))
+	check "a commented-out old pin beside a new one passes" ((module-exit $min $"($head)deps: {\n\t// \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n}\n").code == 0)
+	check "a commented-out new pin beside an old one is refused" ((module-exit $min $"($head)deps: {\n\t// \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n\t\"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}\n}\n").code == 2)
+	check "every dependency on one line passes when the pronto is new" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v0.44.1\"}, \"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}}\n").code == 0)
+	check "every dependency on one line is refused when the pronto is old" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/sayt@v0\": {v: \"v1.5.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
+	check "a quoted v key is read, with an old module after it on separate lines" ((module-exit $min $"($head)deps: {\n\t\"github.com/bonisoft3/pronto@v1\": {\n\t\t\"v\": \"v1.1.0\"\n\t}\n\t\"github.com/bonisoft3/sayt@v0\": {\n\t\tv: \"v0.44.1\"\n\t}\n}\n").code == 0)
+	check "another dependency's higher version is no pronto's" ((module-exit $min $"($head)deps: {\"github.com/bonisoft3/pronto-extra@v0\": {v: \"v9.0.0\"}, \"github.com/bonisoft3/pronto@v0\": {v: \"v0.14.0\"}}\n").code == 2)
+	# Run as documented, as `.` from inside an app on CUE language v0.18.0 (newer than the plugin's cue): cue is run from the plugin's folder.
+	let new = mktemp --directory
+	mkdir ($new | path join cue.mod)
+	"module: \"example.com/app@v0\"\nlanguage: version: \"v0.18.0\"\ndeps: {\n\t\"github.com/bonisoft3/pronto@v1\": {v: \"v1.1.0\"}\n}\n" | save ($new | path join cue.mod module.cue)
+	let inside = do { cd $new; ^sh $min . | complete }
+	rm --recursive $new
+	check "run as . inside an app on CUE language v0.18.0, its pronto 1.1.0 passes" ($inside.exit_code == 0)
+	let unreadable = module-exit $min "deps: {{{\n"
+	check "a module file CUE cannot read is refused, with cue's own error" ($unreadable.code == 2 and ($unreadable.err | str contains "cue said:") and ($unreadable.err | str contains "module.cue"))
+	check "a pin it cannot read is refused" ((pin-exit $min "vweird").code == 2)
 }

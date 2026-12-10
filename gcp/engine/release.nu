@@ -79,9 +79,9 @@ def --wrapped gc-fresh [...args] {
 # A service back on automatic scaling. A stopped preview's services are kept at no instance
 # (stop-preview), and `services replace` does not always undo that: the rc's door and two sidecars
 # stayed manual at 0 under their new YAML, so the door had no instance, its renderer never synced
-# and timed out its startup probe (2026-11-04, 02:17 BRT). It runs before the replace as well as
+# and timed out its startup probe. It runs before the replace as well as
 # after: set only after, the door took some 40 s to get an instance, and the renderer, made
-# meanwhile, read the shell through it, met a 500 and exited until Cloud Run gave it up (02:48 BRT).
+# meanwhile, read the shell through it, met a 500 and exited until Cloud Run gave it up.
 def scale-automatic [service: string, project: string, region: string] {
 	if not (exists run services describe $service --region $region --project $project) { return }
 	let mode = (gc run services describe $service --region $region --project $project --format "value(metadata.annotations['run.googleapis.com/scalingMode'])" | str trim)
@@ -92,7 +92,7 @@ def scale-automatic [service: string, project: string, region: string] {
 # sign (every user's session token) for its own to verify until the service's policy has spread,
 # minutes after any SetIamPolicy, one that changes nothing included: re-adding allUsers to a
 # service that holds it opened that window at every release, and a renderer rolled into it died
-# on its door's 401 (bonk-chess-rc-render, five times on 2026-11-03, a minute after each grant).
+# on its door's 401 (the rc's renderer, five times, a minute after each grant).
 def grant-public [service: string, project: string, region: string] {
 	let held = (gc-fresh run services get-iam-policy $service --region $region --project $project --format json | from json
 		| get -o bindings | default [] | any {|b| $b.role == "roles/run.invoker" and ("allUsers" in $b.members) })
@@ -106,7 +106,7 @@ def grant-public [service: string, project: string, region: string] {
 export def grant-secrets [plan: record] {
 	let member = $"serviceAccount:($plan.names.serviceAccount)"
 	# Each secret at once (its own policy, so no two calls touch the same one): one after another,
-	# the rc's staging spent 23 s on these and its scrape configs (2026-11-04).
+	# the rc's staging spent 23 s on these and its scrape configs.
 	let refused = ($plan.readSecrets | par-each {|s|
 		try { gc-fresh secrets add-iam-policy-binding $s --project $plan.project --member $member --role roles/secretmanager.secretAccessor | ignore; null } catch {|e| {secret: $s, why: ($e.msg | str trim)} }
 	} | compact)
@@ -471,25 +471,25 @@ def ensure-bucket [bucket: string, account: string, project: string, region: str
 # clock), so the database is no one's. Its services are kept at no instance, not deleted
 # (--remove deletes them): a service made again is granted allUsers again, and for minutes
 # after that grant Cloud Run refuses a request with a bearer token Google did not sign at
-# random, so the rc's renderer and players were refused while its tests ran (2026-11-03,
-# 22:26 and 23:30 BRT). Kept, the grant spread long ago; the next deploy sets each back to
-# automatic scaling after its replace (scale-automatic).
+# random, so the rc's renderer and players were refused while its tests ran. Kept, the grant
+# spread long ago; the next deploy sets each back to automatic scaling after its replace
+# (scale-automatic).
 export def stop-preview [plan: record, --remove] {
 	let p = $plan.project
 	let r = $plan.region
 	let n = $plan.names
-	# Each service at once: one after another, a door and six sidecars were most of a minute of
-	# the rc's critical path (2026-11-04: 45 s from the preview's start to its emptying).
+	# Each service at once: one after another, a door and six sidecars were a long stretch of
+	# the rc's critical path.
 	[$plan.service] | append ($n.sidecarServices? | default {} | values) | par-each {|svc|
 		if not (exists run services describe $svc --region $r --project $p) { return }
 		if $remove { gc run services delete $svc --region $r --project $p | ignore; return }
 		# A revision a tag alone reaches (the `next` a failed go-live leaves) runs on at no instance.
 		# Clearing them is said and passed when it fails: on a service whose latest revision never
 		# became healthy it routes there again and fails the same way, which stopped the release
-		# before it could deploy that service afresh (bonk-chess-rc-render, 2026-11-04 02:21 BRT).
+		# before it could deploy that service afresh (the rc's renderer).
 		# No instance is what frees the database, so that stop must hold: a service it fails on (an
 		# update waits for a revision that never became healthy, as clearing the tags does) is
-		# deleted instead, and made again by the next deploy (bonk-chess-rc-render, 02:41 BRT).
+		# deleted instead, and made again by the next deploy (the rc's renderer).
 		try { gc run services update-traffic $svc --clear-tags --region $r --project $p | ignore } catch {|e| print -e $"gcp: (stamp) ($svc)'s tags stay: ($e.msg | lines | last)" }
 		try { gc run services update $svc --scaling 0 --region $r --project $p | ignore } catch {|e|
 			print -e $"gcp: (stamp) ($svc) deleted, as it could not be stopped: ($e.msg | lines | last)"
@@ -785,7 +785,7 @@ def candidate-of [service: string, project: string, region: string]: nothing -> 
 # A bearer token no Google account signed: the app's own session token is one such, which
 # Cloud Run must pass on to the app once allUsers may invoke it. While a fresh allUsers
 # grant spreads, Cloud Run answers a request carrying one with its own 401 (an rc preview's
-# drivers met it 77 s after the grant, 2026-11-03), and a request without one, as a health
+# drivers met it), and a request without one, as a health
 # poll's is, with the app.
 export const invoker_probe = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJwcm9udG8tcmVsZWFzZSIsInN1YiI6Imludm9rZXItcHJvYmUifQ.cHJvbnRv"
 
@@ -876,7 +876,7 @@ export def go-live [staged: record]: nothing -> record {
 	# A preview's door takes the traffic at once: its last revision was stopped with the preview,
 	# and held on it, an instance of each started together and the new one's Electric took the
 	# replication slot's lock, so the old one's waited for ever, answered every shape with a 503,
-	# and the renderer reading through it never became healthy (Bonk Chess, 2026-11-04 07:56 BRT).
+	# and the renderer reading through it never became healthy.
 	let held = if ($plan.preview? | is-not-empty) { null } else { $before }
 	hold-traffic (open --raw dist/gcp/service.yaml) $held | save -f dist/gcp/service.held.yaml
 	# The service replaced beside the retired migrate job's removal (an earlier release ran it apart, this one's job does).
@@ -897,7 +897,7 @@ export def go-live [staged: record]: nothing -> record {
 	# The door answers, as the revision it serves, before a sidecar that reads through it at start
 	# is made: a preview's door just back on automatic scaling had no instance for a minute, Cloud
 	# Run answered its address with a 500 meanwhile, and the renderer made then exited on it until
-	# its revision was given up (Bonk Chess, 2026-11-04 02:48 and 03:10 BRT). Waited for, not
+	# its revision was given up. Waited for, not
 	# required: the go-live below holds the release to its own address. Only a door that served
 	# before: a new one has no grant to allUsers until the block below makes it.
 	if $before != null and not ($plan.iap? | default false) {
@@ -994,7 +994,7 @@ export def go-live [staged: record]: nothing -> record {
 	}
 	# A sidecar apart made before the switch read the door that served then, the release before:
 	# what it reads at start (a renderer's catalogues of messages) it keeps for its life, and a
-	# key new in this release is unknown to it (Bonk Chess's player pages, 2026-11-03). Each is
+	# key new in this release is unknown to it (an app's player pages). Each is
 	# rolled once this revision serves at the public address, which it reads through: not
 	# beside the poll that says so, where a fresh instance could still read the release before
 	# (Codex review). A roll that fails leaves the sidecar as it was, and the release live.
@@ -1076,10 +1076,11 @@ def local-gate [app_dir: string] {
 	print $"gcp: (stamp) the rc gate's drivers on a local stack first \(integrate@local; --no-local-gate skips it\)"
 	release-record note {localGate: "ran"}
 	release-record mark gate start
-	# The verdict is the exit the shell prints as the stream's last line, not what the pipe
+	# SLOW, SCENARIOS_ALL, ONLY, ONLY_ABSENT, SCENARIOS_QUEUE, SCENARIO_BLOBS and the flag tester's (FLAG, FLAGS_TESTER, FLAGS_TESTER_CREDENTIAL) are the gate's own (unset: the local gate slows the scenarios that measure a race, and runs every one), never the caller's: an exported SLOW=0, SLOW=1
+	# with SCENARIOS_ALL, or an ONLY must not change the pass this release then stamps. The verdict is the exit the shell prints as the stream's last line, not what the pipe
 	# raises: a gate with no `gate-exit 0` line failed, whatever else happened.
 	let out = (try {
-		^sh -c '( cd "$1" && INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
+		^sh -c '( cd "$1" && env -u SLOW -u SCENARIOS_ALL -u ONLY -u ONLY_ABSENT -u SCENARIOS_QUEUE -u SCENARIO_BLOBS -u FLAG -u FLAGS_TESTER -u FLAGS_TESTER_CREDENTIAL INTEGRATE_LOCAL_DRIVERS=all ./saytw integrate@local ); echo "@@gate-exit $?"' sh $app_dir o+e>| lines | each {|l| if not ($l starts-with "@@gate-exit ") { print $"local-gate| ($l)" }; $l }
 	} catch {|e| [$"@@gate-exit pipe: ($e.msg)"] })
 	let verdict = ($out | where {|l| $l starts-with "@@gate-exit " } | last 1 | get -o 0 | default "@@gate-exit none")
 	release-record mark gate end

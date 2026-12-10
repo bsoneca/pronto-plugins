@@ -112,21 +112,92 @@ export function featureOf(labels, labelId) {
   return !!labelId && (labels ?? []).includes(labelId);
 }
 
+/** How many issues a lane may have Implementing under the usage cap (`usageCap`, null: none): the engineer lane's slots
+ * at most the cap's engineers; the SRE's and the architect's all of theirs, but none at a cap of 0. */
+/** @param {{engineers: number} | null} [cap] */
+export function usageLimit(lane, slots, cap = null) {
+  if (!cap) return slots;
+  return lane === "engineer" ? Math.min(slots, cap.engineers) : cap.engineers === 0 ? 0 : slots;
+}
+
+/** What a cap says it allows: `no new work (P0 only)` at 0, else `at most N engineers at once`. */
+const capSays = (engineers) => (engineers === 0 ? "no new work (P0 only)" : `at most ${engineers} engineer${engineers === 1 ? "" : "s"} at once`);
+
 /** Whether an issue may start (move to Implementing): its lane has `slots`, the lane's issues already
  * Implementing take one each, and an urgent one (P0, `urgent` in the board's own word) starts
  * regardless. `split`, for the engineer lane, is `{reserved, featureBusy, feature}`: `reserved` of the
  * slots take only feature issues, `featureBusy` of the busy ones are features, and `feature` says whether
- * this issue is one. A feature takes any free slot; another issue only one of the slots left open to it. */
-/** @param {{reserved: number, featureBusy: number, feature: boolean} | null} [split] */
-export function mayStart(busy, slots, priority, lane, urgent = "urgent", split = null) {
+ * this issue is one. A feature takes any free slot; another issue only one of the slots left open to it.
+ * `cap` is the usage cap (`usageCap`): the lane has `usageLimit` slots, the reserved ones within them, and
+ * work already Implementing is never stopped, only not joined. */
+/**
+ * @param {{reserved: number, featureBusy: number, feature: boolean} | null} [split]
+ * @param {{engineers: number, why: string} | null} [cap]
+ */
+export function mayStart(busy, slots, priority, lane, urgent = "urgent", split = null, cap = null) {
   if (priority === urgent) return { ok: true, why: "P0: starts past the slots" };
   if (slots === 0) return { ok: false, why: `the team has no ${lane}` };
+  const limit = usageLimit(lane, slots, cap);
+  if (limit < slots && busy >= limit) return { ok: false, capped: true, why: `usage is ${cap.why}: ${capSays(cap.engineers)}; ${busy} of ${slots} ${lane} slots busy` };
   if (busy >= slots) return { ok: false, why: `all ${slots} ${lane} slots are busy` };
   if (split && split.reserved > 0 && !split.feature) {
-    const open = slots - Math.min(split.reserved, slots);
-    if (busy - split.featureBusy >= open) return { ok: false, reserved: true, why: `the ${open} ${lane} slots open to any issue are busy; ${slots - open} are kept for feature issues` };
+    const reserved = limit < slots ? Math.min(split.reserved, Math.max(0, limit - 1)) : split.reserved;
+    const open = limit - Math.min(reserved, limit);
+    if (reserved > 0 && busy - split.featureBusy >= open) return { ok: false, reserved: true, why: `the ${open} ${lane} slots open to any issue are busy; ${limit - open} are kept for feature issues` };
   }
-  return { ok: true, why: `${lane} slot ${busy + 1} of ${slots}` };
+  return { ok: true, why: limit < slots ? `${lane} slot ${busy + 1} of ${limit} (usage cap)` : `${lane} slot ${busy + 1} of ${slots}` };
+}
+
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+
+/** `10 Dec 19:00 BRT`: a time as the usage lines say it. */
+function usageTime(ms) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "America/Sao_Paulo", hourCycle: "h23", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return `${p.day} ${p.month} ${p.hour}:${p.minute} BRT`;
+}
+
+/** The weekly usage reading `{used, resets, at}` in a file's text: `{reading}`, or `{error}` when the text is no such reading (a
+ * closed shape: the percent used, when the week resets and when it was read, nothing else). */
+export function usageParse(text) {
+  let r;
+  try {
+    r = JSON.parse(text);
+  } catch {
+    return { error: "not JSON" };
+  }
+  if (!r || typeof r !== "object" || Array.isArray(r) || Object.keys(r).sort().join() !== "at,resets,used") return { error: "not {used, resets, at}" };
+  if (typeof r.used !== "number" || !(r.used >= 0 && r.used <= 100)) return { error: "used is not a percent from 0 to 100" };
+  if (typeof r.resets !== "string" || !Number.isFinite(Date.parse(r.resets))) return { error: "resets is not a time" };
+  if (typeof r.at !== "string" || !Number.isFinite(Date.parse(r.at))) return { error: "at is not a time" };
+  return { reading: { used: r.used, resets: new Date(r.resets).toISOString(), at: new Date(r.at).toISOString() } };
+}
+
+/** The cap the weekly usage gives the lanes, `{engineers, why}`, or null: no reading, a reading past its reset time (it counts as none),
+ * or no limit reached. `reading` is `{used, resets, at}`, `usage` the flow's `usage` (schema.cue): the stage whose `from` the percent has
+ * reached, and the pace cap when the percent is `pace.points` or more ahead of the share of the 7-day window elapsed since
+ * `resets` less a week; the lowest cap that applies wins. A reading's age never lifts its cap (`usageLine` says it is old). */
+export function usageCap(reading, usage, now) {
+  if (!reading || !usage) return null;
+  const t = new Date(now).getTime();
+  const resets = Date.parse(reading.resets);
+  if (!(t < resets)) return null;
+  const caps = usage.stages.filter((s) => reading.used >= s.from).map((s) => s.engineers);
+  const elapsed = Math.min(100, Math.max(0, ((t - (resets - WEEK_MS)) / WEEK_MS) * 100));
+  if (reading.used - elapsed >= usage.pace.points) caps.push(usage.pace.engineers);
+  if (!caps.length) return null;
+  return { engineers: Math.min(...caps), why: `${+reading.used.toFixed(1)}% of the week, resets ${usageTime(resets)}` };
+}
+
+/** The line status and now print: `usage: 90% of the week, resets 10 Dec 19:00 BRT: no new work (P0 only)`, `...: no cap` below every
+ * limit, and when the reading is older than `usage.staleHours` a request to record a new one. null with no reading or one past its reset. */
+export function usageLine(reading, usage, now) {
+  if (!reading || !usage) return null;
+  const t = new Date(now).getTime();
+  if (!(t < Date.parse(reading.resets))) return null;
+  const cap = usageCap(reading, usage, now);
+  const head = cap ? `${cap.why}: ${capSays(cap.engineers)}` : `${+reading.used.toFixed(1)}% of the week, resets ${usageTime(Date.parse(reading.resets))}: no cap`;
+  const age = t - Date.parse(reading.at);
+  return `usage: ${head}${age > usage.staleHours * 3600 * 1000 ? ` (read ${Math.floor(age / 3600000)}h ago: record a new one with usage <repo> --used <percent> --resets <time>)` : ""}`;
 }
 
 /** P0..P3 as the board's priority, in `priorities` (P to the board's word; Plane's by default). */
@@ -189,7 +260,8 @@ export function nextReady(queued, lane, cfg = {}) {
   });
   const order = pullOrder(rows, cfg.order ?? "ready");
   const name = cfg.name ?? "engineer";
-  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature)).ok);
+  const cap = lane.cap === undefined || lane.cap === null ? null : { engineers: lane.cap, why: "capped" };
+  const first = order.find((q) => mayStart(lane.busy, lane.slots, q.priority, name, "P0", laneSplit(name, lane, !!q.feature), cap).ok);
   return first ? first.key : null;
 }
 
@@ -283,12 +355,15 @@ export function waitsRelease(role, name, labels, waitId) {
 /** What `wait --pr` does with an issue whose fix merged under another issue's pull request (`key` its "#n"):
  * an Implementing flip issue waits for the release holding it ({wait: true}, PRONTO-666); any other issue
  * moves as its own merge would have ({to: <role>}, moveFor "merged", PRONTO-1050), so the release and flip
- * hooks finish it; else {refused: why}. `done` is doneAt's answer, `modules` the issue's. */
-export function waitPlan({ key, role, flip, merged, openPr, done, modules }) {
+ * hooks finish it; else {refused: why}. `done` is doneAt's answer, `modules` the issue's, `released` the flow's
+ * modules release-cron releases (schema.cue `released`): a flagless issue whose release is what finishes it
+ * (done "release") must be in one of them. An issue that ends at its merge (infra, design, plugins) or at its
+ * flag's flip needs no such module. */
+export function waitPlan({ key, role, flip, merged, openPr, done, modules, released }) {
   if (!merged) return { refused: `${key} is not merged` };
   if (openPr) return { refused: "it has an open pull request" };
   if (flip) return role === "implementing" ? { wait: true } : { refused: "only an Implementing flip waits" };
-  if (done === "release" && !(modules ?? []).length) return { refused: "it is in no app's module, so no release would finish it" };
+  if (done === "release" && !(modules ?? []).some((m) => (released ?? []).includes(m))) return { refused: "it is in no module release-cron releases, so no release would finish it" };
   const to = moveFor("merged", role, done);
   if (to) return { to };
   return { refused: role === "cancelled" ? "a cancelled issue is never moved" : rank(role) < 0 ? "its state plays no role in the flow" : `it is ${role} already` };
@@ -719,7 +794,8 @@ function prStats(events, inWin, days, ids = null) {
     if (es[es.length - 1].to === "merged") {
       merged++;
       toMerge.push(Date.parse(es[es.length - 1].at) - Date.parse(es[0].at));
-      const known = es.map((e) => e.facts?.round).filter(Number.isInteger);
+      // `reviews` (the heads Codex reviewed) when an event has it: `round` stays at 1 on a pull request that touches .github/.
+      const known = es.map((e) => (Number.isInteger(e.facts?.reviews) ? e.facts.reviews : e.facts?.round)).filter(Number.isInteger);
       if (known.length) roundOf.push(Math.max(...known));
       else unknownRounds++;
     }
@@ -1701,7 +1777,7 @@ export function prSince(view, comments, state, head, repo = "", names = {}) {
     const at = Math.max(0, ...gates.map((n) => Math.max(0, ...checks.filter((c) => c.name === n && PASS.includes(c.conclusion)).map((c) => after(c.at)))));
     if (at) return { at: iso(at), by: "check" };
   }
-  if (state === "red" || state === "codex-fix") {
+  if (state === "red" || state.startsWith("codex-")) {
     const at = first(checks.filter((c) => c.conclusion && !PASS.includes(c.conclusion) && !["CANCELLED", "STALE"].includes(c.conclusion)).map((c) => after(c.at)));
     if (Number.isFinite(at)) return { at: iso(at), by: "check" };
   }
@@ -1715,6 +1791,10 @@ const BOT = "github-actions[bot]";
 /** The comment markers `prFactsOf` reads, as the patterns it uses (replay.js marksOf keeps exactly the lines these match, so what a
  * replay reads of a comment is what this reads of it). A global pattern is for `matchAll`, which copies it. */
 export const CODEX_STATE_RE = /<!-- codex-state:[^>]*?round=(\d+)[^>]*-->/g;
+/** The head a `codex-state` marker names (`head=<sha>`): one Codex review of that head. */
+export const CODEX_HEAD_RE = /<!-- codex-state:[^>]*?\bhead=([0-9a-f]{7,40})\b[^>]*-->/g;
+/** The owner's, a member's or a collaborator's record that an Opus pass with pronto's Codex prompts passed a head before the pull request was marked ready. */
+export const CODEX_PRE_RE = /<!-- codex-pre: ([0-9a-f]{40}) practices=(\S+) security=(\S+) -->/g;
 export const CODEX_REVIEW_RE = /^<!-- codex-review: (\S+) -->/gm;
 /** A Codex review's finding line at P2, and the `file:line` it names in backticks. */
 export const P2_ITEM_RE = /^\s*(?:[-*]|\d+\.)\s*[*_`[(]*P2\b/;
@@ -1791,6 +1871,11 @@ export function flagsWithoutCases(diff) {
  * `file:line`; a finding with no `file:line` is filed by a reply of that reviewer posted after the comment's last
  * update. `ownerOnlyGithub`: the author is the repository's owner, the pull request is not from a fork, and every
  * changed file, all of them (`changedFiles` equals the files read: gh lists at most 100), is under .github/.
+ * `reviews`: the distinct `head=` values of the bot's `codex-state` markers, in each comment's current body and in its earlier
+ * ones (`comment.edits`, strings: prs.ts reads them from GraphQL `userContentEdits`; none given reads the current bodies alone), and
+ * at least `round`: ci keeps `round` at 1 for a pull request that touches .github/. `githubTouched`: a changed file, in `view.files` or the
+ * diff, is under .github/. `prereviewed`: a `<!-- codex-pre: <sha40> practices=pass security=pass -->` of the owner, a member or a collaborator
+ * for the head, the newest deciding (an older commit's marker is no pass).
  * `greenMin`: minutes since the later of ci's and gate's completion, 0 unless both passed.
  * The step facts (they add a next step to whatever state the pull request is in, none guards a state; read from
  * `view.title`, `view.body` and `view.diff`, the pull request's files as REST gives them `[{filename, status, patch}]`;
@@ -1843,6 +1928,7 @@ export function prFactsOf(view, opts) {
     trusted: TRUSTED.includes(c.authorAssociation),
     at: time(c.createdAt),
     updated: time(c.updatedAt) || time(c.createdAt),
+    edits: (Array.isArray(c.edits) ? c.edits : []).map((e) => String(e ?? "")),
     i,
   }));
   const byTime = (a, b) => a.at - b.at || a.i - b.i;
@@ -1850,6 +1936,12 @@ export function prFactsOf(view, opts) {
   const trusted = comments.filter((c) => c.trusted).sort(byTime);
 
   const rounds = bots.flatMap((c) => [...c.body.matchAll(CODEX_STATE_RE)].map((m) => Number(m[1])));
+  // Reviews: the distinct heads of the bot's codex-state markers, in the bodies a comment had (`edits`: its earlier bodies, from GraphQL `userContentEdits`; absent when they could not be read) and has. `round` is the floor.
+  const reviewed = new Set(bots.flatMap((c) => [c.body, ...c.edits].flatMap((b) => [...b.matchAll(CODEX_HEAD_RE)].map((m) => m[1].toLowerCase()))));
+  const reviews = Math.max(reviewed.size, ...rounds, 0);
+  // Pre-review: the newest trusted codex-pre marker for this head decides (as opus-review does), so a later block revokes.
+  const pre = trusted.flatMap((c) => [...c.body.matchAll(CODEX_PRE_RE)]).filter((m) => m[1] === headFull).at(-1);
+  const prereviewed = pre?.[2] === "pass" && pre?.[3] === "pass";
   const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));
   const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]).filter((m) => m[1] === headFull);
   const opus = marks.at(-1);
@@ -1891,6 +1983,9 @@ export function prFactsOf(view, opts) {
       codexSecurity: codex(names.codex[0]),
       codexPractices: codex(names.codex[1]),
       round: Math.max(0, ...rounds),
+      reviews,
+      githubTouched: [...files, ...diff.map((f) => f.filename)].some((p) => String(p ?? "").startsWith(".github/")),
+      prereviewed,
       redOther: red,
       held,
       ownerOnlyGithub: String(view.author?.login ?? "").toLowerCase() === owner && view.isCrossRepository === false && files.length > 0 && files.length === view.changedFiles && files.every((p) => p.startsWith(".github/")),

@@ -6,14 +6,16 @@
 #   bin/pronto-devflow flipped|rolledback <repo> <app> <flag...>
 # and the board as the skills use it (devflow/board.ts):
 #   bin/pronto-devflow status|start|pull|move|file|approve|suggestion <repo> ...
+#   bin/pronto-devflow usage <repo> [--used <percent> --resets <time>]  records the agents' weekly usage on this machine, or prints it with the cap it gives the lanes (pull and start obey it)
 #   bin/pronto-devflow prs <repo>                         the open pull requests nobody is driving (`forgotten PRs:`); exit 1 when there are any, for an hourly check
 #   bin/pronto-devflow flags <repo> [--new] [--notes]     the flags merged to main and not on for everyone in production (`pending flags:`), minus those the owner holds; exit 1 when there are any, for an hourly check; --new: only those not reported before
-#   bin/pronto-devflow workflow --md|--full|--check-md <pronto-checkout>|--check-quotes <pronto-checkout>  the workflow's rules section for pronto's AGENTS.md (generated from devflow/workflow*.cue), and its drift checks; needs no <repo>
+#   bin/pronto-devflow workflow --md|--full|--diagram|--journey|--check-md <pronto-checkout>|--check-quotes <pronto-checkout>  the workflow's rules section for pronto's AGENTS.md (generated from devflow/workflow*.cue), and its drift checks; needs no <repo>
 #   bin/pronto-devflow flow <repo> [--days N] [--json] [--html <file>]  (see devflow/board.ts)
 #   bin/pronto-devflow flow --from <snapshot.json> --html <file>   renders a saved snapshot; needs no <repo> (a flag right after flow is no repository)
 #   bin/pronto-devflow why <owner/repo>#<n> | <KEY> [<repo>] [--json]   why a pull request is held or an issue stuck (devflow/board.ts); and
 #   bin/pronto-devflow prstate <owner/repo>#<n>           where a pull request stands in the PR machine: both read devflow/devflow.cue of the directory you run them in (of <repo> for why <KEY>), so they need no <repo> first
 #   bin/pronto-devflow alerts <repo> [--new] [--dry-run]  Cloud Monitoring's incidents (`alerts.projects`): a bug filed for each alert policy down, flapping or stale, once; first line `alerts: N filed, M known, K unavailable`, exit 1 when it filed or could not read; --dry-run files nothing
+#   bin/pronto-devflow buzz tell <repo> <event> [key=value...]  posts to the Buzz channel devflow.cue `buzz.routes` gives the event (devflow/buzz.ts); says `buzz: told <event>` or `buzz: not told (<why>)`, exit 0 either way
 # and the Plane MCP server for the repository's board (devflow/mcp.ts), as its .mcp.json starts it:
 #   bin/pronto-devflow mcp <repo>
 # and the flow's own read-only MCP server (devflow/mcp_flow.ts: now, why, stats, whatif), a second entry of the same .mcp.json:
@@ -62,6 +64,13 @@ case "${1:-}:${2:-}" in
 		exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/board.ts "$@"
 		;;
 esac
+if [ "${1:-}" = buzz ]; then
+	[ "${2:-}" = tell ] && [ $# -ge 4 ] || { echo "usage: pronto-devflow buzz tell <repo> <event> [key=value...]" >&2; exit 2; }
+	repo=$(cd "$3" 2>/dev/null && pwd) || { echo "buzz: not told (no repo)"; exit 0; }
+	shift 3
+	cd "$here"
+	exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A devflow/buzz.ts tell "$repo" "$@"
+fi
 [ $# -ge 2 ] || { echo "usage: pronto-devflow pr|released|removals|flipped|rolledback <repo> ..." >&2; exit 2; }
 verb=$1
 repo=$(cd "$2" && pwd)

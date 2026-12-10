@@ -35,7 +35,7 @@ cases: {
 	"a release whose ssh dropped counts as landed when the node serves its commit": {suite: "cron", steps: [
 		{call: "cron.sshDropped", args: [255], expect: true, why: "PRONTO-758: ssh's own failure"},
 		{call: "cron.sshDropped", args: [1], expect: false},
-		{call: "cron.landed", args: [255, "f203025f", "f203025f", true], expect: true, why: "2026-11-18 11:34 BRT: Studio landed, its ssh dropped"},
+		{call: "cron.landed", args: [255, "f203025f", "f203025f", true], expect: true, why: "a release landed, its ssh dropped"},
 		{call: "cron.landed", args: [255, "ebd25c98", "f203025f", true], expect: false},
 		{call: "cron.landed", args: [1, "f203025f", "f203025f", true], expect: false, why: "the release command failed: not a drop"},
 		{call: "cron.landed", args: [255, "", "f203025f", true], expect: false},
@@ -104,7 +104,7 @@ cases: {
 		{call: "cron.lsTreeArgs", args: ["abc123", "apps/studio"], expect: ["ls-tree", "-r", "--name-only", "--full-tree", "abc123", "--", "apps/studio"], why: "PRONTO-905: with no release worktree git runs in the script's folder, and appRel read from there matched nothing"},
 	]}
 	"each app's run fetches main into a ref of its own, so no two apps' fetches write one ref": {suite: "cron", steps: [
-		{call: "cron.mainRefOf", args: ["studio"], expect: "refs/release-cron/studio/main", why: "PRONTO-962: 2026-11-20 07:00 BRT, Studio and Bonk Chess fetched origin/main at once and one failed on its ref lock"},
+		{call: "cron.mainRefOf", args: ["studio"], expect: "refs/release-cron/studio/main", why: "PRONTO-962: two apps fetched origin/main at once and one failed on its ref lock"},
 		{call: "cron.mainRefOf", args: ["brawl-chess"], expect: "refs/release-cron/brawl-chess/main", why: "another app's ref is another ref"},
 		{call: "cron.mainRefOf", args: ["studio", true], expect: "refs/release-cron/studio/trial"},
 		{call: "cron.runRef", args: ["studio"], expect: {ref: "refs/release-cron/studio/main", spec: "+refs/heads/main:refs/release-cron/studio/main", args: ["--refmap=", "+refs/heads/main:refs/release-cron/studio/main"]}, why: "the fetch's arguments hold the refspec"},
@@ -148,13 +148,13 @@ cases: {
 	]}
 	"production serves the release when the revision taking every request is the one its newest live record names": {suite: "cron", steps: [
 		{call: "cron.served", args: ["r2", [(_cronRec & {revision: "r1", commit: "aaa"}), (_cronRec & {revision: "r2", commit: "bbbbbbbbbb"})], "bbbbbbbbbb"], expect: []},
-		{call: "cron.served", args: ["r1", [(_cronRec & {revision: "r1", commit: "aaa"}), (_cronRec & {revision: "r1", commit: "cccccccccc"})], "cccccccccc"], expect: [], why: "a release that changed nothing Cloud Run runs keeps the revision (2026-11-03, c5492c22 on bonk-chess-00064-xx9)"},
+		{call: "cron.served", args: ["r1", [(_cronRec & {revision: "r1", commit: "aaa"}), (_cronRec & {revision: "r1", commit: "cccccccccc"})], "cccccccccc"], expect: [], why: "a release that changed nothing Cloud Run runs keeps the revision"},
 		{call: "cron.served", args: ["r1", [(_cronRec & {revision: "r1", commit: "aaa"})], "cccccccccc"], expect: ["r1 takes every request, but no live record of cccccccc names it"]},
 		{call: "cron.served", args: [null, [], "cccccccccc"], expect: ["traffic split: no revision takes every request"]},
 	]}
 	"a run compares main with the newest run that released, while its revision still serves": {suite: "cron", steps: [
 		{call: "cron.base", args: [[{outcome: "released", commit: "aaa", revision: "r1"}, {outcome: "skipped", commit: "bbb"}], "r1"], expect: "aaa"},
-		{call: "cron.base", args: [[{outcome: "released", commit: "aaa", revision: "r1"}, {outcome: "failed", commit: "bbb", revision: "r1"}], "r1"], expect: "aaa", why: "a failed run is never the base, though it may have deployed (2026-11-03, 075abd4f)"},
+		{call: "cron.base", args: [[{outcome: "released", commit: "aaa", revision: "r1"}, {outcome: "failed", commit: "bbb", revision: "r1"}], "r1"], expect: "aaa", why: "a failed run is never the base, though it may have deployed"},
 		{call: "cron.base", args: [[{outcome: "failed", commit: "bbb", revision: "r1"}], "r1"], expect: null, why: "no run released: release"},
 		{call: "cron.base", args: [[{outcome: "released", commit: "aaa", revision: "r1"}], "r2"], expect: null, why: "another revision serves since: a rollback or a release from elsewhere"},
 		{call: "cron.base", args: [[{outcome: "released", commit: "aaa", revision: "r1"}], null], expect: null, why: "traffic split"},
@@ -188,7 +188,7 @@ cases: {
 	]}
 	"a port something else already answers on fails the preview, naming what answered": {suite: "cron", steps: [
 		{call: "cron.previewPortHeld", args: ["http://localhost:18080", []], expect: null, why: "nothing listens: the forward's own"},
-		{call: "cron.previewPortHeld", args: ["http://localhost:18080", ["http://[::1]:18080: 405"]], expect: "something already answers on http://localhost:18080 before the preview's forward started (http://[::1]:18080: 405): the probes would ask it, not the preview", why: "the 2026-11-23 14:22 BRT run's 405 on every probe"},
+		{call: "cron.previewPortHeld", args: ["http://localhost:18080", ["http://[::1]:18080: 405"]], expect: "something already answers on http://localhost:18080 before the preview's forward started (http://[::1]:18080: 405): the probes would ask it, not the preview", why: "a run's 405 on every probe"},
 		{call: "cron.previewPortHeld", args: ["http://localhost:18080", ["http://127.0.0.1:18080: no answer in 5 s"]], expect: "something already answers on http://localhost:18080 before the preview's forward started (http://127.0.0.1:18080: no answer in 5 s): the probes would ask it, not the preview", why: "a listener that accepts and never answers holds the port too"},
 	]}
 	"a time a person reads is Brasília's with its offset, whatever the machine's zone": {suite: "cron", steps: [
@@ -410,6 +410,7 @@ cases: {
 		{call: "cron.rehearsalEnv", args: [{A: "1"}, null, true], expect: {A: "1"}, why: "the serving commit did not resolve"},
 		{call: "cron.rehearsalEnv", args: [{A: "1"}, "abc123", false], expect: {A: "1"}, why: "Cloud Run: the release record serves"},
 		{call: "cron.rehearsalEnv", args: [{A: "1", REHEARSE_LIVE: "stale"}, null, true], expect: {A: "1"}, why: "an inherited value is dropped"},
+		{call: "cron.rehearsalEnv", args: [{A: "1", SLOW: "0", SCENARIOS_ALL: "1", ONLY: "menu"}, null, true], expect: {A: "1"}, why: "what the shell that started the run slows or narrows is not the rehearsal's (PRONTO-1092): the app's rehearse command sets them where it wants them"},
 		{call: "cron.rehearsalEnv", args: [{REHEARSE_LIVE: "stale"}, "abc123", true], expect: {REHEARSE_LIVE: "abc123"}, why: "and replaced"},
 	]}
 	"the rehearsal's env carries the commit it rehearses, and a baseline read as it starts": {suite: "cron", steps: [
@@ -443,7 +444,7 @@ cases: {
 	]}
 	"a bisect names a commit only when the failing commit's own check fails too": {suite: "cron", steps: [
 		{call: "cron.unreproduced", args: ["rehearsal", "bad"], expect: null, why: "reproduced: the search goes on"},
-		{call: "cron.unreproduced", args: ["rehearsal", "good"], expect: "the check passes here on the failing commit: a failure of the run's conditions (a service stopped from outside, the machine), not of a commit, not bisected", why: "2026-11-06: every flagd killed from outside mid-rehearsal, and the last PR merged was blamed"},
+		{call: "cron.unreproduced", args: ["rehearsal", "good"], expect: "the check passes here on the failing commit: a failure of the run's conditions (a service stopped from outside, the machine), not of a commit, not bisected", why: "every flagd killed from outside mid-rehearsal, and the last PR merged was blamed"},
 		{call: "cron.unreproduced", args: ["release", "good"], expect: "the check passes here on the failing commit: a failure only the cloud shows, not bisected"},
 		{call: "cron.unreproduced", args: ["release", "timeout"], expect: "the check did not finish here on the failing commit: a failure only the cloud shows, not bisected"},
 	]}
@@ -477,9 +478,9 @@ cases: {
 	]}
 	"a rehearsal's output names the scenarios that flaked": {suite: "cron", steps: [
 		{call: "cron.flakedNames", args: ["rehearse: 1011s scenarios, pass 2: passed (flaked, passed on its one retry: seek_notify, gold)"], expect: ["seek_notify", "gold"], why: "the per-check line"},
-		{call: "cron.flakedNames", args: ["  ⚠ flaked, passed on its one retry: seek_notify (scenarios)"], expect: ["seek_notify"], why: "the summary line, a name the real 15:34 BRT run flaked"},
+		{call: "cron.flakedNames", args: ["  ⚠ flaked, passed on its one retry: seek_notify (scenarios)"], expect: ["seek_notify"], why: "the summary line, a name a run flaked"},
 		{call: "cron.flakedNames", args: ["rehearse: passed (flaked, passed on its one retry: a)\n  ⚠ flaked, passed on its one retry: a, b (scenarios)"], expect: ["a", "b"], why: "both lines, once each"},
-		{call: "cron.flakedNames", args: ["✓ online (198s): accept-online-challenge\n⚠ online flaked, passed on its one retry\n✓ table-link (16s): accept-online-guest"], expect: ["online"], why: "release@gcp's rc test line, the real 19:15 BRT run's"},
+		{call: "cron.flakedNames", args: ["✓ online (198s): accept-online-challenge\n⚠ online flaked, passed on its one retry\n✓ table-link (16s): accept-online-guest"], expect: ["online"], why: "release@gcp's rc test line"},
 		{call: "cron.flakedNames", args: ["⚠ online flaked, passed on its one retry\n⚠ online flaked, passed on its one retry\n  ⚠ flaked, passed on its one retry: online, gold (scenarios)"], expect: ["online", "gold"], why: "the same scenario in both formats, once"},
 		{call: "cron.flakedNames", args: ["rehearse: 12s scenarios: passed"], expect: []},
 		{call: "cron.flakedNames", args: [null], expect: []},
@@ -498,17 +499,17 @@ cases: {
 }
 
 cases: {
-	"the launchd job is the plist it always was": {suite: "cron", steps: [
-		{call: "cron.plist", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "log": "/c/launchd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}], expect: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>dev.pronto.release-cron.brawl-chess</string>\n\t<key>ProgramArguments</key>\n\t<array><string>/usr/bin/deno</string><string>run</string><string>-A</string><string>/wt/apps/brawl-chess/release-cron/release-cron.ts</string><string>brawl-chess</string><string>run</string></array>\n\t<key>StartInterval</key><integer>600</integer>\n\t<key>EnvironmentVariables</key>\n\t<dict><key>PATH</key><string>/usr/bin:/bin</string><key>HOME</key><string>/Users/me</string></dict>\n\t<key>StandardOutPath</key><string>/c/launchd.log</string>\n\t<key>StandardErrorPath</key><string>/c/launchd.log</string>\n\t<key>ProcessType</key><string>Standard</string>\n</dict>\n</plist>\n", why: "the launchd scheduler's output, unchanged by the systemd one beside it (PRONTO-141)"},
+	"the launchd job is the plist it always was, with the time a stop is given before launchd kills the driver (PRONTO-3268)": {suite: "cron", steps: [
+		{call: "cron.plist", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "log": "/c/launchd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}], expect: "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key><string>dev.pronto.release-cron.brawl-chess</string>\n\t<key>ProgramArguments</key>\n\t<array><string>/usr/bin/deno</string><string>run</string><string>-A</string><string>/wt/apps/brawl-chess/release-cron/release-cron.ts</string><string>brawl-chess</string><string>run</string></array>\n\t<key>StartInterval</key><integer>600</integer>\n\t<key>ExitTimeOut</key><integer>600</integer>\n\t<key>EnvironmentVariables</key>\n\t<dict><key>PATH</key><string>/usr/bin:/bin</string><key>HOME</key><string>/Users/me</string></dict>\n\t<key>StandardOutPath</key><string>/c/launchd.log</string>\n\t<key>StandardErrorPath</key><string>/c/launchd.log</string>\n\t<key>ProcessType</key><string>Standard</string>\n</dict>\n</plist>\n", why: "the launchd scheduler's output, unchanged by the systemd one beside it (PRONTO-141)"},
 	]}
 	"the systemd job is a oneshot service and a timer from the same inputs": {suite: "cron", steps: [
 		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["run", "-A", "/wt/apps/brawl-chess/release-cron/release-cron.ts", "brawl-chess", "run"], "poll": 10, "log": "/c/systemd.log", "env": {"PATH": "/usr/bin:/bin", "HOME": "/Users/me"}}]},
 		{keep: "u"},
-		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nExecStart=\"/usr/bin/deno\" \"run\" \"-A\" \"/wt/apps/brawl-chess/release-cron/release-cron.ts\" \"brawl-chess\" \"run\"\nEnvironment=\"PATH=/usr/bin:/bin\"\nEnvironment=\"HOME=/Users/me\"\nStandardOutput=append:/c/systemd.log\nStandardError=append:/c/systemd.log\n", why: "the service runs the program once, its output appended to the log"},
+		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nTimeoutStopSec=600\nKillMode=mixed\nExecStart=\"/usr/bin/deno\" \"run\" \"-A\" \"/wt/apps/brawl-chess/release-cron/release-cron.ts\" \"brawl-chess\" \"run\"\nEnvironment=\"PATH=/usr/bin:/bin\"\nEnvironment=\"HOME=/Users/me\"\nStandardOutput=append:/c/systemd.log\nStandardError=append:/c/systemd.log\n", why: "the service runs the program once, its output appended to the log"},
 		{use: "u"},
 		{get: "timer", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess, every 10 min\n\n[Timer]\nOnBootSec=1min\nOnUnitActiveSec=10min\nUnit=dev.pronto.release-cron.brawl-chess.service\n\n[Install]\nWantedBy=timers.target\n", why: "OnUnitActiveSec is the poll minutes, OnBootSec starts a run after a restart"},
 		{call: "cron.systemdUnits", args: [{"label": "dev.pronto.release-cron.brawl-chess", "program": "/usr/bin/deno", "args": ["a b", "50%$HOME", "q\"x"], "poll": 10, "log": "/l", "env": {"N": "a%b"}}]},
-		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nExecStart=\"/usr/bin/deno\" \"a b\" \"50%%$$HOME\" \"q\\\"x\"\nEnvironment=\"N=a%%b\"\nStandardOutput=append:/l\nStandardError=append:/l\n", why: "words quoted, a quote escaped, % and $ doubled: a unit file expands both"},
+		{get: "service", expect: "[Unit]\nDescription=release-cron dev.pronto.release-cron.brawl-chess\n\n[Service]\nType=oneshot\nTimeoutStopSec=600\nKillMode=mixed\nExecStart=\"/usr/bin/deno\" \"a b\" \"50%%$$HOME\" \"q\\\"x\"\nEnvironment=\"N=a%%b\"\nStandardOutput=append:/l\nStandardError=append:/l\n", why: "words quoted, a quote escaped, % and $ doubled: a unit file expands both"},
 	]}
 	"a finding reaches the channels its notify names": {suite: "cron", steps: [
 		{call: "cron.channels", args: [{kind: "none"}, "darwin"], expect: ["log"], why: "none logs only"},
@@ -582,7 +583,7 @@ cases: {
 		{call: "cron.servingRetryable", args: [142], expect: false, why: "killed by the alarm"},
 	]}
 	"a fetch is tried again only after it lost a ref's lock": {suite: "cron", steps: [
-		{call: "cron.keychainLocked", args: ["fatal: failed to get: -25308"], expect: true, why: "PRONTO-888, ported from the copies: the cd runner's bisect, 2026-11-12 14:41 BRT"},
+		{call: "cron.keychainLocked", args: ["fatal: failed to get: -25308"], expect: true, why: "PRONTO-888, ported from the copies: the cd runner's bisect"},
 		{call: "cron.keychainLocked", args: ["fatal: could not read Username for 'https://github.com': terminal prompts disabled"], expect: false},
 		{call: "cron.keychainLocked", args: ["fatal: unable to access: Could not resolve host: github.com"], expect: false},
 		{call: "cron.lockedRef", args: ["error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def"], expect: true, why: "the race PRONTO-704 saw"},

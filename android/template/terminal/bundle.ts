@@ -4,6 +4,8 @@
 import { transform, stop } from "npm:esbuild@0.25.12";
 import { localRoots } from "./trust.ts";
 import { inlineImports } from "./css.js";
+// The app's shell on either layout of the pronto that wrote it (common/layout.ts, written into the app as pronto/layout.ts).
+import { loadShell } from "../../../common/layout.ts";
 
 const [omnishell] = Deno.args;
 if (!omnishell) throw new Error("bundle: name omnishell's directory");
@@ -41,7 +43,7 @@ await Deno.remove(map);
 const modulesDir = `${dir}/modules`;
 await Deno.remove(modulesDir, { recursive: true }).catch(() => {});
 const declared = JSON.parse(await Deno.readTextFile("android/android.json")).hatches ?? {};
-const hostDom: Record<string, { src: string }> = JSON.parse(await Deno.readTextFile("shell/shell.json")).hostDom ?? {};
+const hostDom = ((await loadShell(".")).hostDom ?? {}) as Record<string, { src: string }>;
 for (const name of Object.keys(declared)) {
   if (!hostDom[name]) throw new Error(`bundle: hatch ${name} is bound in android/android.json but shell.json declares no host-DOM hatch ${name}`);
 }

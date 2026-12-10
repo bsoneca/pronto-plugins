@@ -1,0 +1,189 @@
+// Publish step of the factory (gap 4): the pure decisions and argument lists for pushing a verified branch and opening its PR
+// from the controller, outside the sandbox. Effects live in factory/publish.ts; tests in tests/unit/factory_publish.cue.
+import { redactSecrets } from "./run.js";
+import { substrate } from "./substrate.js";
+
+const gh = substrate.ghToken;
+
+/** `owner/repo` of a GitHub remote url (https or ssh), or null.
+ * @param {string} url */
+export function parseGithubRemote(url) {
+  const m = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(url ?? "").trim());
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+/** What to do with a verified branch.
+ * - skip: `--no-publish`; refuse: a branch that is not `<key>/…`, or Actor 2 did not verify the head; noop: origin already has the head;
+ * - create: origin has no such branch (the lease is empty: the push fails if one appears meanwhile);
+ * - update: origin's head is the one the factory last pushed (the lease names it); otherwise refuse (someone else's branch).
+ * `push` says whether a push is needed.
+ * @param {{ branch: string, key: string, verifiedHead: string|null, actor2Head: string|null, remoteHead: string|null, lastPushedHead: string|null, existingPr?: number|null, noPublish?: boolean }} o */
+export function planPublish(o) {
+  const { branch, key, verifiedHead, actor2Head, remoteHead, lastPushedHead } = o;
+  const ref = `refs/heads/${branch}`;
+  const no = (action, reason) => ({ action, lease: null, reason, push: false });
+  if (o.noPublish) return no("skip", "--no-publish");
+  if (typeof branch !== "string" || branch === "main" || !new RegExp(`^${String(key).toLowerCase()}/[^\\s+:]+$`).test(branch)) {
+    return no("refuse", `branch ${branch} is not ${String(key).toLowerCase()}/…`);
+  }
+  if (!verifiedHead || actor2Head !== verifiedHead) return no("refuse", `Actor 2 verified ${actor2Head ?? "no head"}, not ${verifiedHead ?? "the verified head"}`);
+  if (remoteHead === null || remoteHead === undefined) return { action: "create", lease: `${ref}:`, reason: null, push: true };
+  if (remoteHead === verifiedHead) return { action: "noop", lease: null, reason: null, push: false };
+  if (lastPushedHead && remoteHead === lastPushedHead) return { action: "update", lease: `${ref}:${lastPushedHead}`, reason: null, push: true };
+  return no("refuse", `origin/${branch} exists at ${remoteHead} and was not pushed by the factory`);
+}
+
+/** `git push` arguments: only `--force-with-lease=<lease>`, one plain refspec for the branch; never a force, a `+` refspec or main.
+ * `credArgs` are `-c` options placed before the verb.
+ * @param {string} dir @param {string} url @param {string} branch @param {string} lease @param {string[]} [credArgs] */
+export function pushArgs(dir, url, branch, lease, credArgs = []) {
+  if (branch === "main" || /^[+:]|\s/.test(branch)) throw new Error(`refusing to push branch ${branch}`);
+  if (lease !== `refs/heads/${branch}:` && !new RegExp(`^refs/heads/${branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:[0-9a-f]{40}$`).test(lease)) {
+    throw new Error(`refusing a lease that is not for refs/heads/${branch}: ${lease}`);
+  }
+  return ["-C", dir, "-c", "core.hooksPath=/dev/null", ...credArgs, "push", `--force-with-lease=${lease}`, url, `refs/heads/${branch}:refs/heads/${branch}`];
+}
+
+/** `<KEY>: <title>`, redacted.
+ * @param {string} key @param {string} title @param {string[]} [extraSecrets] */
+export function buildPrTitle(key, title, extraSecrets = []) {
+  return redactSecrets(`${key}: ${String(title ?? "").replace(/\s+/g, " ").trim()}`, extraSecrets);
+}
+
+/** A DRAFT PR held by `no-automerge`: never ready, never `--auto`. A ready PR would make pronto's gate.yml run Actor 1's code
+ * (`./saytw generate/lint/test`) on the owner's self-hosted runners, outside gVisor; a reviewer marks it ready after reading the diff.
+ * @param {string} repo @param {string} branch @param {string} title @param {string} bodyFile */
+export function prCreateArgs(repo, branch, title, bodyFile) {
+  return ["pr", "create", "-R", repo, "--draft", "--base", "main", "--head", branch, "--title", title, "--body-file", bodyFile, "--label", "no-automerge"];
+}
+
+/** @param {string} repo @param {number} pr @param {string} bodyFile */
+export function prEditArgs(repo, pr, bodyFile) {
+  return ["pr", "edit", String(pr), "-R", repo, "--body-file", bodyFile];
+}
+
+/** Update path, step 1: turn auto-merge off (only when the PR has an auto-merge request: see planHoldSteps).
+ * @param {string} repo @param {number} pr */
+export function prDisableAutoArgs(repo, pr) {
+  return ["pr", "merge", String(pr), "-R", repo, "--disable-auto"];
+}
+
+/** Update path, step 2: the hold label (only when it is missing).
+ * @param {string} repo @param {number} pr */
+export function prHoldLabelArgs(repo, pr) {
+  return ["pr", "edit", String(pr), "-R", repo, "--add-label", "no-automerge"];
+}
+
+/** Update path, step 3: back to draft (only when the PR is ready).
+ * @param {string} repo @param {number} pr */
+export function prUndoReadyArgs(repo, pr) {
+  return ["pr", "ready", String(pr), "-R", repo, "--undo"];
+}
+
+/** Update path, before any push: the commands that bring an open PR back to held, from what `gh pr view --json isDraft,labels,autoMergeRequest` showed.
+ * Only what is needed, in order (auto-merge off, the label, back to draft), so every command that runs and fails is a real failure.
+ * @param {{ isDraft?: boolean, labels?: {name?: string}[], autoMergeRequest?: unknown }} view @param {string} repo @param {number} pr
+ * @returns {string[][]} */
+export function planHoldSteps(view, repo, pr) {
+  const steps = [];
+  if (view?.autoMergeRequest != null) steps.push(prDisableAutoArgs(repo, pr));
+  if (!Array.isArray(view?.labels) || !view.labels.some((l) => l?.name === "no-automerge")) steps.push(prHoldLabelArgs(repo, pr));
+  if (view?.isDraft !== true) steps.push(prUndoReadyArgs(repo, pr));
+  return steps;
+}
+
+/** Actor 2's deadline in minutes: at least the sum of the gate steps' timeouts plus 10 min; `--verify-timeout-min` (`flagMin`, 0 when absent) can only raise it.
+ * @param {{ timeoutMs: number }[]} steps @param {number} flagMin */
+export function verifyDeadlineMin(steps, flagMin) {
+  const stepsMin = (steps ?? []).reduce((sum, st) => sum + Number(st?.timeoutMs ?? 0), 0) / 60_000 + 10;
+  return Math.max(Number(flagMin) || 0, stepsMin);
+}
+
+/** Reads the hold state back.
+ * @param {string} repo @param {number} pr */
+export function prViewHeldArgs(repo, pr) {
+  return ["pr", "view", String(pr), "-R", repo, "--json", "isDraft,labels,autoMergeRequest"];
+}
+
+/** Whether `gh pr view --json isDraft,labels,autoMergeRequest` output shows the PR held: a draft, labelled `no-automerge`, no auto-merge request.
+ * Anything unparseable is not held.
+ * @param {string} json @returns {{ held: boolean, reason: string|null }} */
+export function checkPrHeld(json) {
+  let v;
+  try { v = JSON.parse(json); } catch { return { held: false, reason: "PR state unreadable" }; }
+  const miss = [];
+  if (v?.isDraft !== true) miss.push("not a draft");
+  if (!Array.isArray(v?.labels) || !v.labels.some((l) => l?.name === "no-automerge")) miss.push("no no-automerge label");
+  if (v?.autoMergeRequest !== null && v?.autoMergeRequest !== undefined) miss.push("auto-merge requested");
+  return miss.length ? { held: false, reason: `PR not held (${miss.join(", ")})` } : { held: true, reason: null };
+}
+
+/** `git -c` options that clear every inherited credential helper (global and github.com-scoped). Nothing is added: the scoped token reaches git
+ * only through GIT_ASKPASS, and there is no `gh auth git-credential` fallback. */
+export function credentialArgs() {
+  return ["-c", "credential.helper=", "-c", "credential.https://github.com.helper="];
+}
+
+/** `<owner>-<repo>` as a Kubernetes name part: lowercase, anything but a-z 0-9 `-` becomes `-`.
+ * @param {string} owner @param {string} repo */
+function nameOf(owner, repo) {
+  return `${owner}-${repo}`.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Keychain item holding the scoped token of `owner/repo`.
+ * @param {string} owner @param {string} repo */
+export function ghKeychainService(owner, repo) {
+  return `${gh.keychainPrefix}-${owner}-${repo}`;
+}
+
+/** Whether a token may be provisioned: fine-grained (`github_pat_` prefix, never a classic `ghp_`), and, from GET /repos/<owner>/<repo> made with it,
+ * `permissions.push` true and `permissions.admin` false.
+ * @param {{ prefix?: string, perms?: { push?: boolean, admin?: boolean } | null }} o @returns {{ ok: boolean, reason: string|null }} */
+export function checkGhToken(o) {
+  if (typeof o?.prefix !== "string" || !o.prefix.startsWith(gh.patPrefix)) return { ok: false, reason: `token is not a fine-grained ${gh.patPrefix}… token` };
+  if (o.perms?.push !== true) return { ok: false, reason: "token cannot push to the repo" };
+  if (o.perms?.admin !== false) return { ok: false, reason: "token has admin on the repo" };
+  return { ok: true, reason: null };
+}
+
+/** The Secret of the scoped token, without the token: provision-gh-secret adds `stringData` on stdin.
+ * @param {string} owner @param {string} repo */
+export function ghSecretManifest(owner, repo) {
+  return {
+    apiVersion: "v1",
+    kind: "Secret",
+    metadata: {
+      name: `${gh.secretPrefix}-${nameOf(owner, repo)}`.slice(0, 253).replace(/-+$/, ""),
+      namespace: gh.namespace,
+      labels: { "app.kubernetes.io/managed-by": "pronto-factory" },
+    },
+    type: "Opaque",
+  };
+}
+
+const cell = (s) => String(s).replaceAll("|", "\\|").replace(/\s+/g, " ").trim();
+
+/** The PR body: each gate step with its exit and duration, the head, what verified it, the hold; redacted.
+ * @param {{ key: string, attempt?: number, base?: string, head: string, steps: {name: string, code: number, durationMs?: number}[], isolation?: boolean, costUsd?: number|null, ledgerCostUsd?: number|null, model?: string|null }} o
+ * @param {string[]} [extraSecrets] */
+export function buildPrBody(o, extraSecrets = []) {
+  const rows = (o.steps ?? []).map((s) => `| \`${cell(s.name)}\` | ${s.code} | ${s.durationMs === undefined ? "n/a" : `${(s.durationMs / 1000).toFixed(1)} s`} |`);
+  const lines = [
+    `Automated factory run for ${o.key}${o.attempt ? ` (attempt ${o.attempt})` : ""}.`,
+    "",
+    `Head: \`${o.head}\`${o.base ? ` on \`${o.base}\`` : ""}`,
+    o.model ? `Model: ${o.model}` : "",
+    o.costUsd !== null && o.costUsd !== undefined ? `Cost: $${Number(o.costUsd).toFixed(2)} (Claude)${o.ledgerCostUsd !== null && o.ledgerCostUsd !== undefined ? `, $${Number(o.ledgerCostUsd).toFixed(2)} (ledger)` : ""}` : "",
+    "",
+    "| Gate step | Exit | Duration |",
+    "|---|---|---|",
+    ...rows,
+    "",
+    `Actor 2 reported these results from a gVisor actor with no egress${o.isolation === false ? " (isolation NOT proven)" : ", isolation probes passed"}.`,
+    "Held: draft + `no-automerge`; mark ready only after reading the diff — ready runs this code on the owner's runners.",
+    "Actor 2 ran this branch's own code: these exits are evidence, not proof; review the diff of tests/, bayt.cue and .task/ too.",
+    "",
+    "Co-Authored-By: Claude <noreply@anthropic.com>",
+  ].filter((l, i, a) => l !== "" || a[i - 1] !== "");
+  return redactSecrets(lines.join("\n"), extraSecrets);
+}

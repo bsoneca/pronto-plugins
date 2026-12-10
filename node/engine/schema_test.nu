@@ -22,6 +22,7 @@ def main [] {
 	test_retiring_what_holds_state_is_refused
 	test_ssh_must_be_user_at_host
 	test_a_preview_cannot_take_the_production_host
+	test_a_preview_is_never_named_for_a_tag_production_pushes
 	test_a_service_is_only_what_it_says
 	test_a_clock_path_cannot_carry_shell
 	test_an_origin_must_be_https
@@ -87,7 +88,8 @@ def test_a_tenants_initdb_filters_the_roles_migration_to_exactly_the_superuser_s
 	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
 	let r = (cue-in export ./node/engine/tests -e $expr --out text)
 	assert ($r.exit_code == 0) $r.stderr
-	let script = $r.stdout
+	# what bash runs: the engine doubles every `$` of the script, which the kubelet reads as one (node.cue #TuneInitdb)
+	let script = ($r.stdout | str replace -a '$$' '$')
 	# the step: from the copy of the directory to the run of the copy
 	let from = ($script | str index-of "initdir=$(mktemp -d)")
 	let to = (($script | str index-of 'docker_process_init_files "$initdir"/*') + ('docker_process_init_files "$initdir"/*' | str length))
@@ -123,7 +125,8 @@ def test_a_tenants_timeout_step_fails_closed [] {
 	let expr = '(_ownerOf & {kind: "Job", name: "app-initdb", m: _tenantOwner}).out.spec.template.spec.containers[0].command[2]'
 	let r = (cue-in export ./node/engine/tests -e $expr --out text)
 	assert ($r.exit_code == 0) $r.stderr
-	let script = $r.stdout
+	# what bash runs (the kubelet reads `$$` in a command as `$`)
+	let script = ($r.stdout | str replace -a '$$' '$')
 	let from = ($script | str index-of "psql -Xq -v ON_ERROR_STOP=1")
 	let end = (($script | str index-of "\nSQL\n") + 5)
 	assert ($from >= 0 and $end > $from) "the timeout step is not in the tuned script"
@@ -145,13 +148,18 @@ def test_a_tenants_initdb_needs_the_roles_anchor [] {
 }
 
 def test_a_replay_name_must_be_nnn_snake_sql [] {
-	print "test a replay name that is not NNN_snake_case.sql, or shares its 3-digit prefix with another, is refused (PRONTO-2351)..."
+	print "test a replay name that is not NNN_snake_case.sql, or shares its 3-digit prefix with another, is refused (PRONTO-2351), and so is an after-migrate name that breaks the rule (PRONTO-740; one that is no declared raw migration is a violation, tests/violations.cue)..."
+	# each case is held to the error at its own path, so another rule's error cannot satisfy it
 	for e in [replayBadName replayNoPrefix replayWidePrefix replayHyphen replayDot] {
 		let r = (refused $e)
-		assert ($r | str contains "out of bound") $"($e): ($r)"
+		assert ($r | str contains $"($e).replays.0: invalid value") $"($e): ($r)"
+		assert ($r | str contains "(out of bound =~") $"($e): ($r)"
 	}
 	let shared = (refused replaySharedPrefix)
+	assert ($shared | str contains "replaySharedPrefix._replayPrefixes: invalid value") $"replaySharedPrefix: ($shared)"
 	assert ($shared | str contains "does not satisfy list.UniqueItems") $"replaySharedPrefix: ($shared)"
+	let late = (refused replayLateBadName)
+	assert ($late | str contains "replayLateBadName.replaysAfterMigrate.0: invalid value") $"replayLateBadName: ($late)"
 }
 
 def test_an_origin_must_be_https [] {
@@ -318,12 +326,27 @@ def test_ssh_must_be_user_at_host [] {
 }
 
 def test_a_preview_cannot_take_the_production_host [] {
-	print "test a preview named production, or on production's host, is refused; one with its own host is not..."
+	print "test a preview named production, or on production's host (its own entry, the default <namespace>.<domainSuffix>, or its origin), is refused; one with its own host is not..."
 	for e in [previewProduction previewOnProductionHost] {
 		assert (refused $e | str contains "preview") $e
 	}
 	let ok = (cue-in export ./node/engine/tests/refused -e previewOwnHost --out json)
 	assert equal $ok.exit_code 0 $ok.stderr
+	for e in [previewDefaultHostIsProduction previewOriginIsProduction] {
+		assert (refused $e | str contains "_preview") $e
+	}
+	let long = (cue-in export ./node/engine/tests/refused -e hostMaxLength --out json)
+	assert equal $long.exit_code 0 $long.stderr
+}
+
+def test_a_preview_is_never_named_for_a_tag_production_pushes [] {
+	print "test a preview named release, check, prod or live is refused (release and check are production's image tags), and a host must be lowercase RFC 1123 with a dot, a last label that is not all digits and at most 253 characters..."
+	for e in [previewRelease previewCheck previewProd previewLive] {
+		assert (refused $e | str contains "preview") $e
+	}
+	for e in [hostUppercase hostTrailingDot hostNoDot hostUnderscore productionUppercase hostNumericTld hostTooLong] {
+		assert (refused $e | str contains "hosts.") $e
+	}
 }
 
 def test_a_service_is_only_what_it_says [] {

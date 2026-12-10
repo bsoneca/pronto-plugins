@@ -1,5 +1,7 @@
 package unit
 
+import "encoding/json"
+
 // The scenarios' flake filing (harness/files/tests/scenarios/flakes.ts) on a fake board (PRONTO-649): filing
 // is said first, then a board that refuses is thrown (the runner throws it after its report), leaving no marker.
 cases: "a board that refuses a flake is said with its whole error, then thrown, and leaves no marker": {
@@ -878,5 +880,251 @@ cases: "a foreign release record older than the hours cap counts for nothing (PR
 	suite: "harness"
 	steps: [
 		{call: "harness.foreignReleaseLoad", args: [[{ticket: false, dirKind: "dir", dirUid: 502, dirMode: 493, fileKind: "file", fileUid: 502, fileMode: 420, pid: 11, text: "11 6 prio=release", written: 1000000000, alive: true, started: 999999000, what: "x"}], 502, 1050000000, 12, 1050000000], expect: {held: 0, ahead: 0}, why: "written about 13.9 h before: a stale release stops holding"},
+	]
+}
+
+cases: "SLOW=0 turns slowing off, as tests/slow.ts's header says, and a bad SLOW still throws (PRONTO-1092)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.slowOf", args: [null], expect: {threw: false, slow: "", gate: false}, why: "unset: nothing slowed, outside the local gate"},
+		{call: "harness.slowOf", args: ["0"], expect: {threw: false, slow: "", gate: false}, why: "SLOW=0 is off, not an error"},
+		{call: "harness.slowOf", args: ["1"], expect: {threw: false, slow: "a CPU 4 times slower and 300 ms on every request", gate: false}},
+		{call: "harness.slowOf", args: ["2,50"], expect: {threw: false, slow: "a CPU 2 times slower and 50 ms on every request", gate: false}},
+		{call: "harness.slowOf", args: ["0.5"], expect: {threw: true, said: true}, why: "a CPU factor under 1 is still refused"},
+		{call: "harness.slowOf", args: ["x"], expect: {threw: true, said: true}},
+		{call: "harness.slowOf", args: ["Infinity,0"], expect: {threw: true, said: true}, why: "the pair is two finite numbers"},
+		{call: "harness.slowOf", args: ["1,2,3"], expect: {threw: true, said: true}, why: "exactly two"},
+		{call: "harness.slowOf", args: ["2,"], expect: {threw: true, said: true}, why: "a missing latency is no zero"},
+	]
+}
+cases: "the local gate (INTEGRATE_LOCAL_DRIVERS=all, from tests/scenarios.ts) slows an unset SLOW as the release's gate does, and SLOW=0 turns that off (PRONTO-1092)": {
+	suite: "harness"
+	steps: [
+		{call: "harness.slowOf", args: [null, true], expect: {threw: false, slow: "a CPU 4 times slower and 300 ms on every request", gate: true}, why: "unset in the local gate: slowed, and a gate"},
+		{call: "harness.slowOf", args: ["0", true], expect: {threw: false, slow: "", gate: false}, why: "SLOW=0 in the local gate: off, no throw"},
+		{call: "harness.slowOf", args: ["", true], expect: {threw: false, slow: "", gate: false}, why: "an empty SLOW is off too"},
+	]
+}
+
+// pronto 1.34 moved what lint reads: the build graph (bayt.json -> .pronto/bayt/project.json and targets/*.json) and the database's SQL
+// (services/database/migrations -> .pronto/database/migrations, each raw migration staying at its src). tests/lint.ts is one file for every
+// app, so it holds both: an app is on the new layout when .pronto/manifest.json lists a file under a moved folder.
+_layManifest: json.Marshal({written: [".pronto/bayt/project.json", ".pronto/bayt/targets/integrate.json", ".pronto/database/migrations/005_create_tables.sql"]})
+_layRows: "CREATE FUNCTION public.f() RETURNS TABLE (a int) AS $$ SELECT 1 $$ LANGUAGE sql;\n"
+_layDropped: "DROP FUNCTION IF EXISTS public.f;\n" + _layRows
+
+cases: "the replay check reads services/database/migrations on the old layout and .pronto/database/migrations, with each raw migration's src, on the new": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["schema", {"services/database/migrations/005_create_tables.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  services/database/migrations/005_create_tables.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "the old layout, as it always was"},
+		{call: "harness.lintIn", args: ["schema", {"services/database/migrations/005_create_tables.sql": _layDropped}], expect: {code: 0, out: "lint schema: ok", err: ""}},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  .pronto/database/migrations/005_create_tables.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "the emitted baseline is replayed where pronto 1.34 writes it"},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layDropped, ".pronto/check-inputs.json": json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/680_flags.sql"}]}), "flags/680_flags.sql": _layRows}], expect: {code: 1, out: "", err: "lint schema: 1 problem(s)|  flags/680_flags.sql: public.f returns rows and is created without a DROP FUNCTION IF EXISTS before it"}, why: "a raw migration is no longer copied into the emitted folder: its src is replayed"},
+		{call: "harness.lintIn", args: ["schema", {".pronto/manifest.json": _layManifest, ".pronto/database/migrations/005_create_tables.sql": _layDropped, ".pronto/check-inputs.json": json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/680_flags.sql"}]}), "flags/680_flags.sql": _layDropped, "services/database/migrations/old.sql": _layRows}], expect: {code: 0, out: "lint schema: ok", err: ""}, why: "a new app's old folder is not read, and a clean baseline and raw migration pass"},
+	]
+}
+
+_layImageApp: {
+	".bayt/bayt.integrate.json": json.Marshal({name: "integrate", compose: {command: ["deno", "run", "tests/run.ts"]}})
+	".bayt/Dockerfile.integrate": "FROM x-base AS integrate\nCOPY tests tests\n"
+	".bayt/Dockerfile.base":      "FROM scratch AS base\nCOPY lib lib\n"
+	"tests/run.ts":               "import \"../lib/h.ts\";\n"
+	"lib/h.ts":                   "export {};\n"
+}
+cases: "the image check takes the project's name from bayt.json on the old layout and from .pronto/bayt/project.json on the new, to follow a parent image": {
+	suite: "harness"
+	steps: [
+		{call: "harness.lintIn", args: ["image", _layImageApp & {"bayt.json": json.Marshal({name: "x", targets: {}})}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "lib/ is in the parent image x-base, found by the project's name"},
+		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/integrate.json": "{}"}], expect: {code: 0, out: "lint image: ok", err: ""}, why: "the same, on the new layout"},
+		{call: "harness.lintIn", args: ["image", _layImageApp & {".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": "{}"}], expect: {code: 1, out: "", err: "lint image: 1 problem(s)|  integrate: lib/h.ts is read by tests/run.ts but is not in the image"}, why: "a project with no name finds no parent, so the file is missing: the new layout is what is read"},
+	]
+}
+
+_layHistory: {srcs: defaultExclude: "pronto-history": glob: ".pronto/proto-baseline.json"}
+cases: "the generated check leaves out the history a target excludes, read from bayt.json on the old layout and from .pronto/bayt/targets on the new": {
+	suite: "harness"
+	steps: [
+		{call: "harness.generatedIn", args: [{"bayt.json": json.Marshal({name: "x", targets: {lint: _layHistory}}), ".pronto/check-inputs.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: []},
+		{call: "harness.generatedIn", args: [{"bayt.json": json.Marshal({name: "x", targets: {lint: {}}}), ".pronto/check-inputs.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: [".pronto/proto-baseline.json  (new, not added)"], why: "no target excludes it: an unstaged file under .pronto/ is generate's"},
+		{call: "harness.generatedIn", args: [{".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/lint.json": json.Marshal(_layHistory)}, {".pronto/proto-baseline.json": "{}"}], expect: [], why: "the new layout's target says the same"},
+		{call: "harness.generatedIn", args: [{".pronto/manifest.json": _layManifest, ".pronto/bayt/project.json": json.Marshal({name: "x"}), ".pronto/bayt/targets/lint.json": "{}"}, {".pronto/proto-baseline.json": "{}"}], expect: [".pronto/proto-baseline.json  (new, not added)"]},
+	]
+}
+
+// The plugins' own resolver (common/layout.ts, written into the apps that read a Caddyfile, the shell, the build graph or the baseline's SQL as
+// pronto/layout.ts; common/layout.nu is the same for the nu readers, held by common/test.nu): the same answers on both layouts.
+_layOld: {
+	"docker/Caddyfile":                                 "(app) {\n}\n"
+	"shell/shell.json":                                 json.Marshal({tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {x: 1}}})
+	"bayt.json":                                        json.Marshal({name: "x", targets: {lint: {n: 1}, test: {n: 2}}})
+	"services/database/migrations/005_create_tables.sql": "--\n"
+	"services/database/migrations/680_flags.sql":       "--\n"
+	".pronto/check-inputs.json":                        json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}]})
+}
+_layNew: {
+	".pronto/manifest.json":                          _layManifest
+	".pronto/docker/Caddyfile":                       "(app) {\n}\n"
+	".pronto/shell/index.json":                       json.Marshal({_generated_from: "x", tables: ["t"], routeOrder: ["b", "a"], seedTables: []})
+	".pronto/shell/routes/a.json":                    json.Marshal({screen: "a"})
+	".pronto/shell/routes/b.json":                    json.Marshal({screen: "b"})
+	".pronto/shell/schema/t.json":                    json.Marshal({x: 1})
+	".pronto/bayt/project.json":                      json.Marshal({name: "x"})
+	".pronto/bayt/targets/lint.json":                 json.Marshal({n: 1})
+	".pronto/bayt/targets/test.json":                 json.Marshal({n: 2})
+	".pronto/database/migrations/005_create_tables.sql": "--\n"
+	".pronto/check-inputs.json":                      json.Marshal({rawMigrations: [{name: "680_flags.sql", src: "flags/flags.sql"}]})
+}
+cases: "the resolver tells the layout from the manifest, and answers the Caddyfile, the baseline's folders and a raw migration on each": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutAt", args: ["layoutOf", _layOld], expect: "old"},
+		{call: "harness.layoutAt", args: ["layoutOf", _layNew], expect: "new"},
+		{call: "harness.layoutAt", args: ["layoutOf", {".pronto/manifest.json": json.Marshal({written: [".pronto/cluster.json"]})}], expect: "old", why: "a manifest that lists no moved file is no sign of the new layout"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", _layOld], expect: "docker/Caddyfile"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", _layNew], expect: ".pronto/docker/Caddyfile"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", {}], expect: {error: "the app has no docker/Caddyfile: its generate writes the door's Caddyfile"}, why: "neither layout has one: an error, never a guess"},
+		{call: "harness.layoutAt", args: ["caddyfilePath", {".pronto/manifest.json": _layManifest}], expect: {error: "the app has no .pronto/docker/Caddyfile: its generate writes the door's Caddyfile"}},
+		{call: "harness.layoutAt", args: ["migrationsDir", _layOld], expect: "services/database/migrations"},
+		{call: "harness.layoutAt", args: ["migrationsDir", _layNew], expect: ".pronto/database/migrations"},
+		{call: "harness.layoutAt", args: ["pgrollDir", _layOld], expect: "services/database/pgroll"},
+		{call: "harness.layoutAt", args: ["pgrollDir", _layNew], expect: ".pronto/database/pgroll"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layOld, "680_flags.sql"], expect: "services/database/migrations/680_flags.sql", why: "generate copied it into the folder"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layNew, "680_flags.sql"], expect: "flags/flags.sql", why: "it stays at its src"},
+		{call: "harness.layoutAt", args: ["rawMigrationPath", _layNew, "999_x.sql"], expect: {error: "the app declares no raw migration 999_x.sql (.pronto/check-inputs.json rawMigrations)"}},
+	]
+}
+cases: "the resolver reads the build graph's targets and the shell the same from either layout, the shell as upstream's loadShell assembles it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutAt", args: ["baytTargets", _layOld], expect: {lint: {n: 1}, test: {n: 2}}},
+		{call: "harness.layoutAt", args: ["baytTargets", _layNew], expect: {lint: {n: 1}, test: {n: 2}}},
+		{call: "harness.layoutAt", args: ["baytTargets", {}], expect: {}},
+		{call: "harness.layoutAt", args: ["loadShell", _layOld], expect: {tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {x: 1}}}},
+		{call: "harness.layoutAt", args: ["loadShell", _layNew], expect: {tables: ["t"], routes: [{screen: "b"}, {screen: "a"}], schema: {t: {x: 1}}}, why: "routeOrder gives the routes' order; the index's bookkeeping is gone"},
+		{call: "harness.layoutAt", args: ["loadShell", {".pronto/shell/index.json": json.Marshal({tables: ["t"]}), ".pronto/shell/schema/t.json": "{}", ".pronto/shell/routes/b.json": json.Marshal({screen: "b"}), ".pronto/shell/routes/a.json": json.Marshal({screen: "a"})}], expect: {tables: ["t"], routes: [{screen: "a"}, {screen: "b"}], schema: {t: {}}}, why: "with no routeOrder, by name"},
+		{call: "harness.layoutAt", args: ["loadShell", {".pronto/shell/index.json": json.Marshal({tables: ["t"]})}], expect: {error: ".pronto/shell: missing schema/ directory for tables: t"}, why: "a declared table with no schema is upstream's own error"},
+		{call: "harness.layoutAt", args: ["loadShell", {}], expect: {error: ".: missing .pronto/shell/index.json (or shell/shell.json); regenerate the application"}, why: "neither layout has a shell"},
+	]
+}
+
+// A literal port moves with a slot only where a process reads it; one only a probe or a url names is a service's own fixed port, which it listens on whatever the slot.
+_slotCompose: """
+	processes:
+	  api:
+	    entrypoint: [mise, x, --, serve, --port 24706]
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:24706/health
+	  lake:
+	    environment:
+	    - LAKE_CATALOG=postgresql://lake@127.0.0.1:${DATABASE_PG_PORT:-30976}/lake
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck httpcheck http://127.0.0.1:8700/health
+	  vector:
+	    readiness_probe:
+	      exec:
+	        command: bayt microcheck portcheck --port 8686
+	  caddy:
+	    environment:
+	    - PRONTO_UPSTREAM_EVENTS=127.0.0.1:8686
+	"""
+cases: "a slot moves a port a process reads, wherever it appears, and leaves a fixed port a service listens on as it is": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose, 1], expect: {"24706": 33002}, why: "the api's --port is read by a process: it moves, after the one variable the file names"},
+		{call: "harness.layoutText", args: [_slotCompose, 1]},
+		{keep: "l"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:33002/health"},
+		{use: "l", matches: "--port 33002\\b"},
+		{use: "l", matches: "http://127\\.0\\.0\\.1:8700/health", why: "lake's probe names the port the writer fixes for itself: no process of the file carries it"},
+		{use: "l", matches: "portcheck --port 8686\\b", why: "vector's probe, the same"},
+		{use: "l", matches: "PRONTO_UPSTREAM_EVENTS=127\\.0\\.0\\.1:8686\\b"},
+		{use: "l", matches: "\\$\\{DATABASE_PG_PORT:-33001\\}", why: "a port variable moves by name, as before"},
+	]
+}
+
+// What counts as a process reading a port (a slot moves only those), and what is only named by a probe or a url (the app's fixed ports).
+_readers: """
+	    entrypoint: [srv, --port=9000]
+	    entrypoint: [srv, --db.port 9001]
+	    entrypoint: [srv, "--port", "9006"]
+	    entrypoint:
+	    - srv
+	    - --port
+	    - "9002"
+	    environment:
+	    - LISTEN_ADDR=127.0.0.1:9003
+	    - SRV_PORT=9004
+	    - PORT=9005
+	"""
+_notReaders: """
+	    entrypoint: [x, --import 12345, --export 12346, --report 12347]
+	    environment:
+	    - TRANSPORT=4317
+	    - SUPPORT=4318
+	"""
+cases: "a slot moves a port a flag, an argv list, PORT=, ADDR= or LISTEN= gives a process, in every spelling": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_readers, 1], expect: {"9000": 33001, "9001": 33002, "9002": 33003, "9003": 33004, "9004": 33005, "9005": 33006, "9006": 33007}},
+	]
+}
+cases: "a slot keeps what only looks like a port flag or variable: --import, --export, --report, TRANSPORT=": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_notReaders, 1], expect: {}},
+		{call: "harness.layoutFixed", args: [_notReaders, 1], expect: []},
+	]
+}
+cases: "a probe's command, folded over lines or not, names no port a process reads, and the ports left are the app's fixed ones": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_slotCompose + "\n  folded:\n    readiness_probe:\n      exec:\n        command: >-\n          bayt microcheck portcheck\n          --port 8688\n      period_seconds: 1\n    entrypoint: [srv]\n", 1], expect: {"24706": 33002}, why: "the folded --port is the probe's, not a process's"},
+		{call: "harness.layoutFixed", args: [_slotCompose, 1], expect: [8686, 8700], why: "the lake's and Vector's, which a stack of the app holds whatever its slot"},
+	]
+}
+cases: "a claim finds an app's fixed port held when something answers on it": {
+	suite: "harness"
+	steps: [
+		{call: "harness.fixedAnswering", expect: true, why: "the listening port is held, the free one is not"},
+	]
+}
+
+// Only a port a probe checks is the app's fixed one: a url a process reads (a machine's own service) is left alone, and never blocks a claim.
+_urlOnly: _slotCompose + """
+
+	  app:
+	    environment:
+	    - OLLAMA=http://127.0.0.1:11434
+	"""
+cases: "a url alone leaves a port out of the app's fixed ports; a probe's port is in": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutFixed", args: [_urlOnly, 1], expect: [8686, 8700]},
+		{call: "harness.layoutMoved", args: [_urlOnly, 1], expect: {"24706": 33002}},
+	]
+}
+// The other spellings: single-quoted argv items, and a *_ADDR with no host.
+_quoted: """
+	    entrypoint:
+	    - srv
+	    - '--port'
+	    - '9010'
+	    entrypoint: [srv, '--db.port', '9011']
+	    environment:
+	    - HTTP_ADDR=:9003
+	    - GRPC_ADDR=[::1]:9012
+	"""
+cases: "a slot moves a port given as a single-quoted argv item or by an ADDR with no host": {
+	suite: "harness"
+	steps: [
+		{call: "harness.layoutMoved", args: [_quoted, 1], expect: {"9003": 33001, "9010": 33002, "9011": 33003, "9012": 33004}},
+	]
+}
+cases: "a held fixed port is named by its own port, not through a slot's range": {
+	suite: "harness"
+	steps: [
+		{call: "harness.holderByPort", expect: true},
 	]
 }

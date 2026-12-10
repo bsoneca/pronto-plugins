@@ -27,7 +27,7 @@ export def guard-deletes [rc: list, spare: closure] {
 # out). An existing backend (backend.existing, a bucket another stack made and this one only uses) must answer the
 # lookup, and is never created or changed: any lookup error, not found or denied or offline, stops the verb with
 # gcloud's own words. Otherwise a bucket not there is made (versioned, uniform access, public access prevented); a
-# lookup that fails for any other reason than not found stops it too, rather than going down the creation path.
+# lookup that fails for any other reason than gcloud's "<bucket> not found: 404" stops it too, rather than going down the creation path.
 export def state-bucket [backend: record, --gcloud: closure] {
 	let b = $"gs://($backend.bucket)"
 	let found = (do $gcloud [storage buckets describe $b])
@@ -36,7 +36,9 @@ export def state-bucket [backend: record, --gcloud: closure] {
 	if ($backend.existing? | default false) {
 		error make {msg: $"the state bucket ($b) is an existing backend and could not be read, so it is not created: ($said)"}
 	}
-	if not (($said | str contains "NOT_FOUND") or ($said | str contains "404") or ($said | str contains "does not exist")) {
+	# gcloud's own words for a bucket that is not there: `ERROR: (gcloud.storage.buckets.describe) gs://<name> not found: 404.`
+	# Nothing looser: a "404" or "does not exist" elsewhere in a refusal (a project, an account, an API) is not an absent bucket.
+	if not ($said | str contains $"($b) not found: 404") {
 		error make {msg: $"the state bucket ($b) could not be looked up, so it is not created: ($said)"}
 	}
 	for a in [

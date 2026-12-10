@@ -378,13 +378,13 @@
                 }
             },
             "released": {
+                "live": {
+                    "release": "done"
+                },
                 "merged": {
                     "release": "done",
                     "flip": "live",
                     "merge": "live"
-                },
-                "live": {
-                    "release": "done"
                 }
             },
             "flipped": {
@@ -518,6 +518,133 @@
             }
         ]
     },
+    "journey": {
+        "composites": [
+            {
+                "id": "Lane",
+                "label": "Lane",
+                "machine": "lane"
+            },
+            {
+                "id": "PullRequest",
+                "label": "Pull request",
+                "machine": "pr",
+                "detail": "pr-machine.md"
+            },
+            {
+                "id": "Release",
+                "label": "Release",
+                "machine": "release"
+            },
+            {
+                "id": "Flip",
+                "label": "Flag flip"
+            }
+        ],
+        "links": [
+            {
+                "from": "ready",
+                "to": "Lane",
+                "says": "the session pulls the issue",
+                "keys": [
+                    "issue.moves.opened.ready",
+                    "lane.states"
+                ]
+            },
+            {
+                "from": "Lane",
+                "to": "review",
+                "says": "pull request opened",
+                "keys": [
+                    "lane.states",
+                    "issue.moves.opened.implementing"
+                ]
+            },
+            {
+                "from": "review",
+                "to": "PullRequest",
+                "says": "checks and automerge",
+                "keys": [
+                    "issue.moves.merged.review",
+                    "pr.states"
+                ]
+            },
+            {
+                "from": "PullRequest",
+                "to": "merged",
+                "says": "merged",
+                "keys": [
+                    "pr.states",
+                    "issue.moves.merged.review"
+                ]
+            },
+            {
+                "from": "merged",
+                "to": "Release",
+                "says": "release-cron",
+                "keys": [
+                    "issue.moves.released.merged",
+                    "release.states"
+                ]
+            },
+            {
+                "from": "Release",
+                "to": "live",
+                "says": "released",
+                "keys": [
+                    "release.states",
+                    "issue.moves.released.merged"
+                ]
+            },
+            {
+                "from": "live",
+                "to": "Flip",
+                "says": "flag turned on",
+                "keys": [
+                    "issue.moves.flipped.live",
+                    "issue.doneKinds"
+                ]
+            },
+            {
+                "from": "Flip",
+                "to": "done",
+                "says": "on for everyone",
+                "keys": [
+                    "issue.moves.flipped.live",
+                    "issue.dones"
+                ]
+            }
+        ],
+        "boardMoves": [
+            {
+                "from": "backlog",
+                "to": "refine",
+                "says": "the lead refines it",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "the lead refines Backlog issues into Ready ones in value order"
+                }
+            },
+            {
+                "from": "refine",
+                "to": "ready",
+                "says": "objective and acceptance written",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "refined: objective, acceptance, flag name and app written down"
+                }
+            },
+            {
+                "from": "ready",
+                "to": "implementing",
+                "says": "a lane pulls it",
+                "src": {
+                    "file": "devflow/dev-flow.md",
+                    "quote": "an issue is in the queue from the moment it moves into Ready"
+                }
+            }
+        ]
+    },
     "notify": {
         "rules": [
             {
@@ -593,6 +720,17 @@
                 "src": {
                     "file": "devflow/README.md",
                     "quote": "each is filed once as a bug"
+                }
+            },
+            "buzz": {
+                "event": "a PR opens, merges or closes, a release confirms, a flag flips or rolls back, an alert bug is filed, or an upstream PR opens (prOpened, prMerged, prClosed, released, flipped, rolledback, alertBug, upstreamPr); the hooks call it from PRONTO-3399 on, nothing calls it yet",
+                "channel": "the Buzz channel routed in devflow.cue `buzz.routes`",
+                "audience": "the community and peer bots",
+                "dedup": "once per hook run",
+                "closedBy": "none",
+                "src": {
+                    "owner": "2026-12-09",
+                    "says": "I build a community on buzz. How can we make a plugin that our development process post there."
                 }
             },
             "stuck": {
@@ -743,6 +881,21 @@
                 ],
                 "actor": "agent",
                 "steps": [
+                    {
+                        "name": "pre-review",
+                        "says": "run an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and post <!-- codex-pre: <head sha40> practices=pass security=pass -->, then mark it ready",
+                        "src": {
+                            "owner": "2026-12-09",
+                            "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                        },
+                        "when": [
+                            {
+                                "eq": {
+                                    "prereviewed": false
+                                }
+                            }
+                        ]
+                    },
                     {
                         "name": "ready",
                         "says": "mark it ready for review",
@@ -1325,6 +1478,205 @@
                 ]
             },
             {
+                "name": "codex-strict",
+                "says": "a Codex P1 on a PR that touches .github/: in bsoneca/pronto ci keeps it at round 1, so every P1 blocks on every push",
+                "src": {
+                    "owner": "2026-12-09",
+                    "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "codexSecurity": "block",
+                            "githubTouched": true
+                        }
+                    },
+                    {
+                        "eq": {
+                            "codexPractices": "block",
+                            "githubTouched": true
+                        }
+                    }
+                ],
+                "actor": "agent",
+                "steps": [
+                    {
+                        "name": "split-github",
+                        "says": "move the .github/ change into a pull request of its own: three or more reviews and it still goes round",
+                        "src": {
+                            "owner": "2026-12-09",
+                            "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                        },
+                        "when": [
+                            {
+                                "min": {
+                                    "reviews": 3
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "push-fix",
+                        "says": "fix each P1 and push: the next run reviews again",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A scanner finding or a Codex P1 fails `ci`, so a pull request goes"
+                        }
+                    },
+                    {
+                        "name": "file-p2",
+                        "says": "file each P2 as an issue and reply on its review comment with the key",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "review comment with its key"
+                        }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
+                "name": "codex-triage",
+                "says": "a Codex review failed this head past round 2: only P1s that are real defects in lines it changes",
+                "src": {
+                    "file": "pronto:docs/history/agent-rules.md",
+                    "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "codexSecurity": "block"
+                        },
+                        "min": {
+                            "round": 3
+                        }
+                    },
+                    {
+                        "eq": {
+                            "codexPractices": "block"
+                        },
+                        "min": {
+                            "round": 3
+                        }
+                    }
+                ],
+                "actor": "agent",
+                "steps": [
+                    {
+                        "name": "push-fix",
+                        "says": "fix only the P1s that are real defects in lines it changes, and push",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                        }
+                    },
+                    {
+                        "name": "link-followup",
+                        "says": "a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
+                        }
+                    },
+                    {
+                        "name": "retitle",
+                        "says": "start the title with its issue key (PRONTO-123: ...)",
+                        "src": {
+                            "owner": "2026-11-08",
+                            "says": "Every PR title starts with its issue key (PRONTO-1: ...)"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "keyed": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "run-scenarios",
+                        "says": "run the changed scenarios with INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local and post <!-- scenarios: pass <head sha40> --> on the pull request",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "A pull request that adds or changes a scenario runs that scenario locally with"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "scenarioChanged": true,
+                                    "scenariosMarked": false
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "name": "add-cases",
+                        "says": "add the flag's cases in this pull request: a production scenario (production: true) naming it in `flags`, and unit or scenario cases for what it changes",
+                        "src": {
+                            "file": "pronto:docs/history/agent-rules.md",
+                            "quote": "the pull request that adds a feature's flag adds, in the same pull request, a `production: true` scenario naming"
+                        },
+                        "actor": "agent",
+                        "when": [
+                            {
+                                "eq": {
+                                    "flagWithoutCases": true
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            {
                 "name": "codex-fix",
                 "says": "a Codex review failed this head: a P1 to fix",
                 "src": {
@@ -1360,21 +1712,6 @@
                             "file": "pronto:docs/history/agent-rules.md",
                             "quote": "review comment with its key"
                         }
-                    },
-                    {
-                        "name": "link-followup",
-                        "says": "past round 2 a P1 about code it only touches, a re-raised retired P2 or a redesign ask becomes a follow-up issue, its key posted on the pull request",
-                        "src": {
-                            "file": "pronto:docs/history/agent-rules.md",
-                            "quote": "Past round 2 (the owner, 2026-11-22 07:55 BRT) a pull request fixes only P1s that are real defects"
-                        },
-                        "when": [
-                            {
-                                "min": {
-                                    "round": 3
-                                }
-                            }
-                        ]
                     },
                     {
                         "name": "retitle",
@@ -1887,6 +2224,23 @@
                 ]
             },
             {
+                "name": "pre-review",
+                "says": "no passing codex-pre marker for this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent runs an Opus pass with pronto's Codex prompts (.github/codex-review/practices.md and security.md) and posts <!-- codex-pre: <head sha40> practices=pass security=pass -->; status reports it, nothing blocks the merge",
+                "short": "no codex-pre marker (an Opus pass with pronto's Codex prompts): status reports it, nothing blocks the merge",
+                "src": {
+                    "owner": "2026-12-09",
+                    "says": "model Codex rounds in the state machine: a PR touching .github/ stays at round 1; split it out (owner: \"Yes, write it\")"
+                },
+                "when": [
+                    {
+                        "eq": {
+                            "open": true,
+                            "prereviewed": false
+                        }
+                    }
+                ]
+            },
+            {
                 "name": "p2-unfiled",
                 "says": "a Codex P2 has no reply line p2: PRONTO-n <reviewer>: <file>:<line>: a P2 never fails ci, the agent files it as an issue and replies with its key; status reports it, automerge does not check it",
                 "short": "a Codex P2 has no `p2: PRONTO-n <reviewer>: <file>:<line>` reply; a P2 never fails ci: file it as an issue and reply with its key",
@@ -1908,7 +2262,7 @@
             {
                 "name": "auto-merge-unarmed",
                 "says": "auto-merge is not armed: the agent arms native auto-merge with gh pr merge <n> --auto --squash on a pull request into main that carries no no-automerge label, the owner's choice; status reports it. It is not armed on a pull request held for a no-automerge label, a fork or the gate's files. A hold goes on an armed pull request in order: disarm it first (gh pr merge <n> --disable-auto), then add the no-automerge label, so native auto-merge is off before the label lands and no green check merges the pull request natively once it is on; between the disarm and the label, the automerge sweep can still merge a pull request whose checks passed, since it needs no arming. In bsoneca/pronto ci also fails while the label is on (labelled), and the label starts the automerge sweep (automerge-signal), which disarms native auto-merge on every pull request it holds for the label, a fork, the gate's files (while ci still runs too), a case fold under apps/ or a ci run of another base",
-                "short": "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on one held for that label, a fork or the gate's files",
+                "short": "not armed: arm it with `gh pr merge <n> --auto --squash` on a PR into main with no no-automerge label; never on a held one, a fork or the gate's files",
                 "src": {
                     "owner": "2026-12-05",
                     "says": "agents can trigger auto merge"
@@ -1945,8 +2299,8 @@
             },
             {
                 "name": "round-warn",
-                "says": "Codex round 5 or more: this pull request keeps going round; status warns, nothing blocks the merge",
-                "short": "Codex round 5 or more: status warns, nothing blocks the merge",
+                "says": "Codex reviewed 5 or more heads of this pull request: it keeps going round; status warns, nothing blocks the merge",
+                "short": "Codex reviewed 5 or more heads: status warns, nothing blocks the merge",
                 "src": {
                     "owner": "2026-12-04",
                     "says": "no Codex round cap; status warns from round 5"
@@ -1957,7 +2311,7 @@
                             "open": true
                         },
                         "min": {
-                            "round": 5
+                            "reviews": 5
                         }
                     }
                 ]
@@ -1988,6 +2342,11 @@
                 }
             }
         ],
+        "stepFacts": [
+            "retitle",
+            "run-scenarios",
+            "add-cases"
+        ],
         "measure": {
             "wait": [
                 "labelled",
@@ -2000,6 +2359,8 @@
                 "draft",
                 "conflict",
                 "checking",
+                "codex-strict",
+                "codex-triage",
                 "codex-fix",
                 "red"
             ]
@@ -2040,6 +2401,30 @@
                 }
             },
             {
+                "says": "the lead records the weekly usage at each status check (usage <repo> --used <percent> --resets <time>) and starts nothing above the cap",
+                "short": "the lead records the weekly usage at each status check and starts nothing above the cap",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
+                }
+            },
+            {
+                "says": "from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap",
+                "short": "at a usage cap, at most that many engineers; at 0 only a P0 starts; running work never stops",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
+                }
+            },
+            {
+                "says": "at a cap of 0: finish what is running, merge what is ready, keep production watch and releases going",
+                "short": "at a cap of 0: finish what runs, merge what is ready, keep production watch and releases going",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
+                }
+            },
+            {
                 "says": "some engineer slots take only feature issues; the rest take any",
                 "short": "some engineer slots take only feature issues, the rest any",
                 "src": {
@@ -2056,7 +2441,7 @@
                 }
             },
             {
-                "says": "when an engineer's pull request opens, its session pulls the next issue",
+                "says": "when an engineer's pull request opens, a fresh agent pulls the next issue",
                 "src": {
                     "file": "devflow/dev-flow.md",
                     "quote": "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,"
@@ -2161,7 +2546,200 @@
                 "src": {
                     "file": "devflow/dev-flow.md",
                     "quote": "**WIP is 1 in Implementing per person**"
-                }
+                },
+                "steps": {
+                    "branch": {
+                        "says": "a worktree of its own and a branch for the key, the lane's Implementing slot taken",
+                        "next": [
+                            "design",
+                            "build"
+                        ],
+                        "actor": "agent",
+                        "when": "the first step once the session has pulled the key",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Commit from a git worktree of your own, never in the shared checkout"
+                        }
+                    },
+                    "design": {
+                        "says": "an Opus architect gives the approach, the files and interfaces, the risks and the checks",
+                        "next": [
+                            "build"
+                        ],
+                        "actor": "architect",
+                        "model": "opus",
+                        "when": "before the change is written",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Opus designs before a change and runs the local review passes."
+                        }
+                    },
+                    "build": {
+                        "says": "Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases",
+                        "next": [
+                            "local-gate"
+                        ],
+                        "actor": "engineer",
+                        "model": "sonnet",
+                        "when": "after the design, and again whenever a gate or a reviewer confirms a problem",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."
+                        },
+                        "rules": [
+                            {
+                                "says": "read the app's own AGENTS.md before changing it",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "Before changing an app, read its own `AGENTS.md`."
+                                }
+                            },
+                            {
+                                "says": "app facts are written once in CUE and emitted by `generate`",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "Design is CUE. What an app *is*"
+                                }
+                            },
+                            {
+                                "says": "a test is a case or a scenario, never code",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "Tests are data. A unit test is a case in `tests/unit/*.cue`"
+                                }
+                            },
+                            {
+                                "says": "a change in behaviour merges behind a flag, off where released and on at hand",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "`default: false` where the app is released, `local: true` at hand"
+                                }
+                            },
+                            {
+                                "says": "the flag's cases, with its `production: true` scenario, come in the same change",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "The pull request that adds a flag adds its cases, never later"
+                                }
+                            }
+                        ]
+                    },
+                    "local-gate": {
+                        "says": "in the app's folder through tests/slot.ts: `generate`, then `git add` what it wrote, `lint`, `test` with `UNIT_ALL=1`",
+                        "next": [
+                            "open-draft",
+                            "build"
+                        ],
+                        "actor": "agent",
+                        "when": "after the change is written, before it is pushed",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Never hand-edit a generated file; `git add` what `generate` wrote before you run `test`."
+                        },
+                        "rules": [
+                            {
+                                "says": "GitHub runs the gate (`generate`, `lint`, every unit suite) on the pull request",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "GitHub runs the gate (`generate`, `lint`, every unit suite)"
+                                }
+                            },
+                            {
+                                "says": "the final gate before a merge runs with `UNIT_ALL=1`",
+                                "src": {
+                                    "file": "pronto:docs/history/agent-rules.md",
+                                    "quote": "final gate before a merge runs with `UNIT_ALL=1`"
+                                }
+                            },
+                            {
+                                "says": "`integrate@host` is optional, to check a running stack before pushing",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "To check a running stack before pushing, use `deno run -A tests/slot.ts ./saytw integrate@host`; merging doesn't require it."
+                                }
+                            },
+                            {
+                                "says": "a change that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description",
+                                "src": {
+                                    "file": "pronto:AGENTS.md",
+                                    "quote": "A pull request that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description"
+                                }
+                            }
+                        ]
+                    },
+                    "open-draft": {
+                        "says": "push and open a draft with the key in its title; the issue moves to Review",
+                        "next": [
+                            "pre-review"
+                        ],
+                        "actor": "agent",
+                        "when": "once the local gate passes",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "The title starts with the issue's key (`PRONTO-n: ...`)."
+                        },
+                        "rules": [
+                            {
+                                "says": "a draft is asked for the Opus pass with pronto's Codex prompts before it is marked ready",
+                                "src": {
+                                    "file": "devflow/dev-flow.md",
+                                    "quote": "which a draft is asked for before it is marked ready"
+                                }
+                            },
+                            {
+                                "says": "an opened pull request moves its issue to Review",
+                                "src": {
+                                    "file": "devflow/dev-flow.md",
+                                    "quote": "PR opened or reopened | item → Review"
+                                }
+                            }
+                        ]
+                    },
+                    "pre-review": {
+                        "says": "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review and codex-pre markers are posted for its head, and what the reviews confirm is fixed, back to build",
+                        "next": [
+                            "ready",
+                            "build"
+                        ],
+                        "actor": "reviewer",
+                        "model": "opus",
+                        "when": "while the pull request is a draft",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "Run its Opus review, then open it ready for review"
+                        },
+                        "rules": [
+                            {
+                                "says": "the head carries a passing opus-review marker before it merges",
+                                "src": {
+                                    "file": "devflow/dev-flow.md",
+                                    "quote": "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker for the head's full 40-hex SHA"
+                                }
+                            },
+                            {
+                                "says": "the Opus pass with pronto's Codex prompts leaves the codex-pre marker",
+                                "src": {
+                                    "file": "devflow/dev-flow.md",
+                                    "quote": "the record of an Opus pass with pronto's Codex prompts"
+                                }
+                            }
+                        ]
+                    },
+                    "ready": {
+                        "says": "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch",
+                        "next": [],
+                        "actor": "agent",
+                        "when": "once both markers are posted for the head",
+                        "src": {
+                            "file": "pronto:AGENTS.md",
+                            "quote": "then open it ready for review and arm auto-merge (never arm a held or stacked one)"
+                        }
+                    }
+                },
+                "stepExits": [
+                    "blocked",
+                    "stuck"
+                ]
             },
             "prWaiting": {
                 "says": "key K is in Review on its checks and the next key K2 is Implementing in a fresh branch",
@@ -2214,6 +2792,30 @@
                 "src": {
                     "owner": "2026-11-16",
                     "says": "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."
+                }
+            },
+            {
+                "says": "one issue, one agent: the next issue goes to a fresh agent with a short brief, and so does the next pull request to a reviewer; the slot is filled by a fresh agent, not by the same session, and only within the usage cap (this narrows the fresh branch rule)",
+                "short": "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
+                }
+            },
+            {
+                "says": "an agent whose context passes usage.contextTokens commits, writes a short handoff and ends; a fresh one continues",
+                "short": "past usage.contextTokens an agent commits, hands over and ends",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
+                }
+            },
+            {
+                "says": "an agent waits for a test or a check with one background command that ends when it does, never by polling",
+                "short": "wait for a check with one background command, never by polling",
+                "src": {
+                    "owner": "2026-12-07",
+                    "says": "About token consumption. Fix the pronto-plugins workflow to support what we said here."
                 }
             }
         ],
@@ -2713,7 +3315,8 @@
                 "signal",
                 "treeMoved",
                 "preReleaseRefused",
-                "hung"
+                "hung",
+                "previewNotStarted"
             ],
             "noVerdict": {
                 "says": "a rehearsal that gave no verdict (exit 3, 124 or 128 and above), or one ended past its ceiling as `hung`, ends the run as such and is never bisected",

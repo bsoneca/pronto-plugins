@@ -116,6 +116,10 @@ dropWithArrivalsPages: _pages.JourneyDropWithArrivals & {severity: "page", owner
 arrivedNoRunPages: _pages.JourneyArrivedNoRun & {severity: "page", owner: "growth", for: "2h", hours: 12}
 _firstRuns: "journey_runs_total{journey=\"first\",outcome=~\"good|bad\"}"
 arrivedNoRunExpr: _pages.JourneyArrivedNoRun.expr & "(sum(increase(perf_loads_total[12h])) or vector(0)) >= 30 and (sum(increase(\(_firstRuns)[12h])) or vector(0)) < 0.5"
+// The floor is the app's: 30 unless it sets `arrivedFloor`.
+_floorSet: #Journeys & {app: "shop", gestures: _j.gestures, arrivedFloor: 80, spec: first: _j.spec.first & {arrivals: _arr}}
+arrivedFloorDefault: _withArrivals.arrivedFloor & 30
+arrivedFloorOverride: [for a in _floorSet.alerts if a.alert == "JourneyArrivedNoRun" {a.expr}][0] & "(sum(increase(perf_loads_total[12h])) or vector(0)) >= 80 and (sum(increase(\(_firstRuns)[12h])) or vector(0)) < 0.5"
 dropWithArrivalsExpr: _pages.JourneyDropWithArrivals.expr & "(sum(increase(\(_firstRuns)[3h])) or vector(0)) < 0.5 * min(\((_weeks & {m: _firstRuns}).out)) and min(\((_weeks & {m: _firstRuns}).out)) >= 200 and count(\((_weeks & {m: _firstRuns}).out)) == 2 and (sum(increase(perf_loads_total[3h])) or vector(0)) >= 0.5 * min(\(_arrWeeks)) and min(\(_arrWeeks)) >= 10 and count(\(_arrWeeks)) == 2"
 // Cloud Monitoring holds a `for` on the 12 h look-back (it holds none past 25 h): the hold is 7200 s, evaluated every minute.
 arrivedNoRunPolicy: [for p in _withArrivals.alertPolicies if p.name == "shop-first-arrivednorun"{p}][0] & {severity: "page", duration: "7200s", interval: "60s"}
@@ -440,3 +444,8 @@ _lateMulti: #Journeys & {
 		browse: {owner: "growth", moments: ["cart.view"], slo: availability: 99}
 	}
 }
+
+// The door's Caddyfile is read through pronto/layout.nu, which sits beside exports.nu in the app: the step's import is rewritten from the source's path to the app's.
+layoutShipped: strings.Contains(_h.files["pronto/layout.nu"].text, "export def caddyfile [") & true
+layoutImported: strings.Contains(_h.files["journeys/journeys.nu"].text, "use ../pronto/layout.nu\n") & true
+layoutNotSourcePath: !strings.Contains(_h.files["journeys/journeys.nu"].text, "common/layout.nu") & true

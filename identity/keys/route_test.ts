@@ -372,32 +372,47 @@ Deno.test({
     const secret = "door-secret";
     const cfg: Config = { secret, keysOn: true, gate: null, hook: null, appSchema: "public", mechaSchema: "mecha" };
     const handler = keys(cfg, null as unknown as Db); // the guards read no row
-    const base = 20000 + Math.floor(Math.random() * 20000);
-    const [doorPort, keysPort, crud, auth] = [base, base + 1, base + 2, base + 3];
-    const servers = [
-      Deno.serve({ port: keysPort, onListen() {} }, handler),
-      Deno.serve({ port: crud, onListen() {} }, (req) => new Response(`crud ${req.method} ${new URL(req.url).pathname}`)),
-      Deno.serve({ port: auth, onListen() {} }, (req) => new Response(`auth ${new URL(req.url).pathname}`)),
-    ];
-    const dir = await Deno.makeTempDir();
-    // The small door above with doorguard's handle on the Dapr API of /crud, and a site block of this test's port.
-    const guarded = caddy.replace("  @daprapi path_regexp daprapi ^/crud\n", "  @daprapi path_regexp daprapi (?i)^/crud/v1\\.0(/|$)\n  handle @daprapi {\n    respond 404\n  }\n");
-    const sites = routed(guarded);
-    const text = `{\n  admin off\n  auto_https off\n}\n(bounded-auth) {\n  transport http {\n    dial_timeout 2s\n  }\n}\n${sites}\n:${doorPort} {\n  import app\n}\n`;
-    await Deno.writeTextFile(`${dir}/Caddyfile`, text);
-    const proc = new Deno.Command(caddyBin!, {
-      args: ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
-      env: { PRONTO_UPSTREAM_KEYS: `127.0.0.1:${keysPort}`, PRONTO_UPSTREAM_CRUD: `127.0.0.1:${crud}`, PRONTO_UPSTREAM_AUTH: `127.0.0.1:${auth}` },
-      stdout: "null", stderr: "null",
-    }).spawn();
+    // Nothing here names a port: the three stand-ins ask the system for one (port 0) and the test reads the one each got, and the
+    // door listens on a unix socket in the temp folder, which the system keeps for it alone. A port number drawn at random, or one
+    // asked for and given back, can be taken by another process before the door binds it (the test failed ci with AddrInUse).
+    // Everything made is made inside the `try`, so a setup that fails stops what it started and removes the folder.
+    const servers: Deno.HttpServer[] = [];
+    const serve = (h: Deno.ServeHandler) => {
+      const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, h);
+      servers.push(server);
+      return server.addr.port;
+    };
+    let dir = "";
+    let proc: Deno.ChildProcess | undefined;
+    let client: Deno.HttpClient | undefined;
     try {
+      const keysPort = serve(handler);
+      const crud = serve((req) => new Response(`crud ${req.method} ${new URL(req.url).pathname}`));
+      const auth = serve((req) => new Response(`auth ${new URL(req.url).pathname}`));
+      dir = await Deno.makeTempDir();
+      const socket = `${dir}/door.sock`;
+      // The small door above with doorguard's handle on the Dapr API of /crud, and a site block on the unix socket.
+      const guarded = caddy.replace("  @daprapi path_regexp daprapi ^/crud\n", "  @daprapi path_regexp daprapi (?i)^/crud/v1\\.0(/|$)\n  handle @daprapi {\n    respond 404\n  }\n");
+      const sites = routed(guarded);
+      // The site block's address is only what Caddy tells blocks apart by: `bind unix/` gives the listener, and no port is bound.
+      const text = `{\n  admin off\n  auto_https off\n}\n(bounded-auth) {\n  transport http {\n    dial_timeout 2s\n  }\n}\n${sites}\n:80 {\n  bind unix/${socket}\n  import app\n}\n`;
+      await Deno.writeTextFile(`${dir}/Caddyfile`, text);
+      client = Deno.createHttpClient({ proxy: { transport: "unix", path: socket } });
+      const door = (path: string, init: RequestInit) => fetch(`http://localhost${path}`, { ...init, client });
+      proc = new Deno.Command(caddyBin!, {
+        args: ["run", "--config", `${dir}/Caddyfile`, "--adapter", "caddyfile"],
+        env: { PRONTO_UPSTREAM_KEYS: `127.0.0.1:${keysPort}`, PRONTO_UPSTREAM_CRUD: `127.0.0.1:${crud}`, PRONTO_UPSTREAM_AUTH: `127.0.0.1:${auth}` },
+        stdout: "null", stderr: "piped",
+      }).spawn();
+      // Caddy's stderr goes to a file in the folder, and is printed if the test fails.
+      proc.stderr.pipeTo((await Deno.open(`${dir}/caddy.log`, { write: true, create: true })).writable).catch(() => {});
       const exp = Math.floor(Date.now() / 1000) + 3600;
       const claims = { role: "app_user", iss: STACK_ISSUER, sub: "0a000000-0000-4000-8000-000000000001", exp };
       const key = (scp: string[]) => sign(secret, { ...claims, kid: crypto.randomUUID(), scp });
       const ask = async (method: string, path: string, token?: string): Promise<[number, string]> => {
         for (let i = 0; ; i++) {
           try {
-            const r = await fetch(`http://127.0.0.1:${doorPort}${path}`, { method, headers: token ? { authorization: `Bearer ${token}` } : {} });
+            const r = await door(path, { method, headers: token ? { authorization: `Bearer ${token}` } : {} });
             const body = await r.text();
             if (r.status !== 502 || i >= 50) return [r.status, body];
           } catch (e) {
@@ -430,7 +445,7 @@ Deno.test({
       const lapsed = await sign(secret, { ...claims, kid: crypto.randomUUID(), scp: ["read"], exp: Math.floor(Date.now() / 1000) - 10 });
       for (const h of [`bearer ${readOnly}`, `BEARER ${readOnly}`, `Bearer  ${readOnly}`, `Bearer ${readOnly}, x`, `Bearer ${lapsed}`]) {
         for (const path of ["/crud/t", "/api/v1/t", "/blobs/x"]) {
-          const r = await fetch(`http://127.0.0.1:${doorPort}${path}`, { method: "POST", headers: { authorization: h } });
+          const r = await door(path, { method: "POST", headers: { authorization: h } });
           assert([401, 403].includes(r.status), `${h.slice(0, 14)} POST ${path}: ${r.status}`);
           await r.body?.cancel();
         }
@@ -444,18 +459,48 @@ Deno.test({
       assertEquals(await ask("POST", "/billing/portal", session), [200, "crud POST /billing/portal"]);
       assertEquals((await ask("GET", "/billing/me", undefined))[0], 200);
       for (const h of [`bearer ${readOnly}`, `BEARER ${writeOnly}`, `Bearer  ${readOnly}`, `Bearer ${readOnly}, x`, `Bearer ${lapsed}`]) {
-        const r = await fetch(`http://127.0.0.1:${doorPort}/billing/portal`, { method: "POST", headers: { authorization: h } });
+        const r = await door("/billing/portal", { method: "POST", headers: { authorization: h } });
         assertEquals(r.status, 403, `${h.slice(0, 14)} POST /billing/portal`);
         await r.body?.cancel();
       }
       // The /auth/* guard of #526 is as it was: a key's token is refused there, and a session reaches the auth service.
       assertEquals((await ask("GET", "/auth/session", readOnly))[0], 403);
       assertEquals(await ask("GET", "/auth/session", session), [200, "auth /auth/session"]);
+    } catch (e) {
+      if (dir) console.error(`caddy stderr:\n${await Deno.readTextFile(`${dir}/caddy.log`).catch(() => "(none)")}`);
+      throw e;
     } finally {
-      proc.kill();
-      await proc.status;
+      if (proc) {
+        try {
+          proc.kill();
+        } catch { /* it has ended */ }
+        await proc.status;
+      }
+      client?.close();
       for (const s of servers) await s.shutdown();
-      await Deno.remove(dir, { recursive: true });
+      if (dir) await Deno.remove(dir, { recursive: true });
     }
   },
+});
+
+Deno.test("route puts the block into .pronto/docker/Caddyfile on pronto 1.34's layout, and the installed copy does the same through pronto/layout.ts", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    await Deno.mkdir(`${dir}/.pronto/docker`, { recursive: true });
+    await Deno.writeTextFile(`${dir}/.pronto/manifest.json`, JSON.stringify({ written: [".pronto/docker/Caddyfile"] }));
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    await route(dir);
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), routed(caddy));
+    assert(!(await Deno.stat(`${dir}/docker`).then(() => true, () => false)), "no docker/ is made");
+    // The app's copy (keys/route.ts, importing ../pronto/layout.ts) on the same app, its Caddyfile as pronto wrote it.
+    await Deno.writeTextFile(`${dir}/program.cue`, "package shop\n");
+    await install(dir);
+    assert((await Deno.readTextFile(`${dir}/keys/route.ts`)).includes('from "../pronto/layout.ts"'), "the copy imports the resolver the app holds");
+    await Deno.writeTextFile(`${dir}/.pronto/docker/Caddyfile`, caddy);
+    const out = await new Deno.Command(Deno.execPath(), { args: ["run", "--no-config", "-A", `${dir}/keys/route.ts`, "route", dir], stderr: "piped" }).output();
+    assert(out.success, new TextDecoder().decode(out.stderr));
+    assertEquals(await Deno.readTextFile(`${dir}/.pronto/docker/Caddyfile`), routed(caddy));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

@@ -296,23 +296,56 @@ export async function hydraPhoneLogin(tenant) {
 /** The production broker started as Cloud Run starts it (`deno run broker/main.ts`), with Google and,
  * unless `phone` is false, the phone configured: the providers its discovery names once it answers,
  * or what it said if it never did. */
-export async function started(phone = true) {
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const env = { PORT: String(port), BROKER_ISSUER: 'https://id.example.com', BROKER_SECRET: 'a-secret-of-thirty-two-characters!', GOOGLE_CLIENT_ID: 'op-client', GOOGLE_CLIENT_SECRET: 'op-secret', ...(phone ? PHONE_ENV : {}) };
-  const main = new URL('../../identity/broker/main.ts', import.meta.url).pathname;
+export async function started(phone = true, { main = new URL('../../identity/broker/main.ts', import.meta.url).pathname, within = 10000 } = {}) {
+  // PORT=0: the broker asks the system for a port, and says which in its own "Listening on" line (Deno.serve's), read here.
+  // A number drawn at random from a range could be taken by another process before the broker binds it.
+  const env = { PORT: '0', BROKER_ISSUER: 'https://id.example.com', BROKER_SECRET: 'a-secret-of-thirty-two-characters!', GOOGLE_CLIENT_ID: 'op-client', GOOGLE_CLIENT_SECRET: 'op-secret', ...(phone ? PHONE_ENV : {}) };
   const child = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '--allow-net', '--allow-env', main], env, stdout: 'null', stderr: 'piped' }).spawn();
   try {
-    for (let i = 0; i < 100; i++) {
-      const r = await fetch(`http://127.0.0.1:${port}/.well-known/openid-configuration`).catch(() => null);
-      if (r?.ok) return (await r.json()).providers.map((p) => p.name);
-      await r?.body?.cancel();
-      await new Promise((ok) => setTimeout(ok, 100));
-    }
+    // The line comes once the broker is built and serving; a broker that exits first ends its stderr, and one that neither prints it nor
+    // exits is given `within` ms (the old loop's 10 s) and killed below: never answered.
+    const port = await listeningPort(child.stderr, within);
+    if (port === null) return { never: 'answered' };
+    const r = await fetch(`http://127.0.0.1:${port}/.well-known/openid-configuration`).catch(() => null);
+    if (r?.ok) return (await r.json()).providers.map((p) => p.name);
+    await r?.body?.cancel();
     return { never: 'answered' };
   } finally {
     child.kill();
     await child.stderr.cancel();
     await child.status;
+  }
+}
+
+/** The port in Deno.serve's "Listening on http://<host>:<port>/" line of a child's stderr, or null when the stream ends without one or `within` ms pass. */
+async function listeningPort(stderr, within) {
+  const reader = stderr.getReader();
+  const timer = setTimeout(() => reader.cancel().catch(() => {}), within);
+  const dec = new TextDecoder();
+  let seen = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return null;
+      seen += dec.decode(value, { stream: true });
+      const m = /Listening on https?:\/\/[^\s:]+:(\d+)/.exec(seen);
+      if (m) return Number(m[1]);
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+}
+
+/** `started` for a program that neither prints its "Listening on" line nor exits, given `within` ms: what it answered, and whether its child is gone. */
+export async function silent(within) {
+  const dir = await Deno.makeTempDir();
+  try {
+    const main = `${dir}/silent.ts`;
+    await Deno.writeTextFile(main, 'console.log(Deno.pid);\nsetInterval(() => {}, 1000);\n');
+    return await started(false, { main, within });
+  } finally {
+    await Deno.remove(dir, { recursive: true });
   }
 }
 
@@ -522,4 +555,27 @@ export function keysRoute() {
     bounded: lines.filter((l) => l.includes('import bounded-auth')).length,
     nonReplacing: lines.filter((l) => /header_up\s+[+\-?]/.test(l)).length,
   };
+}
+
+/** Every relative import (static or dynamic) of a .ts file publish.sh copies into the image that names a file publish.sh does not copy: [] when the image holds all it loads.
+ * The published set is where each `cp ... "$here/<path>" ... "$work/src/<dir>/"` puts a file (the destination dir plus the basename), and an import is resolved against that
+ * destination, as the image sees it. `scanned` is true only when front.ts and main.ts were among the files read, so a cp line the parser stopped seeing fails the case. */
+export function unpublishedImports() {
+  const root = new URL('../../identity/', import.meta.url).pathname;
+  const sh = Deno.readTextFileSync(root + 'publish.sh').replace(/\\\n\s*/g, ' ');
+  const source = new Map(); // destination path in the image (relative to src/) -> source path under identity/
+  for (const m of sh.matchAll(/^\s*cp\s+(?:-\w+\s+)*(.*?)\s+"\$work\/src\/([^"]*)"\s*$/gm)) {
+    for (const f of m[1].matchAll(/"\$here\/([^"]+)"/g)) source.set(m[2] + f[1].split('/').pop(), f[1]);
+  }
+  const read = [];
+  const missing = [];
+  for (const [dest, file] of [...source].filter(([d]) => d.endsWith('.ts'))) {
+    read.push(dest);
+    const text = Deno.readTextFileSync(root + file).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\w"'`\\])\/\/.*$/gm, '$1');
+    for (const m of text.matchAll(/(?:\bfrom\s+|\bimport\(\s*|^\s*import\s+)["'`](\.[^"'`]+)["'`]/gm)) {
+      const target = new URL(m[1], 'file:///' + dest).pathname.slice(1);
+      if (!source.has(target)) missing.push(`${dest} imports ${target}`);
+    }
+  }
+  return { scanned: ['hydra/front.ts', 'broker/main.ts'].every((f) => read.includes(f)), read: read.sort(), missing };
 }

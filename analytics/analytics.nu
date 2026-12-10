@@ -1,6 +1,9 @@
 # The analytics host's generate step, run by the rule pronto/analytics.cue adds, after pronto's
 # writer. Written by pronto-analytics; regenerated, do not edit.
 
+# Where pronto wrote the door's Caddyfile, on either layout (pronto-plugins' common/layout, written into the app as pronto/layout.nu).
+use ../common/layout.nu
+
 const begin = "  # pronto-analytics:begin — the tracker's two addresses, to Umami"
 const end = "  # pronto-analytics:end"
 
@@ -56,7 +59,7 @@ export def route [script: string, collect: string, upstream: string] {
 		"  }"
 		$end
 	]
-	let all = open --raw docker/Caddyfile | lines
+	let all = open --raw (layout caddyfile) | lines
 	let from = $all | enumerate | where item == $begin | get index.0?
 	let to = $all | enumerate | where item == $end | get index.0?
 	let lines = if $from == null or $to == null { $all } else { [...($all | first $from) ...($all | skip ($to + 1))] }
@@ -64,7 +67,7 @@ export def route [script: string, collect: string, upstream: string] {
 	if $at == null { error make {msg: "docker/Caddyfile has no `handle /auth/*` to place the analytics routes before"} }
 	# Another host's block ends with its end marker, which is no comment of this route's.
 	let start = $at - ($lines | first $at | reverse | take while {|l| ($l | str starts-with "  #") and not ($l | str ends-with ":end")} | length)
-	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed docker/Caddyfile
+	[...($lines | first $start) ...$route ...($lines | skip $start)] | str join "\n" | $"($in)\n" | save-changed (layout caddyfile)
 }
 
 # The program's `analytics.out`, as `cue export -e analytics.out --out json` gives it: the views

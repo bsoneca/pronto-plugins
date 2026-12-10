@@ -23,8 +23,11 @@ appId: strings.Contains(_t.files["android/app/build.gradle.kts"].text, "applicat
 noTokenLeft: [for p, f in _t.files if strings.Contains(f.text, "__APP") || strings.Contains(f.text, "__LABEL__") {p}] & []
 
 // The screen and the autofill contract are the app's once written; everything
-// else is regenerated.
-seeded: [for p, f in _t.files if f.seed {p}] & ["android/app/src/main/assets/screen.js", "android/app/src/main/assets/autofill.json"]
+// else is regenerated. Asked of the two by name, and of the whole set by its count: a struct's
+// field order is the engine's (cue 0.18 iterates it another way than 0.16), never the list's.
+_seededPaths: ["android/app/src/main/assets/screen.js", "android/app/src/main/assets/autofill.json"]
+seeded: [for p in _seededPaths if _t.files[p].seed {p}] & _seededPaths
+_seededOnly: len([for p, f in _t.files if f.seed {p}]) & len(_seededPaths)
 
 // Tests land in the id's package beside the sources they test.
 testPackage: strings.HasPrefix(_t.files["android/app/src/test/kotlin/dev/pronto/emit/FillTest.kt"].text, "package dev.pronto.emit\n") & true
@@ -168,3 +171,19 @@ rehearsalDriverOn: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_
 releaseDriverOff: strings.Contains(_gradleTerm, "resValue(\"string\", \"pronto_driver\", \"off\")") & true
 activityTakesTheGate: strings.Contains(_term.files["android/app/src/main/kotlin/dev/pronto/emit/MainActivity.kt"].text, "getString(R.string.pronto_driver) == \"on\"") & true
 versionFromProperties: strings.Contains(_gradleTerm, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleTerm, "findProperty(\"prontoVersionName\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionCode\")") & strings.Contains(_gradleVault, "findProperty(\"prontoVersionName\")") & true
+
+// Health Connect (Health.kt): asked for in android.json, the terminal gets the bridge, the read permissions of
+// the declared types and history's, the package visibility and the rationale screen; asked for by nobody, nothing.
+_healthPaths: ["app/src/main/AndroidManifest.xml", "app/src/main/kotlin/dev/pronto/emit/TerminalEngine.kt", "app/build.gradle.kts"]
+healthNoneShips: [for p, _ in _term.files if strings.Contains(p, "/Health") {p}] & []
+healthNoneSaysNothing: [for p in _healthPaths if strings.Contains(_term.files["android/\(p)"].text, "HEALTH") || strings.Contains(_term.files["android/\(p)"].text, "health") {p}] & []
+_healthy: #Host & {app: "emit", health: {read: ["SleepSession", "Distance"], origins: ["com.example.watch"]}}
+_healthyManifest: _healthy.files["android/app/src/main/AndroidManifest.xml"].text
+healthShips: list.SortStrings([for p, _ in _healthy.files if strings.Contains(p, "/Health") {p}]) & ["android/app/src/main/kotlin/dev/pronto/emit/Health.kt", "android/app/src/main/kotlin/dev/pronto/emit/HealthJson.kt", "android/app/src/test/kotlin/dev/pronto/emit/HealthTest.kt"]
+healthPermissions: strings.Contains(_healthyManifest, "health.READ_SLEEP\"") & strings.Contains(_healthyManifest, "health.READ_DISTANCE\"") & strings.Contains(_healthyManifest, "health.READ_HEALTH_DATA_HISTORY\"") & true
+healthOnlyDeclared: strings.Contains(_healthyManifest, "health.READ_HEART_RATE\"") & false
+healthRationale: strings.Contains(_healthyManifest, "androidx.health.ACTION_SHOW_PERMISSIONS_RATIONALE") & strings.Contains(_healthyManifest, "android.intent.action.VIEW_PERMISSION_USAGE") & strings.Contains(_healthyManifest, "com.google.android.apps.healthdata") & true
+healthBridged: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/TerminalEngine.kt"].text, "__native_health") & strings.Contains(_healthy.files["android/app/build.gradle.kts"].text, "connect-client:1.1.0") & true
+healthDeclared: strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"SleepSession\", \"Distance\")") & strings.Contains(_healthy.files["android/app/src/main/kotlin/dev/pronto/emit/Health.kt"].text, "listOf<String>(\"com.example.watch\")") & true
+healthNeedsOrigins: [if (#Host & {app: "emit", health: {read: ["SleepSession"], origins: []}}).health == _|_ {"refused"}, "accepted"][0] & "refused"
+healthUnknownTypeRefused: [if (#Host & {app: "emit", health: {read: ["Nope"], origins: ["com.example.watch"]}}).health == _|_ {"refused"}, "accepted"][0] & "refused"

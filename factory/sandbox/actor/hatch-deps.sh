@@ -1,0 +1,60 @@
+#!/bin/sh
+# The hatch build's npm/jsr dependencies are baked into the actor image (DENO_DIR), because an actor has no network but
+# api.anthropic.com. What was baked is named by the hash of hatch-src's dependency files (deno.lock, package.json,
+# package-lock.json; not the vite configs' own imports); a run whose checkout has other files fails here, naming the cause,
+# rather than at `hatch build`'s DNS error.
+#   usage: hatch-deps.sh write <repo-root>   (image build: records the hash)
+#          hatch-deps.sh check <repo-root>   (run: compares; a checkout without hatch-src passes only if the image has no record)
+set -eu
+mode=${1:?usage: hatch-deps.sh write|check <repo-root>}
+repo=${2:?usage: hatch-deps.sh write|check <repo-root>}
+rel=apps/brawl-chess/hatch-src
+files="deno.lock package.json package-lock.json"
+dir="$repo/$rel"
+baked="${XDG_CACHE_HOME:-/home/dev/.cache}/factory-actor/hatch-deps.sha256"
+rebuild="Rebuild the actor image (factory/README.md, Actor image build) and pin its digest in factory/substrate.cue."
+
+# The hash of the working tree's files; a missing one fails by name.
+tree_sum() {
+  for f in $files; do
+    [ -f "$dir/$f" ] || { echo "hatch-deps.sh: $rel/$f is missing" >&2; exit 1; }
+  done
+  (cd "$dir" && sha256sum $files | sha256sum | cut -d' ' -f1)
+}
+# The same hash of main's copy (the checkout's `main`), empty when it cannot be read.
+main_sum() {
+  git -c safe.directory='*' -C "$repo" rev-parse --verify -q main >/dev/null 2>&1 || return 0
+  out=""
+  for f in $files; do
+    h=$(git -c safe.directory='*' -C "$repo" show "main:$rel/$f" 2>/dev/null | sha256sum | cut -d' ' -f1) || return 0
+    out="$out$h  $f
+"
+  done
+  printf '%s' "$out" | sha256sum | cut -d' ' -f1
+}
+
+case "$mode" in
+  write)
+    sum=$(tree_sum)
+    mkdir -p "$(dirname "$baked")" && printf '%s\n' "$sum" > "$baked" ;;
+  check)
+    if [ ! -d "$dir" ]; then
+      [ ! -f "$baked" ] && exit 0
+      echo "actor image has a hatch-deps record but the checkout has no $rel. $rebuild" >&2
+      exit 1
+    fi
+    if [ ! -f "$baked" ]; then
+      echo "actor image has no hatch-deps record; rebuild. $rebuild" >&2
+      exit 1
+    fi
+    sum=$(tree_sum)
+    want=$(cat "$baked")
+    [ "$sum" = "$want" ] && exit 0
+    if [ "$(main_sum)" = "$want" ]; then
+      echo "the change edits hatch-src's dependencies ($rel/{deno.lock,package.json,package-lock.json}), which the sandbox cannot fetch: the image's npm cache matches main's, not this branch's." >&2
+    else
+      echo "actor image is stale: $rel/{deno.lock,package.json,package-lock.json} differ from what the image's npm cache was warmed with (image $want, checkout $sum). $rebuild" >&2
+    fi
+    exit 1 ;;
+  *) echo "hatch-deps.sh: unknown mode $mode" >&2; exit 2 ;;
+esac

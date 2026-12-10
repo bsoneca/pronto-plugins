@@ -15,7 +15,7 @@ each exposed port out itself and names the peers by `{peer, port}` in an entrypo
 0.24 does not read (it ran such services as `code.meta.hostPeers`, which these plugins no longer write). An
 app on 0.24 keeps the copy it has until it moves to 1.1; one that reinstalls (`bin/pronto-journeys <app>`,
 `-perf`, `-analytics`, `-flags`, `-billing`, `-identity`) must be on pronto 1.1 first, and `bin/pronto connect stripe`
-refuses an app that is not.
+and `bin/pronto-journeys` refuse an app that is not.
 
 - [ads](ads/README.md): rewarded ads a player chooses to watch.
 - [analytics](analytics/README.md): business numbers (users, paying users, games, funnels) and visits, read not alerted.
@@ -38,11 +38,13 @@ refuses an app that is not.
 - [modular-design](modular-design/README.md): an app's design split into modules, each exported alone, so a change rebuilds only its module.
 - [perf](perf/README.md): frame, interaction and paint timings on readers' devices.
 - [prod-watch](prod-watch/README.md): what production logged that may be a bug, triaged by an agent on a loop.
+- [usage](usage/README.md): Claude Code's token usage and its list-price cost, per day, week, session and model, and the open 5-hour window's burn, by the pinned [ccusage](https://github.com/ccusage/ccusage): `bin/pronto-usage`.
 - [status](status/README.md): a project's status (board, releases, merged and open pull requests, flags, load) posted to a chat webhook (Discord first) by a schedule its owner turns on.
 - [alerts](alerts/README.md): an app's Cloud Monitoring incidents, read from a Pub/Sub subscription into an inbox on the Mac.
 - [probe](probe/README.md): a journey run against the released app every few seconds, and an alert naming the flag write just before it broke.
 - [machine](machine/README.md): one Mac's budget: the `cue` wrapper (memory and cores from the slot pool, only what changed vetted or exported), its watchdog and shared memory, installed by `bin/pronto-machine`.
 - [harness](harness/README.md): the test files every pronto app holds the same (slot.ts, unit.ts and its schema, lint.ts, browser.ts, and the scenarios' runner, schema and selector), written by `bin/pronto-harness`.
+- [factory](factory/README.md): the software factory's tools; first the cost ledger, every Claude request on a Mac with its price, issue and pull request: `bin/pronto-factory ledger import|report`.
 - [graph](graph/README.md): the dependency graph of a repository of pronto apps, read from the references in its code: which apps a change reaches, and a key for each CI part from the git trees of what it reads, written by `bin/pronto-graph`.
 - [release-cron](release-cron/README.md): an app released to production on a schedule, from main, by launchd.
 - [runners](runners/README.md): GitHub Actions runners on your own cluster, an ARC scale set per repository sharing one BuildKit.
@@ -847,15 +849,6 @@ in a document of their own at another origin, which the page frames and talks to
 ad was watched, so the page alone knows: whatever a reward gives away, the app's database
 bounds (one a day an account, say, in the app's own migration). [ads/README.md](ads/README.md)
 has the contract.
-
-## pronto-lessons
-
-Guided lessons: courses of chapters played on the app's own board, judged by the database, paid through the app's hooks,
-behind a pronto-flags flag. Needs pronto-flags in the app. [lessons/README.md](lessons/README.md) has the contract.
-
-```sh
-<this repo>/bin/pronto-lessons <app-dir> [<module-path>]   # lessons/lessons.js unless named
-```
 
 ## Hosts share `.say.json`
 

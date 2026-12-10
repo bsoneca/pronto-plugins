@@ -64,3 +64,19 @@ cases: {
 		{call: "cron.holderPid", args: ["-1"], expect: false},
 	]}
 }
+
+// rehearsal.select (PRONTO-3381): the rehearsal's env carries REHEARSE_SELECT=shadow for "shadow", and for "on" too (it behaves as
+// "shadow" until the follow-up), nothing for "off", and an inherited one is dropped.
+cases: {
+	"rehearsal.select reaches the rehearsal as REHEARSE_SELECT, and \"on\" is still shadow": {suite: "cron", steps: [
+		{call: "cron.rehearsalSpawn", args: [{A: "1"}, null, true, "def456", null, "shadow"], expect: {env: {A: "1", REHEARSE_COMMIT: "def456", REHEARSE_SELECT: "shadow", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}},
+		{call: "cron.rehearsalSpawn", args: [{A: "1"}, null, true, "def456", null, "on"], expect: {env: {A: "1", REHEARSE_COMMIT: "def456", REHEARSE_SELECT: "shadow", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}, why: "on may not skip anything until the follow-up"},
+		{call: "cron.rehearsalSpawn", args: [{A: "1", REHEARSE_SELECT: "shadow"}, null, true, "def456", null, "off"], expect: {env: {A: "1", REHEARSE_COMMIT: "def456", STACK_WAIT_MINUTES: "525600", STACK_PRIORITY: "release"}, clearEnv: true}, why: "off sets none, and the shell's is not inherited"},
+		{call: "cron.rehearsalEnv", args: [{A: "1", REHEARSE_SELECT: "on"}, null, true, "def456"], expect: {A: "1", REHEARSE_COMMIT: "def456"}, why: "no select given: as it was"},
+		{call: "cron.wrapEnv", args: [{REHEARSE_SELECT: "shadow", HOME: "/h"}], expect: {REHEARSE_SELECT: "shadow"}, why: "the keyless wrapper passes it on"},
+	]}
+}
+
+cases: "the rehearsal's env drops the runner's ledger and selection variables a shell left": {suite: "cron", steps: [
+	{call: "cron.rehearsalEnv", args: [{A: "1", SCENARIOS_LEDGER: "/l", SCENARIOS_LEDGER_COMMIT: "c", SCENARIOS_LEDGER_REHEARSAL: "r", SCENARIOS_REUSE: "1", SCENARIOS_BASE: "b", ONLY_ABSENT: "pass"}, null, true, "def456"], expect: {A: "1", REHEARSE_COMMIT: "def456"}, why: "the rehearse command sets what it wants, inside the child"},
+]}

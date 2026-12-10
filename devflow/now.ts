@@ -3,7 +3,7 @@
 // is still shown (the caller exits 1). Nothing a stranger wrote is printed but ids that were matched against a pattern
 // (a session, a key, a repository); `safe` strips any control character from them all the same.
 import { cmd } from "../intents/shell.ts";
-import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi } from "./flow.js";
+import { guardText, heldByPolicy, keyOf, prMachine, prState, rollupCi, stuckOf } from "./flow.js";
 import { prFacts, type PrFacts } from "./prs.ts";
 import type { DevFlow } from "./spec.ts";
 
@@ -60,7 +60,8 @@ export interface NowPr {
   head: string;
 }
 
-export interface NowIdle { session: string; key: string; next: string | null }
+/** `held`: the usage cap holds its lane, so nothing asks it to pull. */
+export interface NowIdle { session: string; key: string; next: string | null; held?: boolean }
 
 /** What `now` shows, as data. `unavailable` names each source that could not be read. */
 export interface NowData {
@@ -72,6 +73,8 @@ export interface NowData {
   prs: NowPr[];
   rows: NowPr[];
   unavailable: string[];
+  /** The weekly usage line (flow.js usageLine), null with no reading. */
+  usage?: string;
 }
 
 /** The open pull requests of `repos` (drafts included: a draft needs its agent), each read as `prstate` reads it. A repository
@@ -110,20 +113,20 @@ export async function nowPrs(repos: string[], flow: DevFlow, now: Date, gh: Gh =
 }
 
 /** The data of `now`: the pull requests, the verdict's counts, the idle sessions (null when the board could not be read). */
-export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], at: Date | string | number): NowData {
+export function nowData(prs: NowPr[], idle: NowIdle[] | null, unavailable: string[], at: Date | string | number, usage: string | null = null): NowData {
   const now = new Date(at);
   const order = prMachine().states.map((s: { name: string }) => s.name);
   const open = prs.filter((p) => !["merged", "closed"].includes(p.state));
   const rows = open.filter((p) => !BY_THEMSELVES.includes(p.actor)).sort((a, b) =>
     order.indexOf(a.state) - order.indexOf(b.state) || (Date.parse(a.since ?? "") || now.getTime()) - (Date.parse(b.since ?? "") || now.getTime()) || a.repo.localeCompare(b.repo) || a.number - b.number
   );
-  return { asOf: now.toISOString(), merging: open.length - rows.length, need: rows.length, idle, prs: open, rows, unavailable };
+  return { asOf: now.toISOString(), merging: open.length - rows.length, need: rows.length, idle, prs: open, rows, unavailable, ...(usage ? { usage } : {}) };
 }
 
 /** The verdict line: `N merging by themselves, M need someone; idle: local_x → PRONTO-5, ... | none idle`. With a source missing it says
  * so, and the counts say what was read. */
 export function verdictLine(d: NowData): string {
-  const idle = d.idle === null ? "idle: unavailable (board)" : d.idle.length ? `idle: ${d.idle.map((s) => `${safe(s.session)} → ${s.next ? safe(s.next) : "nothing Ready"}`).join(", ")}` : "none idle";
+  const idle = d.idle === null ? "idle: unavailable (board)" : d.idle.length ? `idle: ${d.idle.map((s) => `${safe(s.session)} → ${s.held ? "held by the usage cap" : s.next ? safe(s.next) : "nothing Ready"}`).join(", ")}` : "none idle";
   const partial = d.unavailable.length ? " (partial: some sources unavailable)" : "";
   return `${d.merging} merging by themselves, ${d.need} need someone; ${idle}${partial}`;
 }
@@ -140,7 +143,7 @@ export function rowLine(p: NowPr, at: Date | string | number): string {
 export const exitCode = (d: NowData) => (d.unavailable.length ? 1 : 0);
 
 export function nowLines(d: NowData, now: Date | string | number): string[] {
-  return [verdictLine(d), ...d.rows.map((p) => rowLine(p, now))];
+  return [verdictLine(d), ...(d.usage ? [safe(d.usage)] : []), ...d.rows.map((p) => rowLine(p, now))];
 }
 
 // --- why ---
@@ -153,7 +156,8 @@ export function historyLines(events: HistoryEvent[], at: Date | string | number)
   const ev = events.filter((e) => Number.isFinite(Date.parse(e.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const rows = ev.map((e, i) => {
     const end = i + 1 < ev.length ? Date.parse(ev[i + 1].at) : now.getTime();
-    const round = e.to === "codex-fix" && typeof e.facts?.round === "number" && e.facts.round > 0 ? `  round ${e.facts.round}` : "";
+    const reviews = e.to.startsWith("codex-") && typeof e.facts?.reviews === "number" && e.facts.reviews > 0 ? `  reviews ${e.facts.reviews}` : "";
+    const round = reviews || (e.to.startsWith("codex-") && typeof e.facts?.round === "number" && e.facts.round > 0 ? `  round ${e.facts.round}` : "");
     const unknown = e.unknown?.length ? `  (${e.unknown.map(safe).join(", ")} unknown)` : "";
     return `  ${brt(e.at)}  ${`${safe(e.to)}${e.unknown?.length ? "?" : ""}`.padEnd(13)}${dur(end - Date.parse(e.at))}${i + 1 < ev.length ? "" : " (now)"}  ${safe(e.src.kind)}${e.src.ref ? ` ${safe(e.src.ref)}` : ""}${round}${unknown}`;
   });
@@ -212,13 +216,16 @@ export function whyPrData(repo: string, n: number, pr: PrFacts, history?: unknow
   };
 }
 
-/** `owner/repo#n` of each pull request address in `urls`. */
+/** `owner/repo#n` of each pull request address in `urls`: `https://github.com/owner/repo/pull/n`, with a path, query or fragment after the number (`/files`, `#issuecomment-1`) as a link to it may have. */
 export function prRefs(urls: string[]): { repo: string; n: number }[] {
   return urls.flatMap((u) => {
-    const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)\/?$/.exec(u);
+    const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec(u);
     return m ? [{ repo: m[1], n: Number(m[2]) }] : [];
   });
 }
+
+/** The spelling `repos` gives a repository, whatever the case of the address that names it (GitHub's names are not case sensitive), or undefined when it is none of them. */
+export const flowRepo = (repos: string[], repo: string) => repos.find((r) => r.toLowerCase() === repo.toLowerCase());
 
 /** An issue's moves as lines: each with its BRT time and how long it stayed, the last up to `now`. */
 export function moveLines(moves: { to: string; at: string }[], at: Date | string | number): string[] {
@@ -256,4 +263,35 @@ export async function prStateOf(url: string, gh: Gh = ghOr): Promise<{ read: fal
   } catch {
     return { read: false };
   }
+}
+
+/** Why an issue that holds a slot is stuck, or that it is not, the one rule `status`, `why` and the MCP server's `why` share (the caller decides whether the issue holds a slot). `urls` are its links in order; `pr`
+ * reads one pull request (`prStateOf`) and `lastCommit` the newest commit of a branch naming a key. The links are walked in order: the first open pull request of a repository of `repos` decides, through flow.js `stuckOf`; a pull request of
+ * `repos` that could not be read, met before that one, makes the cause unknown (`known` false), and one after it does not matter; when none is open and one outside `repos` is linked, the cause is unknown, and that repository is never asked
+ * of gh; else `stuckOf`'s own causes with no pull request. */
+export async function stuckCause(
+  issue: { key: string; state: string; since: string; urls: string[] },
+  io: { repos: string[]; pr: (url: string) => Promise<Awaited<ReturnType<typeof prStateOf>>>; lastCommit: (key: string) => Promise<string | null> },
+  now: Date,
+  hours: number,
+): Promise<{ stuck: { key: string; state: string; age: string; why: string } | null; cause: string; known: boolean }> {
+  const unknown = (what: string) => ({ stuck: null, cause: `unknown (${what})`, known: false });
+  let outside: { repo: string; n: number } | undefined;
+  let open: { ci: "pass" | "fail" | "pending"; auto: boolean } | null = null;
+  for (const ref of prRefs(issue.urls)) {
+    const repo = flowRepo(io.repos, ref.repo);
+    if (!repo) {
+      outside ??= ref;
+      continue;
+    }
+    const r = await io.pr(`https://github.com/${repo}/pull/${ref.n}`);
+    if (!r.read) return unknown(`PR ${repo}#${ref.n} not read`);
+    if (r.pr) {
+      open = r.pr;
+      break;
+    }
+  }
+  if (!open && outside) return unknown(`PR ${outside.repo}#${outside.n} is outside the flow's repositories: not read`);
+  const stuck = stuckOf({ key: issue.key, state: issue.state, since: issue.since, pr: open, commit: open ? null : await io.lastCommit(issue.key) }, now, hours);
+  return { stuck, cause: stuck ? stuck.why : "not stuck", known: true };
 }

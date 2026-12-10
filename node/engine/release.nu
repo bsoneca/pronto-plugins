@@ -25,7 +25,7 @@
 #   9  the Jobs, by jobOrder
 #  10  hooks.afterJobs                                                                            (engine)
 #  11  the database's roles reconciled, the service token
-#  12  the Deployments (crud always rolls), their rollouts
+#  12  the Deployments (crud always rolls; each one that names a Dapr Configuration carries its live uid and generation), their rollouts
 #  13  the Dapr sidecar of every pod
 #  14  retire                                                                                     (engine)
 #  15  the ConfigMap pronto-release                                                               (engine)
@@ -34,6 +34,7 @@
 # 0 to 4 with every write replaced by a server dry run; `--check --build` also builds and pushes under
 # the tag `check` (registry writes only, never the cluster).
 
+use scratch.nu
 use runtime.nu
 use runtime.nu [validated_pins]
 use render.nu
@@ -88,7 +89,7 @@ def apply-objects [objects: list, namespace: string = ""] {
 
 # The rendered Deployments whose strategy is Recreate and whose node object still carries `rollingUpdate` (an older apply's, client-side, which a
 # forced server-side apply leaves, as it is not this manager's): the apiserver refuses the apply, "rollingUpdate may not be specified when type is
-# Recreate" (brawl-chess-metrics-export, 2026-12-03). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
+# Recreate" (an app's metrics export). Each answers {name, namespace}; a failed read stops here, as a missing object is no migration.
 export def recreate-migrations [objects: list, default_namespace: string]: nothing -> list {
 	$objects | where {|o| $o.kind? == "Deployment" and ($o | get -o spec.strategy.type) == "Recreate" } | each {|o|
 		let ns = ($o.metadata.namespace? | default $default_namespace)
@@ -203,6 +204,35 @@ def of-kind [objects: list, kind: string]: nothing -> list { $objects | where ki
 # The image tag that states an operator's version, `v` dropped.
 def image-version [image: string]: nothing -> string {
 	$image | split row "@" | first | split row ":" | last | str replace -r "^v" ""
+}
+
+# A storage quantity in bytes (`10Gi`, `10240Mi`, `10G`, a plain number), or null where it is not one this reads: two spellings of one size compare equal.
+export def quantity-bytes [q: string]: nothing -> any {
+	let m = ($q | parse --regex '^(?<n>[0-9]+(?:\.[0-9]+)?)(?<u>Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?$')
+	if ($m | is-empty) { return null }
+	let unit = {Ki: (2 ** 10), Mi: (2 ** 20), Gi: (2 ** 30), Ti: (2 ** 40), Pi: (2 ** 50), Ei: (2 ** 60), k: 1000, M: 1000000, G: 1000000000, T: 1000000000000, P: 1000000000000000, E: 1000000000000000000}
+	let u = ($m.0.u | default "")
+	(($m.0.n | into float) * (if $u == "" { 1 } else { $unit | get $u })) | math round | into int
+}
+
+# A render's volume claim whose live one asks for another size: refused, naming both, with nothing written (a claim is bound for good, and the node's local-path storage cannot resize it).
+# One the namespace lacks is created at its size. The sizes are compared as quantities, so `10240Mi` is `10Gi`. Reads only.
+export def check-volume-sizes [objects: list, namespace: string] {
+	let wrong = (of-kind $objects PersistentVolumeClaim | each {|o|
+		let at = ($o.metadata.namespace? | default $namespace)
+		let live = (^kubectl get $"persistentvolumeclaim/($o.metadata.name)" -n $at --ignore-not-found -o json | complete)
+		if $live.exit_code != 0 { error make {msg: $"reading the volume claim ($o.metadata.name) failed, so its size is unknown: ($live.stderr | str trim)"} }
+		if ($live.stdout | str trim | is-not-empty) {
+			let have = ($live.stdout | from json | get -o spec.resources.requests.storage | default "")
+			let want = ($o.spec.resources.requests.storage? | default "")
+			let same = if $have == $want { true } else {
+				let hb = (quantity-bytes $have)
+				$hb != null and $hb == (quantity-bytes $want)
+			}
+			if not $same { $"($o.metadata.name): the node holds ($have), the render asks for ($want)" }
+		}
+	} | compact)
+	if ($wrong | is-not-empty) { error make {msg: $"a volume claim cannot be resized by a release: ($wrong | str join '; '). Keep its size, or move the data and delete the claim first"} }
 }
 
 # The operators running on the node must be the versions the schema was written for (#Operators):
@@ -429,6 +459,41 @@ export def stamp-secret-hashes [deployments: list, digests: record]: nothing -> 
 	}
 }
 
+# The Dapr Configuration a Deployment's pods read (`dapr.io/config`) is read live, after step 6 applied it, and its uid and generation are
+# stamped on the pod template (`pronto.dev/dapr-config`): a Configuration that drifted and was put back by the apply has a new generation,
+# and one deleted and made again a new uid, so the pods that started during the drift (and loaded its policy) roll. With no drift the stamp is the
+# same release to release and nothing extra rolls; the generation, not the resourceVersion, so the operator's own writes do not roll them. A
+# Configuration a template names that is not there fails the release before the apply, naming it. A Deployment that names none is left as it is.
+export def stamp-dapr-config [deployments: list, namespace: string]: nothing -> list {
+	let named = {|d| $d | get -o spec.template.metadata.annotations | default {} | get -o "dapr.io/config" }
+	mut live: any = {}
+	for n in ($deployments | each {|d| do $named $d } | where {|n| $n != null } | uniq) {
+		let r = (read-dapr-config $n $namespace)
+		let at = ($r.stdout | str trim)
+		if $r.exit_code != 0 or $at in ["" "/"] { error make {msg: $"the Dapr Configuration ($n) that a Deployment names \(dapr.io/config) cannot be read in ($namespace): ($r.stderr | str trim)"} }
+		$live = ($live | upsert $n $at)
+	}
+	let found = $live
+	$deployments | each {|d|
+		let n = (do $named $d)
+		if $n == null { $d } else {
+			$d | upsert spec.template.metadata.annotations (($d | get -o spec.template.metadata.annotations | default {}) | upsert "pronto.dev/dapr-config" ($found | get $n))
+		}
+	}
+}
+
+# A Dapr Configuration's `uid/generation`, read with a 20 s request timeout and up to three attempts when the API fails for a reason that may
+# pass (a dropped connection, a timeout); a Configuration that is not there (NotFound) or a read that is refused (Forbidden) is answered at once.
+def read-dapr-config [name: string, namespace: string]: nothing -> record {
+	mut r: any = null
+	for i in 1..3 {
+		$r = (^kubectl get configurations.dapr.io $name -n $namespace --request-timeout=20s -o "jsonpath={.metadata.uid}/{.metadata.generation}" | complete)
+		if $r.exit_code == 0 or ($r.stderr =~ '(?i)notfound|not found|forbidden') or $i == 3 { break }
+		sleep 1sec
+	}
+	$r
+}
+
 def data-digest [o: record]: nothing -> string {
 	{data: ($o.data? | default {}), stringData: ($o.stringData? | default {})} | to json --raw | hash sha256
 }
@@ -472,7 +537,8 @@ export def secret-digests [namespace: string, deployments: list, objects: list, 
 # again and again never resets the deadline.
 # Answers {outcome: "ready" | "timeout" | "stuck", msg}: "timeout" is the one outcome that may put the old image back,
 # "stuck" an old pod still stopping 30 s after its grace ended (not a failed image). A lease lost during the wait is not an
-# outcome: `nslease renew` throws, and the throw is not caught here or by the caller's put-back.
+# outcome: `nslease renew` throws. The first wait's throw ends the release; the put-back's wait is called inside a try, which makes
+# it {outcome: "error"} and says that it is unknown whether the database came back.
 def wait-primary [app: string, namespace: string, image: string, seconds: int, ns_lease: string = ""] {
 	print $"node: (stamp) waiting for CloudNativePG cluster ($app)-db in ($namespace) on ($image)"
 	mut deadline = ((date now) + ($seconds * 1sec))
@@ -514,8 +580,7 @@ def wait-standbys [app: string, namespace: string, image: string, instances: int
 	}
 }
 
-# PRONTO-2918: what a Cluster switchover waits for the old primary's fast shutdown is `spec.switchoverDelay` (CloudNativePG's default is 3600 s; brawl-chess-db sat
-# 61 min on it, 2026-12-05). A render that changes the image or a parameter (parameters count as restart-needing, as in cluster-steps) is refused over a live
+# PRONTO-2918: what a Cluster switchover waits for the old primary's fast shutdown is `spec.switchoverDelay` (CloudNativePG's default is 3600 s; a database waited that long on it). A render that changes the image or a parameter (parameters count as restart-needing, as in cluster-steps) is refused over a live
 # multi-instance Cluster that still has more than #SwitchoverDelayGuardSeconds of it (300): lower it first. Single instances have no switchover.
 export def guard-switchover [rendered: any, live: any] {
 	if $rendered == null or $live == null { return }
@@ -557,7 +622,7 @@ def patch-switchover-delay [app: string, namespace: string, delay: int] {
 }
 
 # The database Cluster's applies, in order. CloudNativePG's webhook refuses a change of `imageName` and of the configuration in one request while
-# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", brawl-chess-db, 2026-12-03). When the live
+# `primaryUpdateMethod` is switchover ("Can't change image name and configuration at the same time", an app's database). When the live
 # Cluster's image differs from the render's and a rendered `postgresql.parameters` value differs from the live one (CloudNativePG fills its own
 # defaults into the live list, so only the render's keys are compared), the render is applied twice: first with the live image, then whole.
 # Otherwise once. No live Cluster (a first release) is one apply.
@@ -766,14 +831,18 @@ def ensure-replicas [names: list<string>, namespace: string] {
 # The database's roles, reconciled by CloudNativePG: crud logs in as authenticator, whose memberships
 # name the schema's token roles, which the Jobs create. An attempt made before they stood gave up and
 # is made again only when the Cluster changes, so the release changes it.
-def wait-roles [app: string, namespace: string, seconds: int] {
+#
+# `also` names the managed roles beyond authenticator that must stand too: the lake writer's login (events), which CloudNativePG reconciles from a Secret the External Secrets Operator makes,
+# so one that came first can stand in `cannotReconcile` while the pending list is empty; the writer started on it would restart on a failed login until its rollout timed out.
+def wait-roles [app: string, namespace: string, seconds: int, --also: list<string> = []] {
 	let cluster = $"cluster.postgresql.cnpg.io/($app)-db"
 	kubectl-ok annotate $cluster -n $namespace --overwrite $"pronto.dev/roles-restated=(date now | into int)"
 	print $"node: (stamp) waiting for ($cluster) to reconcile its managed roles"
 	let deadline = ((date now) + ($seconds * 1sec))
 	loop {
 		let roles = (kubectl-json get $cluster -n $namespace | get status.managedRolesStatus? | default {})
-		if (runtime roles-reconciled $roles) { return }
+		let reconciled = ($roles.byStatus?.reconciled? | default [])
+		if (runtime roles-reconciled $roles) and ($also | all {|r| $r in $reconciled }) { return }
 		if (date now) > $deadline { error make {msg: $"($cluster) has not reconciled its managed roles: ($roles | to nuon)"} }
 		sleep 3sec
 	}
@@ -841,7 +910,7 @@ def wait-forward [pid: int, port: int, log: string, --seconds: int = 30] {
 
 # The probes, each through `http://127.0.0.1:<port>` with the public Host; the first that fails ends the check.
 def run-door-probes [node: record, port: int, --address: string = "127.0.0.1"]: nothing -> int {
-	let file = (mktemp -t door.XXXXXX | str trim)
+	let file = (mktemp --tmpdir-path (scratch temp-dir) door.XXXXXX | str trim)
 	mut asked = 0
 	try {
 		for probe in (door-probes) {
@@ -900,7 +969,7 @@ export def check-door [node: record, gateway: string, --direct] {
 		return
 	}
 	let local = (tunnel free-ports 1 | first)
-	let log = (mktemp -t door-forward.XXXXXX | str trim)
+	let log = (mktemp --tmpdir-path (scratch temp-dir) door-forward.XXXXXX | str trim)
 	let started = (^sh -c $"kubectl port-forward -n envoy-gateway-system 'service/($service.metadata.name)' '($local):($remote)' >'($log)' 2>&1 & echo $!" | complete)
 	if $started.exit_code != 0 { rm -f $log; error make {msg: $"kubectl port-forward did not start: ($started.stderr | str trim)"} }
 	let pid = ($started.stdout | str trim | into int)
@@ -971,7 +1040,7 @@ def renew-lease [node: record, lease: string, --before-live] {
 # What the prune did, in the release's ConfigMap: `pruned` "true", "false" or "pending" (the collection was deferred, to be retried), and `prune_error` (empty on success).
 export def record-prune [node: record, failure: any, pending: string = ""] {
 	let data = if $failure != null { {pruned: "false", prune_error: ($failure | into string | str substring 0..499)} } else if ($pending | is-not-empty) { {pruned: "pending", prune_error: $"collection deferred: ($pending)" } } else { {pruned: "true", prune_error: ""} }
-	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw)
+	kubectl-ok patch configmap pronto-release -n $node.namespace --type merge -p ({data: $data} | to json --raw) --request-timeout=20s
 }
 
 # --- the release ---
@@ -1025,8 +1094,8 @@ export def check-schema-source [app: string, node: record, from: string] {
 
 # What the remote shell of a database call prints after the command's own output: `<done> <status>` on a line of its own.
 # `kubectl exec` drops the tail of a call's stdout, with exit 0, when the process exits while the client is still reading:
-# the apiserver and kubelet close the stream with output unsent (2026-12-01, a pg_dump of 23.8 MB: 18 to 23 MB arrived, 6 reads
-# in 6 with a client that pauses between reads, over both protocols, from this Mac and from the node; a client reading at full
+# the apiserver and kubelet close the stream with output unsent (a large pg_dump arrived short on every try
+# with a client that pauses between reads, over both protocols, from this Mac and from the node; a client reading at full
 # speed lost nothing). Bonk's rc copy took it on its whole pgroll dump: the cut fell in the last row, the next statement of the
 # copy became that row's tail, and psql refused the JSON. What is lost is the end, so an output that does not end in this line
 # is a short one.
@@ -1289,7 +1358,7 @@ export def check-node-build [node: record, fwd: record] {
 	let code = (^curl -s -o /dev/null -w "%{http_code}" --max-time 10 $"http://127.0.0.1:($fwd.registry)/v2/" | complete)
 	let status = ($code.stdout | str trim)
 	if $status != "200" { error make {msg: $"the node's registry does not answer through the tunnel on 127.0.0.1:($fwd.registry)/v2/ \(HTTP $status\)"} }
-	let work = (mktemp -d -t node-preflight.XXXXXX | str trim)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-preflight.XXXXXX | str trim)
 	try {
 		let have = (push with-builder $work $fwd {|builder| push platforms $builder })
 		if $node.environment.platform not-in $have { error make {msg: $"the node's buildkitd builds for ($have | str join ', '), not ($node.environment.platform)"} }
@@ -1449,6 +1518,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 	let parts = (namespace-split $objects)
 	let stray = ($objects | where kind == Job | get metadata.name | where {|n| $n not-in ($node.jobOrder | each {|j| $"($app)-($j)" }) })
 	if ($stray | is-not-empty) { error make {msg: $"Jobs ($stray | str join ', ') are not in jobOrder"} }
+	# A volume claim that exists is never resized here (the node's local-path storage cannot grow one): a render that asks for another size stops the release, a check too, before any write.
+	check-volume-sizes $objects $ns
 	# 4. the namespace, and the server's word on the rest
 	if $check {
 		print $"node: (stamp) check: server dry run of ($objects | length) objects in ($ns)"
@@ -1504,7 +1575,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		invalidate-verified $ns
 		# A legacy tenant Cluster that still has the postgres superuser on is taken off it first (PRONTO-2260), so the Secrets this release writes never meet a login.
 		# Both live tenant databases (Studio) are such Clusters, and their auth Deployment and initdb and migrate Jobs connect as `postgres` through `<app>-db-postgres` (read on the
-		# node, 2026-11-28): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
+		# node): CloudNativePG drops that password once the Cluster is patched, so a release that fails after this point cannot put those pods back, and a tenant's Cluster
 		# may not have the superuser back (the admission policy refuses enableSuperuserAccess: true). The way back is forward: the next Publish rolls out workloads on the app login.
 		let migrated = if $tenant { tenant migrate-superuser $ns $objects $live_clusters } else { [] }
 		for n in $migrated { print $"node: (stamp) the database cluster ($n) is off the postgres superuser" }
@@ -1544,11 +1615,14 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			let db_image = (of-kind $objects Cluster | first | get spec.imageName)
 			let db_instances = (of-kind $objects Cluster | first | get spec.instances? | default 1)
 			let waited = (wait-primary $app $ns $db_image $node.waits.primary $ns_lease)
+			mut after_put = ""
 			if $waited.outcome != "ready" {
 				if $waited.outcome == "stuck" {
 					# the old primary still stopping is not the new image failing: the operator is mid-restart, and patching the image back
 					# now only changes what it restarts onto (its instance manager logs "Detected drift between the bootstrap images")
 					print -e $"node: (stamp) the old database pod is still stopping: the image stays ($db_image)"
+				} else if $previous_image == $db_image {
+					print -e $"node: (stamp) the database did not come up on ($db_image), which is the image it had before: there is nothing to put back"
 				} else if $previous_image != null and (not $tenant or (tenant approved-cluster-image $previous_image $node)) {
 					# only a readiness timeout puts the image back, and only while the namespace is still this release's: another release's rollout is not ours to undo
 					# a tenant's database is put back only on an image the engine approves (what a live Cluster says is not the tenant's to choose)
@@ -1557,13 +1631,25 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 						print -e $"node: (stamp) the database did not come up on the new image: putting back ($previous_image)"
 						let put = (^kubectl patch $"cluster.postgresql.cnpg.io/($app)-db" -n $ns --type merge -p ({spec: {imageName: $previous_image}} | to json --raw) | complete)
 						if $put.exit_code != 0 { error make {msg: $"($waited.msg); putting back the database image ($previous_image) failed: ($put.stderr | str trim)"} }
+						# the patch only asks: the operator restarts the primary onto the old image, and whether it came back is said with the error
+						# the Lease is renewed just before the wait, and a Lease lost there (the renew throws) is said, not thrown over the error above
+						let back = (try { if $ns_lease != "" { nslease renew $ns $ns_lease }; wait-primary $app $ns $previous_image $node.waits.primary $ns_lease } catch {|e| {outcome: "error", msg: $e.msg} })
+						$after_put = if $back.outcome == "ready" {
+							$"; the database is back on ($previous_image)"
+						} else if $back.outcome == "stuck" {
+							$"; ($previous_image) was put back in the spec, and the old database pod is still stopping: the operator has not finished restarting onto it"
+						} else if $back.outcome == "error" {
+							$"; ($previous_image) was put back in the spec, but whether the database came back on it is unknown: ($back.msg)"
+						} else {
+							$"; it did not come back on ($previous_image) either: ($back.msg)"
+						}
 					} else if $verdict == "taken" {
 						print -e $"node: (stamp) the database did not come up on the new image, and another release holds the pronto-release Lease of ($ns): the image is not put back"
 					} else {
 						print -e $"node: (stamp) the database did not come up on the new image, and the pronto-release Lease of ($ns) could not be read: the image is not put back"
 					}
 				}
-				error make {msg: $waited.msg}
+				error make {msg: $"($waited.msg)($after_put)"}
 			}
 			if $ns_lease != "" { nslease renew $ns $ns_lease }
 			if $db_instances > 1 { wait-standbys $app $ns $db_image $db_instances $node.waits.standbys; if $ns_lease != "" { nslease renew $ns $ns_lease } }
@@ -1584,8 +1670,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 10. hooks
 			run-hooks $node.hooks.afterJobs $app_info.dir $node.context $ns $app --lease $ns_lease
 			# 11. roles, the service token
-			wait-roles $app $ns $node.waits.primary
-			let runtime_services = (runtime runtime-services $compose)
+			wait-roles $app $ns $node.waits.primary --also (if ("vector" in ($compose.services | columns)) { ["lake"] } else { [] })
+			let runtime_services = (runtime runtime-services $compose $facts)
 			let own = (render own-images $node)
 			if ($runtime_services | values | any {|r| $r.serviceToken }) or (($node.services? | default {} | columns) | is-not-empty) { apply-service-token $app $ns }
 			# 12. the Deployments: crud rolls after the schema Jobs even with an unchanged image
@@ -1593,7 +1679,7 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 			# 11b. what each Deployment reads is stamped on its pod template, so a changed Secret rolls the pods that read it
 			let oidc_written = if ($oidc | is-not-empty) { [(oidc-secret $app $ns $oidc)] } else { [] }
 			let digests = (secret-digests $ns $rolled $objects ($secrets | append $oidc_written) $node.waits.primary)
-			let stamped = (stamp-secret-hashes $rolled $digests)
+			let stamped = (stamp-dapr-config (stamp-secret-hashes $rolled $digests) $ns)
 			apply-objects $stamped $ns
 			ensure-replicas $quiesced $ns
 			let runtime_names = ($runtime_services | columns)
@@ -1601,9 +1687,12 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 				kubectl-ok rollout status $"deployment/($app)-($name)" -n $ns $"--timeout=($node.waits.rollout * 5)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
 			}
-			let components = ["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] }) | append $own | uniq
+			# Where the app runs events, upstream's own `rollouts` names what is waited on: vector beside its sidecar, the lake writer (which only vector dials) bare.
+			let has_events = ("vector" in ($compose.services | columns))
+			let rolled_out = if $has_events { runtime rollouts $runtime_names $meta.render.enabled true } else { {meshed: (["crud" "electric" "auth" "caddy"] | append ($runtime_names | where {|s| $s in ["ticker" "rclone-s3" "imgproxy"] }) | append (if $meta.render.enabled { ["render"] } else { [] })), bare: []} }
+			let components = ($rolled_out.meshed | append $own | uniq)
 			# the metrics export has no sidecar: its rollout alone
-			for d in ($components | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
+			for d in ($components | append $rolled_out.bare | each {|c| $"deployment/($app)-($c)" } | append (if ($node.metricsExport? | default null) != null { [$"deployment/($app)-metrics-export"] } else { [] })) {
 				print $"node: (stamp) waiting for ($d) rollout"
 				kubectl-ok rollout status $d -n $ns $"--timeout=($node.waits.rollout)s"
 				if $ns_lease != "" { nslease renew $ns $ns_lease }
@@ -1671,7 +1760,7 @@ def tenant-preflight [app_info: record, node: record, push_kubeconfig: string, -
 	tenant check-namespace $node
 	if $building {
 		tenant check-push-rights $node $push_kubeconfig --door=(not $check)
-		let work = (mktemp -d -t node-preflight.XXXXXX | str trim)
+		let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-preflight.XXXXXX | str trim)
 		try {
 			let have = (push with-remote-builder $work $node.tenant.buildkit {|builder| push platforms $builder })
 			if $node.environment.platform not-in $have { error make {msg: $"the tenants' buildkitd builds for ($have | str join ', '), not ($node.environment.platform)"} }
@@ -1749,7 +1838,7 @@ def release-tenant [app_info: record, tenant: string, host: string, push_kubecon
 	let facts = (render facts $app_info.dir)
 	check-release-refusals $facts
 	tenant-preflight $app_info $node $push_kubeconfig --check=$check --build=$build
-	let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+	let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
 	early-secret-check $app_info $node $compose $facts $services [] --tenant
 	let building = ((not $check) or $build)
 	# The registry's lease, as the push identity: no other release collects the registry's garbage under this release's pushes.
@@ -1787,6 +1876,46 @@ export def error-text [e: record]: nothing -> string {
 	let labels = ($e.details?.labels? | default [] | each {|l| $l.text? | default "" } | where {|t| $t != "" } | str join "; ")
 	let help = ($e.details?.help? | default "")
 	[$e.msg (if $labels != "" { $": ($labels)" } else { "" }) (if $help != "" { $" \(($help)\)" } else { "" })] | str join ""
+}
+
+# Whether the node's API answers through the KUBECONFIG in the environment: one request, 15 s at most (a tunnel whose ssh lives
+# but is hung answers nothing, and ssh's own check of its process does not see it).
+def api-answers []: nothing -> bool {
+	(^kubectl get --raw /readyz --request-timeout=15s | complete).exit_code == 0
+}
+
+# `body` run where the node's API answers: through the release's own tunnel (the KUBECONFIG in the environment) when it does, else
+# through one new tunnel of its own, opened once. A new tunnel whose API does not answer either fails the call, with no third try.
+def with-answering-api [node: record, body: closure]: nothing -> any {
+	if (api-answers) { return (do $body) }
+	print -e $"node: (stamp) the node's API does not answer through the release's tunnel: opening a new one, once"
+	tunnel with-tunnel $node.api $node.build {|again|
+		let kubeconfig = (tunnel kubeconfig $node.context $again.api)
+		try {
+			with-env {KUBECONFIG: $kubeconfig} {
+				if not (api-answers) { error make {msg: "the node's API does not answer through a new tunnel either"} }
+				do $body
+			}
+		} finally { rm -f $kubeconfig }
+	}
+}
+
+# The bookkeeping that follows a prune of a release that is live and whose own record is written (record-release): the collector's
+# lock freed after a failed prune, the release's registry lease deleted, the prune's outcome recorded. It is never a failure of the
+# release: what could not be done is answered, as text for the MAINTENANCE FAILED status (empty when all was done), and the
+# outcome is recorded with it. Every step runs over an API that answers (`with-answering-api`).
+export def settle-maintenance [node: record, lease: string, holder: string, failure: any, pending: string]: nothing -> string {
+	let steps = {||
+		# A lock the prune kept on purpose (its work may still run) is never freed here: it expires.
+		let lock = if $failure != null and not (registry lock-kept $failure) { try { registry lock-release $node.build $holder; null } catch {|e| $"the registry's collection lock ($holder) was not released: (error-text $e)" } } else { null }
+		let gone = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| $"the registry lease ($lease) was not released: (error-text $e)" } } else { null }
+		# The recorded text is cut to 500 characters: the prune's own error is cut first so the notes after it fit.
+		let found = ([(($failure | default "") | str substring 0..249) ($lock | default "") ($gone | default "")] | where {|t| $t != "" })
+		let unrecorded = (try { if ($found | is-not-empty) { record-prune $node ($found | str join "; ") } else { record-prune $node null $pending }; null } catch {|e| $"the prune's outcome could not be recorded: ($e.msg)" })
+		($found | append $unrecorded | compact | where {|t| $t != "" })
+	}
+	let notes = (try { with-answering-api $node $steps } catch {|e| [(($failure | default "") | str substring 0..249) $"the registry's bookkeeping was not done \(the collection lock, the release's lease, the prune's outcome\): ($e.msg)"] | where {|t| $t != "" } })
+	$notes | str join "; "
 }
 
 # A lease that could not be deleted because the release's tunnel died: kubectl through a dead tunnel cannot reach the node, and a
@@ -1954,12 +2083,15 @@ def main [
 					kubectl-ok delete namespace $node.namespace --ignore-not-found --wait=true
 				} else {
 					let secrets = (preflight $app_info $node $fwd --check=$check --adopt=$adopt --build=$build --schema-from $schema_from)
-					let services = (render build-services $compose $meta.render.enabled (render own-images $node))
+					let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
 					early-secret-check $app_info $node $compose $facts $services $secrets
 					# The registry's lease (a release, and a check that builds: both push): held while this release pushes and until it ends, so
 					# no other release collects the registry's garbage under its pushes (registry.nu).
 					let lease = if (not $check) or $build { registry lease-acquire $node.build $node.name $node.namespace } else { "" }
 					mut maintenance = ""
+					mut live = false
+					mut pruned: any = {failure: null, pending: ""}
+					let holder = (registry collector-name)
 					let body_failure = (try {
 						# 2. build, or placeholders for a check
 						renew-lease $node $lease --before-live
@@ -1974,31 +2106,36 @@ def main [
 						renew-lease $node $lease --before-live
 						release-app $app_info $node $meta $compose $facts $secrets $pushed --check=$check --adopt=$adopt --schema-from $schema_from
 						renew-lease $node $lease
-						# 16. prune: the release is live, so a failure here does not undo it; it is recorded beside the release
-						# (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed
+						# 16. prune: the release is live and its record written, so a failure here does not undo it: it is recorded beside
+						# the release (`--serving` reports it) and ends the command with a distinct status once the tunnel is closed. The
+						# bookkeeping after it (the lock, the lease, the record of the outcome) is `settle-maintenance`, below.
 						if not $check {
+							$live = true
 							mut pending = ""
-							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease); null } catch {|e|
+							let failure = (try { $pending = (registry prune $"127.0.0.1:($fwd.registry)" $node.build $lease --holder $holder); null } catch {|e|
 								print -e $"node: (stamp) MAINTENANCE FAILED: the node's registry was not pruned, the release is live: ($e.msg)"
 								$e.msg
 							})
-							let unrecorded = (try { record-prune $node $failure $pending; null } catch {|e| $e.msg })
-							if $unrecorded != null { error make {msg: $"the release is live, but the prune's outcome could not be recorded: ($unrecorded)"} }
-							$maintenance = ($failure | default "")
+							$pruned = {failure: $failure, pending: $pending}
 						}
 						null
 					} catch {|e| (error-text $e) })
 					# The lease goes whatever happened, and its release is checked (one left behind blocks the next collection for an
-					# hour) without turning a live release into a plain failure: a body that succeeded and a lease that stayed is
-					# "released, maintenance failed" (status 3, recorded); a body that failed and a lease that stayed say both.
-					let lease_failure = if $lease != "" { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
+					# hour) without turning a live release into a plain failure. A release that is live (`$live`, set after its own
+					# record was written in release-app) leaves the lock, the lease and the outcome to `settle-maintenance`: "released,
+					# maintenance failed" (status 3). A body that failed (nothing is live) says its lease too.
+					let lease_failure = if $lease != "" and not ($live and $body_failure == null) { try { registry lease-release $node.build $lease; null } catch {|e| release-lease-after-tunnel-death $node $fwd $lease (error-text $e) } } else { null }
 					if $body_failure != null {
 						error make {msg: (if $lease_failure != null { $"($body_failure); the registry lease ($lease) was not released either: ($lease_failure)" } else { $body_failure })}
 					}
 					if $lease_failure != null {
 						let why = $"the registry lease ($lease) was not released: ($lease_failure)"
-						$maintenance = (if ($maintenance | is-not-empty) { $"($maintenance); ($why)" } else { $why })
-						try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" }
+						$maintenance = $why
+						# a check released nothing: the live release's record says nothing of it, so no outcome is written there
+						if not $check { try { record-prune $node $maintenance } catch {|e| print -e $"node: (stamp) warning: that could not be recorded either: ($e.msg)" } }
+					}
+					if $live and $body_failure == null {
+						$maintenance = (settle-maintenance $node $lease $holder $pruned.failure $pruned.pending)
 					}
 					if ($maintenance | is-empty) { null } else { $maintenance }
 				}
@@ -2008,7 +2145,11 @@ def main [
 		}
 	})
 	if $maintenance_failure != null {
-		print -e $"node: (stamp) released, but the registry maintenance failed, which pronto-release records and --serving reports: ($maintenance_failure)"
+		if $check {
+			print -e $"node: (stamp) MAINTENANCE FAILED: the check released nothing, but its registry lease was left behind, which blocks the registry's maintenance for an hour: ($maintenance_failure)"
+		} else {
+			print -e $"node: (stamp) MAINTENANCE FAILED: released, but the registry maintenance failed, which pronto-release records, when that write landed, and --serving reports: ($maintenance_failure)"
+		}
 		exit 3
 	}
 }

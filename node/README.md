@@ -1,7 +1,7 @@
 # node
 
 The release of a pronto app onto the Contabo node's k3s: upstream pronto's manifests (the version the app
-pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1, v1.21.1, v1.22.0 to v1.28.3, v1.31.2 and v1.32.1 (module v1.29.0 names tool 1.28.2 and module v1.32.0 names 1.31.1, whose releases are the old ones: never pin them), and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
+pins, bonisoft3/pronto's CUE module v1.5.1, v1.7.0, v1.10.1, v1.11.1, v1.14.1, v1.15.1, v1.16.1, v1.17.1, v1.18.1, v1.19.9, v1.20.1, v1.21.1, v1.22.0 to v1.28.3, v1.31.2, v1.32.1, v1.34.1 and v1.36.1 (module v1.29.0 names tool 1.28.2, module v1.32.0 names 1.31.1, module v1.34.0 names 1.33.0 and module v1.36.0 names 1.35.0, whose releases are the old ones or unchecked: never pin them), and the runtime tools of `validated_pins`: an app's mise pins the tool its module's distribution config names, one release behind, so v1.7.0 runs under tool 1.6.0, v1.10.1 under 1.10.0, v1.11.1 under 1.11.0, v1.14.1 under 1.14.0 and v1.15.1 under 1.15.0, v1.16.1 under 1.16.0, v1.17.1 under 1.17.0, and v1.18.1 under 1.18.0; module v1.15.0 names 1.14.0, the previous runtime, so it can never match its own and apps pin v1.15.1), patched and released by an engine that lives in this repository,
 images built on the node's own buildkitd and pushed to the node's own registry, which the node pulls from.
 No kind, no second cluster, no Cloud Build, no Artifact Registry, no gcloud.
 
@@ -21,8 +21,13 @@ Mac (a runner, release-cron), never on the node; kubectl reaches the node's API 
 and closes itself (`tunnel.nu`: a free local port and a kubeconfig of each release's own, so releases running
 at once share nothing; one BatchMode login, never retried, because a failed login gets the Mac banned by the
 node's CrowdSec). The same ssh process carries two more forwards, to the node's operator buildkitd
-(`127.0.0.1:1234`) and its registry (`127.0.0.1:5000`), each to a free local port, never to 5000, which macOS's
-AirPlay receiver holds.
+(`127.0.0.1:1234`) and its registry (`127.0.0.1:5000`). The registry goes to a free local port, never to 5000, which macOS's
+AirPlay receiver holds. The buildkitd has no authentication, so another process on the Mac must not reach it: its forward is a
+unix socket (mode 0600) in a 0700 folder of the release's own, which keeps out the Mac's other users and whatever speaks only TCP (a process of the same user, another runner's job, can still dial it: that needs a separate account), under `RUNNER_TEMP` or the system's temp folder, which the buildx
+`remote` driver dials as `unix://` and which goes with the tunnel; the socket's path must fit a unix socket's 103 bytes and the folder's path holds no `:` or `%` (ssh splits a forward on the one and expands the other); a SIGTERM or SIGKILL of the engine leaves its ssh, log and folder until ssh ends. The API
+(TLS, client credentials) and the registry (crane has no unix socket transport) stay on ports: a local process at the registry cannot
+change what a release deploys (the digests of its own build, unless an app's Dockerfile builds FROM a movable tag in that registry), but can read every image, delete one (a later pull of it fails) and move tags;
+closing that needs registry authentication.
 
 The app pins in its mise the tools the engine runs: `kubectl`, `docker` (the CLI, never a
 daemon) with its compose plugin (`aqua:docker/compose`, linked into a docker config of the call's own), `buildx` (`aqua:docker/buildx@0.39.1`, whose binary aqua names `docker-cli-plugin-docker-buildx`; run against the node's buildkit v0.29 it loads aprende's 7,933-path context and builds database, crud, electric and auth with the digests 0.33.0 gave. Not older than 0.39.1 once Go 1.27 builds it: buildx sends a Dockerfile's COPY sources as gRPC header values, one per path, and Go 1.27's net/http refuses more than 500 of them, fixed in 0.39.1, so Homebrew's 0.38.0 and the official 0.39.0 lose the session with `PROTOCOL_ERROR` or `431`; 0.33.0, built with Go 1.25, also works; the engine takes the buildx whose folder is first on the PATH, so the pin wins over Homebrew's), `sops` (when it has a SOPS file) and
@@ -38,7 +43,7 @@ Write it into an app, byte for byte, with:
 <this repo>/bin/pronto-node --engine [--release-rule] <app-dir>...
 ```
 
-which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,restore}.nu` and `node/schema/node.cue` into
+which writes `node/{release,render,runtime,build,tunnel,push,registry,rollback,restore,layout}.nu` (layout.nu is `common/layout.nu`, a symlink here as build.nu is: where pronto wrote the door's Caddyfile, on either layout, for push.nu's door check) and `node/schema/node.cue` into
 each app and, with `--release-rule` only (PRONTO-1891: the rule takes over `./saytw release@k8s`, so an app that releases to the node
 another way, as Bonk Chess does through release-cron until P5-H, must not get it from a regeneration), merges a `release@k8s` rule into its
 `.say.json`. Without the flag `.say.json` is not touched, so an app that holds the rule keeps it (verify@k8s is the runtime's own: it checks the app's public address, from upstream 1.32 the k8s deployment's `domain` in config.json, which must equal the host the release serves, Node.hosts.production (a tenant's host for a tenant): a release refuses otherwise) (priority -1, stop: the same mechanism as the
@@ -90,7 +95,7 @@ that sets none gets upstream's render as it is, which the contract test holds):
   a bare `database: {}` leaves CloudNativePG's defaults and restarts nothing; `haSlots: false` is written with standbys.
   A login named for one of upstream's roles (postgres, streaming_replica, electric, authenticator) is refused. A `logins` entry is a managed role with a generated password in a Secret of its own
   (`<app>-<login>-db`, which also carries the `url` a service reads). `backup` is `backups` (one emitter, `#Backups`).
-  The release waits for the primary (`waits.primary`; a failure puts the old image back), then for every instance
+  The release waits for the primary (`waits.primary`; a failure puts the old image back, unless it is the image the database already had, and then waits for the old image again, up to `waits.primary` more plus an old pod's stop, so the release can take twice `waits.primary` to fail; the error says whether the database came back), then for every instance
   ready on the image (`waits.standbys`; a failure stops the release but leaves the image: the primary is serving).
 
 The app's own services, the blob plane and the metrics export are Deployments the engine adds beside upstream's (PRONTO-740 PP3):
@@ -139,8 +144,8 @@ preflight (the operators' versions equal `#Operators`, the CRDs, GatewayClass `e
 Secret; the node's builder and registry running and answering through the tunnel); build (`push.nu`, below); the release data (upstream's own helpers,
 `runtime.nu`) and CUE's render; the Namespace, then a server dry run of the rest, which stops the release
 on a rejection; SOPS Secrets and the OIDC Secret (extra); every object but the Deployments and Jobs; wait for
-the database's primary on its image (below: a database whose image and parameters both change is applied in two steps); `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder` (the initdb Job, on a database it already built, replays upstream's 005 to 008 and then every raw migration of the app's `rawMigrations`, by name from `.pronto/check-inputs.json`: `Node.replays`, filled by `render.nu`, each idempotent by the rule; PRONTO-2251); `hooks.afterJobs` (extra); the database's roles
-reconciled and the service token; the Deployments (crud always rolls) and their rollouts; the Dapr sidecar of
+the database's primary on its image (below: a database whose image and parameters both change is applied in two steps); `quiesce` and `hooks.beforeJobs` (extra, below); the Jobs in `jobOrder` (the initdb Job, on a database it already built, replays upstream's 005 to 008 and then every raw migration of the app's `rawMigrations`, by name from `.pronto/check-inputs.json`: `Node.replays`, filled by `render.nu`, each idempotent by the rule; PRONTO-2251; its script is handed to the kubelet with every `$` doubled, since the kubelet reads `$$` in a command as `$` and upstream's `DO $$` reached psql as `DO $` from pronto 1.32 on, and a script upstream already doubled, bonisoft3/pronto#31, is undoubled first so it is never doubled twice: node.cue `#TuneInitdb`); a raw migration the app names in `Node.replaysAfterMigrate` (its release.cue; upstream's `rawMigrations` entry takes only name and src) is left out of that loop and replayed by the `postmigrate` Job (node.cue `#PostMigrateJob`: the initdb Job's image and environment, `set -euo pipefail` and the same replay loop, between migrate and restate), so it has the last word over what the migrate Job's `CREATE OR REPLACE FUNCTION` files reset; a name that is no declared raw migration is refused (PRONTO-740); `hooks.afterJobs` (extra); the database's roles
+reconciled and the service token; the Deployments (crud always rolls; one whose pods read a Dapr Configuration, `dapr.io/config`, carries that Configuration's live uid and generation as `pronto.dev/dapr-config` on its pod template, so a Configuration that drifted and was put back by the release's own apply rolls the pods that started during the drift, and an unchanged one rolls nothing; a named Configuration the node does not have fails the release before the apply) and their rollouts; the Dapr sidecar of
 every pod; `retire` (extra); the ConfigMap `pronto-release` with `sha` (extra, what release-cron's `serving`
 reads). A failure at or after the objects puts back the quiesced Deployments' replicas, then, with `rollout undo`, only the Deployments whose revision
 moved (`rollback.nu`), and only while the release still holds the namespace's `pronto-release` Lease (`nslease.nu`: one release of a namespace at a time, taken before the first write, at least 1800 s, and twice the longest single wait (a Job, five rollouts, the primary, the standbys, `quiesce.seconds`) plus five minutes, without a renewal (renewed after every bounded wait, each hook and before the record; a hook has no time limit, so one that runs longer than the duration loses the Lease) and it is a dead release's to take over; ages are read against this Mac's clock, so engines must agree to within seconds (NTP), a refusal names its holder; a release killed with -9 leaves it for that long, so wait it out; a tenant's publisher Role must allow get, create, update, patch and delete on it, or the release says so and goes without); the database and a restated seed are not rolled back. The last step prunes the node's
@@ -189,6 +194,14 @@ localhost redirect, so release-cron's `google` probe of the public rc would stil
 
 Not done yet, refused with a message: the airlock, `TRUSTED_JWKS`. A tenant's release is below.
 
+**Events.** An app whose compose project runs `vector` (pronto's `meta.events`) is released with its Vector and the lake writer, from
+pronto 1.20 (a pin below it has neither in its render, and the app is refused). The release data carries `events: {}` as upstream's own does, the
+images of both are built, and upstream's objects pass as they are: Vector's Deployment (in the mesh), the lake's Service, NetworkPolicies and
+the writer's volume claim `<app>-lake` (`<app>-lake` is the one volume claim the node serves, and only for an app that runs events; any other claim upstream renders is still refused, and a tenant publisher writes none, so a tenant's
+release that runs events is refused). Step 12 waits as upstream's `rollouts` says (the engine calls it): Vector beside its Dapr sidecar, the lake writer
+without one. Step 11 also waits for the managed role `lake` the writer logs in as. A claim that exists is never resized (the node's
+local-path storage cannot): the preflight refuses a render that asks a live claim for another size, with nothing written.
+
 ### The door's Dapr API
 
 The door (caddy) dials its own Dapr sidecar for every upstream, and Dapr answers its own API paths (`/v1.0/metadata`,
@@ -209,7 +222,8 @@ the rest to the sidecar with a `dapr-app-id`, so `/img/v1.0/metadata` was a 500 
 [doorguard](../doorguard/README.md) plugin splices a block into the app's `docker/Caddyfile` at generate time that answers 404 for
 `/(crud|img|blobs|electric)/v1.0…` and `/v1.0-alpha1…` before any handler. The build only verifies it: a `docker/Caddyfile` without the
 block fails the build (`verify-door-guard` in `push.nu`), naming the plugin. The door check asks `/img` and `/blobs` (and
-`-alpha1`) and fails on anything but the door's own 404, a 5xx included.
+`-alpha1`) and fails on anything but the door's own 404, a 5xx included. The Caddyfile is read where pronto's writer put it, `docker/Caddyfile` or, from
+pronto 1.34, `.pronto/docker/Caddyfile` (`layout.nu`); an app that builds a door and has neither fails the build, closed (it passed unchecked before).
 
 The door listens on loopback unless `PRONTO_DOOR_BIND` says otherwise (PRONTO-669). doorguard also puts `bind {$PRONTO_DOOR_BIND:127.0.0.1 [::1]}`
 first in every site block of the Caddyfile, so a host stack (`launch`, `integrate@host`) is not readable from the LAN. A pod bound to
@@ -239,6 +253,12 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 - A release whose registry maintenance fails is live: the failure is recorded in `pronto-release` (`pruned`, `prune_error`),
   and the command ends with status 3 once its tunnel is closed. A prune stops before any deletion when a registry answers
   anything but 200 or 404 for an image the cluster names.
+  What follows the prune is bookkeeping of that maintenance, never of the release: the collector's lock freed after a failed prune (except one the prune kept on purpose, because its work may still run: that one expires), the
+  release's registry lease deleted and the outcome recorded. It runs once the release's own record is written, over an API that answers
+  (one request is asked through the release's tunnel first; if it does not answer, even with ssh alive, one new tunnel is opened, and a
+  second silence ends the bookkeeping). A step that fails is told in the status 3 message and in `prune_error` when that write lands;
+  none fails a release that is live. A lock or lease left behind only expires (a lock's hold is 600 s, a lease's 3600 s, and neither is
+  read as held once past it).
 
 ### Backups (`restore.nu`)
 
@@ -246,6 +266,10 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
 (production only, so a preview never archives into production's path). `nu node/restore.nu drill` takes a base
 backup now, restores it into the namespace `restore-drill` and compares every table's rows; `restore --to
 <namespace> [--target-time <ts>]` makes a recovery Cluster for a real incident.
+The lake's Parquet files are on the writer's volume, which no backup holds, while its catalog (the database `lake`) is in the database. So for an app that runs
+events a restore is refused unless given `--drop-lake`: it waits for the recovery Cluster and drops the restored `lake` database, which the next release makes
+again, empty. A restore is also refused when the Cluster still manages the role `lake` (a first release that failed leaves the database in the backups with no Deployment). `--drop-lake` touches the database only: the old Parquet
+files stay on the volume `<app>-lake`. Once the app runs on the recovered database and the new `lake` is made, clear them by hand (`kubectl exec deploy/<app>-lake -- sh -c 'rm -rf /lake/data/*'`, with the writer idle) so a fresh catalog does not sit beside orphan files.
 
 #### Two engine steps the server-side apply needs
 
@@ -366,7 +390,7 @@ helpers run for real (register-clients, which runs deno and writes to an issuer,
 data, its objects and its kubectl order equal upstream `main -e gke`'s, except the engine's declared patches
 and extra steps; a new pin is validated by adding it to `validated_pins` and fixing the engine before an app moves its own. `CONTRACT_PIN` picks the module under test (default: the newest pin),
 and ci runs it once for each shape of upstream's release: runtime 1.21.1's (the providers' names `auth-provider-environment` takes) and 1.28's (the deployment of `config.json`, named by `PRONTO_DEPLOYMENT`, or the only one on k8s;
-the release data then carries `auth.deployment`), and a third from 1.29 (module v1.31.2 on runtime 1.31.1: k8s/ is v1.29.0's from 1.29.0 to 1.31.2, and module v1.32.1 on runtime 1.32.0 holds the same shape with upstream's 1.32 changes, which the engine needed nothing for; its release is told the deployment's name, `--name`, which the contract test passes and the engine takes from `Node.name`, and the data carries `App.name`). Both older shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`).
+the release data then carries `auth.deployment`), and a third from 1.29 (module v1.31.2 on runtime 1.31.1: k8s/ is v1.29.0's from 1.29.0 to 1.31.2, and module v1.32.1 on runtime 1.32.0 holds the same shape with upstream's 1.32 changes, which the engine needed nothing for; its release is told the deployment's name, `--name`, which the contract test passes and the engine takes from `Node.name`, and the data carries `App.name`). From 1.34 (module v1.34.1 on runtime 1.34.0; 1.33.x was not checked) upstream's release replaces the migrate service's `PRONTO_DEPLOYMENT`, which compose gives an app that declares flags as `dev`, with the deployment it runs as; the engine does the same for every pin (`render.nu`'s `release-data`, refusing the release where no deployment can be determined, never leaving `dev`), and the contract test's `flagged` fixture holds it. From 1.36 (module v1.36.1 on runtime 1.36.0; module v1.36.0 names 1.35.0 and 1.35.x was not checked) upstream doubles every `$` of the initdb Job's script itself (`#Verbatim`), which the engine's `#TuneInitdb` reads as already doubled, tunes and doubles once; the contract test compares both doubled. Upstream's `runtime-services` also takes the facts and leaves out `hostOnlyServices` (and services scaled to 0), which the engine passes from 1.36 (`runtime.nu`'s `has-host-only-services`). Both older shapes are held by release_test.nu too (`PRONTO_RUNTIME_1_28`).
 
 **The namespace patch (1.29 on).** `#ReleaseSpec.namespace` is always `name`, so the App can no longer say the release's namespace: a preview's (`<app>-rc`) or a Studio tenant's. The engine renders upstream's objects in the App's namespace and moves them to `Node.namespace` (node.cue's `#Manifests`, `rehome`): every object in the App's namespace and the Namespace named after it, never an object's name (the rc keeps the Secrets and a tenant its databases). It applies only where `App.namespace == App.name`; an App that still says `namespace: Node.namespace` (upstream before 1.29, a preview or tenant release.cue written for it) is not touched, and an object in any other namespace stays there and is refused (`is in namespace ..., not ...`). Inside the specs, `.<ns>.svc` addresses and `kubernetes.io/metadata.name` label values naming the App's namespace are rewritten to the release's, and an object that still names the App's namespace in another form (a `namespace` field, a `namespaces` list, an `In` matchExpressions on the label, a short `<x>.<ns>` address) is refused, so an rc or a tenant is never pointed at production's. `refuse` (release.nu) accepts both. The engine never calls upstream's `named-as`: the node rule sets no `PRONTO_DEPLOYMENT`, and `.pronto/cluster.json`'s `deploymentNames` (the fixtures carry them, for the contract test's run of upstream) are only read by upstream's. The contract test undoes the move as a declared patch in the preview variant. On 1.28 the deployment's broker (`identity.broker`) is where the clients are registered, so it is held to a tenant's issuer list as an `IDENTITY_BROKER_ISSUER`; a dev-tier deployment is never inferred; and the broker of the deployment's section is the one registered even where `Node.auth.oidc` names an issuer (the service reads its broker from the configuration its image holds, which the engine cannot read, so the two must agree: generate writes both).
 

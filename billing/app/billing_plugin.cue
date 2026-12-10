@@ -228,7 +228,7 @@ code: state: migrations: "\(_billingGrantsMigration)": operations: [{sql: up: ""
 
 // The free trial (billing.trial), kept apart from billing_01's tables so an app that offers
 // none has them all the same and nothing reads them. Only the service writes it, as the broker's
-// entitlements are written. This migration is what production applied on 2026-11-07, byte for byte:
+// entitlements are written. This migration is what production applied, byte for byte:
 // an applied pgroll migration is never edited (pgroll skips a name it has applied, so an edit reaches
 // a fresh database and never the live one: PRONTO-2395). Its ask wrote the consent into the trial's own
 // row, which a second ask overwrote; _billingTrialTicketMigration (below) replaces it.

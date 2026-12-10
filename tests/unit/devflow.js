@@ -4,13 +4,14 @@
 // code under test is devflow/suggestions.ts and devflow/queue.ts, on this Board, and devflow/alerts.ts (tests/unit/devflow_alerts.cue, `queue.alertsRuns`).
 import { approve, inboxSteps, inboxStatus, show, suggestionLines } from '../../devflow/suggestions.ts';
 import { flowReadsOf } from '../../devflow/flowread.ts';
-import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf } from '../../devflow/queue.ts';
+import { contextOf, file as fileIssue, flowStatus, issueEvents, pull as pullIssue, queueFactsOf, start as startIssue, status as statusOf, wait as waitIssue } from '../../devflow/queue.ts';
 import { alertLines, watchAlerts } from '../../devflow/alerts.ts';
 import * as run from '../../intents/run.ts';
-import { bottlenecks, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
+import { bottlenecks, guardText, leadStages, prFactsOf, prMachine, reachedKeys, workflowJson } from '../../devflow/flow.js';
 import { callerDirOf, repoDirOf } from '../../devflow/caller.ts';
 import { prLines } from '../../devflow/prs.ts';
-import { whyPrData, whyPrLines } from '../../devflow/now.ts';
+import { nowData, nowLines, whyPrData, whyPrLines } from '../../devflow/now.ts';
+import { readUsage, usageFile, usageVerb } from '../../devflow/usage.ts';
 import { decideForTest, guardFactsForTest, issueReplay, prReplay, releaseReplay } from '../../devflow/replay.js';
 import { tokenOf } from '../../devflow/spec.ts';
 import { Plane, tripBreaker } from '../../devflow/plane.ts';
@@ -24,7 +25,7 @@ import { marksOf } from '../../devflow/replay.js';
 // The one more try after a 5xx waits no time in the cases.
 retryDelay.ms = 0;
 import { doraFrom } from '../../devflow/flowsnap.ts';
-import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, workflowFull, workflowMd } from '../../devflow/render.js';
+import { blockOf, flowHtml, pathOk, quotesMissing as renderQuotesMissing, quotesOf, withoutBlock, prDiagram, journeyDiagram, workflowFull, workflowMd } from '../../devflow/render.js';
 
 const GROUPS = { Backlog: 'backlog', Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', Cancelled: 'cancelled' };
 const SPEC = [
@@ -47,8 +48,10 @@ function flowOf(seed) {
     roles: { backlog: 'Backlog', refine: 'Refine', ready: 'Ready', implementing: 'Implementing', review: 'Review', merged: 'Merged', live: 'Live', done: 'Done', cancelled: 'Cancelled' },
     states: SPEC,
     team: { featureEngineers: 3, ...(seed.team ?? { engineers: 6, sre: 1, architect: 1, product: 1 }) },
+    usage: { stages: [{ from: 70, engineers: 3 }, { from: 85, engineers: 0 }], pace: { points: 10, engineers: 3 }, staleHours: 3, contextTokens: 120000 },
     infra: ['infra'],
     design: ['design'],
+    released: seed.released ?? ['aprende'],
     priorities: { P0: { plane: 'urgent' }, P1: { plane: 'high' }, P2: { plane: 'medium' }, P3: { plane: 'low' } },
     queue: { starvingDays: seed.starvingDays ?? 3, mergedDays: 7, order: seed.order ?? 'ready', jump: seed.jump ?? ['P0', 'P1'], childrenAtUmbrella: seed.childrenAtUmbrella ?? false },
     stuckHours: 6,
@@ -89,6 +92,7 @@ function boardOf(seed) {
   const modules = (seed.modules ?? ['aprende']).map((m) => ({ id: `m-${m}`, name: m }));
   const modIssues = {};
   const comments = {};
+  const linked = {};
   const issues = { 'p-acme': [], 'p-sugest': [] };
   const addInbox = (withStates) => {
     projects.push({ id: 'p-sugest', name: 'Suggestions', identifier: 'SUGEST' });
@@ -104,11 +108,12 @@ function boardOf(seed) {
   for (const i of seed.issues ?? []) {
     issues['p-acme'].push({
       id: `i-acme-${i.seq}`, name: i.name ?? `issue ${i.seq}`, sequence_id: i.seq, state: `s-acme-${i.state ?? 'Backlog'}`, priority: i.priority ?? 'none', project: 'p-acme',
-      created_at: i.created, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
+      created_at: i.created, description_html: i.html, parent: i.parent ? `i-acme-${i.parent}` : undefined, completed_at: i.completed, updated_at: i.updated ?? '2026-11-01T00:00:00Z', labels: [...(i.bug ? ['l-bug'] : []), ...(i.wait ? ['l-wait'] : []), ...(i.feature ? ['l-feature'] : []), ...(i.hold ? ['l-hold'] : [])],
     });
     moves[`i-acme-${i.seq}`] = [...(i.ready ? [{ to: 's-acme-Ready', at: i.ready }] : []), ...(i.moves ?? []).map((m) => ({ to: `s-acme-${m.state}`, at: m.at, ...(m.from ? { from: `s-acme-${m.from}` } : {}) }))];
     if (i.comments) comments[`i-acme-${i.seq}`] = i.comments.map((c) => ({ ...c }));
     if (i.module) (modIssues[i.module] ??= []).push(`i-acme-${i.seq}`);
+    for (const url of i.links ?? []) (linked[`i-acme-${i.seq}`] ??= []).push({ url });
   }
   for (const i of seed.items ?? []) {
     issues['p-sugest'].push({ id: `i-sugest-${i.seq}`, name: i.title, sequence_id: i.seq, state: `s-sugest-${i.state ?? 'Suggested'}`, priority: 'none', description_html: i.html, created_at: i.created, project: 'p-sugest' });
@@ -168,10 +173,11 @@ function boardOf(seed) {
       hit.state = state;
       return { ...hit };
     },
-    links: () => {
+    links: (_p, iid) => {
       if (seed.failLinks) throw new Error('plane GET links: 500');
-      return [];
+      return [...(seed.links?.[iid] ?? []).map((url) => ({ url })), ...(linked[iid] ?? []).map((l) => ({ ...l }))];
     },
+    link: (_p, iid, url) => { write('link', iid, url); (linked[iid] ??= []).push({ url }); },
     // The cycle calls are logged too: a case can say that none was made.
     cycles: () => { write('cycles'); return (seed.cycles ?? []).map((c, n) => ({ id: `c-${n}`, name: c.name })); },
     cycleIssues: (_p, c) => { write('cycleIssues'); return issues['p-acme'].filter((i) => (seed.cycles?.[Number(c.slice(2))]?.issues ?? []).includes(i.sequence_id)).map((i) => ({ ...i })); },
@@ -252,7 +258,7 @@ export async function pulls(seed, lane, n, session = undefined) {
   const f = boardOf(seed);
   const flow = flowOf(seed);
   const now = new Date(seed.now);
-  const ctx = await contextOf(f.board, flow, 'p-acme');
+  const ctx = await contextOf(f.board, flow, 'p-acme', true, seed.reading ?? null);
   const started = [];
   let error = null;
   try {
@@ -267,11 +273,32 @@ export async function pulls(seed, lane, n, session = undefined) {
   return { started, error, said, writes: f.take() };
 }
 
+/** `wait` of one issue on the seed's board (devflow/queue.ts wait) under a fake GitHub: `gh` `{repo, repoError, merged, open}` says the repository's name (acme/repo),
+ * the error `gh repo view` fails with, whether the pull request is merged, and which linked ones are still open (`open`, a list of addresses). What it said, the error, the issue's state and
+ * labels afterwards, the addresses linked to it and every write the board logged. */
+export async function waited(seed, key, url, gh = {}) {
+  seed = { now: DEFAULT_NOW, ...seed };
+  const f = boardOf(seed);
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const fake = { repo: () => (gh.repoError ? Promise.reject(new Error(gh.repoError)) : Promise.resolve(gh.repo ?? 'acme/repo')), merged: () => Promise.resolve(gh.merged ?? true), open: (u) => Promise.resolve((gh.open ?? []).includes(u)) };
+  let lines = [];
+  let error = null;
+  try {
+    lines = await waitIssue(f.board, ctx, key, url, fake);
+  } catch (e) {
+    error = e.message;
+  }
+  const hit = f.issues['p-acme'].find((i) => `ACME-${i.sequence_id}` === key);
+  const state = f.states['p-acme'].find((s) => s.id === hit.state).name;
+  const links = (await f.board.links('p-acme', hit.id)).map((l) => l.url);
+  return { lines, error, state, labels: hit.labels, links, said: (f.comments[hit.id] ?? []).map((c) => c.html), writes: f.take() };
+}
+
 /** `start` of one issue on the seed's board: what it answered and every write the board logged. */
 export async function starts(seed, key, claim = false, session = undefined) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
-  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme');
+  const ctx = await contextOf(f.board, flowOf(seed), 'p-acme', true, seed.reading ?? null);
   let error = null;
   let o = {};
   try {
@@ -339,6 +366,119 @@ export function workflowMdDrift() {
   return { same: file === workflowFull(workflowJson()) };
 }
 
+/** Whether devflow/pr-machine.md is what `prDiagram` renders from the PR machine (workflow_pr.json). */
+export function prDiagramDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/pr-machine.md', import.meta.url));
+  return { same: file === prDiagram(prMachine()) };
+}
+
+/** The mermaid of the PR machine against its states: one `s<i>` node for each state, in order, named and classed by its actor; the chain of diamonds `d<i>` in the
+ * same order (the first from `start`, each next from the one before on `no`, the last state straight from the last diamond on `no`); and each diamond's guards (`guardText` of the state's `when`, joined by ` | `, escaped here on its own). */
+export function prDiagramShape() {
+  const m = prMachine();
+  const text = prDiagram(m);
+  const lines = text.split('\n');
+  const n = m.states.length;
+  const esc = (x) => x.replace(/#/g, '#35;').replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\|/g, '#124;').replace(/\{/g, '#123;').replace(/\}/g, '#125;');
+  const nodes = m.states.map((s, i) => lines.some((l) => l.startsWith(`  s${i}["`) && l.includes(`${s.name}<br/>${s.actor}"]:::${s.actor}`)));
+  const chain = lines.filter((l) => /^ {2}(start|d\d+)( -- no)? --> d\d+\{/.test(l)).map((l) => /--> (d\d+)\{/.exec(l)[1]);
+  const yes = lines.filter((l) => / -- yes --> s\d+$/.test(l)).map((l) => l.trim());
+  const last = lines.filter((l) => l.includes(` -- no --> s${n - 1}`));
+  const fences = lines.filter((l) => l === '```mermaid' || l === '```').length;
+  return {
+    states: n,
+    allNodes: nodes.every(Boolean),
+    nodeLines: lines.filter((l) => /^ {2}s\d+\["/.test(l)).length,
+    chain: chain.join(','),
+    wantChain: Array.from({ length: n - 1 }, (_, i) => `d${i}`).join(','),
+    yes: yes.length === n - 1 && yes.every((l, i) => l === `d${i} -- yes --> s${i}`),
+    last: last.length === 1 && last[0].trim() === `d${n - 2} -- no --> s${n - 1}`,
+    fences,
+    heading: lines.includes('flowchart TD'),
+    noStepFactsUnderStates: !lines.some((l) => /^ {2}n\d+\[/.test(l) && m.stepFacts.some((f) => l.split('"')[1].split('<br/>').some((x) => x.split(' ')[0] === f))),
+    stepFactsNote: lines.includes(`  steps["any open state: ${m.stepFacts.join(', ')}"]:::note`),
+    guards: m.states.slice(0, -1).every((s, i) => lines.some((l) => l.startsWith(`  ${i === 0 ? 'start --> ' : `d${i - 1} -- no --> `}d${i}{`) && l.endsWith(`{"${esc(s.when.map(guardText).join(' | '))}"}`))),
+    stepFactsOnce: lines.filter((l) => l.startsWith('  steps["any open state: ')).length === 1,
+  };
+}
+
+/** Whether devflow/journey.md is what `journeyDiagram` renders from workflow.json. */
+export function journeyDrift() {
+  const file = Deno.readTextFileSync(new URL('../../devflow/journey.md', import.meta.url));
+  return { same: file === journeyDiagram(workflowJson()) };
+}
+
+/** The `implementing` sub-machine of the lane: its step names in order, each step's actor, `when` and source present, every `next` a step, the steps in --full, the compact line, and the journey's inner states and edges. */
+export function implementingSteps() {
+  const w = workflowJson();
+  const st = w.lane.states.implementing;
+  const names = Object.keys(st.steps);
+  const j = journeyDiagram(w).split('\n');
+  const full = workflowFull(w);
+  const compact = workflowMd(w);
+  const idOf = (n) => `Lane_implementing_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  return {
+    order: names.join(','),
+    noSrc: names.filter((n) => !st.steps[n].src || !(st.steps[n].src.quote ?? st.steps[n].src.says)).length,
+    noActor: names.filter((n) => !st.steps[n].actor || !st.steps[n].when).length,
+    badNext: names.filter((n) => st.steps[n].next.some((x) => !names.includes(x))).length,
+    exits: st.stepExits.join(','),
+    inFull: names.filter((n) => !full.includes(`**${n}** (`)).length,
+    compactLine: compact.includes(`Implementing steps: ${names.join(', ')};`),
+    journeyStates: names.filter((n) => !j.includes(`      state "${n}" as ${idOf(n)}`)).length,
+    journeyEdges: names.flatMap((n) => st.steps[n].next.map((x) => `      ${idOf(n)} --> ${idOf(x)}`)).filter((l) => !j.includes(l)).length,
+    journeyEntry: j.includes(`      [*] --> ${idOf(names[0])}`),
+    journeyExit: names.filter((n) => st.steps[n].next.length === 0).every((n) => j.includes(`      ${idOf(n)} --> [*]`)) && j.filter((l) => l.endsWith(' --> [*]') && l.startsWith('      Lane_implementing_')).length === 1,
+    journeyComposite: j.includes('    state Lane_implementing {'),
+  };
+}
+
+/** The journey against workflow.json: a state for each issue state (the machine's `issue.moves` states and ends), each of the three done kinds named in the legend and on a transition into
+ * `done`, a state for each lane and release state, the pull request one state with a note of its guards in order and no inner arrow, one transition for each pair, `done` the only state to the end, each cross link's keys present in the JSON, and `journeyDiagram` refusing a JSON that lacks one. */
+export function journeyShape() {
+  const w = workflowJson();
+  const text = journeyDiagram(w);
+  const lines = text.split('\n');
+  const has = (l) => lines.includes(l);
+  const idOf = (p, n) => `${p}_${n.replace(/[^A-Za-z0-9]/g, '_')}`;
+  const comps = w.journey.composites;
+  const inner = (c) => (c.machine && !Array.isArray(w[c.machine].states) ? Object.keys(w[c.machine].states) : []);
+  const broken = JSON.parse(JSON.stringify(w));
+  delete broken.release.states;
+  let threw = false;
+  try {
+    journeyDiagram(broken);
+  } catch (e) {
+    threw = /release\.states/.test(e.message);
+  }
+  const edgeLines = lines.filter((l) => /^ {2}\w+ --> \w+: /.test(l));
+  const intoDone = edgeLines.filter((l) => / --> i_done: /.test(l));
+  const ids = lines.filter((l) => /^ *state "/.test(l)).map((l) => /as (\w+)$/.exec(l)[1]);
+  const kindLabel = (k) => w.issue.doneKinds[k] && (k === 'flip' ? 'flipped' : `${k === 'merge' ? 'merged' : 'released'} (${k})`);
+  return {
+    fences: lines.filter((l) => l === '```mermaid' || l === '```').length,
+    stateDiagram: has('stateDiagram-v2'),
+    issueStates: w.issue.roles.filter((n) => !has(`  state "${n}" as i_${n}`)),
+    doneKinds: Object.keys(w.issue.doneKinds).filter((k) => !text.includes(`- **${k}**: ${w.issue.doneKinds[k].says}`) || !intoDone.some((l) => l.split(': ')[1].split(' / ').includes(kindLabel(k)))),
+    flipEnds: intoDone.some((l) => l.includes('flipped')),
+    innerMissing: comps.flatMap((c) => inner(c).filter((n) => !has(`    state "${n}" as ${idOf(c.id, n)}`))),
+    innerEdges: comps.flatMap((c) => inner(c).flatMap((n) => (w[c.machine].states[n].next ?? []).map((m) => `    ${idOf(c.id, n)} --> ${idOf(c.id, m)}`))).filter((l) => !has(l)),
+    idsUnique: ids.length === new Set(ids).size,
+    compMissing: comps.filter((c) => !has(`  state "${c.label}" as ${c.id}`)).map((c) => c.id),
+    prNote: w.pr.states.length > 0 && has(`    guards, first that holds: ${w.pr.states.map((s) => s.name).join(', ')}`) && has('    detail: pr-machine.md'),
+    prInner: lines.filter((l) => /PullRequest_/.test(l)).length,
+    boardMoves: w.journey.boardMoves.filter((m) => !lines.some((l) => l.endsWith(`i_${m.from} --> i_${m.to}: ${m.says}`))).length,
+    oneEdgePerPair: edgeLines.length - new Set(edgeLines.map((l) => l.split(': ')[0])).size === 0,
+    flipOut: lines.filter((l) => /^ {2}Flip --> /.test(l)),
+    doneOut: lines.filter((l) => /^ {2}i_done --> /.test(l)),
+    links: w.journey.links.length,
+    linksMissing: w.journey.links.filter((l) => l.keys.some((k) => k.split('.').reduce((x, q) => (x == null ? undefined : x[q]), w) === undefined)).length,
+    threw,
+    heading: lines[0] === '# The journey of a piece of work',
+    link: text.includes('(pr-machine.md)'),
+  };
+}
+
 /** The compact section against the machines: its words; the exact `States:` line of each machine; and, inside each
  * machine's own `### ` section only, every rule, prohibition and PR check it lacks (its `short`, else its whole text
  * without parentheticals); the Owner ask line's marker, settle, kinds and never-asked list; the intro's commands; a
@@ -385,7 +525,7 @@ export function workflowMdCompact() {
     ['Owner asks (notify)', 'never waits for an answer'], ["Lane (one session's turn)", 'until it is green'], ['Incident (Cloud Monitoring)', 'does not close its issue'], ['Incident (Cloud Monitoring)', 'is filed again once a complete run has seen it clear'], ['Owner asks (notify)', 'never on an agent'], ['Owner asks (notify)', "their exact words"], ['Pull request', 'even when every other check passed'],
   ];
   return {
-    under: md.split(/\s+/).filter(Boolean).length < 1500,
+    under: md.split(/\s+/).filter(Boolean).length < 1650,
     missingStateLines: stateLines.filter((l) => !lines.includes(l)),
     missing,
     askMissing,
@@ -444,11 +584,13 @@ export async function filed(seed, flags) {
 
 /** `status` as the verb runs it (devflow/queue.ts status), `runs` times on one board with the cache the verb
  * keeps between runs; the git and gh probes answer nothing. Each run: the lines printed in order, the JSON,
- * the failures, every request the board served (and its activity and links reads among them) and the writes. */
+ * the failures, every request the board served (and its activity and links reads among them), the writes and the pull request addresses it asked `pr` about. The seed's `links` `{issue id: [urls]}` are the board's links, `prRead` `{url: what prStateOf says}` (a url
+ * not in it reads as not open) and `commit` the newest commit time of every key. */
 export async function statusRuns(seed, runs = 1) {
   seed = { now: DEFAULT_NOW, ...seed };
   const f = boardOf(seed);
-  const flow = flowOf(seed);
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: [] } } };
+  const asked = [];
   const kept = new Map();
   const cache = { get: (k) => kept.get(k), set: (k, v) => kept.set(k, v), save: () => {} };
   const out = [];
@@ -456,7 +598,7 @@ export async function statusRuns(seed, runs = 1) {
     for (const k of Object.keys(f.served)) delete f.served[k];
     const lines = [];
     const res = await statusOf(f.board, flow, 'p-acme', {
-      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), pr: () => Promise.resolve(null), lastCommit: () => Promise.resolve(null), print: (l) => lines.push(l),
+      now: () => new Date(seed.nows?.[r] ?? seed.now), cache, flowLine: () => seed.flowLine ?? null, inbox: f.inboxId(), usage: seed.reading ?? null, pr: (url) => { asked.push(url); return Promise.resolve(seed.prRead?.[url] ?? { read: true, pr: null }); }, lastCommit: () => Promise.resolve(seed.commit ?? null), print: (l) => lines.push(l),
     });
     for (const t of (seed.touches ?? []).filter((x) => x.after === r)) {
       const i = f.issues['p-acme'].find((x) => x.sequence_id === t.seq);
@@ -464,7 +606,8 @@ export async function statusRuns(seed, runs = 1) {
       i.updated_at = t.updated;
       if (t.move) f.moves[i.id].push({ to: `s-acme-${t.move.state}`, at: t.move.at });
     }
-    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, reads: f.served.comments ?? 0, writes: f.take() });
+    out.push({ lines, json: res.json, failures: res.failures, requests: Object.values(f.served).reduce((a, b) => a + b, 0), activity: f.served.stateMoves ?? 0, links: f.served.links ?? 0, reads: f.served.comments ?? 0, writes: f.take(), asked: [...asked] });
+    asked.length = 0;
   }
   return out;
 }
@@ -571,7 +714,7 @@ export function eventsJsonSame(exported) {
 export function eventShape(events) {
   const data = JSON.parse(Deno.readTextFileSync(new URL('../../devflow/events.json', import.meta.url)));
   const states = prMachine().states.map((s) => s.name);
-  const ints = ['round', 'p2Unfiled', 'greenMin'];
+  const ints = ['round', 'reviews', 'p2Unfiled', 'greenMin'];
   const facts = [...Object.keys(data.domains), ...ints];
   const kinds = ['push', 'check', 'comment', 'label', 'automerge', 'draft', 'base', 'merge', 'close', 'deadline'];
   const out = [];
@@ -1449,7 +1592,14 @@ export function wantedRuns(events, now, days, probes) {
 const MCP_REPOS = ['acme/app', 'acme/web'];
 const MCP_SECRET = 'tok-secret-0123456789';
 
-/** A gh that answers the reads the server makes from `opts` (`prs` the open pull requests of each repository, `ghErr` an error text every call fails with) and records each call. */
+/** What `gh pr view` answers for a pull request of a `kind` (`green`: open, ci passed, auto-merge armed; `red`: a check failed; `unarmed`: no auto-merge; `closed`: merged), `over` laid on it. */
+function viewOf(kind = 'green', over = {}) {
+  const hex = 'a'.repeat(40);
+  const run = [{ name: 'ci', status: 'COMPLETED', conclusion: kind === 'red' ? 'FAILURE' : 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }];
+  return { state: kind === 'closed' ? 'MERGED' : 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: run, autoMergeRequest: kind === 'unarmed' ? null : { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...over };
+}
+
+/** A gh that answers the reads the server makes from `opts` (`prs` the open pull requests of each repository, `kinds` `{owner/repo#n: kind}` how each pull request views (`viewOf`, or `unread`: gh cannot read it), `ghErr` an error text every call fails with) and records each call. */
 function mcpGh(opts, calls) {
   // deno-lint-ignore require-await -- a fake gh answers at once, as the real one's promise would
   return async (args) => {
@@ -1458,8 +1608,10 @@ function mcpGh(opts, calls) {
     if (args[0] === 'pr' && args[1] === 'list') return { ok: true, err: '', out: JSON.stringify(((opts.prs ?? {})[args[args.indexOf('--repo') + 1]] ?? []).map((number) => ({ number }))) };
     if (args[0] === 'pr' && args[1] === 'view') {
       if (opts.viewFails && String(args[2]).startsWith('https://')) return { ok: false, out: '', err: 'gh: no such pull request\n' };
-      const hex = 'a'.repeat(40);
-      return { ok: true, err: '', out: JSON.stringify({ state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', baseRefName: 'main', headRefOid: hex, updatedAt: '2026-11-17T14:00:00Z', title: 'SECRET PR TITLE', headRefName: 'feat/secret-branch', labels: [], author: { login: 'someone' }, files: [], changedFiles: 1, isCrossRepository: false, statusCheckRollup: [{ name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-17T13:00:00Z' }], autoMergeRequest: { enabledAt: '2026-11-17T13:30:00Z' }, commits: [], ...(opts.view ?? {}) }) };
+      const at = String(args[2]).startsWith('https://') ? /github\.com\/(.+)\/pull\/(\d+)$/.exec(args[2]) : [null, args[args.indexOf('--repo') + 1], args[2]];
+      const kind = opts.kinds?.[`${at?.[1]}#${at?.[2]}`];
+      if (kind === 'unread') return { ok: false, out: '', err: 'gh: no such pull request\n' };
+      return { ok: true, err: '', out: JSON.stringify(viewOf(kind, opts.view)) };
     }
     if (args[0] === 'api' && args.includes('--paginate')) return { ok: true, err: '', out: '' };
     // The pull request's timeline (opts.timeline: the pullRequest object of the answer), for the history `why` replays.
@@ -1755,37 +1907,108 @@ export async function mcpFlowRun(seed, steps) {
   return out;
 }
 
-/** `board.ts why <KEY>` run as a process (the way a session runs it) on a copy of this repository's flow, a fake Plane that answers in the process's own `fetch` (a preload) with one Implementing issue and no link, no gh (nothing is linked) and a
- * directory that is no git repository: its exit code and what it printed. */
-export function whyIssueCli(key) {
+/** `board.ts why <KEY>` run as a process (the way a session runs it) on a copy of this repository's flow, a fake Plane that answers in the process's own `fetch` (a preload, which also fixes the clock at the seed's `now`) with one Implementing issue
+ * (updated 2026-11-16 10:00 UTC) and the links of `spec.links` (urls), a fake `gh` first on PATH that answers each `pr view` as `spec.kinds` `{owner/repo#n: kind}` says (`viewOf`; `unread` fails, a pull request not named is no pull request) and logs every address it is asked of, and a
+ * directory that is no git repository (`spec.json`: with --json, the JSON parsed), or with `spec.commit` a git repository with a branch of the issue's key whose newest commit is that time: its exit code, what it printed and the pull request addresses gh was asked of. */
+export function whyIssueCli(key, spec = {}) {
   const dir = Deno.makeTempDirSync();
   try {
     Deno.mkdirSync(`${dir}/repo/devflow`, { recursive: true });
+    Deno.mkdirSync(`${dir}/bin`);
+    Deno.mkdirSync(`${dir}/gh`);
     Deno.copyFileSync(new URL('../../devflow/devflow.cue', import.meta.url), `${dir}/repo/devflow/devflow.cue`);
+    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache`, PATH: `${dir}/bin:${Deno.env.get('PATH')}`, GH_FAKE: `${dir}/gh` };
+    if (spec.commit) {
+      const git = (...args) => { const r = new Deno.Command('git', { args: ['-C', `${dir}/repo`, '-c', 'commit.gpgsign=false', ...args], env: { ...env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: spec.commit, GIT_COMMITTER_DATE: spec.commit }, stdout: 'null', stderr: 'piped' }).outputSync(); if (!r.success) throw new Error(new TextDecoder().decode(r.stderr)); };
+      git('init', '-q');
+      git('checkout', '-q', '-b', 'feat/pronto-1-work');
+      git('commit', '-q', '--allow-empty', '-m', 'x');
+    }
+    const kinds = Object.entries(spec.kinds ?? {});
+    for (const kind of new Set(kinds.map(([, k]) => k).filter((k) => k !== 'unread'))) Deno.writeTextFileSync(`${dir}/gh/${kind}.json`, JSON.stringify(viewOf(kind)));
+    Deno.writeTextFileSync(`${dir}/gh/kinds`, kinds.map(([ref, kind]) => `https://github.com/${ref.replace('#', '/pull/')}\t${kind}\n`).join(''));
+    Deno.writeTextFileSync(`${dir}/bin/gh`, `#!/bin/sh
+if [ "$1 $2" = "pr view" ]; then
+  case "$3" in https://*) url="$3" ;; *) url="https://github.com/$5/pull/$3" ;; esac
+  echo "$url" >> "$GH_FAKE/asked"
+  kind=$(grep -F "$url	" "$GH_FAKE/kinds" | cut -f2)
+  if [ -z "$kind" ] || [ "$kind" = unread ]; then echo "gh: no such pull request" >&2; exit 1; fi
+  cat "$GH_FAKE/$kind.json"
+  exit 0
+fi
+if [ "$1" = api ]; then case "$2" in *comments*|*files*) exit 0 ;; esac; fi
+echo "gh: no network" >&2
+exit 1
+`, { mode: 0o755 });
     Deno.writeTextFileSync(`${dir}/plane.js`, `
+const FIXED = Date.parse(${JSON.stringify(spec.now ?? DEFAULT_NOW)});
+const RealDate = Date;
+globalThis.Date = class extends RealDate { constructor(...a) { a.length ? super(...a) : super(FIXED); } static now() { return FIXED; } };
 const states = ['Backlog', 'Refine', 'Ready', 'Implementing', 'Review', 'Merged', 'Live', 'Done', 'Cancelled'].map((name) => ({ id: 's-' + name, name, group: 'started' }));
-const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-17T10:00:00Z', labels: [] };
+const issue = { id: 'i-1', name: 'x', sequence_id: 1, state: 's-Implementing', priority: 'none', created_at: '2026-11-10T00:00:00Z', updated_at: '2026-11-16T10:00:00Z', labels: [] };
 const answers = {
   '/workspaces/pronto/projects/': [{ id: 'p1', name: 'pronto', identifier: 'PRONTO' }],
   '/workspaces/pronto/projects/p1/states/': states,
   '/workspaces/pronto/projects/p1/labels/': [],
   '/workspaces/pronto/projects/p1/modules/': [],
   '/workspaces/pronto/issues/PRONTO-1/': issue,
-  '/workspaces/pronto/projects/p1/issues/i-1/activities/': [{ field: 'state', new_identifier: 's-Implementing', old_identifier: null, created_at: '2026-11-17T10:00:00Z' }],
-  '/workspaces/pronto/projects/p1/issues/i-1/links/': [],
+  '/workspaces/pronto/projects/p1/issues/i-1/activities/': [{ field: 'state', new_identifier: 's-Implementing', old_identifier: null, created_at: '2026-11-16T10:00:00Z' }],
+  '/workspaces/pronto/projects/p1/issues/i-1/links/': ${JSON.stringify((spec.links ?? []).map((url, n) => ({ id: `l${n}`, url })))},
 };
 globalThis.fetch = (url) => {
   const a = answers[new URL(String(url)).pathname.replace('/api/v1', '')];
   return Promise.resolve(a === undefined ? new Response('{"detail":"not faked"}', { status: 404 }) : new Response(JSON.stringify(a), { status: 200 }));
 };
 `);
-    const env = { ...Deno.env.toObject(), PLANE_TOKEN: 'test-token', PLANE_CALLS_DIR: `${dir}/calls`, XDG_CACHE_HOME: `${dir}/cache` };
-    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/board.ts', import.meta.url).pathname, 'why', key, `${dir}/repo`], env, stdout: 'piped', stderr: 'piped' }).outputSync();
+    const r = new Deno.Command(Deno.execPath(), { args: ['run', '--no-config', '-A', '--preload', `${dir}/plane.js`, new URL('../../devflow/board.ts', import.meta.url).pathname, 'why', key, ...(spec.json ? ['--json'] : []), `${dir}/repo`], env, stdout: 'piped', stderr: 'piped' }).outputSync();
     const text = (b) => new TextDecoder().decode(b).replaceAll(dir, '<dir>');
-    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr) };
+    let asked = [];
+    try { asked = Deno.readTextFileSync(`${dir}/gh/asked`).split('\n').filter(Boolean); } catch { /* gh was never run */ }
+    return { code: r.code, stdout: text(r.stdout), stderr: text(r.stderr), asked, ...(spec.json ? { json: JSON.parse(text(r.stdout)) } : {}) };
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** One issue holding a slot, updated 2026-11-16 10:00 UTC, with `spec.links` `[{repo, n, kind}]` (kinds as `viewOf`, `unread`) and `spec.commit` (the newest commit of a branch naming its key, or none), why-ed by the three surfaces that say what is wrong with it:
+ * the terminal (`board.ts why`, as a process, on bsoneca/pronto-plugins, which it prints as acme/app and PRONTO as ACME), the MCP server's `why` and `status`' stuck lines, all on the same clock. For each: its cause (status: its stuck line, or null), the exit code or failures,
+ * and what gh (status: its probe) was asked of other/zzz, a repository outside the flow's. */
+export async function whySurfaces(spec) {
+  // A link as the board holds it: `as` the spelling of its repository, `suffix` what follows the number (`/files`, `#issuecomment-1`).
+  const asTerm = (repo) => (repo === 'acme/app' ? 'bsoneca/pronto-plugins' : repo === 'Acme/app' ? 'Bsoneca/pronto-plugins' : repo);
+  const urlOf = (l, repo = l.as ?? l.repo) => `https://github.com/${repo}/pull/${l.n}${l.suffix ?? ''}`;
+  const bare = (l, repo = l.repo) => `https://github.com/${repo}/pull/${l.n}`;
+  const kinds = Object.fromEntries(spec.links.map((l) => [`${l.repo}#${l.n}`, l.kind]));
+  const outside = (u) => u.includes('other/zzz');
+  const term = whyIssueCli('PRONTO-1', { links: spec.links.map((l) => urlOf(l, asTerm(l.as ?? l.repo))), kinds: Object.fromEntries(spec.links.map((l) => [`${asTerm(l.repo)}#${l.n}`, l.kind])), commit: spec.commit });
+  const normal = (t) => t.replaceAll('bsoneca/pronto-plugins', 'acme/app').replaceAll('Bsoneca/pronto-plugins', 'Acme/app').replaceAll('PRONTO-', 'ACME-');
+  const mcp = await mcpRun({ issues: [{ seq: 1, state: 'Implementing', name: 'one', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state: 'Implementing', at: '2026-11-16T10:00:00Z' }] }] }, [{ tool: 'why', args: { target: 'ACME-1' } }], { links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, kinds, git: spec.commit ? `refs/heads/feat/acme-1-work\t${spec.commit}\n` : undefined });
+  const prRead = Object.fromEntries(spec.links.map((l) => [bare(l), l.kind === 'unread' ? { read: false } : l.kind === 'closed' ? { read: true, pr: null } : { read: true, pr: { ci: l.kind === 'red' ? 'fail' : 'pass', auto: l.kind !== 'unarmed' } }]));
+  const [status] = await statusRuns({ issues: [{ seq: 1, state: 'Implementing', name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z' }], links: { 'i-acme-1': spec.links.map((l) => urlOf(l)) }, prRead, commit: spec.commit ?? null });
+  return {
+    terminal: { cause: /^ {2}stuck: (.*)$/m.exec(normal(term.stdout))?.[1] ?? null, code: term.code, outside: term.asked.filter(outside) },
+    mcp: { cause: mcp.results[0].data?.cause ?? mcp.results[0].text, outside: mcp.ghCalls.filter(outside) },
+    status: { line: status.lines.find((l) => l.startsWith('stuck:')) ?? null, failures: status.failures, outside: status.asked.filter(outside) },
+  };
+}
+
+/** `why` of an issue (why.ts `whyIssue` and `whyIssueLines`) in process on a fake board and gh: the issue in `spec.state` (Implementing), linked to `spec.links` (urls) that read as `spec.kinds` `{owner/repo#n: kind}` say, `spec.timeline` the pull request timeline gh answers
+ * (so a history can be read). Returns whether it failed (the terminal's exit 1), its lines, the cause, `prs` of its data, the last line, and whether it is, trimmed, the same as the `next:` line `prstate` prints for acme/app#5 (`sameNext`), and each gh call. */
+export async function whyIssueRun(spec) {
+  const { whyIssue, whyIssueLines } = await import('../../devflow/why.ts');
+  const { prFacts, prLines } = await import('../../devflow/prs.ts');
+  const state = spec.state ?? 'Implementing';
+  const seed = { now: DEFAULT_NOW, issues: [{ seq: 1, state, name: 'one', module: 'aprende', created: '2026-11-10T00:00:00Z', updated: '2026-11-16T10:00:00Z', moves: [{ state, at: '2026-11-16T10:00:00Z' }] }], links: { 'i-acme-1': spec.links } };
+  const f = boardOf(seed);
+  const flow = { ...flowOf(seed), prs: { repos: MCP_REPOS, idleHours: 24, leadMerges: [], checks: { ci: 'ci', gate: 'gate', codex: ['review (practices)', 'review (security)'] } }, stuckHours: 6 };
+  const calls = [];
+  const gh = mcpGh({ kinds: spec.kinds, timeline: spec.timeline }, calls);
+  const at = new Date(DEFAULT_NOW);
+  const r = await whyIssue(f.board, 'p-acme', flow, 'ACME-1', at, { gh, repo: '/work/acme', git: () => Promise.resolve({ ok: false, out: '', err: '' }), say: (e) => String(e.message ?? e) });
+  const lines = whyIssueLines(r, at);
+  let sameNext = null;
+  if (spec.timeline) sameNext = lines.at(-1).trim() === prLines('acme/app', 5, await prFacts('acme/app', 5, flow, at, gh)).find((l) => l.startsWith('  next:')).trim();
+  return { failed: r.failed, lines, cause: r.data.cause, prs: r.data.prs, last: lines.at(-1), sameNext, ghCalls: calls.map((c) => c.join(' ')) };
 }
 
 /** `srcOf` on the sources a pull request's or an issue's history can have (the flow's checks are ci, gate and the two Codex reviews). */
@@ -1847,4 +2070,41 @@ export function callerRuns(rows) {
     const caller = callerDirOf(env ?? undefined, cwd);
     return [caller, repoDirOf(arg ?? undefined, caller)];
   });
+}
+
+/** The `usage` verb (devflow/usage.ts) on a temporary cache folder: each step is `{flags, at}` (the verb's flags and its clock) or `{raw}`
+ * (a file's text written as it is, to say an invalid one); what each said and its code, and the file's reading after the last (and its error). */
+export function usageRuns(steps) {
+  const dir = Deno.makeTempDirSync();
+  const was = Deno.env.get('XDG_CACHE_HOME');
+  Deno.env.set('XDG_CACHE_HOME', dir);
+  try {
+    const flow = flowOf({});
+    const out = [];
+    for (const st of steps) {
+      if (st.raw !== undefined) {
+        Deno.mkdirSync(`${dir}/pronto-devflow`, { recursive: true });
+        Deno.writeTextFileSync(usageFile(flow), st.raw);
+        continue;
+      }
+      out.push(usageVerb(flow, st.flags ?? {}, new Date(st.at)));
+    }
+    const kept = readUsage(flow);
+    return { runs: out, reading: kept.reading, error: kept.error ?? null, file: (() => { try { return Deno.readTextFileSync(usageFile(flow)); } catch { return null; } })() };
+  } finally {
+    if (was === undefined) Deno.env.delete('XDG_CACHE_HOME');
+    else Deno.env.set('XDG_CACHE_HOME', was);
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** The lines `now` prints for no pull requests, the idle sessions `idle` and the usage line `usage`. */
+export function nowUsageLines(idle, usage) {
+  const at = '2026-12-07T15:00:00Z';
+  return nowLines(nowData([], idle, [], at, usage), at);
+}
+
+/** Whether a rule of the workflow's machines says `needle` (the usage rules, which a prose rule is held to by its words). */
+export function workflowRuleHas(needle) {
+  return JSON.stringify(workflowJson()).includes(needle);
 }

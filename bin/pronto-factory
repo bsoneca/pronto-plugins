@@ -1,0 +1,71 @@
+#!/bin/sh
+# The software factory's tools (factory/README.md):
+#   bin/pronto-factory ledger import [--since <date>]
+#   bin/pronto-factory ledger report --from <date> --to <date> [--by day|model|agent|issue|rule] [--json] [--prs [--repo <owner/name>]...]
+#   bin/pronto-factory vm up|down|status|config [--require-gvisor] [--force]
+#   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
+#   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
+#   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
+#   bin/pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+cd "$here"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/pronto/factory"
+mkdir -p -m 700 "$cache"
+
+cmd="${1:-}"
+case "$cmd" in
+  ledger)
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=gh,git factory/ledger.ts "$@"
+    ;;
+  vm)
+    shift
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,$HOME/.colima" --allow-env --allow-run=colima,docker,sysctl factory/vm.ts "$@"
+    ;;
+  spike)
+    shift
+    if printf '%s\n' "$@" | grep -qx -- '--report'; then
+      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env factory/spike/spike.ts "$@"
+    fi
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory spike" -- deno run --no-config --allow-read --allow-write="$cache,$HOME/.colima,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=colima,docker,git,sysctl factory/spike/spike.ts "$@"
+    ;;
+  run|fix)
+    if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
+      exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache" --allow-env --allow-run=cue,colima,sysctl,git,kill factory/run.ts "$@"
+    fi
+    key="${2:-job}"
+    exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory $cmd $key" -- deno run --no-config -A factory/run.ts "$@"
+    ;;
+  substrate)
+    shift
+    sub="${1:-}"
+    case "$sub" in
+      status)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,sysctl,kill factory/substrate.ts "$@"
+        ;;
+      provision-secret)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,security factory/substrate.ts "$@"
+        ;;
+      run)
+        if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
+          exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=cue,colima,kubectl,sysctl,git,kill factory/substrate.ts "$@"
+        fi
+        key="${2:-job}"
+        # Before the slot wait: a Claude credential with an expiry (the CLI's own, not a setup-token) that is expired, or would expire
+        # within the run's length plus up to 180 min of waiting, fails here in seconds. A wait longer than that is rechecked once admitted.
+        ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=security factory/substrate.ts check-token "$@" --max-wait-min 180
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate run $key" -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      up|verify-isolation)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate $sub" -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      *)
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env factory/substrate.ts "$@"
+        ;;
+    esac
+    ;;
+  *)
+    echo "usage: pronto-factory ledger|vm|spike|run|fix|substrate ..." >&2
+    exit 2
+    ;;
+esac

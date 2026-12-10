@@ -25,7 +25,7 @@ async function write(path: string, text: string, seed = false) {
 }
 // The page module's folder, where generate writes ads_site.js.
 const moduleDir = at.includes("/") ? at.slice(0, at.lastIndexOf("/")) : ".";
-const template = async (name: string) => (await Deno.readTextFile(`${here}app/${name}`)).replaceAll("__PACKAGE__", pkg).replaceAll("__MODULE_DIR__", moduleDir);
+const template = async (name: string) => (await Deno.readTextFile(`${here}app/${name}`)).replaceAll("__PACKAGE__", pkg).replaceAll("__MODULE_DIR__", moduleDir).replace(/(\.\.\/)+common\/layout\.nu/, "../pronto/layout.nu");
 
 // The page's module says which commit of pronto-plugins it was generated from (the last to touch its
 // template), so a reader of an app's diff sees generator output and not a hand edit. Left as the template
@@ -44,4 +44,6 @@ await write("ads_plugin.cue", await template("ads_plugin.cue"));
 await write(`${moduleDir}/ads_site.js`, await template("ads_site.js"), true);
 // One copy of the program's exports for all the plugins that read them (common/exports.nu).
 await write("pronto/exports.nu", await Deno.readTextFile(`${here}../common/exports.nu`));
+// And one of where pronto wrote the door's Caddyfile, on either layout (common/layout.nu).
+await write("pronto/layout.nu", await Deno.readTextFile(`${here}../common/layout.nu`));
 await write("ads_spec.cue", await template("ads_spec.cue"), true);

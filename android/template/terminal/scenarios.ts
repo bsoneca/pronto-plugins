@@ -472,7 +472,9 @@ class Phone {
     const door = this.base.match(/^https:\/\/localhost:(\d+)/);
     if (door) await adb("reverse", `tcp:${door[1]}`, `tcp:${door[1]}`);
     this.page = null;
-    await sh(`am start -S -n ${this.id}/.MainActivity --es base ${quote(this.base)} --es path ${quote(seeded(path, `${this.scenario}/${actor}`))} --es actor ${quote(actor)} --es browser standin`);
+    // A debug or rehearsal build of an app that reads Health Connect may be given other origins (Health.kt).
+    const healthOrigins = Deno.env.get("PRONTO_ANDROID_HEALTH_ORIGINS");
+    await sh(`am start -S -n ${this.id}/.MainActivity --es base ${quote(this.base)} --es path ${quote(seeded(path, `${this.scenario}/${actor}`))} --es actor ${quote(actor)} --es browser standin${healthOrigins ? ` --es health_origins ${quote(healthOrigins)}` : ""}`);
     // The prompt of an app that asks for its owner (Unlock.kt) shows before the driver answers: the sensor is touched once it is up.
     if (unlock === "cancel") {
       // The person dismisses the prompt: the terminal never starts, so nothing waits for it.

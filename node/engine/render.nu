@@ -4,6 +4,8 @@
 # (runtime.nu) and the rendering by CUE: upstream's #BuildManifests, over the engine's patches
 # (schema/node.cue), exported as `nodeManifests` from the app's release.cue.
 
+use scratch.nu
+use layout.nu
 use runtime.nu [has-release-1-20-fields has-named-release has-deployments deployment runtime-services auth-provider-environment program-providers-expr register-clients registered-clients]
 
 export def nearest-on-path [found: list<string>, dirs: list<string>]: nothing -> string {
@@ -48,7 +50,7 @@ def compose-exec [dir: string, tenant: bool, args: list<string>]: nothing -> rec
 		}
 	}
 	if ($found | is-empty) { return (do $run) }
-	let config = (mktemp -d -t node-compose.XXXXXX | str trim)
+	let config = (mktemp -d --tmpdir-path (scratch temp-dir) node-compose.XXXXXX | str trim)
 	mkdir ($config | path join cli-plugins)
 	^ln -sf (nearest-on-path $found $env.PATH) ($config | path join cli-plugins docker-compose)
 	try {
@@ -81,7 +83,8 @@ export def facts [dir: string]: nothing -> record {
 export def refusals [compose: record]: nothing -> list<string> {
 	[
 		(if "airlock" in ($compose.services | columns) { "the app's compose project runs the airlock, which the node engine does not release yet" })
-		(if "vector" in ($compose.services | columns) { "the app's compose project runs events (vector and the lake writer), whose rollouts the node engine does not wait on yet: release it with pronto's own k8s release" })
+		# Upstream's release runs events (vector and the lake writer) from 1.20: before it the render has neither, so the app is refused rather than released without them.
+		(if ("vector" in ($compose.services | columns)) and not (has-release-1-20-fields) { "the app's compose project runs events (vector and the lake writer), which the pronto runtime it pins does not release (1.20 or later does): move the pin" })
 		(if ($env.TRUSTED_JWKS? | default "" | is-not-empty) { "TRUSTED_JWKS is set, which the node engine does not apply yet" })
 	] | compact
 }
@@ -107,12 +110,13 @@ export def app-meta [cue_path: string, preview: string, --tenant: string = "", -
 }
 
 # The services whose images the release builds: the runtime's, the base five, migrate and render
-# where the project has them (as upstream's main builds them).
-export def build-services [compose: record, has_render: bool, own: list<string> = []]: nothing -> list<string> {
+# where the project has them, and vector and the lake writer where it runs events (as upstream's main builds them).
+export def build-services [compose: record, has_render: bool, own: list<string> = [], facts: record = {}]: nothing -> list<string> {
 	let names = ($compose.services | columns)
-	(runtime-names $compose) | append [database crud electric auth caddy]
+	(runtime-names $compose $facts) | append [database crud electric auth caddy]
 		| append (if "migrate" in $names { ["migrate"] } else { [] })
 		| append (if $has_render { ["render"] } else { [] })
+		| append (if "vector" in $names { ["vector" "lake"] } else { [] })
 		| append $own | uniq
 }
 
@@ -122,8 +126,8 @@ export def own-images [node: record]: nothing -> list<string> {
 	($node.services? | default {} | columns) | append (if ($node.blobs? | default null) != null { [rclone-s3 imgproxy] } else { [] })
 }
 
-def runtime-names [compose: record]: nothing -> list<string> {
-	runtime-services $compose | columns
+def runtime-names [compose: record, facts: record]: nothing -> list<string> {
+	runtime-services $compose $facts | columns
 }
 
 # The providers compose gives the auth service, and each one's client: as upstream's main reads them
@@ -139,16 +143,26 @@ export def release-providers [dir: string]: nothing -> any {
 	$r.stdout | from json
 }
 
+# What compose gives the migrate service that its Job takes. An app that declares flags has the local stack's PRONTO_DEPLOYMENT "dev" in compose: the Job reads its flags' defaults
+# from the deployment it runs as, so as upstream's migrate-env does (given the released deployment's name) the released one stands in, only where the key is. Never "dev" left in.
+# No deployment to be determined (none named, several on k8s, a dev-tier one) is the error `deployment` gives.
+export def migrate-environment [dir: string, compose: record]: nothing -> record {
+	let menv = ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)
+	if "PRONTO_DEPLOYMENT" not-in $menv { return $menv }
+	if not (has-deployments) { error make {msg: "the compose project's migrate service names a PRONTO_DEPLOYMENT, and the runtime has no deployments to release as: pin pronto 1.28 or later"} }
+	$menv | upsert PRONTO_DEPLOYMENT (deployment $dir).name
+}
+
 # What upstream's main unifies into the release package, and what its render-manifests adds: the
 # roles and doors of .pronto/cluster.json, the runtime's services, the images pushed (`pushed`, by
 # service: {tag, digest}), the auth settings, and migrate's environment. A seed that restates
-# (services/database/migrations/901_seed_restate.sql) says so, as upstream's with U-D does.
+# (901_seed_restate.sql in the migrations folder, services/database/migrations or .pronto/database/migrations from pronto 1.34) says so, as upstream's with U-D does.
 # `origin` is the release's public origin, where the clients of an issuer that registers them are registered (upstream's
 # register-clients); empty, nothing is registered (a check writes nowhere).
 # `auth_oidc` is Node.auth.oidc: its settings win over the ones derived here, and the clients are registered at what they say.
 # `auth_door` is Node.auth's origin and rpId (the dev door, which the schema allows only on the rc): they become release.auth.origin and rpId, the auth service's WEBAUTHN_ORIGIN and WEBAUTHN_RP_ID; absent, the data has neither.
 export def release-data [dir: string, compose: record, facts: record, pushed: record, origin: string, --auth-oidc: record = {}, --auth-door: record = {}, --name: string = ""]: nothing -> record {
-	let runtime = (runtime-services $compose)
+	let runtime = (runtime-services $compose $facts)
 	let derived = (auth-provider-environment ($compose.services.auth.environment? | default {}) (release-providers $dir))
 	let bad = ($auth_oidc | columns | where {|k| not ($k =~ '^OIDC_[A-Z0-9_]+$') or ($k =~ '_CLIENT_SECRET$') })
 	if ($bad | is-not-empty) { error make {msg: $"Node.auth.oidc names ($bad | str join ', '): only OIDC_* settings, never a client secret"} }
@@ -165,9 +179,11 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 	# From 1.29 upstream's data names the deployment it released (`App.name`, the one `--name` told it): the engine's is the Node's.
 	let named = if (has-named-release) and ($name | is-not-empty) { {name: $name} } else { {} }
 	let migrate = if "migrate" in ($compose.services | columns) {
-		{migrate: {env: ($compose.services.migrate.environment? | default {} | reject -o DATABASE_URL LAKE_PASSWORD LAKE_READER_PASSWORD)}}
+		{migrate: {env: (migrate-environment $dir $compose)}}
 	} else { {} }
-	let restate = if ($dir | path join services database migrations 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
+	# meta.events: compose runs vector and the lake writer, so the data says so (upstream's main does the same: the writer's volume is at its default size).
+	let events = if "vector" in ($compose.services | columns) { {events: {}} } else { {} }
+	let restate = if (layout migrations-dir --app $dir | path join 901_seed_restate.sql | path exists) { {restate: true} } else { {} }
 	# The app's raw migrations (generate writes them to .pronto/check-inputs.json), which the initdb Job replays on an already built database (schema/node.cue #Release.replays).
 	let inputs = ($dir | path join .pronto check-inputs.json)
 	let raw = if ($inputs | path exists) { open $inputs | get -o rawMigrations | default [] | get name } else { [] }
@@ -179,7 +195,7 @@ export def release-data [dir: string, compose: record, facts: record, pushed: re
 		doors: ($facts.doors? | default [])
 		image: {pushed: ($pushed | items {|svc, p| [$svc {tag: $p.tag, digest: $p.digest}] } | into record)}
 		auth: ($oidc | reject -o secretValues providers broker | merge $auth_deployment | merge $auth_door)
-	} | merge $named | merge $migrate | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
+	} | merge $named | merge $migrate | merge $events | merge $restate | merge (if (has-release-1-20-fields) { {realms: ($facts.realms? | default [])} } else { {} }))} | merge $node)
 }
 
 # The OIDC client secrets the release writes to a Secret of their own (never into a manifest).
@@ -190,7 +206,7 @@ export def oidc-secrets [compose: record, dir: string]: nothing -> record {
 # The release's manifests as a list of objects: `cue export -e nodeManifests` over release.cue and
 # the data. An engine constraint that fails (the schema's `violations`) is CUE's error, here.
 export def objects [cue_path: string, data: record, preview: string, --tenant: string = "", --host: string = ""]: nothing -> list {
-	let f = (mktemp -t node-data.XXXXXX.json | str trim)
+	let f = (mktemp --tmpdir-path (scratch temp-dir) node-data.XXXXXX.json | str trim)
 	$data | to json | save -f $f
 	let r = (do { cd ($cue_path | path dirname); ^cue export --expression nodeManifests --out json ...(tags $preview $tenant $host) ($cue_path | path basename) $f } | complete)
 	rm -f $f

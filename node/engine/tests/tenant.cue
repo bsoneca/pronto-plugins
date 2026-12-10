@@ -37,10 +37,11 @@ _tenant: schema.#Manifests & {
 // A tenant's render with `extra` objects beside upstream's: what it is refused for (PRONTO-2146: #TenantExternalSecret).
 _tenantRefuse: {
 	extra: [...]
+	appExtra: {...}
 	_m: schema.#Manifests & {
 		release:  schema.#Release & _tenantBase
 		upstream: list.Concat([(_fixture & {ns: _tenantNs, host: _tenantHost, reg: release.environment.registry}).objects, _tenantExtra, extra])
-		app:      {name: "app", namespace: _tenantNs, image: pushed: "database-base": {tag: "18", digest: "sha256:\(_d)"}}
+		app:      {name: "app", namespace: _tenantNs, image: pushed: "database-base": {tag: "18", digest: "sha256:\(_d)"}} & appExtra
 	}
 	violations: _m.violations
 }

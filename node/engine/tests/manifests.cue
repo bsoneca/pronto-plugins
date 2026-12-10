@@ -2,6 +2,7 @@ package tests
 
 import (
 	"list"
+	"strings"
 
 	"github.com/bsoneca/pronto-plugins/node/engine/schema"
 )
@@ -58,6 +59,90 @@ cases: {
 	"the jobs run in jobOrder": {
 		_got:  _production.jobs
 		_want: ["app-initdb", "app-migrate"]
+	}
+	"an empty replaysAfterMigrate (the default) renders exactly what a release without the field renders": {
+		_empty: schema.#Manifests & {
+			release:  schema.#Release & _base & {replaysAfterMigrate: []}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_got:  {objects: _empty.objects, jobs: _empty.jobs, violations: _empty.violations}
+		_want: {objects: _production.objects, jobs: _production.jobs, violations: _production.violations}
+	}
+	"PRONTO-740: raw migrations named in replaysAfterMigrate run in the postmigrate Job, after migrate and before restate, in the initdb Job's image": {
+		_late: schema.#Manifests & {
+			release:  schema.#Release & _base & {replays: ["700_a.sql", "721_actor_reconnect.sql"], replaysAfterMigrate: ["721_actor_reconnect.sql", "700_a.sql"]}
+			upstream: (_fixture & {ns: "app", host: "app.example.com", reg: release.environment.registry}).objects
+		}
+		_job:  [for o in _late.objects if o.metadata.name == "app-postmigrate" {o}][0]
+		_init: [for o in _late.objects if o.metadata.name == "app-initdb" {o}][0]
+		_got: {
+			jobs:       _late.jobs
+			violations: _late.violations
+			image:      _job.spec.template.spec.containers[0].image == _init.spec.template.spec.containers[0].image
+			// what bash runs: the kubelet reads `$$` as `$`
+			script: strings.Replace(_job.spec.template.spec.containers[0].command[2], "$$", "$", -1)
+			others: [for o in _late.objects if o.metadata.name != "app-postmigrate" {o}]
+		}
+		_want: {
+			jobs:       ["app-initdb", "app-migrate", "app-postmigrate"]
+			violations: []
+			image:      true
+			script:     "set -euo pipefail\nexport PGOPTIONS=\"-c pgroll.no_inferred_migrations=TRUE\"\nfor i in $(seq 30); do PGCONNECT_TIMEOUT=2 psql -XtAc 'SELECT 1' >/dev/null 2>&1 && break; sleep 2; done\n  for f in 700_a.sql 721_actor_reconnect.sql; do\n    [ -f /docker-entrypoint-initdb.d/$f ] || { echo \"initdb: $f, a raw migration of the app, is not in the database image\" >&2; exit 1; }\n    for try in 1 2 3; do\n      psql -v ON_ERROR_STOP=1 -Xq -f /docker-entrypoint-initdb.d/$f && break\n      [ $try -lt 3 ] || { echo \"initdb: $f failed three times\" >&2; exit 1; }\n      echo \"initdb: $f failed, trying again\" >&2; sleep 5\n    done\n  done\n"
+			others:     _production.objects
+		}
+	}
+	"PRONTO-740: a name in replaysAfterMigrate is left out of the initdb Job's loop and stays in the others'": {
+		_script: "marker=x\nif built; then\n  exit 0\nfi\nsource /usr/local/bin/docker-entrypoint.sh"
+		_ran: strings.Replace((schema.#TuneInitdb & {
+			release: schema.#Release & _base & {replays: ["680_flags.sql", "721_actor_reconnect.sql"], replaysAfterMigrate: ["721_actor_reconnect.sql"]}
+			in: {
+				apiVersion: "batch/v1"
+				kind:       "Job"
+				metadata: {name: "app-initdb", namespace: "app"}
+				spec: template: spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", _script]}]
+			}
+		}).out.spec.template.spec.containers[0].command[2], "$$", "$", -1)
+		_got: {loop: strings.Contains(_ran, "for f in 680_flags.sql; do"), moved: !strings.Contains(_ran, "721_actor_reconnect.sql")}
+		_want: {loop: true, moved: true}
+	}
+	"PRONTO-740: the postmigrate Job is the initdb Job's, renamed, without the selector and the labels the API server adds": {
+		_post: schema.#PostMigrateJob & {
+			release: schema.#Release & _base & {replays: ["721_a.sql"], replaysAfterMigrate: ["721_a.sql"]}
+			in: {
+				apiVersion: "batch/v1"
+				kind:       "Job"
+				metadata: {name: "app-initdb", namespace: "app", labels: {"job-name": "app-initdb", "batch.kubernetes.io/job-name": "app-initdb", "app.kubernetes.io/name": "app"}}
+				spec: {
+					manualSelector: true
+					selector: matchLabels: "batch.kubernetes.io/controller-uid": "x"
+					backoffLimit: 0
+					template: {
+						metadata: labels: {"job-name": "app-initdb", "controller-uid": "x", "app.kubernetes.io/name": "app"}
+						spec: containers: [{name: "initdb", image: "i", command: ["bash", "-c", "x"]}]
+					}
+				}
+			}
+		}
+		_got: {
+			name:     _post.out.metadata.name
+			labels:   _post.out.metadata.labels
+			selector: _post.out.spec.selector == _|_
+			manual:   _post.out.spec.manualSelector == _|_
+			podLabels: _post.out.spec.template.metadata.labels
+			backoff:  _post.out.spec.backoffLimit
+		}
+		_want: {
+			name:      "app-postmigrate"
+			labels:    {"app.kubernetes.io/name": "app"}
+			selector:  true
+			manual:    true
+			podLabels: {"app.kubernetes.io/name": "app"}
+			backoff:   0
+		}
+	}
+	"PRONTO-740: the default jobOrder runs postmigrate between migrate and restate": {
+		_got:  _production.release.jobOrder
+		_want: ["initdb", "migrate", "postmigrate", "restate"]
 	}
 }
 
@@ -143,7 +228,7 @@ cases: {
 		_got:  [for o in _t.objects if o.kind == "NetworkPolicy" {o.metadata.name}]
 		_want: ["app-tenant-egress"]
 	}
-	// The rc's Google start answered 500 (2026-12-03 18:46 BRT): upstream's backends policy left auth no egress to its broker.
+	// The rc's Google start answered 500: upstream's backends policy left auth no egress to its broker.
 	"a sign-in broker past the cluster gives auth, alone, TCP 443 to the internet and nothing private: production's live policy": {
 		_t: schema.#Manifests & {
 			release:  schema.#Release & _base & {auth: oidc: {OIDC_GOOGLE_ISSUER: "https://id.bonkchess.com", OIDC_GOOGLE_INTERNAL: "https://id.bonkchess.com"}}
@@ -178,7 +263,7 @@ cases: {
 		}
 		_want: {none: [], noIssuer: []}
 	}
-	// The rc's /e/ and analytics answered 502 (2026-12-03): upstream's caddy policy has no egress past the cluster.
+	// The rc's /e/ and analytics answered 502: upstream's caddy policy has no egress past the cluster.
 	"a door with https upstreams gives caddy, alone, TCP 443 to the internet and nothing private": {
 		_t: schema.#Manifests & {
 			release:  schema.#Release & _base & {doorEgress: true}

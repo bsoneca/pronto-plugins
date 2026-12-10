@@ -33,10 +33,14 @@ cases: {
 		{call: "cron.noVerdictRun", args: ["the rehearsal failed (exit 1): nothing released", "rehearsalFailed"], expect: false, why: "a failure the rehearsal gave is still bisected"},
 	]}
 	"a process read before a stop is still there only with the same pid and the same start time: a pid taken again is not it": {suite: "cron", steps: [
-		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Dec  7 03:00:01 2026"}, {pid: 11, start: "Mon Dec  7 03:00:02 2026"}], [{pid: 10, start: "Mon Dec  7 03:00:01 2026"}, {pid: 12, start: "Mon Dec  7 03:00:03 2026"}]], expect: [{pid: 10, start: "Mon Dec  7 03:00:01 2026"}], why: "10 is the same process; 11 has ended"},
-		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Dec  7 03:00:01 2026"}], [{pid: 10, start: "Mon Dec  7 03:07:45 2026"}]], expect: [], why: "pid 10 is another process now: never signalled"},
-		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Dec  7 03:00:01 2026", pgid: 7}], [{pid: 10, start: "Mon Dec  7 03:00:01 2026", pgid: 7, ppid: 1}]], expect: [{pid: 10, start: "Mon Dec  7 03:00:01 2026", pgid: 7}], why: "the other fields the reading carries are kept"},
+		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Jan  1 00:00:01 2001"}, {pid: 11, start: "Mon Jan  1 00:00:02 2001"}], [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}, {pid: 12, start: "Mon Jan  1 00:00:03 2001"}]], expect: [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], why: "10 is the same process; 11 has ended"},
+		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], [{pid: 10, start: "Mon Jan  1 00:07:45 2001"}]], expect: [], why: "pid 10 is another process now: never signalled"},
+		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Jan  1 00:00:01 2001", pgid: 7}], [{pid: 10, start: "Mon Jan  1 00:00:01 2001", pgid: 7, ppid: 1}]], expect: [{pid: 10, start: "Mon Jan  1 00:00:01 2001", pgid: 7}], why: "the other fields the reading carries are kept"},
 		{call: "cron.stillThere", args: [null, [{pid: 10, start: "x"}]], expect: [], why: "nothing was read"},
 		{call: "cron.stillThere", args: [[{pid: 10, start: "x"}], []], expect: []},
+	]}
+	"a failed reading says nothing is gone: every process read before is still taken as there": {suite: "cron", steps: [
+		{call: "cron.stillThere", args: [[{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], null], expect: [{pid: 10, start: "Mon Jan  1 00:00:01 2001"}], why: "ps failed: the processes are not gone, they are unknown, and the run waits for them until the grace is over"},
+		{call: "cron.stillThere", args: [null, null], expect: [], why: "nothing was read and nothing can be read: still nothing to wait for"},
 	]}
 }

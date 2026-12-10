@@ -54,9 +54,30 @@ devFlow: #DevFlow
 		// More than the engineers is as many as the engineers.
 		featureEngineers: *3 | (int & >=0)
 	}
+	// The agents' weekly usage limit (PRONTO-3334, the owner, 2026-12-07: lanes follow the weekly limit,
+	// so the week is spent evenly and work stops being started before the limit stops everyone).
+	// `pronto-devflow usage <repo> --used <percent> --resets <time>` records a reading on this machine;
+	// with none, nothing here applies.
+	usage: {
+		// From that percent of the weekly limit used, at most that many engineers at once (0: no new
+		// work, a P0 apart). Percentages 0 to 100, ascending; the engineers never rise.
+		stages: *[{from: 70, engineers: 3}, {from: 85, engineers: 0}] | [...{from: number & >=0 & <=100, engineers: int & >=0}]
+		// The same cap, when the percent used is at least `points` ahead of the share of the 7-day
+		// window elapsed (counted back from the reset time).
+		pace: *{points: 10, engineers: 3} | {points: number & >=0 & <=100, engineers: int & >=0}
+		// A reading older than this many hours is said to be old; its cap holds until its reset time.
+		staleHours: *3 | (number & >0)
+		// The context, in tokens, at which an agent hands over to a fresh one.
+		contextTokens: *120000 | (int & >0)
+		_order: {for i, s in stages if i > 0 {"\(i)": true & (s.from > stages[i-1].from) & (s.engineers <= stages[i-1].engineers)}}
+	}
 	// The modules an SRE builds: the cloud's configuration (infra/) and the nodes. Made beside a
 	// module per app.
 	infra: *["infra"] | [...string]
+	// The modules whose release calls devflow/hook.ts released, which takes their Merged issues to Done. A
+	// repository names its own: none by default. `wait --pr` refuses a flagless issue in none of them (nor in
+	// an infra, design or plugins module, which end at their merge), since no release would finish it (flow.js waitPlan).
+	released: *[] | [...string]
 	// The modules an architect designs. An issue there ends in a design doc in the repository and
 	// follow-up issues filed in build order, never in an implementation or a release.
 	design: *["design"] | [...string]
@@ -173,6 +194,9 @@ devFlow: #DevFlow
 	// A Plane board alone holds an inbox: another kind's board has no second project to make.
 	suggestions?: #Suggestions & {project: !=board.project.identifier, _plane: board.kind & "plane"}
 
+	// Where the flow talks to a Buzz community (PRONTO-3397): an absent block tells nothing.
+	buzz?: #Buzz
+
 	// The states, in order, each in one of the board's groups: the flow's own, or a repository's
 	// list of its own (then every role below names one of them).
 	states: *(_states & [...#State]) | [...#State]
@@ -222,6 +246,34 @@ devFlow: #DevFlow
 		signup: *false | bool
 		github?: secrets!: string & =~"(^|/)secrets\\.[a-z0-9-]+\\.enc\\.yaml$"
 	}
+}
+
+#Hex64: =~"^[0-9a-f]{64}$"
+#Uuid:  =~"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+// What the flow tells a Buzz community (a Nostr relay, a workspace of humans and agents): devflow/buzz.ts `tell`.
+#BuzzEvents: ["prOpened", "prMerged", "prClosed", "released", "flipped", "rolledback", "alertBug", "upstreamPr"]
+#BuzzEvent:  or(#BuzzEvents)
+
+#Buzz: {
+	relay!: =~"^wss://[^/ ]+$"
+	// The bot's identity, and the one human it answers to.
+	bot!: {pubkey!: #Hex64, name!: string & !=""}
+	owner!: #Hex64
+	// The other bots in the community, and why each is listened to. `handles` are the GitHub owners whose
+	// open pull requests (event upstreamPr) are handed to that peer: the post mentions it (the owner, 2026-12-09).
+	peers: [...{name!: =~"^[A-Za-z0-9_-]{1,32}$", pubkey!: #Hex64, why!: string, handles?: [...string]}]
+	// Channel names to their Buzz channel UUIDs.
+	channels!: [string]: #Uuid
+	// The channel (by name) each event is posted to; an event with no route is not told.
+	routes: [#BuzzEvent]: or([for k, _ in channels {k}])
+	// The channels (by name) the bot listens on.
+	listen: *[for k, _ in channels {k}] | [...or([for k, _ in channels {k}])]
+	// The SOPS Secret (stringData `private_key`) holding the bot's key.
+	secret: *"devflow/secrets.buzz.enc.yaml" | =~"^devflow/secrets\\.[a-z0-9-]+\\.enc\\.yaml$"
+	model:  *"sonnet" | "haiku"
+	// The bugs the bot may file from what it hears: at most `perDay`, into `state`, labelled; null: none.
+	fileIssues: *{perDay: *5 | (int & >0), state: *"Backlog" | string, label: *"buzz" | string, priority: *"P1" | "P0" | "P2" | "P3"} | null
 }
 
 #Suggestions: {

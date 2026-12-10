@@ -52,7 +52,7 @@ _tl: {
 	base:    *"main" | string
 	labels: *[] | [...string]
 	armed: false
-	files: {hashes: ["0a1b2c3d"], under: [{github: false}], total: 1}
+	files: *{hashes: ["0a1b2c3d"], under: [{github: false}], total: 1} | {...}
 	items: [...]
 }
 
@@ -72,12 +72,18 @@ _round2: _tl & {items: [
 	{at: "2026-12-04T11:50:00Z", kind: "close"},
 ]}
 
+// One push whose Codex review blocks, at the current head: githubTouched decides codex-strict or codex-fix, so it is unknown only when the file list is cut short with no .github/ path in it.
+_oneBlock: _tl & {head: _h1, items: [
+	{at: "2026-12-04T10:00:05Z", kind: "push", sha: _h1, runs: (#Runs & {s: "2026-12-04T10:00:10Z", ci: "2026-12-04T10:15:00Z", gate: "2026-12-04T10:10:00Z", sec: "2026-12-04T10:12:00Z", prac: "2026-12-04T10:09:00Z", secK: "FAILURE"}).out},
+	_codex1,
+]}
+
 // The events of _round2, typed: the states in order, round 1 then 2, and what each says it could not know.
 _round2Want: [...df.#PrEvent] & [
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:00:00.000Z", from: null, to: "checking", head: "11111111", facts: {ci: "none", round: 0}, unknown: ["conflict"], src: {kind: "push", ref: "11111111"}},
-	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:15:00.000Z", from: "checking", to: "codex-fix", head: "11111111", facts: {ci: "success", gate: "success", codexSecurity: "block", round: 1}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
+	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:15:00.000Z", from: "checking", to: "codex-fix", head: "11111111", facts: {ci: "success", gate: "success", codexSecurity: "block", round: 1}, unknown: ["conflict", "githubTouched"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:30:00.000Z", from: "codex-fix", to: "checking", head: "22222222", facts: {ci: "none", round: 1}, unknown: ["conflict"], src: {kind: "push", ref: "22222222"}},
-	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:45:00.000Z", from: "checking", to: "codex-fix", head: "22222222", facts: {ci: "success", codexSecurity: "block", round: 2}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
+	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T10:45:00.000Z", from: "checking", to: "codex-fix", head: "22222222", facts: {ci: "success", codexSecurity: "block", round: 2}, unknown: ["conflict", "githubTouched"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:00:00.000Z", from: "codex-fix", to: "checking", head: "33333333", facts: {ci: "none", round: 2}, unknown: ["conflict"], src: {kind: "push", ref: "33333333"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:20:00.000Z", from: "checking", to: "red", head: "33333333", facts: {ci: "failure", gate: "success", codexSecurity: "pass"}, unknown: ["conflict"], src: {kind: "check", ref: "ci"}},
 	{machine: "pr", id: "bsoneca/pronto#7", at: "2026-12-04T11:30:00.000Z", from: "red", to: "checking", head: "44444444", facts: {ci: "none"}, unknown: ["conflict"], src: {kind: "push", ref: "44444444"}},
@@ -269,6 +275,24 @@ cases: {
 	]}
 	"events: events.json is the export of events.cue": {suite: "devflow", steps: [
 		{call: "queue.eventsJsonSame", args: [df.events], expect: true},
+	]}
+	"events: githubTouched is unknown only when the file list is cut short with no .github/ path listed": {suite: "devflow", steps: [
+		{call: "replay.prReplay", args: [_oneBlock]},
+		{get: "1.unknown", expect: ["conflict"], why: "one file listed of one changed: known"},
+		{call: "replay.prReplay", args: [_oneBlock & {files: {hashes: ["0a1b2c3d"], under: [{github: false}], total: 3}}]},
+		{get: "1.unknown", expect: ["conflict", "githubTouched"], why: "one of three listed, none under .github/: it could be in the other two"},
+		{call: "replay.prReplay", args: [_oneBlock & {files: {hashes: ["0a1b2c3d"], under: [{github: true}], total: 3}}]},
+		{get: "1.unknown", expect: ["conflict"], why: "a listed path under .github/ already says it is touched"},
+	]}
+	"events: a history prints reviews beside a codex state when the event has them, else the round": {suite: "devflow", steps: [
+		{call: "now.historyLines", args: [[
+			{at: "2026-12-04T10:00:00.000Z", to: "codex-strict", facts: {round: 1, reviews: 4}, src: {kind: "check", ref: "ci"}},
+			{at: "2026-12-04T11:00:00.000Z", to: "codex-fix", facts: {round: 2}, src: {kind: "check", ref: "ci"}},
+		], "2026-12-04T12:00:00Z"], expect: [
+			"  history (BRT):",
+			"    2026-12-04 07:00 BRT  codex-strict 1h 0m  check ci  reviews 4",
+			"    2026-12-04 08:00 BRT  codex-fix    1h 0m (now)  check ci  round 2",
+		]},
 	]}
 	"events: a history prints each state, how long it lasted and what moved it, the last marked now": {suite: "devflow", steps: [
 		{call: "now.historyLines", args: [[
@@ -536,7 +560,7 @@ cases: {
 // Thirteen facts unknown at once, and 160 instants: the guard facts among them are searched in full (a few thousand combinations, remembered), so it stays fast.
 cases: {
 	"events: a replay with a dozen unknown facts and many instants is fast and lists only the facts that decide the state": {suite: "devflow", steps: [
-		{call: "queue.replayWide", args: [80], expect: {most: 8, events: 1, fast: true, states: [["green", ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "held", "redOther"]]]}},
+		{call: "queue.replayWide", args: [80], expect: {most: 10, events: 1, fast: true, states: [["green", ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "githubTouched", "greenMin", "held", "redOther", "round"]]]}},
 	]}
 	"events: a dropped commit (ci, gate, both Codex checks, conflict, redOther, greenMin unknown) is green, and ci is unknown: the exact search, not a climb that stops at red": {suite: "devflow", steps: [
 		{call: "queue.decideCase", args: [{}, ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"]], expect: {state: "green", unknown: ["ci", "codexPractices", "codexSecurity", "conflict", "gate", "greenMin", "redOther"], same: true}},

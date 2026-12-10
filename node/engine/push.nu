@@ -1,6 +1,6 @@
 # push.nu: the node engine's build. The images are built by the node's operator buildkitd and pushed by
 # it to the node's own registry (127.0.0.1:5000 as the node names it): `docker buildx bake --push` on the
-# Mac with a buildx `remote` builder at the buildkitd's port, which tunnel.nu forwards over the release's
+# Mac with a buildx `remote` builder at the buildkitd's unix socket, which tunnel.nu forwards over the release's
 # ssh. No Docker daemon is asked: the Mac holds only the docker CLI with its buildx plugin, in a
 # DOCKER_CONFIG of the release's own, so nothing of it is left in ~/.docker.
 #
@@ -9,6 +9,8 @@
 # would carry node_modules and keys into the upload. Images are not reused by source key: an unchanged
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
 
+use scratch.nu
+use layout.nu
 use build.nu [stamp]
 use render.nu
 export use render.nu [nearest-on-path]
@@ -60,8 +62,8 @@ export def with-builder [work: string, fwd: record, body: closure]: nothing -> a
 		let v = (^docker buildx version | complete)
 		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin)"
-		let c = (^docker buildx create --name $builder --driver remote $"tcp://127.0.0.1:($fwd.buildkit)" | complete)
-		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd (127.0.0.1:($fwd.buildkit)): ($c.stderr | str trim)"} }
+		let c = (^docker buildx create --name $builder --driver remote $"unix://($fwd.buildkit)" | complete)
+		if $c.exit_code != 0 { error make {msg: $"docker buildx create at the node's buildkitd \(socket ($fwd.buildkit)\): ($c.stderr | str trim)"} }
 		try {
 			do $body $builder
 		} finally {
@@ -143,9 +145,17 @@ export def stage-context [app_dir: string, work: string, dest: string, include: 
 
 # The door's Caddyfile must carry the Dapr guard doorguard splices in (PRONTO-1307): no public prefix may reach a Dapr API
 # path of the sidecar. Verified, never patched: the Caddyfile is generated, so the fix belongs to the app's generate.
-export def verify-door-guard [staged: string] {
-	let file = ($staged | path join docker Caddyfile)
-	if not ($file | path exists) { return }
+# The Caddyfile is where pronto's writer put it, on either layout (layout.nu: docker/Caddyfile, or .pronto/docker/Caddyfile from 1.34). An app that builds a
+# door (`caddy` among the services) and has none is refused: the check passed silently on a layout it did not look in, and that is how a door without the
+# guard would have shipped. An app with no door has nothing to check.
+export def verify-door-guard [staged: string, services: list<string>] {
+	let file = (try { layout caddyfile --app $staged } catch { "" })
+	if ($file | is-empty) {
+		if "caddy" in $services {
+			error make {msg: "the app builds a door (a caddy image) but has no docker/Caddyfile (.pronto/docker/Caddyfile from pronto 1.34): the Dapr guard (PRONTO-1307) and the door's bind (PRONTO-669) cannot be checked, so the build is refused. Generate the app, and commit the Caddyfile it writes"}
+		}
+		return
+	}
 	let text = (open --raw $file)
 	if not ($text | str contains "# PRONTO-1307: no public prefix reaches a Dapr API path of its sidecar") {
 		error make {msg: "docker/Caddyfile lacks the Dapr guard (PRONTO-1307): /img, /blobs, /crud and /electric would proxy /v1.0 paths to the sidecar. Add the doorguard plugin (`bin/pronto-doorguard <app-dir>` in pronto-plugins, then the app's generate) and commit the Caddyfile"}
@@ -190,11 +200,11 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 	let app = $node.name
 	let host = $node.build.registry.host
 	let dir = ($app_dir | path expand)
-	let work = (mktemp -d -t node-build.XXXXXX | str trim | path expand)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include)
-		verify-door-guard $staged
+		verify-door-guard $staged $services
 		let kib = (^du -sk $staged | split row "\t" | first | into int)
 		print $"node: (stamp) build context: ($count) files, ($kib) KiB"
 		let compose = (render compose-run $staged --profile "*" config)
@@ -259,11 +269,11 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 	let odd = ($services | where {|s| not ($s =~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') })
 	if ($odd | is-not-empty) { error make {msg: $"a tenant's build targets are service names: ($odd | length) of them are not \(lowercase letters, digits and '-'\)"} }
 	let dir = ($app_dir | path expand)
-	let work = (mktemp -d -t node-build.XXXXXX | str trim | path expand)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
 	try {
 		let staged = ($work | path join app)
 		let count = (stage-context $dir $work $staged $node.build.include --tenant)
-		verify-door-guard $staged
+		verify-door-guard $staged $services
 		print $"node: (stamp) build context: ($count) files"
 		let compose = (render compose-run-tenant $staged --profile "*" config)
 		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }

@@ -4,7 +4,8 @@
 // assembled into runs by a collector, burned against the budget by vmalert
 // rules, and drawn by a Grafana dashboard, all generated from that one spec.
 //
-// pronto 0.14.0 has no journeys, so the host holds generated files, as the
+// pronto has no journeys (the installer needs the app on 1.1.0 or later:
+// journeys/min-pronto.sh), so the host holds generated files, as the
 // Android and Firebase hosts do: a seat beside pronto/config.cue's (a file of
 // the same package unifies into `pronto` the way the bootstrap splits seats),
 // the schema in the app's own package, and the step its generate runs after
@@ -193,8 +194,9 @@ _dashboardCompose: """
 
 				"""
 		}
-		"journeys/journeys.nu": {seed: false, text: _journeysNu}
+		"journeys/journeys.nu": {seed: false, text: strings.Replace(_journeysNu, "use ../common/layout.nu", "use ../pronto/layout.nu", 1)}
 		"pronto/exports.nu":    {seed: false, text: common.exportsNu}
+		"pronto/layout.nu": {seed: false, text: common.layoutNu}
 		// The local dashboard `journeys up` starts on the app's network:
 		// VictoriaMetrics scraping the collector, vmalert burning the budget
 		// with the generated rules, Grafana drawing the generated dashboard.

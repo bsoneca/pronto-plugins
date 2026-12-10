@@ -67,7 +67,6 @@ jobs:
       - name: Vet each host
         run: |
           sayt --script tools.nu cue vet -c ./native
-          sayt --script tools.nu cue vet -c ./lessons
           sayt --script tools.nu cue vet -c ./android
           sayt --script tools.nu cue vet -c -t app=check ./android/export
           sayt --script tools.nu cue vet -c ./ios
@@ -90,6 +89,9 @@ jobs:
           sayt --script tools.nu cue vet -c ./migrations
           sayt --script tools.nu cue vet -c -t package=check ./migrations/export
           sayt --script tools.nu cue vet -c=false ./devflow
+          sayt --script tools.nu cue vet -c ./factory
+          sayt --script tools.nu cue export ./factory -e prices --out json | diff - factory/prices.json
+          sayt --script tools.nu cue export ./factory -e meter --out json | diff - factory/meter.json
           sayt --script tools.nu cue vet -c ./harness
           sayt --script tools.nu cue vet -c -t scenarios=true ./harness/export
           sayt --script tools.nu cue vet -c ./graph
@@ -198,7 +200,7 @@ jobs:
           for f in tests/slot.ts tests/unit.ts tests/unit/select.js tests/unit/schema.cue tests/browser.ts tests/lint.ts; do cmp "$app/$f" "harness/files/$f"; done
           test ! -e "$app/tests/scenarios/select.ts"
           touch "$app/tests/scenarios.ts" && ./bin/pronto-harness "$app"
-          for f in tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/stack.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
+          for f in tests/scenarios.ts tests/scenarios/schema.cue tests/scenarios/select.ts tests/scenarios/early.ts tests/scenarios/gate.ts tests/scenarios/flakes.ts tests/scenarios/verdict.ts tests/scenarios/load.ts tests/scenarios/gap.ts tests/scenarios/stack.ts tests/scenarios/migrations.ts tests/slow.ts; do cmp "$app/$f" "harness/files/$f"; done
           ! ./bin/pronto-harness "$(mktemp -d)"
           for f in tests/unit.ts tests/unit/select.js tests/unit/schema.cue; do cmp "$f" "harness/files/$f"; done
       - name: Write the dependency graph into a repository, and hold this repository's own copies to it
@@ -227,6 +229,12 @@ jobs:
           grep -q "the app's own" "$app/prod_watch.cue"
           (cd "$app" && cue export prod_watch.cue prod_watch_plugin.cue -e prodWatch.lifecycle.start.within) | grep -qx 60
           ! ./bin/pronto-prod-watch "$app" nope=1
+      - name: The usage plugin runs its pinned ccusage with no transcripts, and refuses an unknown view
+        run: |
+          home=$(mktemp -d) && mkdir "$home/projects"
+          sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage install | grep -qx "ccusage $(sed -n 's/^version=//p' bin/pronto-usage)"
+          CLAUDE_CONFIG_DIR="$home" sayt --script tools.nu mise exec deno@2.5.0 -- ./bin/pronto-usage daily --json --offline | grep -q '"daily": \[\]'
+          ./bin/pronto-usage nope 2>&1 | grep -q 'unknown command nope'
       - name: Opt an app into pronto-probe, then refresh it keeping its own journeys
         run: |
           app=$(mktemp -d)/app && mkdir -p "$app" && printf 'package demo\n' > "$app/program.cue"
@@ -399,6 +407,9 @@ jobs:
           MECHA_VERSION_1_28: 0.44.0
           MECHA_VERSION_1_31: 0.46.0
           MECHA_VERSION_1_32: 0.47.0
+          MECHA_VERSION_1_34: 0.50.0
+          MECHA_VERSION_1_36: 0.52.0
+          MECHA_VERSION_1_37: 0.53.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -430,6 +441,23 @@ jobs:
           PRONTO_RUNTIME_1_32=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.32.0 | tail -n 1)
           test -f "$PRONTO_RUNTIME_1_32/k8s/release.nu"
           export PRONTO_RUNTIME_1_32
+          # 1.34 changed k8s/ once more (upstream's release replaces the migrate service's PRONTO_DEPLOYMENT, which an app that declares flags has as dev, with the deployment it runs as; the engine does the same):
+          # a fifth contract run, on module v1.34.1 under runtime 1.34.0 (the same k8s/; 1.33.x was not checked and is not pinned), with the flagged fixture.
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.34.0
+          PRONTO_RUNTIME_1_34=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.34.0 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_34/k8s/release.nu"
+          export PRONTO_RUNTIME_1_34
+          # 1.36 changed k8s/ again (upstream doubles the initdb script's `$` itself, which the engine had patched; `runtime-services` takes the facts and leaves out the host-only and scale-0 services; the engine passes them):
+          # a sixth contract run, on module v1.36.1 under runtime 1.36.0 (the tool that module names; 1.35.x was not checked and is not pinned).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.36.0
+          PRONTO_RUNTIME_1_36=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.36.0 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_36/k8s/release.nu"
+          export PRONTO_RUNTIME_1_36
+          # 1.37 changed k8s/ in two lines (the auth service's environment may carry AUTH_ACCOUNTS_ONLY and AUTH_ADMISSION): a seventh contract run, on module v1.37.1 under runtime 1.37.0 (the tool that module names).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.37.0
+          PRONTO_RUNTIME_1_37=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.37.0 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_37/k8s/release.nu"
+          export PRONTO_RUNTIME_1_37
           # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
           # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
@@ -446,9 +474,9 @@ jobs:
           export SAYT_049_DIR=$(sayt --script tools.nu mise where github:bonisoft3/sayt@0.49.7 | tail -n 1)
           sayt --script tools.nu cue vet -c ./node/engine/tests
           for t in schema cluster release restore; do sayt --script tools.nu nu "node/engine/${t}_test.nu" || exit 1; done
-          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0), the deployment (module v1.28.3, runtime 1.28.2) the named release (module v1.31.2, runtime 1.31.1) and its 1.32 form (module v1.32.1, runtime 1.32.0)
+          # the contract with upstream, once for each shape of its release: the providers' names (module v1.21.1, runtime 1.21.0), the deployment (module v1.28.3, runtime 1.28.2) the named release (module v1.31.2, runtime 1.31.1) and its 1.32 form (module v1.32.1, runtime 1.32.0) 1.34's (module v1.34.1, runtime 1.34.0) and 1.36's (module v1.36.1, runtime 1.36.0)
           # upstream's release_test.nu finds mecha at `libraries/mecha` beside the runtimes' install directory, which both runtimes share: each run links the mecha its runtime's bootstrap/mise.lock pins
-          # (0.37.0 at 1.21, 0.44.0 at 1.28, 0.46.0 at 1.31, 0.47.0 at 1.32).
+          # (0.37.0 at 1.21, 0.44.0 at 1.28, 0.46.0 at 1.31, 0.47.0 at 1.32, 0.50.0 at 1.34, 0.52.0 at 1.36).
           CONTRACT_PIN=1.21.1 PRONTO_RUNTIME="$PRONTO_RUNTIME" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_28"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_28" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
@@ -459,6 +487,15 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_32"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_32" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           CONTRACT_PIN=1.32.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_32" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_34"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_34" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.34.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_34" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_36"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_36" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.36.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_36" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_37" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
@@ -470,7 +507,7 @@ jobs:
       - name: Test the identity broker
         run: deno test --no-config --allow-net --allow-read --allow-env identity/oidc_test.ts identity/broker
       - name: Test the billing broker
-        run: deno lint --no-config billing doorguard ir-md intents gcp devflow release-cron release-notes prod-watch status probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
+        run: deno lint --no-config billing doorguard ir-md intents gcp devflow factory release-cron release-notes prod-watch status probe alerts runners migrations graph tests/unit && deno test --no-config --allow-net --allow-read --allow-write --allow-run --allow-env billing doorguard ir-md
       # A script that does not parse fails only when it is run, and a release script runs rarely
       # (identity/release.nu shipped `env: [...] ++ $phone`, a record field nu cannot parse).
       # ios/template/*.nu are templates, not scripts: they hold placeholders (`const weight = __WEIGHT__`) and are
@@ -479,8 +516,31 @@ jobs:
       # bin/pronto-ios generates, placeholders filled, sourced as sayt runs it. Every other script is parsed as it stands.
       - name: Parse each nushell script
         run: sayt --script tools.nu nu -c 'let bad = (glob **/*.nu | where {|f| not ($f | str contains "/ios/template/") } | where {|f| not (nu-check $f) }); if ($bad | is-not-empty) { print $bad; exit 1 }'
+      # The cases' CUE is evaluated once here, from this tree, and handed to every suite (UNIT_CASES_FROM, tests/unit.ts), which otherwise vets and exports all of
+      # tests/unit/*.cue again before its first case. The same commands, so the same gate: a vet or export failure fails the step, and a missing or empty export
+      # fails the suite that reads it (no cases ran), never a pass with zero cases. The file is removed first, so no earlier one is read, and made read-only. The list
+      # is the one tests/unit.ts reads: every name ending in .cue, a dot file too (dotglob).
       - name: Test the intents (tests/unit/*.cue)
-        run: for s in stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native lessons flags alerts daprheal registries graph; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
+        run: |
+          cases="$RUNNER_TEMP/unit-cases.json"
+          rm -f "$cases"
+          shopt -s dotglob
+          files=$(LC_ALL=C ls -d tests/unit/*.cue)
+          cue vet -c $files
+          cue export $files -e '{c: cases, j: jobs}' --out json > "$cases"
+          test -s "$cases"
+          chmod a-w "$cases"
+          export UNIT_CASES_FROM="$cases"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries graph ads factory"
+          # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
+          want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
+          have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)
+          if [ "$want" != "$have" ]; then
+            echo "the suites the cases name differ from this step's list plus api:" >&2
+            diff <(echo "$want") <(echo "$have") >&2 || true
+            exit 1
+          fi
+          for s in $suites; do deno test --no-config --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- "$s" || exit 1; done
       # pronto-api (api/, tests/unit/api_generate.cue): its views run on PGlite, its door in caddy,
       # the version pronto's doors run (caddy:2.11.7-alpine), checked against its release's digest.
       - name: Test pronto-api (caddy 2.11.7)
@@ -523,12 +583,21 @@ jobs:
       # The keys routes are adapted by the same Caddy ($CADDY): a test that finds none is ignored.
       - name: Test the keys service (PGlite)
         run: deno lint --no-config --ignore=identity/keys/vendor identity/keys && deno test --no-config --allow-net --allow-read --allow-write --allow-env --allow-run identity/keys
+      # The shim's tests run on upstream's own flags/store.sql (pronto 1.34.0's, the one 1.34.1 carries), over stubs of mecha's.
       - name: Test the flags installer
-        run: deno lint --no-config flags && deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags
+        run: |
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.34.0
+          PRONTO_FLAGS_RUNTIME=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.34.0 | tail -n 1)
+          test -f "$PRONTO_FLAGS_RUNTIME/flags/store.sql"
+          export UPSTREAM_STORE_SQL="$PRONTO_FLAGS_RUNTIME/flags/store.sql"
+          deno lint --no-config flags && deno test --no-config --allow-read --allow-write --allow-run --allow-env --allow-net flags
+          sayt --script tools.nu nu flags/test/upstream_live_test.nu
       - name: Test the flags live commands
         run: sayt --script tools.nu nu flags/test/live_test.nu
       - name: Test the flags route with the keys plugin installed
         run: sayt --script tools.nu nu flags/test/route_test.nu
+      - name: Test the flags for upstream's store
+        run: sayt --script tools.nu nu flags/test/upstream_test.nu
       - name: Test the armies kind of the push
         run: sayt --script tools.nu nu flags/test/armies_test.nu
       - name: The identity broker on a metal cluster

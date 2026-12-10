@@ -29,8 +29,12 @@ export interface DevFlow {
   cluster?: { context: string; ssh: string; namespace: string; tunnel: string; apiPort: number };
   token: { kind: "secret-manager"; project: string; secret: string } | { kind: "env"; name: string };
   team: { engineers: number; sre: number; architect: number; product: number; featureEngineers: number };
+  /** The weekly usage limit's stages and pace cap (schema.cue, usage). */
+  usage: { stages: { from: number; engineers: number }[]; pace: { points: number; engineers: number }; staleHours: number; contextTokens: number };
   infra: string[];
   design: string[];
+  /** The modules release-cron releases (schema.cue `released`). */
+  released: string[];
   architectModel: string;
   /** Where the Ready queue is read, and how long an issue may wait there (schema.cue, queue). */
   queue: { starvingDays: number; mergedDays: number; order?: "ready" | "filed"; jump?: string[]; childrenAtUmbrella?: boolean };
@@ -40,6 +44,8 @@ export interface DevFlow {
   /** The repository whose apps' flags the pending-flags watch reads, and the flags the owner holds back (schema.cue). */
   flagsRepo: string;
   flagsHeld: { app: string; flag: string; why: string }[];
+  /** The Buzz community the flow tells, when the repository has one (schema.cue #Buzz; devflow/buzz.ts). */
+  buzz?: { relay: string; bot: { pubkey: string; name: string }; owner: string; peers: { name: string; pubkey: string; why: string; handles?: string[] }[]; channels: Record<string, string>; routes: Record<string, string>; listen: string[]; secret: string; model: string; fileIssues: { perDay: number; state: string; label: string; priority: string } | null };
   /** The alerts watch, when the repository has one (schema.cue). */
   alerts?: { projects: string[]; flapOpens: number; flapCloseMin: number; staleHours: number; apps: Record<string, string>; ignore: string[]; sources: { prefix: string; cue: string }[]; priority: { outage: string; flapping: string; stale: string } };
   /** Hours without a commit or a pull request after which an issue holding a slot is stuck. */

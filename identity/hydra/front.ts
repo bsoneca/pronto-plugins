@@ -173,7 +173,7 @@ export async function front(p: {
     const to = new URL(provider.authUrl);
     const dialog: Record<string, string> = {
       client_id: provider.clientId, redirect_uri: callback(provider.name), response_type: "code",
-      scope: provider.scope ?? providerScope({ profile: leg.sp === true, email: leg.se === true }), state: url.searchParams.get("leg")!,
+      scope: typeof provider.scope === "string" ? provider.scope : providerScope({ profile: leg.sp === true, email: leg.se === true }), state: url.searchParams.get("leg")!,
       ...(provider.claims ? {} : { nonce: leg.pn as string, prompt: "select_account" }),
     };
     if (provider.pkce) {

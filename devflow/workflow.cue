@@ -33,6 +33,7 @@ _owner: {
 	freshBranch: {owner: "2026-11-16", says: "We don't want idle engineers. Never. While a PR waits on checks the session starts its next key in a fresh branch, and returns to the PR only if a check fails."}
 	flagsFifo: {owner: "2026-11-15", says: "I want to keep a FIFO policy for flags: oldest first, one at a time."}
 	stages: {owner: "2026-12-04", says: "measure each stage; never idle engineers"}
+	usage: {owner: "2026-12-07", says: "About token consumption. Fix the pronto-plugins workflow to support what we said here."}
 	onHold: {owner: "2026-12-04", says: "the queue skips an issue labelled on-hold; lifting the label returns it to its place"}
 }
 
@@ -173,6 +174,21 @@ workflow: {
 				src: {file: "devflow/flow.js", quote: "P0: starts past the slots"}
 			},
 			{
+				says:  "the lead records the weekly usage at each status check (usage <repo> --used <percent> --resets <time>) and starts nothing above the cap"
+				short: "the lead records the weekly usage at each status check and starts nothing above the cap"
+				src:   _owner.usage
+			},
+			{
+				says:  "from each of usage.stages' percents of the weekly limit used, or when the percent used is usage.pace.points ahead of the share of the week elapsed, at most that many engineers are Implementing at once, the feature slots within them; at 0 the SRE and architect lanes start nothing either, a P0 still starts, and work already Implementing is never stopped; with no reading, or one past its reset, there is no cap"
+				short: "at a usage cap, at most that many engineers; at 0 only a P0 starts; running work never stops"
+				src:   _owner.usage
+			},
+			{
+				says:  "at a cap of 0: finish what is running, merge what is ready, keep production watch and releases going"
+				short: "at a cap of 0: finish what runs, merge what is ready, keep production watch and releases going"
+				src:   _owner.usage
+			},
+			{
 				says:  "some engineer slots take only feature issues; the rest take any"
 				short: "some engineer slots take only feature issues, the rest any"
 				src: {file: "devflow/schema.cue", quote: "How many of the engineer slots take only feature issues"}
@@ -183,7 +199,7 @@ workflow: {
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
 			},
 			{
-				says: "when an engineer's pull request opens, its session pulls the next issue"
+				says: "when an engineer's pull request opens, a fresh agent pulls the next issue"
 				src: {file: "devflow/dev-flow.md", quote: "an engineer is never idle after one issue: when its pull request opens, or its issue is cancelled,"}
 			},
 			{
@@ -251,10 +267,28 @@ workflow: {
 	// What an engineer's session is doing, as states: `next` are the states it may go to. A lane
 	// has one slot a person, and a session in no state of these is lost.
 	lane: {
+		// One step of the `implementing` state, in the order the session takes them: `actor` is who does it
+		// (`agent` the session itself), `when` says in words when the step applies, `next` the steps it may go to.
+		#Step: {
+			says!:  string
+			next!:  [...string]
+			actor!: "agent" | "architect" | "engineer" | "reviewer"
+			// The model the actor runs on, where the rules name one.
+			model?: "opus" | "sonnet"
+			when!:  string & !=""
+			src!:   #Source
+			// What else the step holds to, each with its source.
+			rules?: [...#Rule]
+		}
 		states: [string]: {
 			says!: string
 			next!: [...string]
 			src!: #Source
+			// The state as an ordered sub-machine: its steps in order (the first is where it starts), and the states of
+			// the lane any step may leave it for.
+			steps?: [string]: #Step
+			// Each exit is one of the state's own `next`.
+			stepExits?: [...or(next)]
 		}
 		states: {
 			idle: {
@@ -266,6 +300,86 @@ workflow: {
 				says: "one key being built in a branch named for it, its slot taken"
 				next: ["prWaiting", "blocked", "stuck"]
 				src: {file: "devflow/dev-flow.md", quote: "**WIP is 1 in Implementing per person**"}
+				// What the session runs from the pull to a pull request ready to merge, in order. A step goes back to `build` when a gate or a
+				// reviewer confirms a problem; past usage.contextTokens an agent hands over at any step (the rule below).
+				stepExits: ["blocked", "stuck"]
+				steps: {
+					_names: or([for n, _ in steps {n}])
+					[string]: next: [..._names]
+					branch: {
+						says:  "a worktree of its own and a branch for the key, the lane's Implementing slot taken"
+						next:  ["design", "build"]
+						actor: "agent"
+						when:  "the first step once the session has pulled the key"
+						src:   {file: "pronto:AGENTS.md", quote: "Commit from a git worktree of your own, never in the shared checkout"}
+					}
+					design: {
+						says:  "an Opus architect gives the approach, the files and interfaces, the risks and the checks"
+						next:  ["build"]
+						actor: "architect"
+						model: "opus"
+						when:  "before the change is written"
+						src:   {file: "pronto:AGENTS.md", quote: "Opus designs before a change and runs the local review passes."}
+					}
+					build: {
+						says:  "Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases"
+						next:  ["local-gate"]
+						actor: "engineer"
+						model: "sonnet"
+						when:  "after the design, and again whenever a gate or a reviewer confirms a problem"
+						src:   {file: "pronto:AGENTS.md", quote: "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."}
+						rules: [
+							{says: "read the app's own AGENTS.md before changing it", src: {file: "pronto:AGENTS.md", quote: "Before changing an app, read its own `AGENTS.md`."}},
+							{says: "app facts are written once in CUE and emitted by `generate`", src: {file: "pronto:AGENTS.md", quote: "Design is CUE. What an app *is*"}},
+							{says: "a test is a case or a scenario, never code", src: {file: "pronto:AGENTS.md", quote: "Tests are data. A unit test is a case in `tests/unit/*.cue`"}},
+							{says: "a change in behaviour merges behind a flag, off where released and on at hand", src: {file: "pronto:AGENTS.md", quote: "`default: false` where the app is released, `local: true` at hand"}},
+							{says: "the flag's cases, with its `production: true` scenario, come in the same change", src: {file: "pronto:AGENTS.md", quote: "The pull request that adds a flag adds its cases, never later"}},
+						]
+					}
+					"local-gate": {
+						says:  "in the app's folder through tests/slot.ts: `generate`, then `git add` what it wrote, `lint`, `test` with `UNIT_ALL=1`"
+						next:  ["open-draft", "build"]
+						actor: "agent"
+						when:  "after the change is written, before it is pushed"
+						src:   {file: "pronto:AGENTS.md", quote: "Never hand-edit a generated file; `git add` what `generate` wrote before you run `test`."}
+						rules: [
+							{says: "GitHub runs the gate (`generate`, `lint`, every unit suite) on the pull request", src: {file: "pronto:AGENTS.md", quote: "GitHub runs the gate (`generate`, `lint`, every unit suite)"}},
+							{says: "the final gate before a merge runs with `UNIT_ALL=1`", src: {file: "pronto:docs/history/agent-rules.md", quote: "final gate before a merge runs with `UNIT_ALL=1`"}},
+							{says: "`integrate@host` is optional, to check a running stack before pushing", src: {file: "pronto:AGENTS.md", quote: "To check a running stack before pushing, use `deno run -A tests/slot.ts ./saytw integrate@host`; merging doesn't require it."}},
+							{says: "a change that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description", src: {file: "pronto:AGENTS.md", quote: "A pull request that adds or changes a scenario runs it locally first, `INTEGRATE_LOCAL_DRIVERS=all deno run -A tests/slot.ts ./saytw integrate@local` (aprende: `integrate@host`), and says so in its description"}},
+						]
+					}
+					"open-draft": {
+						says:  "push and open a draft with the key in its title; the issue moves to Review"
+						next:  ["pre-review"]
+						actor: "agent"
+						when:  "once the local gate passes"
+						src:   {file: "pronto:AGENTS.md", quote: "The title starts with the issue's key (`PRONTO-n: ...`)."}
+						rules: [
+							{says: "a draft is asked for the Opus pass with pronto's Codex prompts before it is marked ready", src: {file: "devflow/dev-flow.md", quote: "which a draft is asked for before it is marked ready"}},
+							{says: "an opened pull request moves its issue to Review", src: {file: "devflow/dev-flow.md", quote: "PR opened or reopened | item → Review"}},
+						]
+					}
+					"pre-review": {
+						says:  "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review and codex-pre markers are posted for its head, and what the reviews confirm is fixed, back to build"
+						next:  ["ready", "build"]
+						actor: "reviewer"
+						model: "opus"
+						when:  "while the pull request is a draft"
+						src:   {file: "pronto:AGENTS.md", quote: "Run its Opus review, then open it ready for review"}
+						rules: [
+							{says: "the head carries a passing opus-review marker before it merges", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker for the head's full 40-hex SHA"}},
+							{says: "the Opus pass with pronto's Codex prompts leaves the codex-pre marker", src: {file: "devflow/dev-flow.md", quote: "the record of an Opus pass with pronto's Codex prompts"}},
+						]
+					}
+					ready: {
+						says:  "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch"
+						next:  []
+						actor: "agent"
+						when:  "once both markers are posted for the head"
+						src:   {file: "pronto:AGENTS.md", quote: "then open it ready for review and arm auto-merge (never arm a held or stacked one)"}
+					}
+				}
 			}
 			prWaiting: {
 				says: "key K is in Review on its checks and the next key K2 is Implementing in a fresh branch"
@@ -295,6 +409,21 @@ workflow: {
 			{
 				says: "a red check sends the session back to that pull request until it is green"
 				src:  _owner.freshBranch
+			},
+			{
+				says:  "one issue, one agent: the next issue goes to a fresh agent with a short brief, and so does the next pull request to a reviewer; the slot is filled by a fresh agent, not by the same session, and only within the usage cap (this narrows the fresh branch rule)"
+				short: "one issue, one agent: the next goes to a fresh agent with a short brief, one reviewer per pull request, within the cap"
+				src:   _owner.usage
+			},
+			{
+				says:  "an agent whose context passes usage.contextTokens commits, writes a short handoff and ends; a fresh one continues"
+				short: "past usage.contextTokens an agent commits, hands over and ends"
+				src:   _owner.usage
+			},
+			{
+				says:  "an agent waits for a test or a check with one background command that ends when it does, never by polling"
+				short: "wait for a check with one background command, never by polling"
+				src:   _owner.usage
 			},
 		]
 
@@ -337,11 +466,15 @@ workflow: {
 #NextIn: {
 	order: *"ready" | "filed"
 	jump: *["P0", "P1"] | [...("P0" | "P1" | "P2" | "P3")]
+	// The lane's name, for the usage cap: a cap limits the engineer lane to its engineers, and the others to none at 0.
+	name: *"engineer" | "SRE" | "architect"
 	lane: {
 		slots:       int & >=0
 		busy:        int & >=0
 		reserved:    *0 | (int & >=0)
 		featureBusy: *0 | (int & >=0)
+		// The usage cap's engineers (flow.js usageCap), none when there is no reading or no limit reached.
+		cap: *null | (int & >=0)
 	}
 	ready: [...#Queued]
 }
@@ -384,11 +517,24 @@ workflow: {
 	order: [for r in _sorted {r.q.key}]
 
 	// Whether the lane may start each issue (flow.js mayStart).
-	_open: in.lane.slots - list.Min([in.lane.reserved, in.lane.slots])
+	// A capped lane has `_limit` slots: an engineer's at most the cap's, the others' all but none at a cap of 0; the reserved
+	// slots are within them (at least one open), and a lane at its limit starts only a P0.
+	_limit: [
+		if in.lane.cap == null {in.lane.slots},
+		if in.name == "engineer" {list.Min([in.lane.slots, in.lane.cap])},
+		if in.lane.cap == 0 {0},
+		in.lane.slots,
+	][0]
+	_capped: _limit < in.lane.slots
+	_reserved: [
+		if _capped {list.Min([in.lane.reserved, list.Max([0, _limit-1])])},
+		in.lane.reserved,
+	][0]
+	_open: _limit - list.Min([_reserved, _limit])
 	may: {
 		for r in _sorted {
-			(r.q.key): r.q.priority == "P0" || (in.lane.slots > 0 && in.lane.busy < in.lane.slots &&
-				!(in.lane.reserved > 0 && !r.q.feature && in.lane.busy-in.lane.featureBusy >= _open))
+			(r.q.key): r.q.priority == "P0" || (in.lane.slots > 0 && in.lane.busy < _limit &&
+				!(_reserved > 0 && !r.q.feature && in.lane.busy-in.lane.featureBusy >= _open))
 		}
 	}
 	_startable: [for k in order if may[k] {k}]

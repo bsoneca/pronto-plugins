@@ -78,6 +78,14 @@
             true,
             false
         ],
+        "githubTouched": [
+            true,
+            false
+        ],
+        "prereviewed": [
+            true,
+            false
+        ],
         "ownerYes": [
             true,
             false
@@ -164,6 +172,7 @@
             "rehearsalStopped",
             "previewFailed",
             "previewStopped",
+            "previewNotStarted",
             "endedBeforeSlot",
             "signal",
             "treeMoved",

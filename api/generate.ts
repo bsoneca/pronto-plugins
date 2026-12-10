@@ -13,6 +13,8 @@
 //   generate.ts route <app-dir>   put the door's block into the app's docker/Caddyfile (after
 //                                 pronto's writer, which rewrites it)
 
+import { caddyfilePath } from "../common/layout.ts";
+
 export interface Field {
   name: string;
   column: string;
@@ -809,7 +811,7 @@ export function routed(caddyfile: string, block: string): string {
 /** Puts the API's block into the app's docker/Caddyfile. */
 export async function route(app: string) {
   const spec = await specOf(app);
-  const path = `${app}/docker/Caddyfile`;
+  const path = caddyfilePath(app);
   await save(path, routed(await Deno.readTextFile(path), caddyOf(spec, routesOf(spec))));
 }
 

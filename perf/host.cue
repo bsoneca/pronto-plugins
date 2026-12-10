@@ -88,8 +88,9 @@ _configPath:   "shell/hatches/perf/config.js"
 
 				"""
 		}
-		"perf/perf.nu":     {seed: false, text: _perfNu}
+		"perf/perf.nu":     {seed: false, text: strings.Replace(_perfNu, "use ../common/layout.nu", "use ../pronto/layout.nu", 1)}
 		"pronto/exports.nu": {seed: false, text: common.exportsNu}
+		"pronto/layout.nu": {seed: false, text: common.layoutNu}
 		(_reporterPath): {seed: false, text: strings.Replace(_perfJs, "__ENDPOINT__", H.endpoint, 1)}
 		// Until the first generate writes the app's, the defaults.
 		(_configPath): {
