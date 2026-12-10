@@ -254,25 +254,6 @@ export function ledgerDecision(i: { commit?: string; rehearsal?: string; head: s
   return { write: skipped ? [] : i.ran.filter((id) => !i.failed.includes(id)), remove, skipped };
 }
 
-// Where apps keep migrations (relative to the app): aprende's services/database/migrations/, Studio's services/database/sql/, upstream 1.36's raw-migrations/
-// and .pronto/database/{migrations,pgroll}/, services/database/pgroll/. A change in any runs every scenario (rehearsalPlan).
-export const defaultMigrationDirs = ["services/database/migrations/", "services/database/sql/", "services/database/pgroll/", "raw-migrations/", ".pronto/database/migrations/", ".pronto/database/pgroll/"];
-// The defaults and what the app declares: `.pronto/check-inputs.json`'s rawMigrations[].src (files, each exactly; and the folder of one named `sql` or `*migrations`, whole,
-// so a new file there counts). A missing or malformed file declares nothing.
-export function migrationDirs(root: string): string[] {
-  const out = new Set(defaultMigrationDirs);
-  try {
-    const raw = JSON.parse(Deno.readTextFileSync(join(root, ".pronto", "check-inputs.json")))?.rawMigrations;
-    for (const m of Array.isArray(raw) ? raw : []) {
-      const src = typeof m?.src === "string" ? m.src.replace(/^\.?\//, "") : "";
-      if (!src || src.startsWith("../") || src.startsWith("/")) continue;
-      out.add(src);
-      const dir = dirname(src);
-      if (dir !== "." && /(^|\/)(sql|[^/]*migrations)$/.test(dir)) out.add(`${dir}/`);
-    }
-  } catch { /* declares nothing */ }
-  return [...out].sort();
-}
 // A matcher for those entries: a folder (an entry ending in `/`, or with no extension: one is added) matches what is under it at the app's top or under any folder; a file
 // entry (it has an extension) matches that file exactly. A leading `^` or `/` is dropped; the rest is literal.
 export function migrationMatcher(entries: string[]): (f: string) => boolean {
@@ -313,7 +294,9 @@ export type PlanInput = {
   sql?: Record<string, string> | null;
   assetsNow?: Record<string, string> | null;
   flagFiles?: string[];
-  // Where the app keeps migrations: folders (a trailing `/` is added) and exact files (`flags/flags.sql`), relative to the app, replacing the defaults; the caller passes migrationDirs(root). A sibling app's (`../`) are not this app's.
+  // Where the app keeps migrations: folders (a trailing `/` is added) and exact files (`flags/flags.sql`), relative to the app; the caller passes migrationDirs(root)
+  // (tests/scenarios/migrations.ts: host-only, it reads the app's files, so no driver an image runs imports it). A sibling app's (`../`) are not this app's.
+  // Not given: every .sql file and every pgroll .json/.yaml file counts as a migration (a full rehearsal, never none).
   migrations?: string[];
   greenRehearsals: string[];
   lastFull: { at: string | null; releases: number };
@@ -324,7 +307,7 @@ export type PlanInput = {
 export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
   const ids = i.scenarios.map((s) => s.id);
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
-  const isMigration = migrationMatcher(i.migrations ?? defaultMigrationDirs);
+  const isMigration = i.migrations ? migrationMatcher(i.migrations) : (f: string) => /\.sql$/.test(f) || /(^|\/)pgroll\/[^/]+\.(json|ya?ml)$/.test(f);
   const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
   // A record counts only when its rehearsal is one the caller says was green: any other, or a list not given, is as none.
