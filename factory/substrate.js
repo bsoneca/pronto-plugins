@@ -805,7 +805,7 @@ export function assertRegistryRef(ref, registryCfg, context = "image") {
   return ref;
 }
 
-/** Namespace, PVC, Deployment (1 replica, Recreate, non-root, no hostPath) and NodePort Service of the in-cluster registry, in apply order.
+/** Namespace, PVC, Deployment (1 replica, Recreate, non-root, resource limits, no hostPath), NodePort Service and NetworkPolicy of the in-cluster registry, in apply order.
  * @param {any} [registryCfg] */
 export function registryManifests(registryCfg = substrate.registry) {
   const r = registryCfg;
@@ -838,6 +838,7 @@ export function registryManifests(registryCfg = substrate.registry) {
               image: r.image,
               ports: [{ name: "registry", containerPort: r.port }],
               env: [{ name: "REGISTRY_HTTP_ADDR", value: `:${r.port}` }],
+              resources: r.resources,
               readinessProbe: { httpGet: { path: "/v2/", port: r.port }, periodSeconds: 5 },
               securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
               volumeMounts: [{ name: "data", mountPath: "/var/lib/registry" }],
@@ -853,21 +854,54 @@ export function registryManifests(registryCfg = substrate.registry) {
       metadata: meta,
       spec: { type: "NodePort", selector: labels, ports: [{ name: "registry", port: r.port, targetPort: r.port, nodePort: r.nodePort }] },
     },
+    registryNetworkPolicy(r),
   ];
 }
 
-/** The containerd hosts.toml that lets a node pull `<registry.pull>` over plain HTTP, and where it goes on the node.
+/** The registry's NetworkPolicy: ingress to its pod only from the kind nodes (kubelet and containerd pulls through the NodePort) and atelet pods.
  * @param {any} [registryCfg] */
-export function registryNodeHosts(registryCfg = substrate.registry) {
-  const url = `http://${registryCfg.pull}`;
+export function registryNetworkPolicy(registryCfg = substrate.registry) {
+  const r = registryCfg;
   return {
-    path: `/etc/containerd/certs.d/${registryCfg.pull}/hosts.toml`,
-    content: `server = "${url}"\n\n[host."${url}"]\n  capabilities = ["pull", "resolve"]\n`,
+    apiVersion: "networking.k8s.io/v1",
+    kind: "NetworkPolicy",
+    metadata: { name: r.name, namespace: r.namespace },
+    spec: {
+      podSelector: { matchLabels: { app: r.name } },
+      policyTypes: ["Ingress"],
+      ingress: [{
+        from: [
+          { ipBlock: { cidr: r.nodeCidr } },
+          {
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": r.atelet.namespace } },
+            podSelector: { matchLabels: r.atelet.labels },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: r.port }],
+      }],
+    },
   };
 }
 
+/** The JSON patch that points atelet's `--localhost-registry-replacement` at the in-cluster registry: replaces the flag's value, adds the flag when missing,
+ * and is empty when it already holds. `changed` says whether to apply it. Throws when the DaemonSet has no such container.
+ * @param {any} ds the atelet DaemonSet as JSON @param {any} [registryCfg] */
+export function ateletRegistryPatch(ds, registryCfg = substrate.registry) {
+  const a = registryCfg.atelet;
+  const containers = ds?.spec?.template?.spec?.containers ?? [];
+  const idx = containers.findIndex((c) => c.name === a.container);
+  if (idx < 0) throw new Error(`DaemonSet ${a.daemonSet} has no container ${a.container}`);
+  const want = `${a.flag}=${registryCfg.inCluster}`;
+  const args = [...(containers[idx].args ?? [])];
+  const at = args.findIndex((x) => x === a.flag || x.startsWith(a.flag + "="));
+  if (at >= 0 && args[at] === want) return { changed: false, patch: [] };
+  if (at >= 0) args[at] = want; else args.unshift(want);
+  return { changed: true, patch: [{ op: "replace", path: `/spec/template/spec/containers/${idx}/args`, value: args }] };
+}
+
 /** What `substrate up` does, in order: the registry is applied before the pools and actor templates that pull from it.
- * @param {any} [cfg] */
+ * @param {any} [cfg]
+ * @returns {string[]} */
 export function upOrder(cfg = substrate) {
-  return ["namespace", cfg.registry ? "registry" : null, "registry-nodes", "worker-pools", "actor-templates"].filter(Boolean);
+  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "actor-templates"];
 }

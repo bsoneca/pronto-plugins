@@ -44,7 +44,8 @@ import {
   planMultiNodeActors,
   POST_BUDGET_MIN,
   registryManifests,
-  registryNodeHosts,
+  ateletRegistryPatch,
+  upOrder,
   SETUP_BUDGET_MIN,
   substrate as substrateCfg,
   tokenMarginMs,
@@ -1062,15 +1063,27 @@ async function applyRegistry(transport: "host" | "colima", profile: string) {
   if (!wait.ok) throw new Error(`registry did not become Ready: ${wait.stderr.trim()}`);
 }
 
-/** Writes containerd's hosts.toml for the registry on every kind node (a running containerd reads it on the next pull; no restart). */
-async function applyRegistryNodeHosts(profile: string, nodeNames: string[]) {
-  const { path, content } = registryNodeHosts(substrateCfg.registry);
-  for (const node of nodeNames) {
-    const res = await runCmd("colima", [
-      "ssh", "--profile", profile, "--",
-      "docker", "exec", "-i", node, "sh", "-c", `mkdir -p ${shellQuote(dirname(path))} && cat > ${shellQuote(path)}`,
-    ], { stdinText: content, timeoutMs: 30_000 });
-    if (!res.ok) throw new Error(`failed to write ${path} on ${node}: ${res.stderr.trim()}`);
+/** Points atelet's `--localhost-registry-replacement` at the in-cluster registry (idempotent), waits for its rollout and reads the arg back. */
+async function applyAteletRegistry(transport: "host" | "colima", profile: string) {
+  const r = substrateCfg.registry;
+  const a = r.atelet;
+  const dsArgs = ["-n", a.namespace, "get", "daemonset", a.daemonSet, "-o", "json"];
+  const got = await runKubectl(transport, profile, dsArgs);
+  if (!got.ok) throw new Error(`failed to read DaemonSet ${a.daemonSet}: ${got.stderr.trim()}`);
+  const { changed, patch } = ateletRegistryPatch(JSON.parse(got.stdout), r);
+  if (changed) {
+    const res = await runKubectl(transport, profile, [
+      "-n", a.namespace, "patch", "daemonset", a.daemonSet, "--type=json", "-p", JSON.stringify(patch),
+    ]);
+    if (!res.ok) throw new Error(`failed to patch DaemonSet ${a.daemonSet}: ${res.stderr.trim()}`);
+  }
+  const wait = await runKubectl(transport, profile, [
+    "-n", a.namespace, "rollout", "status", `daemonset/${a.daemonSet}`, "--timeout=180s",
+  ]);
+  if (!wait.ok) throw new Error(`${a.daemonSet} rollout failed: ${wait.stderr.trim()}`);
+  const back = await runKubectl(transport, profile, dsArgs);
+  if (!back.ok || ateletRegistryPatch(JSON.parse(back.stdout), r).changed) {
+    throw new Error(`${a.daemonSet} does not run with ${a.flag}=${r.inCluster}`);
   }
 }
 
@@ -1105,27 +1118,30 @@ async function cmdUp(): Promise<number> {
     throw new Error(`need >= 2 Ready worker nodes, got ${nodes.readyWorkers}`);
   }
   await ensureNamespaceAndAtespace(transport, profile);
-  // upOrder (substrate.js): the registry and the nodes' hosts.toml come before the pools and templates that pull from it.
-  await applyRegistry(transport, profile);
-  await applyRegistryNodeHosts(profile, JSON.parse(nodesRes.stdout).items.map((n: { metadata: { name: string } }) => n.metadata.name));
-
-  for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
-    const wp = workerPoolManifest(pool, substrateCfg.workerImage);
-    const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
-    if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
-  }
-
-  const deadline = Date.now() + 180_000;
-  let poolStatus = await checkWorkerPoolsReady(transport, profile);
-  while (!poolStatus.ready && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3000));
-    poolStatus = await checkWorkerPoolsReady(transport, profile);
-  }
-  if (!poolStatus.ready) {
-    throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
-  }
-
-  await ensureActorTemplates(transport, profile);
+  let poolStatus: Awaited<ReturnType<typeof checkWorkerPoolsReady>> | null = null;
+  const steps: Record<string, () => Promise<void>> = {
+    "namespace": () => Promise.resolve(), // applied above
+    "registry": () => applyRegistry(transport, profile),
+    "atelet-registry": () => applyAteletRegistry(transport, profile),
+    "worker-pools": async () => {
+      for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
+        const wp = workerPoolManifest(pool, substrateCfg.workerImage);
+        const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
+        if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
+      }
+      const deadline = Date.now() + 180_000;
+      poolStatus = await checkWorkerPoolsReady(transport, profile);
+      while (!poolStatus.ready && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        poolStatus = await checkWorkerPoolsReady(transport, profile);
+      }
+      if (!poolStatus.ready) {
+        throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
+      }
+    },
+    "actor-templates": () => ensureActorTemplates(transport, profile),
+  };
+  for (const step of upOrder(substrateCfg)) await steps[step]();
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus }, null, 2));
   return 0;
 }

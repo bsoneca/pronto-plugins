@@ -82,7 +82,28 @@
         "uid": 1000,
         "pull": "localhost:30500",
         "push": "localhost:5000",
-        "portForward": "factory-registry"
+        "portForward": "factory-registry",
+        "inCluster": "factory-registry.pronto-factory-registry.svc:5000",
+        "atelet": {
+            "namespace": "ate-system",
+            "daemonSet": "atelet",
+            "container": "atelet",
+            "flag": "--localhost-registry-replacement",
+            "labels": {
+                "app": "atelet"
+            }
+        },
+        "nodeCidr": "172.18.0.0/16",
+        "resources": {
+            "requests": {
+                "cpu": "50m",
+                "memory": "128Mi"
+            },
+            "limits": {
+                "cpu": "500m",
+                "memory": "512Mi"
+            }
+        }
     },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
     "actorImage": "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0",
