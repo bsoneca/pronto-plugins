@@ -18,6 +18,8 @@ import * as whatif from '../../devflow/whatif.js';
 import * as events from '../../devflow/events.ts';
 import * as fixfirst from '../../devflow/fixfirst.js';
 import * as notify from '../../devflow/notify.js';
+import * as buzz from '../../devflow/buzz.js';
+import * as buzztell from './devflow_buzz.js';
 import * as render from '../../devflow/render.js';
 import * as ghboard from '../../devflow/board/github.js';
 import * as inbox from './devflow.js';
@@ -62,5 +64,5 @@ import * as factoryjob from '../../factory/run.js';
 import * as factoryrun from './factory.js';
 
 export function registry(_suite) {
-  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factoryrun, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
+  return { factory, factoryvm, factoryspike, factorygw, factoryjob, factoryrun, stripe, billing, billingNames, devflow, now, replay, whatif, events, fixfirst, notify, buzz, buzztell, render, ghboard, inbox, queue, deploy, targets, targetsFile, identity, idcore, phone, otp, fb, gh, run, shell, probe, shop, cron, cronlock, notes, watch, watchruns, driverruns, status, statusrun, alerts, alertsrun, prober, runners, android, androidScenarios, androidEmulator, migrations, mig, apigen, machine, harness, graph, ads, flagswait, daprheal, registries, native };
 }

@@ -28,19 +28,28 @@ async function must(c: string, args: string[], opts: { stdin?: string; cwd?: str
   return r.out;
 }
 
+/** The environment a child that handles a secret gets: these variables of the caller's, when set, and `extra`; nothing else. */
+export function allowedEnv(get: (name: string) => string | undefined, extra: Record<string, string> = {}): Record<string, string> {
+  const own = Object.fromEntries(["PATH", "HOME", "TMPDIR", "LANG"].flatMap((k) => (get(k) === undefined ? [] : [[k, get(k) as string]])));
+  return { ...own, ...extra };
+}
+
 // A SOPS file's Secret, decrypted in memory: sops from PATH, else the one sayt keeps; the age key
 // from SOPS_AGE_KEY, else (on a Mac) the Keychain item pronto-sops-age, as pronto's tools/secrets do.
-async function sopsSecret(file: string): Promise<Record<string, string>> {
-  const home = Deno.env.get("HOME") ?? "";
+// sops gets only the allowed environment and the key. `io.run` and `io.env` are the caller's, for a stand-in.
+export async function sopsSecret(file: string, io: { run?: typeof cmd; env?: (name: string) => string | undefined } = {}): Promise<Record<string, string>> {
+  const run = io.run ?? cmd;
+  const get = io.env ?? ((n: string) => Deno.env.get(n));
+  const home = get("HOME") ?? "";
   const kept = [...(function* () {
     try {
       for (const e of Deno.readDirSync(`${home}/.cache/sayt/k8s/operators`)) if (e.name.startsWith("sops-")) yield `${home}/.cache/sayt/k8s/operators/${e.name}`;
     } catch { /* none kept */ }
   })()].sort();
-  const bin = (await cmd("sh", ["-c", "command -v sops"])).out.trim() || kept.at(-1);
+  const bin = (await run("sh", ["-c", "command -v sops"])).out.trim() || kept.at(-1);
   if (!bin) throw new Error("no sops on PATH, nor one sayt keeps");
-  const key = Deno.env.get("SOPS_AGE_KEY") ?? (await cmd("security", ["find-generic-password", "-s", "pronto-sops-age", "-w"])).out.trim();
-  const r = await cmd(bin, ["-d", "--output-type", "json", file], { env: { ...Deno.env.toObject(), SOPS_AGE_KEY: key } });
+  const key = get("SOPS_AGE_KEY") || (await run("security", ["find-generic-password", "-s", "pronto-sops-age", "-w"])).out.trim();
+  const r = await run(bin, ["-d", "--output-type", "json", file], { env: allowedEnv(get, { SOPS_AGE_KEY: key }) });
   if (!r.ok) throw new Error(`sops -d ${file}: ${r.err.trim().split("\n").at(-1)}`);
   const s = JSON.parse(r.out);
   return { ...Object.fromEntries(Object.entries(s.data ?? {}).map(([k, v]) => [k, atob(String(v))])), ...(s.stringData ?? {}) };
