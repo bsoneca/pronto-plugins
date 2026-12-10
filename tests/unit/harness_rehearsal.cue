@@ -61,6 +61,7 @@ cases: {
 		{call: "harness.plan", args: [{changed: {b1: ["db/mx/1.sql"]}, migrations: ["/db/m"]}], expect: {run: _rhAll, skip: [], full: null}, why: "a leading / is dropped; db/m is not db/mx"},
 		{call: "harness.plan", args: [{changed: {b1: ["xraw-migrations/a.sql", "raw-migrations.md"]}}], expect: {run: _rhAll, skip: [], full: null}, why: "near misses are no migration (unattributed files run, no full)"},
 		{call: "harness.plan", args: [{changed: {b1: ["db/anywhere/1.sql"]}, migrations: null}], expect: {run: _rhAll, skip: [], full: "db/anywhere/1.sql is a database migration"}, why: "no list given: every .sql file counts, a full run, never none"},
+		{call: "harness.plan", args: [{changed: {b1: [".pronto/database/pgroll/0100_b.json"]}, migrations: null}], expect: {run: _rhAll, skip: [], full: ".pronto/database/pgroll/0100_b.json is a database migration"}, why: "no list given: a pgroll migration is JSON, and counts"},
 		{call: "harness.plan", args: [{changed: {b1: ["docs/x.md"]}, migrations: null}], expect: {run: [], skip: _rhAll, full: null}, why: "no list given: a file that is no SQL is judged as any other"},
 		{call: "harness.plan", args: [{changed: {b1: ["../other/raw-migrations/x.sql"]}}], expect: {run: [], skip: _rhAll, full: null}, why: "a sibling app's migration is not this app's"},
 		{call: "harness.plan", args: [{changed: {b1: ["flags_spec.cue"]}}], expect: {run: _rhAll, skip: [], full: "flags_spec.cue holds the flags"}},

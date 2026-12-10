@@ -25,7 +25,7 @@ copy by hand from `apps/brawl-chess` (bsoneca/pronto's AGENTS.md, "Tests are dat
 | `tests/scenarios/migrations.ts` | where an app keeps its migrations (`migrationDirs(root)`: the defaults and `.pronto/check-inputs.json`'s), read on the host by the rehearsal and passed to `rehearsalPlan`; imported by no driver an image runs, so `guard-image` never sees its path literals |
 | `tests/slow.ts` | the throttling a slowed scenario's pages get, as a preview's |
 
-The last ten go only to an app that runs scenarios (it has `tests/scenarios.ts`).
+The scenario files above go only to an app that runs scenarios (it has `tests/scenarios.ts`).
 
 An app keeps only its own: `tests/unit/suites.cue`, `tests/unit/registry.js`, `tests/unit/probes.js`,
 its cases and its scenarios, and, where its scenarios need them:

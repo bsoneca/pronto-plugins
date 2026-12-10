@@ -296,7 +296,7 @@ export type PlanInput = {
   flagFiles?: string[];
   // Where the app keeps migrations: folders (a trailing `/` is added) and exact files (`flags/flags.sql`), relative to the app; the caller passes migrationDirs(root)
   // (tests/scenarios/migrations.ts: host-only, it reads the app's files, so no driver an image runs imports it). A sibling app's (`../`) are not this app's.
-  // Not given: every .sql file counts as a migration (a full rehearsal, never none).
+  // Not given: every .sql file and every pgroll .json/.yaml file counts as a migration (a full rehearsal, never none).
   migrations?: string[];
   greenRehearsals: string[];
   lastFull: { at: string | null; releases: number };
@@ -307,7 +307,7 @@ export type PlanInput = {
 export function rehearsalPlan(i: PlanInput): { run: string[]; skip: string[]; full: string | null; why: Record<string, string> } {
   const ids = i.scenarios.map((s) => s.id);
   const everyEvery = i.fullEvery ?? { hours: 24, releases: 6 };
-  const isMigration = i.migrations ? migrationMatcher(i.migrations) : (f: string) => /\.sql$/.test(f);
+  const isMigration = i.migrations ? migrationMatcher(i.migrations) : (f: string) => /\.sql$/.test(f) || /(^|\/)pgroll\/[^/]+\.(json|ya?ml)$/.test(f);
   const isFlags = (f: string) => i.flagFiles ? i.flagFiles.includes(f) : /(^|\/)flags[^/]*\.(cue|json)$/.test(f);
   const everyRun = (full: string) => ({ run: ids, skip: [] as string[], full, why: Object.fromEntries(ids.map((id) => [id, full])) });
   // A record counts only when its rehearsal is one the caller says was green: any other, or a list not given, is as none.
