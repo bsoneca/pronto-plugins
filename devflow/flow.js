@@ -1865,7 +1865,7 @@ export function flagsWithoutCases(diff) {
  * `<!-- automerge: gate-changed-<head8> -->` only from github-actions[bot] or the repository's owner (automerge
  * comments with the owner's merge token); an `<!-- opus-review: <head40> code=pass security=pass|n/a -->` and a
  * `p2: PRONTO-n <reviewer>: <file>:<line>` reply only from the owner, a member or a collaborator. `opusCode` and
- * `opusSecurity` read the newest such marker of the pull request, for its head or an earlier one (one Opus review a pull request), so a later fail revokes. `p2Unfiled`: for each
+ * `opusSecurity` read the newest such marker of the pull request, for its head or an earlier one on the owner's own pull request, for its head on any other author's (one Opus review a pull request), so a later fail revokes. `p2Unfiled`: for each
  * Codex reviewer's newest comment, the P2 findings it lists (a line beginning with a list marker and `P2`; one in
  * another shape is not counted, so this errs towards zero) with no reply naming that reviewer and the finding's
  * `file:line`; a finding with no `file:line` is filed by a reply of that reviewer posted after the comment's last
@@ -1943,9 +1943,11 @@ export function prFactsOf(view, opts) {
   const pre = trusted.flatMap((c) => [...c.body.matchAll(CODEX_PRE_RE)]).filter((m) => m[1] === headFull).at(-1);
   const prereviewed = pre?.[2] === "pass" && pre?.[3] === "pass";
   const held = comments.some((c) => (c.login === BOT || c.login === owner) && heldMarkers(head).some((m) => c.body.includes(m)));
-  // One Opus code review per pull request (owner 2026-12-10): the newest trusted marker of the pull request decides, whatever head it names,
-  // so a push, a Codex round or a rebase after the review never asks for another. Only the author of the marker matters (`trusted`).
-  const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]);
+  // One Opus code review per pull request (owner 2026-12-10, "Only my PRs"): on the owner's own pull request the newest trusted marker decides, whatever head it
+  // names, so a push, a Codex round or a rebase after the review never asks for another; on any other author's it must name the current head
+  // (automerge.sh enforces that for trusted authors). Only the author of the marker matters (`trusted`).
+  const ownPr = String(view.author?.login ?? "").toLowerCase() === owner;
+  const marks = trusted.flatMap((c) => [...c.body.matchAll(OPUS_RE)]).filter((m) => ownPr || m[1] === headFull);
   const opus = marks.at(-1);
 
   const replies = trusted.flatMap((c) =>

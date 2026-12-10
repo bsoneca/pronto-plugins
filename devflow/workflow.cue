@@ -368,7 +368,7 @@ workflow: {
 						when:  "while the pull request is a draft"
 						src:   {file: "pronto:AGENTS.md", quote: "Run its Opus review, then open it ready for review"}
 						rules: [
-							{says: "the pull request carries a passing opus-review marker, for its head or an earlier one, before it merges: one Opus code review a pull request", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or any earlier head of it"}},
+							{says: "the pull request carries a passing opus-review marker before it merges, for its head or, on the owner's own pull request only, an earlier one: one Opus code review a pull request", src: {file: "devflow/dev-flow.md", quote: "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or, on the owner's own pull request only, any earlier head of it"}},
 							{says: "the Opus pass with pronto's Codex prompts leaves the codex-pre marker", src: {file: "devflow/dev-flow.md", quote: "the record of an Opus pass with pronto's Codex prompts"}},
 						]
 					}
@@ -376,7 +376,7 @@ workflow: {
 						says:  "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch"
 						next:  []
 						actor: "agent"
-						when:  "once the opus-review marker (any head) and the codex-pre marker for the head are posted"
+						when:  "once the opus-review marker (any head on the owner's own pull request, the head's on any other author's) and the codex-pre marker for the head are posted"
 						src:   {file: "pronto:AGENTS.md", quote: "then open it ready for review and arm auto-merge (never arm a held or stacked one)"}
 					}
 				}
