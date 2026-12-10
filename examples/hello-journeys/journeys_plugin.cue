@@ -460,9 +460,9 @@ _journeysHours: {
 		// and arrivals held is the same window's arrivals at least `held.ratio`
 		// of the least of the same window `weeks` ago, which held `held.floor`
 		// and has every week's data. When arrivals held it pages; when arrivals fell
-		// with the runs it does not. It keeps the runs
-		// baseline and its floor of 200, so it can still close overnight the way the
-		// old runs alert did, when the baseline slides under the floor.
+		// with the runs it does not. The runs baseline keeps its floor of 200, now a
+		// day's runs: a whole day has the same hours on both sides, so a night no
+		// longer slides it under the floor.
 		[for n, j in J_spec if j.arrivals != "" {
 			let w = _journeysDrop.window
 			let runs = "journey_runs_total{journey=\"\(n)\",outcome=~\"good|bad\"}"
