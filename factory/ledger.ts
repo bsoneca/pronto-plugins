@@ -183,6 +183,25 @@ CREATE TABLE IF NOT EXISTS attempts (
   PRIMARY KEY (key, n, kind)
 );
 CREATE INDEX IF NOT EXISTS attempts_key ON attempts (key);
+CREATE TABLE IF NOT EXISTS runs (
+  run_id TEXT PRIMARY KEY, issue TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE,
+  cap_attempt REAL NOT NULL, cap_issue REAL NOT NULL, cap_week REAL NOT NULL,
+  created TEXT NOT NULL, removed TEXT, stopped INTEGER NOT NULL DEFAULT 0, stop_reason TEXT, stopped_at TEXT
+);
+CREATE INDEX IF NOT EXISTS runs_issue ON runs (issue);
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, issue TEXT NOT NULL, ts TEXT NOT NULL, model TEXT, path TEXT,
+  status INTEGER, usd_nano INTEGER NOT NULL, source TEXT NOT NULL, error TEXT,
+  input INTEGER, output INTEGER, cache_read INTEGER, cache_5m INTEGER, cache_1h INTEGER
+);
+CREATE INDEX IF NOT EXISTS calls_run ON calls (run_id);
+CREATE INDEX IF NOT EXISTS calls_issue ON calls (issue);
+CREATE INDEX IF NOT EXISTS calls_ts ON calls (ts);
+CREATE TABLE IF NOT EXISTS reservations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, issue TEXT NOT NULL, ts TEXT NOT NULL, model TEXT, path TEXT, worst_nano INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reservations_run ON reservations (run_id);
+CREATE INDEX IF NOT EXISTS reservations_issue ON reservations (issue);
 `;
 
 /** The database file and the two files WAL mode keeps beside it, readable by the owner alone (they hold branch names and working folders). */
@@ -299,6 +318,145 @@ export function attemptsSummary(db: DatabaseSync, from: string, to: string) {
       gibSec: r.gib_sec === null ? null : Number(r.gib_sec),
     };
   });
+}
+
+// --- The meter's tables (PRONTO-3361): runs (a run key and its caps), calls (what each call settled at) and reservations (calls in flight).
+// Money is kept in whole nano-dollars, so sums never carry float residue; the meter service (meter.ts) is the only writer. ---
+
+const NANO = 1e9;
+const nano = (usd: number) => Math.round(usd * NANO);
+
+export interface MeterRun {
+  runId: string;
+  issue: string;
+  caps: { attempt: number; issue: number; week: number };
+  stopped: boolean;
+  stopReason: string | null;
+  stoppedAt: string | null;
+  removed: string | null;
+}
+
+interface RunRow {
+  run_id: string; issue: string; cap_attempt: number; cap_issue: number; cap_week: number;
+  removed: string | null; stopped: number; stop_reason: string | null; stopped_at: string | null;
+}
+
+const runOf = (r: RunRow): MeterRun => ({
+  runId: r.run_id, issue: r.issue, caps: { attempt: r.cap_attempt, issue: r.cap_issue, week: r.cap_week },
+  stopped: r.stopped === 1, stopReason: r.stop_reason, stoppedAt: r.stopped_at, removed: r.removed,
+});
+
+const RUN_COLS = "run_id, issue, cap_attempt, cap_issue, cap_week, removed, stopped, stop_reason, stopped_at";
+
+/** Registers a run and the hash of its key. `created` for a new run, `same` when the run exists with the same key hash, `conflict` when it exists with another
+ * (the key is never replaced) or the key already belongs to another run. */
+export function registerRun(
+  db: DatabaseSync, run: { runId: string; issue: string; keyHash: string; caps: { attempt: number; issue: number; week: number } }, now: string,
+): "created" | "same" | "conflict" {
+  const have = db.prepare("SELECT key_hash, removed FROM runs WHERE run_id = ?").get(run.runId) as { key_hash: string; removed: string | null } | undefined;
+  if (have) return have.key_hash === run.keyHash && have.removed === null ? "same" : "conflict";
+  if (db.prepare("SELECT 1 AS x FROM runs WHERE key_hash = ?").get(run.keyHash)) return "conflict";
+  db.prepare("INSERT INTO runs (run_id, issue, key_hash, cap_attempt, cap_issue, cap_week, created) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(run.runId, run.issue, run.keyHash, run.caps.attempt, run.caps.issue, run.caps.week, now);
+  return "created";
+}
+
+/** Takes a run's key out of use (its calls stay). False when the run is unknown or already removed. */
+export function removeRunKey(db: DatabaseSync, runId: string, now: string): boolean {
+  return Number(db.prepare("UPDATE runs SET removed = ? WHERE run_id = ? AND removed IS NULL").run(now, runId).changes) === 1;
+}
+
+/** The live run holding a key hash, or null (unknown, or its key removed). */
+export function runByKeyHash(db: DatabaseSync, keyHash: string): MeterRun | null {
+  const r = db.prepare(`SELECT ${RUN_COLS} FROM runs WHERE key_hash = ? AND removed IS NULL`).get(keyHash) as RunRow | undefined;
+  return r ? runOf(r) : null;
+}
+
+export function getRun(db: DatabaseSync, runId: string): MeterRun | null {
+  const r = db.prepare(`SELECT ${RUN_COLS} FROM runs WHERE run_id = ?`).get(runId) as RunRow | undefined;
+  return r ? runOf(r) : null;
+}
+
+/** Marks a run stopped (the first reason stays). The controller watches this and deletes the run's actors. */
+export function markStopped(db: DatabaseSync, runId: string, reason: string, now: string) {
+  db.prepare("UPDATE runs SET stopped = 1, stop_reason = ?, stopped_at = ? WHERE run_id = ? AND stopped = 0").run(reason, now, runId);
+}
+
+type Scoped = { attempt: number; issue: number; week: number };
+
+/** A run's settled and in-flight dollars per scope: `attempt` is the run's own, `issue` every run of its issue, `week` every call since `weekFrom` (ISO time). */
+export function figures(db: DatabaseSync, run: { runId: string; issue: string }, weekFrom: string, exceptReservation?: number): { settled: Scoped; inflight: Scoped } {
+  const one = (sql: string, ...a: (string | number)[]) => Number((db.prepare(sql).get(...a) as { n: number | null }).n ?? 0) / NANO;
+  const except = exceptReservation ?? -1;
+  return {
+    settled: {
+      attempt: one("SELECT SUM(usd_nano) AS n FROM calls WHERE run_id = ?", run.runId),
+      issue: one("SELECT SUM(usd_nano) AS n FROM calls WHERE issue = ?", run.issue),
+      week: one("SELECT SUM(usd_nano) AS n FROM calls WHERE ts >= ?", weekFrom),
+    },
+    inflight: {
+      attempt: one("SELECT SUM(worst_nano) AS n FROM reservations WHERE run_id = ? AND id != ?", run.runId, except),
+      issue: one("SELECT SUM(worst_nano) AS n FROM reservations WHERE issue = ? AND id != ?", run.issue, except),
+      week: one("SELECT SUM(worst_nano) AS n FROM reservations WHERE ts >= ? AND id != ?", weekFrom, except),
+    },
+  };
+}
+
+/** Holds `worst` dollars for a call in flight; its id. */
+export function reserve(db: DatabaseSync, run: { runId: string; issue: string }, worst: number, model: string | null, path: string, now: string): number {
+  const r = db.prepare("INSERT INTO reservations (run_id, issue, ts, model, path, worst_nano) VALUES (?, ?, ?, ?, ?, ?)").run(run.runId, run.issue, now, model, path, nano(worst));
+  return Number(r.lastInsertRowid);
+}
+
+export interface CallRecord {
+  usd: number;
+  source: "usage" | "worst";
+  status: number | null;
+  error?: string | null;
+  usage?: { input: number; output: number; cacheRead: number; cache5m: number; cache1h: number } | null;
+}
+
+/** Settles a reservation into a call row (one transaction); false when it was already settled. */
+export function settleReservation(db: DatabaseSync, id: number, call: CallRecord, now: string): boolean {
+  const r = db.prepare("SELECT run_id, issue, model, path FROM reservations WHERE id = ?").get(id) as { run_id: string; issue: string; model: string | null; path: string } | undefined;
+  if (!r) return false;
+  const u = call.usage;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      `INSERT INTO calls (run_id, issue, ts, model, path, status, usd_nano, source, error, input, output, cache_read, cache_5m, cache_1h)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(r.run_id, r.issue, now, r.model, r.path, call.status, nano(call.usd), call.source, call.error ?? null, u?.input ?? null, u?.output ?? null, u?.cacheRead ?? null, u?.cache5m ?? null, u?.cache1h ?? null);
+    db.prepare("DELETE FROM reservations WHERE id = ?").run(id);
+    db.exec("COMMIT");
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+  return true;
+}
+
+/** Settles every reservation left over from a process that died with calls in flight, at its worst case (it never reported); how many. */
+export function settleOrphans(db: DatabaseSync, now: string): number {
+  const ids = db.prepare("SELECT id, worst_nano FROM reservations").all() as { id: number; worst_nano: number }[];
+  for (const o of ids) settleReservation(db, o.id, { usd: Number(o.worst_nano) / NANO, source: "worst", status: null, error: "meter restarted before the call settled" }, now);
+  return ids.length;
+}
+
+/** How many calls a run has settled. */
+export function callCount(db: DatabaseSync, runId: string): number {
+  return Number((db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_id = ?").get(runId) as { n: number }).n);
+}
+
+/** The account's last recorded rate-limit headers (kept in `meta`), or `{}`. */
+export function getRatelimit(db: DatabaseSync): Record<string, string> {
+  const r = db.prepare("SELECT v FROM meta WHERE k = 'ratelimit'").get() as { v: string } | undefined;
+  return r ? JSON.parse(r.v) : {};
+}
+
+export function setRatelimit(db: DatabaseSync, headers: Record<string, string>) {
+  if (Object.keys(headers).length === 0) return;
+  db.prepare("INSERT INTO meta (k, v) VALUES ('ratelimit', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(JSON.stringify(headers));
 }
 
 /** A session's ledger total at list price, in dollars (0 when none of its requests were imported). */

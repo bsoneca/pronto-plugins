@@ -2,6 +2,7 @@
 // isolation verification, and workflow evaluation logic (zero I/O).
 import configJson from "./config.json" with { type: "json" };
 import substrateJson from "./substrate.json" with { type: "json" };
+import { meter as meterRules } from "./meter.js";
 
 export const config = configJson;
 export const substrate = substrateJson;
@@ -788,4 +789,118 @@ export const POST_BUDGET_MIN = 15;
  * @param {number} timeoutMin @param {number} [maxWaitMin] */
 export function tokenMarginMs(timeoutMin, maxWaitMin = 0) {
   return (SETUP_BUDGET_MIN + timeoutMin + 1 + POST_BUDGET_MIN + maxWaitMin) * 60_000;
+}
+
+/** Whether the meter's image is still the all-zero placeholder in meter.cue (not built and pushed yet): `substrate up` leaves the meter out until it is. */
+export function meterImagePending(rules = meterRules) {
+  return /@sha256:0{64}$/.test(rules.deploy.image);
+}
+
+/**
+ * The meter service's manifests (PRONTO-3361), applied by `substrate up`: a ServiceAccount (with TokenReview rights, for the state API), the
+ * PVC holding the ledger, the Deployment (one replica, Recreate: two never hold the database; non-root, read-only root, no hostPath; the Claude Secret
+ * mounted here and nowhere else), the Service (80 onto the relay, 8081 the state API) and the NetworkPolicy (the relay port only from the egress
+ * gateway's pods, the state port only from the controller's pods). Facts are meter.cue's `deploy`. The image must be pinned by digest.
+ */
+export function meterManifests(rules = meterRules, imageOverride = null) {
+  const d = rules.deploy;
+  const image = String(imageOverride ?? d.image);
+  if (!DIGEST_RE.test(image)) throw new Error(`meter image must be pinned by @sha256 digest: ${image}`);
+  const labels = { app: d.name };
+  const meta = (name = d.name) => ({ name, namespace: d.namespace, labels });
+  const claudeFile = `${d.claudeSecret.mountPath}/${d.claudeSecret.key}`;
+  return [
+    { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(d.serviceAccount) },
+    {
+      apiVersion: "rbac.authorization.k8s.io/v1",
+      kind: "ClusterRoleBinding",
+      metadata: { name: `${d.name}-auth-delegator`, labels },
+      roleRef: { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "system:auth-delegator" },
+      subjects: [{ kind: "ServiceAccount", name: d.serviceAccount, namespace: d.namespace }],
+    },
+    {
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: meta(d.stateVolume.claim),
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: d.stateVolume.size } } },
+    },
+    {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: meta(),
+      spec: {
+        replicas: d.replicas,
+        strategy: { type: "Recreate" },
+        selector: { matchLabels: labels },
+        template: {
+          metadata: { labels },
+          spec: {
+            serviceAccountName: d.serviceAccount,
+            automountServiceAccountToken: true,
+            securityContext: { runAsNonRoot: true, runAsUser: d.uid, runAsGroup: d.uid, fsGroup: d.uid, seccompProfile: { type: "RuntimeDefault" } },
+            containers: [
+              {
+                name: "meter",
+                image,
+                ports: [{ name: "relay", containerPort: d.relayPort }, { name: "state", containerPort: d.statePort }],
+                env: [
+                  { name: "METER_RELAY_PORT", value: String(d.relayPort) },
+                  { name: "METER_STATE_PORT", value: String(d.statePort) },
+                  { name: "METER_DB", value: d.stateVolume.db },
+                  { name: "METER_CLAUDE_TOKEN_FILE", value: claudeFile },
+                  { name: "DENO_DIR", value: "/tmp/deno" },
+                ],
+                readinessProbe: { tcpSocket: { port: "relay" }, periodSeconds: 5 },
+                livenessProbe: { tcpSocket: { port: "relay" }, periodSeconds: 20, failureThreshold: 6 },
+                resources: d.resources,
+                securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+                volumeMounts: [
+                  { name: "state", mountPath: d.stateVolume.mountPath },
+                  { name: "claude", mountPath: d.claudeSecret.mountPath, readOnly: true },
+                  { name: "tmp", mountPath: "/tmp" },
+                ],
+              },
+            ],
+            volumes: [
+              { name: "state", persistentVolumeClaim: { claimName: d.stateVolume.claim } },
+              { name: "claude", secret: { secretName: d.claudeSecret.name, defaultMode: 0o440 } },
+              { name: "tmp", emptyDir: {} },
+            ],
+          },
+        },
+      },
+    },
+    {
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: meta(),
+      spec: {
+        type: "ClusterIP",
+        selector: labels,
+        ports: [
+          { name: "relay", port: rules.ports.relay, targetPort: "relay", protocol: "TCP" },
+          { name: "state", port: rules.ports.state, targetPort: "state", protocol: "TCP" },
+        ],
+      },
+    },
+    {
+      apiVersion: "networking.k8s.io/v1",
+      kind: "NetworkPolicy",
+      metadata: meta(),
+      spec: {
+        podSelector: { matchLabels: labels },
+        policyTypes: ["Ingress"],
+        ingress: [
+          {
+            from: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": d.relayFrom.namespace } }, podSelector: { matchLabels: d.relayFrom.podLabels } }],
+            ports: [{ protocol: "TCP", port: d.relayPort }],
+          },
+          {
+            from: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": d.namespace } }, podSelector: { matchLabels: d.stateFrom.podLabels } }],
+            ports: [{ protocol: "TCP", port: d.statePort }],
+          },
+        ],
+      },
+    },
+  ];
 }

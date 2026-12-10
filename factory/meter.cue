@@ -35,6 +35,63 @@ package factory
 	}
 	// The spend scopes a call is admitted against, in the order a refusal names them.
 	scopes: ["attempt", "issue", "week"]
+	// The relay (factory/meter.ts): where a forwarded call goes, how much body it reads, which request headers it never passes on
+	// (the actor's credential is replaced, never forwarded) and which response headers it records (the account's rate limit).
+	// `charsPerToken` is the stream's running estimate of output tokens (text characters / it, rounded down: a lower bound, so a
+	// stream is cut late rather than early; the reported `output_tokens` wins when larger). `weekDays` is the `week` scope's
+	// rolling window.
+	relay: {
+		upstream:     =~"^https://[a-z0-9.-]+$"
+		maxBodyBytes: int & >0
+		dropHeaders: [...=~"^[a-z0-9-]+$"]
+		ratelimitPrefix: =~"^[a-z0-9-]+$"
+		charsPerToken:   int & >0
+		weekDays:        int & >0
+	}
+	// The state API (port `ports.state`): callers are checked by TokenReview, and must hold a projected ServiceAccount token whose
+	// audience is `audience` and whose user is one of `serviceAccounts`. `registration` is what a run key's registration may carry.
+	state: {
+		audience: =~"^[a-z0-9-]+$"
+		serviceAccounts: [...=~"^system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+$"]
+		registration: {
+			runId:     string
+			issue:     string
+			key:       string
+			maxCapUsd: number & >0
+		}
+	}
+	// What `substrate up` applies (factory/substrate.js meterManifests): one replica that keeps the whole ledger on a PVC (Recreate,
+	// so two never hold the database), the Claude Secret mounted here and nowhere else, and a NetworkPolicy that lets only
+	// the egress gateway's pods reach the relay port and only the controller's pods reach the state port. The container ports are
+	// unprivileged (the Service maps 80 onto `relayPort`), so the process runs as `uid` with a read-only root.
+	deploy: {
+		name:      =~"^[a-z0-9-]+$"
+		namespace: =~"^[a-z0-9-]+$"
+		image:     #ImageDigestRef
+		replicas:  1
+		uid:       int & >=1000
+		relayPort: int & >=1024
+		statePort: int & >=1024
+		stateVolume: {
+			claim:     =~"^[a-z0-9-]+$"
+			size:      =~"^[0-9]+(Mi|Gi)$"
+			mountPath: =~"^/[a-z]+$"
+			db:        =~"^/[a-z/.]+$"
+		}
+		claudeSecret: {
+			name:      =~"^[a-z0-9-]+$"
+			namespace: =~"^[a-z0-9-]+$"
+			key:       =~"^[A-Za-z0-9._-]+$"
+			mountPath: =~"^/[a-z/]+$"
+		}
+		serviceAccount: =~"^[a-z0-9-]+$"
+		relayFrom: {namespace: =~"^[a-z0-9-]+$", podLabels: {[string]: string}}
+		stateFrom: {podLabels: {[string]: string}}
+		resources: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}}
+	}
+	// A host is `<deploy.name>.<deploy.namespace>.svc.cluster.local`: the Service actors reach.
+	_hostIsService: (host == "\(deploy.name).\(deploy.namespace).svc.cluster.local") & true
+	_claudeInNs:    (deploy.claudeSecret.namespace == deploy.namespace) & true
 }
 
 meter: #Meter & {
@@ -52,6 +109,45 @@ meter: #Meter & {
 		toolType: "^([a-z][a-z0-9_]*)_[0-9]{8}$"
 		clientTools: ["bash", "text_editor", "computer", "memory"]
 		deniedKeys: ["mcp_servers"]
+	}
+	relay: {
+		upstream:     "https://api.anthropic.com"
+		maxBodyBytes: 33554432
+		dropHeaders: ["host", "authorization", "x-api-key", "content-length", "connection", "keep-alive", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "accept-encoding", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-envoy-original-path"]
+		ratelimitPrefix: "anthropic-ratelimit-unified-"
+		charsPerToken:   4
+		weekDays:        7
+	}
+	state: {
+		audience: "factory-meter"
+		serviceAccounts: ["system:serviceaccount:pronto-factory:factory-controller"]
+		registration: {
+			runId:     "^[a-z0-9][a-z0-9-]{7,62}$"
+			issue:     "^[A-Z]+-[0-9]+$"
+			key:       "^[A-Za-z0-9._~-]{32,200}$"
+			maxCapUsd: 1000
+		}
+	}
+	deploy: {
+		name:      "factory-meter"
+		namespace: substrate.namespace
+		// Pending until the image is built and pushed (factory/sandbox/meter/Dockerfile, README): all zeros means `substrate up` leaves the meter out.
+		image:     "localhost:5001/pronto-factory-meter@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+		replicas:  1
+		uid:       1000
+		relayPort: 8080
+		statePort: 8081
+		stateVolume: {claim: "factory-meter-state", size: "1Gi", mountPath: "/state", db: "/state/ledger.sqlite"}
+		claudeSecret: {
+			name:      substrate.secret.name
+			namespace: substrate.secret.namespace
+			key:       substrate.secret.key
+			mountPath: "/run/secrets/claude"
+		}
+		serviceAccount: "factory-meter"
+		relayFrom: {namespace: "ate-system", podLabels: {app: "atenet-egress"}}
+		stateFrom: {podLabels: {"pronto.dev/factory-role": "controller"}}
+		resources: {requests: {cpu: "100m", memory: "128Mi"}, limits: {cpu: "1", memory: "512Mi"}}
 	}
 	contextTokens: {
 		"claude-opus-5-5":   200000
