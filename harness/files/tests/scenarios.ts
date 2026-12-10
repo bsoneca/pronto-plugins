@@ -25,6 +25,7 @@ import { closing, lanesWithin, runShared, settleRun, writeVerdict } from "./scen
 import { flakeCandidates, gapHonoured, gapOutcome, splitFailures } from "./scenarios/gap.ts";
 import { personStrip, signUp, stackTarget } from "./scenarios/stack.ts";
 import { loadScenarios, type ActorDef, type Scenario, type Step } from "./scenarios/load.ts";
+import { whenSession } from "./scenarios/session.ts";
 
 // A verdict left by an earlier run is removed before anything that can fail, so a run that dies early leaves no stale green one.
 const verdictFile = Deno.env.get("SCENARIOS_VERDICT");
@@ -344,7 +345,8 @@ export class Run {
     const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
     return { token: token as string, id: claims.sub as string, guest: claims.guest === true || claims.acr === "0" };
   }
-  async fill(text: string): Promise<string> {
+  // `seconds`: how long a `{actor.id}` or `{actor.token}` waits for the page's session, a guest's being minted as the page boots.
+  async fill(text: string, seconds = 30): Promise<string> {
     let out = "";
     let last = 0;
     for (const m of text.matchAll(/\{([a-z][a-z0-9_]*)(?:\.(id|token|name))?\}/g)) {
@@ -353,7 +355,7 @@ export class Run {
       const [, name, part] = m;
       if (part) {
         const a = await this.actor(name);
-        out += part === "name" ? a.name : (await this.session(a))[part as "id" | "token"];
+        out += part === "name" ? a.name : (await whenSession(`${a.key}'s session`, seconds, () => this.session(a), sleep))[part as "id" | "token"];
       } else if (name === "uuid") out += crypto.randomUUID();
       else if (name === "past") out += new Date(Date.now() - 60000).toISOString().replace("Z", "000Z");
       else if (name === "run") out += this.id;

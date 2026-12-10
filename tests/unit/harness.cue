@@ -1128,3 +1128,18 @@ cases: "a held fixed port is named by its own port, not through a slot's range":
 		{call: "harness.holderByPort", expect: true},
 	]
 }
+
+// A step's `{actor.id}` waits for the page's session (scenarios/session.ts), as an http step does: asked again until the page holds it, never a fixed sleep.
+cases: "a session the page has not minted yet is waited for, and one that never comes is said with the last read's words": {
+	suite: "harness"
+	steps: [
+		{call: "harness.sessionWaited", args: [0]},
+		{get: "value", expect: {id: "u1"}, why: "a page that has it answers at the first read"},
+		{call: "harness.sessionWaited", args: [3]},
+		{get: "value", expect: {id: "u1"}, why: "minted as the page boots: the ask after the third miss finds it"},
+		{call: "harness.sessionWaited", args: [3]},
+		{get: "reads", expect: 4},
+		{call: "harness.sessionWaited", args: [1000, 2]},
+		{get: "error", expect: "pax's session: still \"pax has no session yet\" after 2s", why: "the time runs out with what the last read said"},
+	]
+}

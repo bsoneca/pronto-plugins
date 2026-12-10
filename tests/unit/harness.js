@@ -597,3 +597,14 @@ export async function migrationDirsOf(text) {
     return migDirs(dir);
   } finally { await Deno.remove(dir, { recursive: true }); }
 }
+
+// A page's session waited for (scenarios/session.ts): a read that finds none `missing` times and then the session, on a clock the fake pause advances.
+// Gives the value and the reads made, or the error's message.
+import { whenSession } from "../../harness/files/tests/scenarios/session.ts";
+export const sessionWaited = async (missing, seconds = 30) => {
+  let t = 0, reads = 0, pauses = 0;
+  try {
+    const value = await whenSession("pax's session", seconds, async () => { reads++; if (reads <= missing) throw new Error("pax has no session yet"); return { id: "u1" }; }, async (s) => { pauses++; t += s * 1000; }, () => t);
+    return { value, reads, pauses };
+  } catch (e) { return { error: e.message, reads, pauses }; }
+};
