@@ -5,10 +5,10 @@
 package vault
 
 // A key id: a name and a version, `app-key@3`.
-#Kid: =~"^[a-z0-9_-]+@[0-9]+$"
+#Kid: =~"^[a-z0-9_-]{1,56}@[0-9]{1,6}$"
 
-// An X25519 public key, base64url without padding.
-#PublicKey: =~"^[A-Za-z0-9_-]{43}$"
+// An X25519 public key, `pk1.` and base64url without padding. A private key is `sk1.`, and has no place here.
+#PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$"
 
 #Recipient: {
 	kid:       #Kid

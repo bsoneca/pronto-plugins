@@ -1,13 +1,13 @@
 // What the vault cases call (vault/vault.ts, vault/emit.ts): the vault on the three fixed keys
 // below, named a, b and c in the cases. TEST-ONLY keys, generated once for these cases: they
 // protect nothing and appear nowhere else.
-import { kidsOf, open, rewrap, seal } from "../../vault/vault.ts";
-import { emitJs } from "../../vault/emit.ts";
+import { kidsOf, MAX_PLAINTEXT, open, rewrap, seal } from "../../vault/vault.ts";
+import { emitChecked, emitJs } from "../../vault/emit.ts";
 
 const TEST_ONLY_KEYS = {
-  a: { kid: "test-a@1", publicKey: "p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", privateKey: "Pv4iC0tB6uyJqkbj2b72SY0T7CL01rjlaIKDMyVUU74" },
-  b: { kid: "test-b@1", publicKey: "JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4", privateKey: "f5FjgmJ5ugdsjCkppovNdheluddgc_JnLWr4uMM-DcU" },
-  c: { kid: "test-c@1", publicKey: "9HjphuqfP3QZLr9hafH2rFW0SW3jAciYsJZGE7CdcEQ", privateKey: "K85b8YBhLTqHXnKY5bi_UX_Q6uQ057pZd4GxxL9pRR0" },
+  a: { kid: "test-a@1", publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", privateKey: "sk1.Pv4iC0tB6uyJqkbj2b72SY0T7CL01rjlaIKDMyVUU74" },
+  b: { kid: "test-b@1", publicKey: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4", privateKey: "sk1.f5FjgmJ5ugdsjCkppovNdheluddgc_JnLWr4uMM-DcU" },
+  c: { kid: "test-c@1", publicKey: "pk1.9HjphuqfP3QZLr9hafH2rFW0SW3jAciYsJZGE7CdcEQ", privateKey: "sk1.K85b8YBhLTqHXnKY5bi_UX_Q6uQ057pZd4GxxL9pRR0" },
 };
 const pub = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].publicKey });
 const priv = (name) => ({ kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].privateKey });
@@ -42,5 +42,19 @@ export const differs = async (names, context, plaintext) =>
 // The same ciphertext and iv, whichever way it is wrapped.
 export const sameData = (a, b) => a.split(".").slice(-2).join(".") === b.split(".").slice(-2).join(".");
 
-export const emitted = (spec) => emitJs(spec);
+export const emitted = (spec) => emitChecked(spec);
+export const emitRefusesChecked = async (spec) => { try { await emitChecked(spec); return false; } catch { return true; } };
 export const emitRefuses = (spec) => { try { emitJs(spec); return false; } catch { return true; } };
+
+// Keys of the wrong half, and sealed values altered in their header.
+export const sealWithPrivate = (name, context, plaintext) => seal({ recipients: [{ kid: TEST_ONLY_KEYS[name].kid, publicKey: TEST_ONLY_KEYS[name].privateKey }], context, plaintext });
+export const openWithPublic = (name, context, sealed) => open({ key: { kid: TEST_ONLY_KEYS[name].kid, privateKey: TEST_ONLY_KEYS[name].publicKey }, context, sealed });
+export const rewrapBadRecipients = (name, context, sealed, recipients) => rewrap({ key: priv(name), context, sealed, recipients });
+// Entries of a two-recipient value: the whole (kid, enc, wrapped) triples.
+const entries = (sealed) => { const f = sealed.split("."); return { f, e: [f.slice(2, 5), f.slice(5, 8)], tail: f.slice(8) }; };
+export const strip = (sealed, kidIndex) => { const { e, tail } = entries(sealed); return ["pv1", "1", ...e[1 - kidIndex], ...tail].join("."); };
+export const reorder = (sealed) => { const { e, tail } = entries(sealed); return ["pv1", "2", ...e[1], ...e[0], ...tail].join("."); };
+export const oversize = (n) => "pv1.1." + "a".repeat(n);
+export const oversizePlaintext = (name, context) => seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT + 1) });
+export const maxPlaintextWorks = async (name, context) => (await open({ key: priv(name), context, sealed: await seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT) }) })).length;
+export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name)], context: { ...context, row: "r\ud800" }, plaintext: "x" });

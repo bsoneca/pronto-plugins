@@ -13,17 +13,18 @@ An app's sensitive columns are stored as ciphertext that only a private key can 
 
 - A process that holds a private key (a reader) sees plaintext. Keep readers few and named in the spec.
 - Readers must hold the private key today. A separate decrypt service that holds the keys and answers readers is a later phase.
+- Integrity covers modification, not substitution. Anyone with write access to the database and the public keys can replace a value with a freshly sealed one for the same context, and it will open. Sender authentication (HPKE auth mode, or a signature by the writer) is a later phase.
 - It does not hide that a row exists, its size, or who has a key (kids are visible in the value).
 
 ## How it works
 
-Each value gets a fresh random 256-bit key (the DEK). The plaintext is encrypted with AES-256-GCM under the DEK, with the context as associated data. The DEK is wrapped to each recipient's public key with HPKE (RFC 9180, base mode: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM), with the format id as `info` and the same context as associated data. HPKE and the AEAD come from [hpke-js](https://github.com/dajiaji/hpke-js) (`@hpke/core` 1.10.1, `@hpke/dhkem-x25519` 1.8.1) and WebCrypto; nothing is hand-rolled.
+Each value gets a fresh random 256-bit key (the DEK). The plaintext is encrypted with AES-256-GCM under the DEK, with the context as associated data. The DEK is wrapped to each recipient's public key with HPKE (RFC 9180, base mode: DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM). Each wrap's `info` is `pv1|<its kid>` and its associated data is the context plus the whole ordered kid list, so an entry that is stripped, reordered or relabelled no longer opens. HPKE and the AEAD come from [hpke-js](https://github.com/dajiaji/hpke-js) (`@hpke/core` 1.10.1, `@hpke/dhkem-x25519` 1.8.1, and the `@hpke/common` 1.13.0 both resolve to, all pinned exactly, hashes in `deno.lock`) and WebCrypto; nothing is hand-rolled.
 
-The context is the canonical text `pv1|app|table|column|row|owner`. Every field must be non-empty and free of `|`; otherwise sealing is refused, so no two contexts share their bytes.
+The context is the canonical text `pv1|app|table|column|row|owner`. Every field must be non-empty, well-formed Unicode and free of `|`; otherwise sealing is refused, so no two contexts share their bytes.
 
 ## Format
 
-A string of base64url (no padding) fields joined by `.`:
+Keys are typed strings: `pk1.<base64url>` for a public key and `sk1.<base64url>` for a private one. `seal` takes only `pk1.` keys and `open` and `rewrap` only `sk1.` ones, so one half is never mistaken for the other. A sealed value is a string of base64url (no padding) fields joined by `.`:
 
 ```
 pv1.<n>.<kid>.<enc>.<wrapped>[.<kid>.<enc>.<wrapped>...].<iv>.<ct>
@@ -39,7 +40,7 @@ pv1.<n>.<kid>.<enc>.<wrapped>[.<kid>.<enc>.<wrapped>...].<iv>.<ct>
 - `rewrap({key, context, sealed, recipients})` returns a new string with the same DEK, iv and ciphertext, wrapped to the new recipients.
 - `kidsOf(sealed)` lists the kids without decrypting.
 
-The DEK is never returned or logged, and is zeroed after use. The module imports the two hpke-js packages as `npm:` specifiers (Deno); Node maps the same two packages and runs the rest unchanged, since it uses only WebCrypto and `Uint8Array`.
+A plaintext is at most `MAX_PLAINTEXT` (1 MiB), and `open` refuses longer input before parsing it. `rewrap` checks the new recipients before it opens anything. The DEK is never returned or logged, and is zeroed after use. The module imports the two hpke-js packages as `npm:` specifiers (Deno); Node users pin all three packages in their own lockfile, map the two imports to them, and run the rest unchanged, since it uses only WebCrypto and `Uint8Array`.
 
 ## Rotation
 
@@ -47,6 +48,6 @@ To add or remove a key, `rewrap` every value with a key that can still open it a
 
 ## Design in CUE (`vault.cue`)
 
-An app writes `vault: #Vault & {...}`: `keys` (kid to public key) and `sealed` (a name to `#Sealed`: table, column, the column that names the owner, recipient kids, writers, readers). A recipient that is not in `keys` is an error. No definition has a field for a private key, and a spec that names one is refused. `deno run -A vault/emit.ts <cue dir> <out.js>` writes the public part to JS for the app's `generate`.
+An app writes `vault: #Vault & {...}`: `keys` (kid to public key) and `sealed` (a name to `#Sealed`: table, column, the column that names the owner, recipient kids, writers, readers). A recipient that is not in `keys` is an error. No definition has a field for a private key. The emitter holds the spec to `#Vault` even if the app forgot to, and refuses any value that is an `sk1.` key. `deno run -A vault/emit.ts <cue dir> <out.js>` writes the public part to JS for the app's `generate`.
 
 Cases are in `tests/unit/vault.cue`, on test-only keys in `tests/unit/vault.js`.

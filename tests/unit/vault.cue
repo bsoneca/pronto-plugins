@@ -159,23 +159,91 @@ cases: "vault: two seals of the same plaintext differ": {
 }
 
 // The emitted spec: the app's public part, never a private key.
-_vspec: vault.#Vault & {
+_vraw: {
 	keys: {
-		"test-a@1": publicKey: "p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"
-		"test-b@1": publicKey: "JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4"
+		"test-a@1": publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"
+		"test-b@1": publicKey: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4"
 	}
 	sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-a@1", "test-b@1"], writers: ["api"], readers: ["mailer"]}
 }
+_vspec: vault.#Vault & _vraw
+// Specs the emitter must refuse: a field #Vault does not have, and a recipient with no key.
+_vextra: {keys: {"test-a@1": {publicKey: _vraw.keys["test-a@1"].publicKey, extra: "x"}}, sealed: _vraw.sealed}
+_vnokey: {keys: _vraw.keys, sealed: email: {table: "profiles", column: "email", owner: "user_id", recipients: ["test-a@1", "test-z@1"], writers: [], readers: []}}
 
 cases: "vault: the emitted public spec holds the keys and the fields, and no private key": {
 	suite: "vault"
 	steps: [
 		{call: "vault.emitted", args: [_vspec], matches: "export const vault = \\{"},
 		{keep: "js"},
-		{use: "js", matches: "p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"},
+		{use: "js", matches: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"},
 		{use: "js", matches: "\"recipients\": \\[\\s*\"test-a@1\""},
 		{use: "js", matches: "^(?![\\s\\S]*(?i:private))", why: "the word appears nowhere in it"},
-		{call: "vault.emitRefuses", args: [{keys: {"k@1": {publicKey: "x", privateKey: "y"}}}], expect: true, why: "a spec that names a private key is refused by the emitter too"},
+		{call: "vault.emitRefuses", args: [{keys: {"k@1": {publicKey: "sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"}}}], expect: true, why: "a private key as a value is refused, whatever its field is called"},
 		{call: "vault.emitRefuses", args: [_vspec], expect: false},
+		{call: "vault.emitRefusesChecked", args: [_vextra], expect: true, why: "held to #Vault even when the app forgot it: a field the definition does not have is refused"},
+		{call: "vault.emitRefusesChecked", args: [_vnokey], expect: true, why: "a recipient without a key"},
+		{call: "vault.emitRefusesChecked", args: [_vspec], expect: false},
+	]
+}
+
+cases: "vault: a private key is not a public one, and the reverse": {
+	suite: "vault"
+	steps: [
+		{call: "vault.sealWithPrivate", args: ["a", _vctx, _vmsg], throws: "invalid public key", why: "sk1 where pk1 is expected"},
+		{call: "vault.sealTo", args: [["a"], _vctx, _vmsg]},
+		{keep: "s"},
+		{call: "vault.openWithPublic", args: ["a", _vctx, "$s"], throws: _vopenFail, why: "pk1 where sk1 is expected"},
+		{call: "vault.rewrapTo", args: ["a", _vctx, "$s", ["b"]]},
+	]
+}
+
+cases: "vault: a stripped or reordered entry fails: the header is bound": {
+	suite: "vault"
+	steps: [
+		{call: "vault.sealTo", args: [["a", "b"], _vctx, _vmsg]},
+		{keep: "s"},
+		{call: "vault.strip", args: ["$s", 0]},
+		{keep: "onlyB"},
+		{call: "vault.openText", args: ["b", _vctx, "$onlyB"], throws: _vopenFail, why: "a's entry removed: b's wrap was made for the pair"},
+		{call: "vault.strip", args: ["$s", 1]},
+		{keep: "onlyA"},
+		{call: "vault.openText", args: ["a", _vctx, "$onlyA"], throws: _vopenFail},
+		{call: "vault.reorder", args: ["$s"]},
+		{keep: "swapped"},
+		{call: "vault.openText", args: ["a", _vctx, "$swapped"], throws: _vopenFail},
+		{call: "vault.openText", args: ["b", _vctx, "$swapped"], throws: _vopenFail},
+		{call: "vault.openText", args: ["a", _vctx, "$s"], expect: _vmsg, why: "the original still opens"},
+	]
+}
+
+cases: "vault: a context that is not well formed text is refused": {
+	suite: "vault"
+	steps: [
+		{call: "vault.sealLoneSurrogate", args: ["a", _vctx], throws: "invalid context", why: "a lone surrogate"},
+	]
+}
+
+cases: "vault: oversize input and plaintext are refused": {
+	suite: "vault"
+	steps: [
+		{call: "vault.oversize", args: [3000000]},
+		{keep: "over"},
+		{call: "vault.openText", args: ["a", _vctx, "$over"], throws: _vopenFail},
+		{call: "vault.kids", args: ["$over"], throws: "malformed"},
+		{call: "vault.oversizePlaintext", args: ["a", _vctx], throws: "invalid plaintext"},
+		{call: "vault.maxPlaintextWorks", args: ["a", _vctx], expect: 1048576, why: "exactly the limit seals and opens"},
+	]
+}
+
+cases: "vault: rewrap judges the new recipients before it opens anything": {
+	suite: "vault"
+	steps: [
+		{call: "vault.sealTo", args: [["a"], _vctx, _vmsg]},
+		{keep: "s"},
+		{call: "vault.rewrapBadRecipients", args: ["a", _vctx, "$s", []], throws: "invalid recipients"},
+		{call: "vault.rewrapBadRecipients", args: ["c", _vctx, "$s", []], throws: "invalid recipients", why: "the same with a key that cannot open: no oracle"},
+		{call: "vault.rewrapBadRecipients", args: ["c", _vctx, "bad", [{kid: "x", publicKey: "pk1.AA"}]], throws: "invalid kid"},
+		{call: "vault.rewrapBadRecipients", args: ["a", _vctx, "$s", [{kid: "k@1", publicKey: "sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"}]], throws: "invalid public key"},
 	]
 }
