@@ -169,7 +169,7 @@ Dockerfiles and cannot reach the registry. The node's builder and registry are p
 release never creates or changes; the preflight refuses when either is down.
 
 `--check` is the first steps with every write a server dry run and no build: an image is a placeholder digest.
-`--check --build` builds and pushes for real under the tag `check` (registry writes only, never the cluster),
+`--check --build` builds and pushes for real under the tag `check` (it changes no object of the app's namespace, but it writes to the registry, takes and releases its Leases, and may restart the registry),
 then dry-runs with the real digests: a builder's way to prove an app builds without releasing it. `--build`
 alone is refused.
 Where the namespace does not exist yet, the objects are asked in `default`. `--serving` prints `serving <sha> verified <sha> maintenance <ok|failed|pending|unknown>` from the namespace's `pronto-release` ConfigMap (the commit built, which is empty for a tree that was not a clean commit; the one cd marked verified with `--verified <sha>`, refused when the node now serves another; the last registry maintenance). `--prune` runs only the registry maintenance and records its outcome, the retry of a release whose own failed (exit 0 done, exit 4 deferred and recorded `pending`, which is not a failure and is retried by the next run; a failure is an error), which an app's cd reads before it releases. `--delete` removes a preview's
@@ -251,7 +251,7 @@ with a site block that lacks the bind. A phone on the LAN testing a host stack o
   restart that may not run, or any other answer (a 5xx, a cut-off body, a timeout) fails the release before any rollout.
   The engine does not own the registry's Deployment (it only reads its env), so it cannot set `REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR`.
 - A release whose registry maintenance fails is live: the failure is recorded in `pronto-release` (`pruned`, `prune_error`),
-  and the command ends with status 3 once its tunnel is closed. A prune stops before any deletion when a registry answers
+  and the command ends with status 3 once its tunnel is closed (from a `--check --build` that status means nothing was released and its registry lease was left behind). A prune stops before any deletion when a registry answers
   anything but 200 or 404 for an image the cluster names.
   What follows the prune is bookkeeping of that maintenance, never of the release: the collector's lock freed after a failed prune (except one the prune kept on purpose, because its work may still run: that one expires), the
   release's registry lease deleted and the outcome recorded. It runs once the release's own record is written, over an API that answers

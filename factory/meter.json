@@ -40,6 +40,14 @@
         ],
         "deniedKeys": [
             "mcp_servers"
+        ],
+        "mediaTypes": [
+            "image",
+            "document"
+        ],
+        "deniedSources": [
+            "url",
+            "file"
         ]
     },
     "contextTokens": {
@@ -50,9 +58,105 @@
         "claude-fable-5-2": 200000,
         "claude-opus-4-8": 200000
     },
+    "deploy": {
+        "name": "factory-meter",
+        "namespace": "pronto-factory",
+        "image": "localhost:5001/pronto-factory-meter@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "replicas": 1,
+        "uid": 1000,
+        "relayPort": 8080,
+        "statePort": 8081,
+        "stateVolume": {
+            "claim": "factory-meter-state",
+            "size": "1Gi",
+            "mountPath": "/state",
+            "db": "/state/ledger.sqlite"
+        },
+        "claudeSecret": {
+            "name": "claude-oauth",
+            "namespace": "pronto-factory",
+            "key": "oauth-token",
+            "mountPath": "/run/secrets/claude"
+        },
+        "serviceAccount": "factory-meter",
+        "relayFrom": {
+            "namespace": "ate-system",
+            "podLabels": {
+                "app": "atenet-egress"
+            }
+        },
+        "stateFrom": {
+            "podLabels": {
+                "pronto.dev/factory-role": "controller"
+            }
+        },
+        "resources": {
+            "requests": {
+                "cpu": "100m",
+                "memory": "128Mi"
+            },
+            "limits": {
+                "cpu": "1",
+                "memory": "512Mi"
+            }
+        }
+    },
+    "relay": {
+        "upstream": "https://api.anthropic.com",
+        "maxBodyBytes": 33554432,
+        "requestHeaders": {
+            "allow": [
+                "content-type",
+                "accept",
+                "anthropic-version",
+                "anthropic-beta",
+                "user-agent",
+                "x-app",
+                "anthropic-dangerous-direct-browser-access"
+            ],
+            "prefixes": [
+                "x-stainless-"
+            ]
+        },
+        "responseHeaders": {
+            "allow": [
+                "content-type",
+                "request-id",
+                "retry-after",
+                "x-should-retry",
+                "cache-control",
+                "x-accel-buffering"
+            ],
+            "prefixes": [
+                "anthropic-ratelimit-"
+            ]
+        },
+        "betaDeny": [
+            "files-api",
+            "mcp-client",
+            "code-execution",
+            "web-fetch",
+            "skills"
+        ],
+        "ratelimitPrefix": "anthropic-ratelimit-unified-",
+        "charsPerToken": 4,
+        "weekDays": 7
+    },
     "scopes": [
         "attempt",
         "issue",
         "week"
-    ]
+    ],
+    "state": {
+        "audience": "factory-meter",
+        "serviceAccounts": [
+            "system:serviceaccount:pronto-factory:factory-controller"
+        ],
+        "registration": {
+            "runId": "^[a-z0-9][a-z0-9-]{7,62}$",
+            "issue": "^[A-Z]+-[0-9]+$",
+            "key": "^[A-Za-z0-9._~-]{32,200}$",
+            "maxCapUsd": 1000
+        }
+    }
 }

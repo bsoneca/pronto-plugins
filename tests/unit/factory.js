@@ -3,8 +3,8 @@
 import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {
-  buildPrBody, buildPrTitle, checkGhToken, checkPrHeld, credentialArgs, ghSecretManifest, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
-  planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
+  adminProbePaths, buildPrBody, buildPrTitle, checkGhToken, checkPrHeld, credentialArgs, ghSecretManifest, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
+  annotationClearTolerated, gitEnvFrom, secretAnnotationClearArgs, planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, publishEnvExtras, pushArgs, pushProbeArgs, secretApplyArgs, tokenSource, verifyDeadlineMin,
 } from '../../factory/publish.js';
 import { meter, settleCall, usageFromJson, usageFromSse } from '../../factory/meter.js';
 import { publishVerified } from '../../factory/publish.ts';
@@ -41,7 +41,17 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
+export { controllerReview, imagePending, meterManifestView, meterRun, orphanRestart } from './factory_meter.js';
+
 export {
+  adminProbePaths,
+  annotationClearTolerated,
+  gitEnvFrom,
+  secretAnnotationClearArgs,
+  publishEnvExtras,
+  pushProbeArgs,
+  secretApplyArgs,
+  tokenSource,
   buildPrBody,
   buildPrTitle,
   checkPrHeld,
@@ -522,7 +532,7 @@ export function hatchDepsCheck(spec) {
 
 /** publishVerified on a repo whose origin is a GitHub remote, with the scoped token read from a file holding `tokenText` (null: no such file).
  * Both refusals come before any network use, so nothing leaves the machine; the Keychain is never asked, as a file is always named. */
-export async function publishWithTokenFile(tokenText) {
+export async function publishWithTokenFile(tokenText, files) {
   const dir = Deno.makeTempDirSync({ prefix: 'factory-pubtoken-' });
   try {
     const git = (args) => new Deno.Command('git', { args: ['-C', dir, ...args], stdout: 'null', stderr: 'null' }).outputSync();
@@ -533,11 +543,34 @@ export async function publishWithTokenFile(tokenText) {
     const sha = '0123456789abcdef0123456789abcdef01234567';
     const res = await publishVerified({
       repoDir: dir, verifyClone: dir, key: 'PP-12', title: 't', branch: 'pp-12/x', verifiedHead: sha, actor2Head: sha,
-      lastPushedHead: null, noPublish: false, claudeToken: 'sk-ant-oat01-fakeTestToken1234567890', ghTokenFile: file,
+      lastPushedHead: null, noPublish: false, claudeToken: 'sk-ant-oat01-fakeTestToken1234567890', changedFiles: files ?? ['apps/a/x.js'], ghTokenFile: file,
       body: { attempt: 1, steps: [], isolation: true, costUsd: null, ledgerCostUsd: null, model: null },
     });
     return { ok: res.ok, published: res.published, reason: res.reason };
   } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+/** publishVerified with PRONTO_FACTORY_GH_TOKEN_FILE set to the empty string and no file argument: the publish must fail closed before any network
+ * or Keychain use (a stale fallback would ask the Keychain). The variable is put back. */
+export async function publishWithEmptyEnvTokenFile(files) {
+  const dir = Deno.makeTempDirSync({ prefix: 'factory-pubenv-' });
+  const prior = Deno.env.get('PRONTO_FACTORY_GH_TOKEN_FILE');
+  try {
+    const git = (args) => new Deno.Command('git', { args: ['-C', dir, ...args], stdout: 'null', stderr: 'null' }).outputSync();
+    git(['init', '-b', 'main']);
+    git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
+    Deno.env.set('PRONTO_FACTORY_GH_TOKEN_FILE', '');
+    const sha = '0123456789abcdef0123456789abcdef01234567';
+    const res = await publishVerified({
+      repoDir: dir, verifyClone: dir, key: 'PP-12', title: 't', branch: 'pp-12/x', verifiedHead: sha, actor2Head: sha,
+      lastPushedHead: null, noPublish: false, claudeToken: 'sk-ant-oat01-fakeTestToken1234567890', changedFiles: files ?? ['apps/a/x.js'],
+      body: { attempt: 1, steps: [], isolation: true, costUsd: null, ledgerCostUsd: null, model: null },
+    });
+    return { ok: res.ok, published: res.published, reason: res.reason };
+  } finally {
+    if (prior === undefined) Deno.env.delete('PRONTO_FACTORY_GH_TOKEN_FILE'); else Deno.env.set('PRONTO_FACTORY_GH_TOKEN_FILE', prior);
     Deno.removeSync(dir, { recursive: true });
   }
 }

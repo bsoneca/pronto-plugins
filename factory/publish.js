@@ -136,14 +136,81 @@ export function ghKeychainService(owner, repo) {
   return `${gh.keychainPrefix}-${owner}-${repo}`;
 }
 
-/** Whether a token may be provisioned: fine-grained (`github_pat_` prefix, never a classic `ghp_`), and, from GET /repos/<owner>/<repo> made with it,
- * `permissions.push` true and `permissions.admin` false.
- * @param {{ prefix?: string, perms?: { push?: boolean, admin?: boolean } | null }} o @returns {{ ok: boolean, reason: string|null }} */
+/** Where the scoped token is read from. A named file is the only source, even when its name is empty (an unreadable file then fails closed);
+ * with none named, on a Mac, the Keychain item; anywhere else, nowhere.
+ * @param {{ file?: string|null, os?: string }} o @returns {"file"|"keychain"|"none"} */
+export function tokenSource(o) {
+  if (o?.file !== undefined && o?.file !== null) return "file";
+  return o?.os === "darwin" ? "keychain" : "none";
+}
+
+/** Admin-only reads (the token must be refused one of these: GitHub answers 403 or 404 to a fine-grained token without Administration or Secrets).
+ * The repo's `permissions` field is the account's role, not the token's grants, so it proves nothing about the token.
+ * @param {string} owner @param {string} repo */
+export function adminProbePaths(owner, repo) {
+  return [`/repos/${owner}/${repo}/actions/permissions`, `/repos/${owner}/${repo}/actions/secrets/public-key`];
+}
+
+/** `git push --dry-run` of the local HEAD to a throwaway branch name: it reaches git-receive-pack, which refuses a token without write access,
+ * and sends nothing (no ref is created). `credArgs` clear the inherited helpers.
+ * @param {string} dir @param {string} url @param {string[]} [credArgs] */
+export function pushProbeArgs(dir, url, credArgs = []) {
+  return ["-C", dir, "-c", "core.hooksPath=/dev/null", ...credArgs, "push", "--dry-run", url, "HEAD:refs/heads/pronto-factory-token-probe"];
+}
+
+/** Whether a token may be used or provisioned, from what it can do: fine-grained (`github_pat_` prefix, never a classic `ghp_`);
+ * every admin-only read refused (403 or 404; a 2xx means admin or secrets access, anything else is unconfirmed and refused too);
+ * and a `git push --dry-run` over https that succeeded.
+ * @param {{ prefix?: string, adminStatuses?: (number|{ status: number, remaining?: string|null, retryAfter?: string|null })[]|null, pushDryRun?: { ok?: boolean }|null }} o @returns {{ ok: boolean, reason: string|null }} */
 export function checkGhToken(o) {
   if (typeof o?.prefix !== "string" || !o.prefix.startsWith(gh.patPrefix)) return { ok: false, reason: `token is not a fine-grained ${gh.patPrefix}… token` };
-  if (o.perms?.push !== true) return { ok: false, reason: "token cannot push to the repo" };
-  if (o.perms?.admin !== false) return { ok: false, reason: "token has admin on the repo" };
+  const st = o.adminStatuses;
+  if (!Array.isArray(st) || st.length === 0) return { ok: false, reason: "token's admin access was not checked" };
+  const rs = st.map((r) => (typeof r === "number" ? { status: r } : { status: r?.status, remaining: r?.remaining, retryAfter: r?.retryAfter }));
+  if (rs.some((r) => Number.isInteger(r.status) && r.status >= 200 && r.status < 300)) return { ok: false, reason: "token has admin or secrets access on the repo" };
+  // A 403 is a denial only when it is not a rate limit (no x-ratelimit-remaining of 0, no retry-after): a limited answer says nothing about the token.
+  const limited = (r) => String(r.remaining ?? "") === "0" || (r.retryAfter !== undefined && r.retryAfter !== null && r.retryAfter !== "");
+  if (!rs.every((r) => r.status === 404 || (r.status === 403 && !limited(r)))) return { ok: false, reason: "token's admin access could not be confirmed denied" };
+  if (o.pushDryRun?.ok !== true) return { ok: false, reason: "token cannot push to the repo" };
   return { ok: true, reason: null };
+}
+
+/** The only extra environment git and gh get: git the askpass script and the token it echoes, gh `GH_TOKEN`; never each other's.
+ * @param {string} token @param {string} askpass */
+export function publishEnvExtras(token, askpass) {
+  return {
+    git: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: askpass, PRONTO_FACTORY_ASKPASS_TOKEN: token },
+    gh: { GH_TOKEN: token },
+  };
+}
+
+/** `kubectl apply` arguments for a Secret carrying a token: server-side, so no `last-applied-configuration` annotation copies the token;
+ * `--force-conflicts` so a Secret first made by client-side apply (data owned by kubectl-client-side-apply) can be rotated.
+ * `kubectl apply -f -` (client-side) would store the whole manifest, token included, in that annotation. */
+export function secretApplyArgs() {
+  return ["apply", "--server-side", "--force-conflicts", "--field-manager=pronto-factory", "-f", "-"];
+}
+
+/** Removes the `last-applied-configuration` annotation an earlier client-side apply left holding the old token; run before `secretApplyArgs`.
+ * @param {string} name @param {string} namespace */
+export function secretAnnotationClearArgs(name, namespace) {
+  return ["annotate", "secret", name, "-n", namespace, "kubectl.kubernetes.io/last-applied-configuration-"];
+}
+
+/** Whether clearing the annotation may go on to the apply: it worked, or the Secret is not there yet (NotFound).
+ * @param {{ ok: boolean, stderr?: string }} r */
+export function annotationClearTolerated(r) {
+  return r?.ok === true || /NotFound|not found/i.test(String(r?.stderr ?? ""));
+}
+
+/** The environment git gets: the allow-listed base without any ssh agent or ssh command, no user or system git config (so no `insteadOf`
+ * rewrite can swap the https URL and token for an SSH key), plus `extra` (askpass and its token var).
+ * @param {Record<string, string>} base @param {Record<string, string>} extra */
+export function gitEnvFrom(base, extra = {}) {
+  const env = { ...base };
+  delete env.SSH_AUTH_SOCK;
+  delete env.GIT_SSH_COMMAND;
+  return { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extra };
 }
 
 /** The Secret of the scoped token, without the token: provision-gh-secret adds `stringData` on stdin.

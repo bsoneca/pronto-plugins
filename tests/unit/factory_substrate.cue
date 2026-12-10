@@ -316,8 +316,8 @@ cases: {
 		{call: "factoryrun.ateletRegistryPatch", args: [{spec: template: spec: containers: [{name: "other"}]}, fy.substrate.registry], throws: "has no container atelet"},
 	]}
 	"factory substrate: up applies the registry before the pools and actor templates that pull from it": {suite: "factory", steps: [
-		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "actor-templates"]},
-		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "worker-pools", "actor-templates"], why: "no registry block, none applied"},
+		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "actor-templates", "meter"]},
+		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "worker-pools", "actor-templates", "meter"], why: "no registry block, none applied"},
 	]}
 	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
 		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl], expect: null, why: "same"},

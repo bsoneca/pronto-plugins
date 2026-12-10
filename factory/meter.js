@@ -1,6 +1,6 @@
 // The factory meter's pure rules (PRONTO-3361; facts in meter.cue, emitted to meter.json): what a call may cost
 // before it is sent, whether it is admitted, what it cost after, and who and what the relay serves. Zero I/O: the
-// relay service (a later change) feeds it bytes, headers and events.
+// relay service (meter.ts) feeds it bytes, headers and events.
 import meterJson from "./meter.json" with { type: "json" };
 import { dayOf, fallbackHopsOf, priceFor, priceTokens, prices as pricesJson, ratesOf, tokensOf, usageRows } from "./ledger.js";
 
@@ -179,6 +179,10 @@ export function pathAllowed(path, method = "POST", rules = meter) {
  * what the body holds, so a body that declares a server-side tool (any `tools[].type` but a missing one, `bodyRules.plainTypes` (`custom`) or a
  * `<name>_<YYYYMMDD>` whose name is a client-executed `bodyRules.clientTools`) or a key in `bodyRules.deniedKeys` (`mcp_servers`) is refused 403: its results
  * are input the body never held, and it may charge per use. A body that is not a JSON object is refused too (fail closed).
+ * Media: an `image` or `document` block (anywhere in the body) whose `source.type` is in `bodyRules.deniedSources` (`url`, `file`: fetched by the API, so a
+ * few bytes can pull a whole window of tokens), or that has no source, is refused 403; a `base64` one is allowed and reported as `media: true`, which
+ * `reservationFor` prices as a full window of input (a PDF's tokens are not bounded by its bytes either).
+ * @returns {{ allowed: boolean, status: number, reason: string, media?: boolean }}
  */
 export function bodyAllowed(body, rules = meter) {
   const b = parse(body);
@@ -193,5 +197,217 @@ export function bodyAllowed(body, rules = meter) {
     const m = typeof type === "string" ? re.exec(type) : null;
     if (!m || !rules.bodyRules.clientTools.includes(m[1])) return no(`tool type ${JSON.stringify(type)} is not allowed`);
   }
-  return { allowed: true, status: 200, reason: "" };
+  const media = mediaIn(b, rules);
+  if (media.refused) return no(media.refused);
+  return { allowed: true, status: 200, reason: "", media: media.found };
+}
+
+/** Walks a body for media blocks: `{ found, refused }` (`refused` is the reason, or null). */
+function mediaIn(root, rules) {
+  const { mediaTypes, deniedSources } = rules.bodyRules;
+  let found = false;
+  const stack = [[root, 0]];
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (!v || typeof v !== "object") continue;
+    if (depth > 64) return { found, refused: "body is nested too deeply" };
+    if (!Array.isArray(v) && mediaTypes.includes(v.type)) {
+      const t = v.source && typeof v.source === "object" ? v.source.type : null;
+      if (t === null || deniedSources.includes(t)) return { found, refused: `${v.type} source ${JSON.stringify(t)} is not allowed` };
+      found = true;
+    }
+    for (const c of Array.isArray(v) ? v : Object.values(v)) stack.push([c, depth + 1]);
+  }
+  return { found, refused: null };
+}
+
+// --- The relay's decisions (PRONTO-3361, the service): meter.ts does the I/O and asks these what to do. ---
+
+/** The error body the relay answers with, in the API's own shape: `{ type: "error", error: { type, message } }` (plus any `extra`). */
+export function errorBody(type, message, extra = {}) {
+  return { type: "error", error: { type, message, ...extra } };
+}
+
+const named = (name, list) => list.allow.includes(name) || list.prefixes.some((p) => name.startsWith(p));
+
+/**
+ * The headers a forwarded request carries: only those `relay.requestHeaders` allows (`content-type`, `anthropic-version`, `anthropic-beta`, `user-agent`, `x-stainless-*` ...),
+ * lower-cased, with `Authorization` set to `Bearer <token>` (the real credential, which only the relay holds). Everything else is left behind: the run key,
+ * the actor's own credentials, forwarding and proxy headers (`x-forwarded-*`, `via`, `x-envoy-*`, `x-real-ip`), and whatever a `Connection` header names.
+ * `headers` is `[name, value]` pairs; the result is a plain object.
+ * @returns {Record<string, string>}
+ */
+export function forwardHeaders(headers, token, rules = meter) {
+  if (typeof token !== "string" || token === "") throw new Error("no credential to forward");
+  const out = {};
+  for (const [k, v] of headers) {
+    const name = String(k).toLowerCase();
+    if (named(name, rules.relay.requestHeaders)) out[name] = String(v);
+  }
+  out.authorization = `Bearer ${token}`;
+  return out;
+}
+
+/** The `anthropic-beta` features of a request that `relay.betaDeny` refuses (a feature is denied when it starts with a listed name, such as `files-api-2025-04-14`): the list, empty when none.
+ * @returns {string[]} */
+export function betaDenied(value, rules = meter) {
+  if (typeof value !== "string") return [];
+  return value.split(",").map((f) => f.trim().toLowerCase()).filter((f) => f && rules.relay.betaDeny.some((d) => f.startsWith(d)));
+}
+
+/** The response headers a client gets back: only those `relay.responseHeaders` allows (content type, request id, retry hints, cache control, the rate-limit family); the
+ * organization id and the relay's own framing (length, encoding) stay behind.
+ * @returns {Record<string, string>} */
+export function responseHeaders(headers, rules = meter) {
+  const out = {};
+  for (const [k, v] of headers) {
+    const name = String(k).toLowerCase();
+    if (named(name, rules.relay.responseHeaders)) out[name] = String(v);
+  }
+  return out;
+}
+
+/** The account's rate-limit headers of a response (`relay.ratelimitPrefix`), as `{ name: value }`; empty when it carried none.
+ * @returns {Record<string, string>} */
+export function ratelimitOf(headers, rules = meter) {
+  const out = {};
+  for (const [k, v] of headers) {
+    const name = String(k).toLowerCase();
+    if (name.startsWith(rules.relay.ratelimitPrefix)) out[name] = String(v);
+  }
+  return out;
+}
+
+/**
+ * What a metered request body reserves: `{ ok: true, model, stream, worst }` or `{ ok: false, status, error }`. `bodyAllowed` first (403),
+ * then `model` (a string) and `max_tokens` (the reservation's output bound) must be present (400); a model the meter has no window or
+ * price for is refused 400 too. `bodyBytes` is the body's size in bytes. `day` picks the price in force on it (default today).
+ * @returns {{ ok: boolean, status?: number, error?: any, model?: string, stream?: boolean, worst?: number }}
+ */
+export function reservationFor(bodyText, bodyBytes, prices = pricesJson, day = null, rules = meter) {
+  const allowed = bodyAllowed(bodyText, rules);
+  if (!allowed.allowed) return { ok: false, status: allowed.status, error: errorBody("permission_error", allowed.reason) };
+  const b = parse(bodyText);
+  if (typeof b.model !== "string") return { ok: false, status: 400, error: errorBody("invalid_request_error", "model is required") };
+  try {
+    const bytes = allowed.media ? Math.max(bodyBytes, (Object.hasOwn(rules.contextTokens, b.model) ? rules.contextTokens[b.model] : 0)) : bodyBytes;
+    const worst = worstCaseUsd({ bodyBytes: bytes, maxTokens: b.max_tokens }, b.model, prices, day, rules);
+    return { ok: true, model: b.model, stream: b.stream === true, worst };
+  } catch (e) {
+    return { ok: false, status: 400, error: errorBody("invalid_request_error", e.message) };
+  }
+}
+
+/** The first scope whose settled spend has reached its cap (`settled >= cap`), or null: a run that has spent its cap is stopped. `settled` and `caps` are `{ attempt, issue, week }`. */
+export function exhausted({ settled, caps }) {
+  for (const scope of meter.scopes) {
+    if (typeof settled?.[scope] === "number" && typeof caps?.[scope] === "number" && toMicro(settled[scope]) >= toMicro(caps[scope])) return scope;
+  }
+  return null;
+}
+
+/** An incremental reader of a response's server-sent events: `{ buf, start, delta, fallbacks, chars }`. */
+export function newStream() {
+  return { buf: "", start: null, delta: null, fallbacks: [], chars: 0, finished: false };
+}
+
+/**
+ * Feeds the next chunk of a streamed response (text) to `st` (mutated, and returned): complete `data:` lines are parsed, and what pricing
+ * needs is kept: the `message_start`, the merged `message_delta` usage (cumulative: each overrides), the `fallback` content blocks, and the count
+ * of text characters streamed so far (the running estimate of output before a `message_delta` reports it).
+ */
+export function feedStream(st, chunk) {
+  st.buf += chunk;
+  let nl;
+  while ((nl = st.buf.indexOf("\n")) >= 0) {
+    const line = st.buf.slice(0, nl).replace(/\r$/, "");
+    st.buf = st.buf.slice(nl + 1);
+    if (!line.startsWith("data:")) continue;
+    const e = parse(line.slice(5).trim());
+    if (!e || typeof e !== "object") continue;
+    if (e.type === "message_start") st.start = e;
+    else if (e.type === "content_block_start" && e.content_block?.type === "fallback") st.fallbacks.push(e);
+    else if (e.type === "message_delta") {
+      st.delta = { type: "message_delta", usage: { ...(st.delta?.usage ?? {}), ...(e.usage ?? {}) } };
+      if (Number.isFinite(e.usage?.output_tokens)) st.finished = true;
+    } else if (e.type === "content_block_delta") {
+      const d = e.delta ?? {};
+      for (const f of ["text", "thinking", "partial_json"]) if (typeof d[f] === "string") st.chars += d[f].length;
+    }
+  }
+  return st;
+}
+
+/** The usage a stream reported (`usageFromSse` over what it carried); null when it never finished (cut, failed, or still running). */
+export function streamUsage(st) {
+  return st.start && st.delta ? usageFromSse([st.start, ...st.fallbacks, st.delta]) : null;
+}
+
+/**
+ * What a stream costs so far, in dollars: the usage it reports priced at list rates, with its output counted as the larger of the reported
+ * `output_tokens` and the text streamed so far / `relay.charsPerToken` (rounded down). Null before `message_start` (nothing known yet) or for a model
+ * with no price. This is what a cut compares with the caps while the stream runs.
+ */
+export function runningUsd(st, model, prices = pricesJson, day = null, rules = meter) {
+  if (!st.start) return null;
+  const reported = st.delta?.usage?.output_tokens ?? st.start.message?.usage?.output_tokens ?? 0;
+  const output = Math.max(reported, Math.floor(st.chars / rules.relay.charsPerToken));
+  const usage = usageFromSse([st.start, ...st.fallbacks, { type: "message_delta", usage: { ...(st.delta?.usage ?? {}), output_tokens: output } }]);
+  const r = usage ? settleCall({ usage, model, worst: -1, prices, day }) : null;
+  return r && r.source === "usage" ? r.usd : null;
+}
+
+/**
+ * Whether a stream must be cut: its running cost, added to the call's own sibling reservations (`inflight`, without this call's), the
+ * `settled` spend and no reservation of its own, would pass a cap. Same arithmetic as admission (`admitCall` with the running cost as `worst`).
+ * `{ cut, scope }`; no cost yet (null) never cuts.
+ */
+export function cutDecision({ running, settled, inflight, caps }) {
+  if (running === null || running === undefined) return { cut: false, scope: null };
+  const d = admitCall({ settled, inflight, worst: running, caps });
+  return { cut: !d.admitted, scope: d.limiting };
+}
+
+/**
+ * A run registration, validated: `{ ok: true, run: { runId, issue, key, caps } }` or `{ ok: false, status: 400, error }`. The id, the issue and the key must match
+ * `state.registration`, each cap (`attempt`, `issue`, `week`) is a positive number no more than `maxCapUsd`.
+ * @returns {{ ok: boolean, status?: number, error?: any, run?: { runId: string, issue: string, key: string, caps: { attempt: number, issue: number, week: number } } }}
+ */
+export function validateRegistration(body, rules = meter) {
+  const r = rules.state.registration;
+  const no = (m) => ({ ok: false, status: 400, error: errorBody("invalid_request_error", m) });
+  if (!body || typeof body !== "object" || Array.isArray(body)) return no("body must be an object");
+  if (typeof body.runId !== "string" || !new RegExp(r.runId).test(body.runId)) return no("runId is not valid");
+  if (typeof body.issue !== "string" || !new RegExp(r.issue).test(body.issue)) return no("issue is not valid");
+  if (typeof body.key !== "string" || !new RegExp(r.key).test(body.key)) return no("key is not valid");
+  const caps = {};
+  for (const scope of rules.scopes) {
+    const c = body.caps?.[scope];
+    if (typeof c !== "number" || !Number.isFinite(c) || c <= 0 || c > r.maxCapUsd) return no(`caps.${scope} must be a number above 0 and at most ${r.maxCapUsd}`);
+    caps[scope] = c;
+  }
+  return { ok: true, run: { runId: body.runId, issue: body.issue, key: body.key, caps } };
+}
+
+/**
+ * Whether a TokenReview answer admits a state API caller: `authenticated`, the token's audience includes `state.audience` (the review is requested for it, and
+ * the answer must confirm it) and the user is one of `state.serviceAccounts`. Anything else (a missing field, an error) is refused (fail closed).
+ */
+export function reviewAllowed(review, rules = meter) {
+  const st = review?.status;
+  if (!st || st.authenticated !== true || st.error) return false;
+  if (!Array.isArray(st.audiences) || !st.audiences.includes(rules.state.audience)) return false;
+  return typeof st.user?.username === "string" && rules.state.serviceAccounts.includes(st.user.username);
+}
+
+/** The state API route of a request: `{ name, runId? }` for `POST /v1/runs` (register), `GET|DELETE /v1/runs/<id>`, or null.
+ * @returns {{ name: string, runId?: string } | null} */
+export function stateRoute(method, pathname, rules = meter) {
+  const m = String(method).toUpperCase();
+  if (pathname === "/v1/runs") return m === "POST" ? { name: "register" } : null;
+  const x = /^\/v1\/runs\/([^/]+)$/.exec(pathname);
+  if (!x || !new RegExp(rules.state.registration.runId).test(x[1])) return null;
+  if (m === "GET") return { name: "status", runId: x[1] };
+  if (m === "DELETE") return { name: "remove", runId: x[1] };
+  return null;
 }

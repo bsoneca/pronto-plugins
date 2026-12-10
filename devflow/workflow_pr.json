@@ -1372,8 +1372,8 @@
     "before": [
         {
             "name": "opus-review",
-            "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
-            "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge",
+            "says": "no passing opus-review marker on this pull request, for its head or an earlier head of it, from the owner, a member or a collaborator (the newest decides; one Opus review a pull request): the agent posts it after its one Opus review; status reports it, automerge does not check it",
+            "short": "no passing marker on this pull request (any head; newest decides) from the owner, a member or a collaborator: the agent runs its one Opus review and posts the marker before it arms the merge",
             "src": {
                 "owner": "2026-12-04",
                 "says": "the Opus marker is reported by status, not enforced by automerge"

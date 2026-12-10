@@ -2202,8 +2202,8 @@
         "before": [
             {
                 "name": "opus-review",
-                "says": "no passing opus-review marker with this head's full SHA from the owner, a member or a collaborator (the newest decides): the agent posts it after its Opus review; status reports it, automerge does not check it",
-                "short": "no passing marker for this head's full SHA from the owner, a member or a collaborator (newest decides): the agent runs its Opus review and posts the marker before it arms the merge",
+                "says": "no passing opus-review marker on this pull request, for its head or an earlier head of it, from the owner, a member or a collaborator (the newest decides; one Opus review a pull request): the agent posts it after its one Opus review; status reports it, automerge does not check it",
+                "short": "no passing marker on this pull request (any head; newest decides) from the owner, a member or a collaborator: the agent runs its one Opus review and posts the marker before it arms the merge",
                 "src": {
                     "owner": "2026-12-04",
                     "says": "the Opus marker is reported by status, not enforced by automerge"
@@ -2696,7 +2696,7 @@
                         ]
                     },
                     "pre-review": {
-                        "says": "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review and codex-pre markers are posted for its head, and what the reviews confirm is fixed, back to build",
+                        "says": "an Opus review and an Opus pass with pronto's Codex prompts on the draft; the opus-review marker is posted once and the codex-pre marker for its head, and what the reviews confirm is fixed, back to build",
                         "next": [
                             "ready",
                             "build"
@@ -2710,10 +2710,10 @@
                         },
                         "rules": [
                             {
-                                "says": "the head carries a passing opus-review marker before it merges",
+                                "says": "the pull request carries a passing opus-review marker, for its head or an earlier one, before it merges: one Opus code review a pull request",
                                 "src": {
                                     "file": "devflow/dev-flow.md",
-                                    "quote": "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker for the head's full 40-hex SHA"
+                                    "quote": "no passing `<!-- opus-review: <sha40> code=pass security=pass|n/a -->` marker on this pull request, for its head or any earlier head of it"
                                 }
                             },
                             {
@@ -2729,7 +2729,7 @@
                         "says": "mark it ready for review and arm auto-merge, unless it is held or stacked; the lane then starts its next key in a fresh branch",
                         "next": [],
                         "actor": "agent",
-                        "when": "once both markers are posted for the head",
+                        "when": "once the opus-review marker (any head) and the codex-pre marker for the head are posted",
                         "src": {
                             "file": "pronto:AGENTS.md",
                             "quote": "then open it ready for review and arm auto-merge (never arm a held or stacked one)"
