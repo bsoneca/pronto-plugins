@@ -29,6 +29,9 @@
     },
     "bodyRules": {
         "toolType": "^([a-z][a-z0-9_]*)_[0-9]{8}$",
+        "plainTypes": [
+            "custom"
+        ],
         "clientTools": [
             "bash",
             "text_editor",

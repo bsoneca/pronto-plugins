@@ -25,10 +25,11 @@ package factory
 	contextTokens: [string]: int & >0
 	// What a metered request body may not declare, since the reservation (body bytes in, `max_tokens` out) is no upper bound
 	// for it: a server-side tool runs on Anthropic's side, feeds its results back as input the body never held and may charge
-	// per use. A tool whose `type` is `<name>_<YYYYMMDD>` is Anthropic-defined: only the client-executed ones in `clientTools`
+	// per use. A tool whose `type` is `<name>_<YYYYMMDD>` is Anthropic-defined: only a missing type, `plainTypes`, and the client-executed ones in `clientTools`
 	// (the call comes back to the actor, nothing runs server-side) pass. `mcp_servers` (the connector) is server-side too.
 	bodyRules: {
 		toolType: string
+		plainTypes: [...string]
 		clientTools: [...string]
 		deniedKeys: [...string]
 	}
@@ -47,6 +48,7 @@ meter: #Meter & {
 		local: [{path: "/api/hello", method: "HEAD", status: 200}]
 	}
 	bodyRules: {
+		plainTypes: ["custom"]
 		toolType: "^([a-z][a-z0-9_]*)_[0-9]{8}$"
 		clientTools: ["bash", "text_editor", "computer", "memory"]
 		deniedKeys: ["mcp_servers"]

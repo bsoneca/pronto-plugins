@@ -136,11 +136,24 @@ export function settleUsd(call) {
   return settleCall(call).usd;
 }
 
-/** Whether the meter and the ledger bill an API `usage` block alike: the meter's settlement against the ledger's rows' list value. */
-export function meterVsLedger(usage, model) {
-  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage } };
+/** Whether the meter and the ledger bill an API `usage` block (and the `content` blocks of its message) alike, from a JSON body. */
+export function meterVsLedger(usage, model, content = []) {
+  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage, content } };
   const ledger = rowsOf(rec).reduce((t, r) => t + priceRow(r).listValue, 0);
-  const settled = settleCall({ usage: usageFromJson({ usage }), model, worst: -1, day: "2026-12-01" });
+  const settled = settleCall({ usage: usageFromJson({ usage, content }), model, worst: -1, day: "2026-12-01" });
+  return settled.source === "usage" && Math.abs(settled.usd - ledger) < 1e-12;
+}
+
+/** The same, from the events of a stream: the fallback blocks as `content_block_start`, the usage in `message_start` and `message_delta`. */
+export function meterVsLedgerSse(usage, model, content = []) {
+  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage, content } };
+  const ledger = rowsOf(rec).reduce((t, r) => t + priceRow(r).listValue, 0);
+  const events = [
+    { type: "message_start", message: { id: "msg_1", usage: { input_tokens: usage.input_tokens } } },
+    ...content.map((b, i) => ({ type: "content_block_start", index: i, content_block: b })),
+    { type: "message_delta", usage },
+  ];
+  const settled = settleCall({ usage: usageFromSse(events), model, worst: -1, day: "2026-12-01" });
   return settled.source === "usage" && Math.abs(settled.usd - ledger) < 1e-12;
 }
 

@@ -9,6 +9,12 @@ import (
 _meterStart: {type: "message_start", message: {id: "msg_1", usage: {input_tokens: 1000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1}}}
 _meterDelta: {type: "message_delta", delta: {stop_reason: "end_turn"}, usage: {output_tokens: 500}}
 
+_fbBlock: {type: "fallback", from: {model: "claude-opus-5-5"}, trigger: {category: "bio"}}
+_fbUsage: {input_tokens: 1000, output_tokens: 100, iterations: [
+	{type: "message", model: "claude-opus-5-5", input_tokens: 100000, output_tokens: 0},
+	{type: "fallback_message", model: "claude-sonnet-5-5", input_tokens: 1000, output_tokens: 100},
+]}
+
 cases: {
 	"factory meter: the committed meter.json is what meter.cue exports": {suite: "factory", steps: [
 		{call: "factoryrun.meterSame", args: [fy.meter], expect: true},
@@ -186,12 +192,26 @@ cases: {
 		{call: "factorymeter.usageFromSse", args: [[_meterStart, {type: "message_delta", usage: {output_tokens: 500, iterations: [{type: "advisor_message", model: "claude-opus-5-5", input_tokens: 2000, output_tokens: 500}]}}]], holds: {input: 1000, output: 500}},
 	]}
 	"factory meter: bodyAllowed refuses server-side tools and the MCP connector": {suite: "factory", steps: [
-		{call: "factorymeter.bodyAllowed", args: [{model: "claude-opus-5-5", max_tokens: 10, tools: [{name: "web_search", type: "web_search_20250305"}]}], expect: {allowed: false, status: 403, reason: "server tool web_search_20250305 is not allowed"}},
+		{call: "factorymeter.bodyAllowed", args: [{model: "claude-opus-5-5", max_tokens: 10, tools: [{name: "web_search", type: "web_search_20250305"}]}], expect: {allowed: false, status: 403, reason: "tool type \"web_search_20250305\" is not allowed"}},
 		{call: "factorymeter.bodyAllowed", args: ["{\"tools\":[{\"type\":\"code_execution_20250522\",\"name\":\"code_execution\"}]}"], holds: {allowed: false, status: 403}, why: "text bodies too"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, mcp_servers: [{type: "url", url: "https://example.invalid", name: "x"}]}], holds: {allowed: false, status: 403}},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{name: "Read", input_schema: {type: "object"}}, {type: "custom", name: "x", input_schema: {type: "object"}}, {type: "bash_20250124", name: "bash"}]}], expect: {allowed: true, status: 200, reason: ""}, why: "client tools: no type, custom, or the client-executed Anthropic ones"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10}], holds: {allowed: true}},
 		{call: "factorymeter.bodyAllowed", args: ["not json"], holds: {allowed: false, status: 403}, why: "fail closed"},
 		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: "web_search_20250305"}], holds: {allowed: false, status: 403}},
+	]}
+	"factory meter: bodyAllowed allows only a missing type, custom or a dated client tool": {suite: "factory", steps: [
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: "Web_Search_20250305", name: "w"}]}], holds: {allowed: false, status: 403}, why: "case"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: "web_search", name: "w"}]}], holds: {allowed: false, status: 403}, why: "undated"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: "mcp_toolset", mcp_server_name: "x"}]}], holds: {allowed: false, status: 403}},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: 5, name: "w"}]}], holds: {allowed: false, status: 403}},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: ["web_search"]}], holds: {allowed: false, status: 403}},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{type: "bash_20250124"}, {type: "custom", name: "x"}, {name: "y"}]}], holds: {allowed: true}},
+	]}
+	"factory meter: a declined fallback attempt is billed as the ledger bills it, from a body or a stream": {suite: "factory", steps: [
+		// opus declined 100k input with no output (bio), sonnet served: the declined row is billed by its fallback block
+		{call: "factoryrun.meterVsLedger", args: [_fbUsage, "claude-opus-5-5", [_fbBlock]], expect: true},
+		{call: "factoryrun.meterVsLedgerSse", args: [_fbUsage, "claude-opus-5-5", [_fbBlock]], expect: true},
+		{call: "factoryrun.settleUsd", args: [{usage: {input: 1000, output: 100, cacheRead: 0, cache5m: 0, cache1h: 0, iterations: _fbUsage.iterations, hops: [{model: "claude-opus-5-5", category: "bio"}]}, model: "claude-opus-5-5", worst: 9}], near: {value: 0.403, within: 1e-9}},
 	]}
 }

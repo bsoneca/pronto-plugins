@@ -2,7 +2,7 @@
 // before it is sent, whether it is admitted, what it cost after, and who and what the relay serves. Zero I/O: the
 // relay service (a later change) feeds it bytes, headers and events.
 import meterJson from "./meter.json" with { type: "json" };
-import { dayOf, priceFor, priceTokens, prices as pricesJson, ratesOf, tokensOf, usageRows } from "./ledger.js";
+import { dayOf, fallbackHopsOf, priceFor, priceTokens, prices as pricesJson, ratesOf, tokensOf, usageRows } from "./ledger.js";
 
 export const meter = meterJson;
 
@@ -56,12 +56,14 @@ export function admitCall({ settled, inflight, worst, caps }) {
 
 /** The usage of an API `usage` block as `{ input, output, cacheRead, cache5m, cache1h }` (the ledger's `tokensOf`: cache writes
  * are the 1 hour figure, capped at `cache_creation_input_tokens`, and the rest 5 minute), plus its `iterations` when it has
- * any (advisor and compaction calls are billed on top). Null when it is not an object. */
-function usageOf(u) {
+ * any (advisor and compaction calls are billed on top) and the `fallback` blocks of its content as `hops` (a declined attempt is billed by their category). Null when it is not an object. */
+function usageOf(u, content = []) {
   if (!u || typeof u !== "object" || Array.isArray(u)) return null;
   const { input, output, cacheRead, cache5m, cache1h } = tokensOf("", null, u, {});
   const usage = { input, output, cacheRead, cache5m, cache1h };
   if (Array.isArray(u.iterations) && u.iterations.length) usage.iterations = u.iterations;
+  const hops = fallbackHopsOf({ type: "assistant", message: { content } });
+  if (hops.length) usage.hops = hops;
   return usage;
 }
 
@@ -77,7 +79,7 @@ const parse = (v) => {
 /** The usage a non-streaming response body (text or parsed) reports; null when it has none (an error body, malformed JSON). */
 export function usageFromJson(body) {
   const b = parse(body);
-  return b && typeof b === "object" ? usageOf(b.usage) : null;
+  return b && typeof b === "object" ? usageOf(b.usage, Array.isArray(b.content) ? b.content : []) : null;
 }
 
 /**
@@ -90,11 +92,14 @@ export function usageFromJson(body) {
 export function usageFromSse(events) {
   let block = null;
   let finished = false;
+  const content = [];
   for (const raw of events ?? []) {
     const e = parse(raw);
     if (e?.type === "message_start") {
       const u = e.message?.usage;
       block = u && typeof u === "object" && !Array.isArray(u) ? { ...u } : null;
+    } else if (e?.type === "content_block_start" && e.content_block?.type === "fallback") {
+      content.push(e.content_block);
     } else if (e?.type === "message_delta" && block) {
       const d = e.usage;
       if (d && typeof d === "object") {
@@ -105,13 +110,13 @@ export function usageFromSse(events) {
       }
     }
   }
-  return block && finished ? usageOf(block) : null;
+  return block && finished ? usageOf(block, content) : null;
 }
 
 /** A usage's price in dollars at list rates: the sum over every row it bills (the message itself and each of its iterations, at
  * that row's own model), the ledger's expansion and pricing. Null when any row's model has no price. */
 function priceUsage(usage, model, prices, day) {
-  const { input, output, cacheRead, cache5m, cache1h, iterations } = usage;
+  const { input, output, cacheRead, cache5m, cache1h, iterations, hops } = usage;
   const block = {
     input_tokens: input,
     output_tokens: output,
@@ -121,7 +126,7 @@ function priceUsage(usage, model, prices, day) {
     iterations,
   };
   let usd = 0;
-  for (const row of usageRows("", model, block, {})) {
+  for (const row of usageRows("", model, block, {}, hops ?? [])) {
     const entry = entryFor(row.model, prices, day);
     if (!entry) return null;
     usd += priceTokens(row, entry);
@@ -171,8 +176,8 @@ export function pathAllowed(path, method = "POST", rules = meter) {
 
 /**
  * Whether a metered request body may be forwarded: `{ allowed, status, reason }`. The reservation (`worstCaseUsd`) bounds only
- * what the body holds, so a body that declares a server-side tool (`tools[].type` of the form `<name>_<YYYYMMDD>`, other than
- * the client-executed `bodyRules.clientTools`) or a key in `bodyRules.deniedKeys` (`mcp_servers`) is refused 403: its results
+ * what the body holds, so a body that declares a server-side tool (any `tools[].type` but a missing one, `bodyRules.plainTypes` (`custom`) or a
+ * `<name>_<YYYYMMDD>` whose name is a client-executed `bodyRules.clientTools`) or a key in `bodyRules.deniedKeys` (`mcp_servers`) is refused 403: its results
  * are input the body never held, and it may charge per use. A body that is not a JSON object is refused too (fail closed).
  */
 export function bodyAllowed(body, rules = meter) {
@@ -183,8 +188,10 @@ export function bodyAllowed(body, rules = meter) {
   if (b.tools !== undefined && !Array.isArray(b.tools)) return no("tools must be a list");
   const re = new RegExp(rules.bodyRules.toolType);
   for (const t of b.tools ?? []) {
-    const m = typeof t?.type === "string" ? re.exec(t.type) : null;
-    if (m && !rules.bodyRules.clientTools.includes(m[1])) return no(`server tool ${t.type} is not allowed`);
+    const type = t && typeof t === "object" ? t.type : null;
+    if (type === undefined || rules.bodyRules.plainTypes.includes(type)) continue;
+    const m = typeof type === "string" ? re.exec(type) : null;
+    if (!m || !rules.bodyRules.clientTools.includes(m[1])) return no(`tool type ${JSON.stringify(type)} is not allowed`);
   }
   return { allowed: true, status: 200, reason: "" };
 }
