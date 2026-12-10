@@ -22,7 +22,7 @@ const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 // One usage block (a message's own, or one iteration's) as a row's tokens. Cache writes are split in 5-minute
 // and 1-hour from `cache_creation`; what that leaves of `cache_creation_input_tokens` (all of it, when
 // `cache_creation` is absent) is 5-minute.
-function tokensOf(id, model, u, base) {
+export function tokensOf(id, model, u, base) {
   const cc = n(u.cache_creation_input_tokens);
   const c1 = Math.min(cc, n(u.cache_creation?.ephemeral_1h_input_tokens));
   const c5 = cc - c1;
@@ -44,28 +44,34 @@ export function fallbackHopsOf(rec) {
 }
 
 /** The rows one transcript record holds: none unless it is an assistant record with a message id and usage.
- * `usage.iterations`:
- *  - When no `fallback_message` ran, `message` iterations are already covered by top-level `usage` and are not added again.
- *  - When a `fallback_message` ran, top-level `usage` covers only the serving fallback attempt (priced on `fallback_message.model ?? m.model`),
- *    and each declined `message` attempt that produced output (or matches a `fallback` content block whose `trigger.category` is billed)
- *    becomes its own row. `extraHops` carries `fallback` blocks seen in earlier streamed records of the same message id.
- *  - Other iteration types (`advisor_message` on `it.model`, `compaction` inheriting `m.model` when `it.model` is omitted) become their own rows. */
+ * `extraHops` carries `fallback` blocks seen in earlier streamed records of the same message id; see `usageRows`. */
 export function rowsOf(rec, extraHops = []) {
   if (rec?.type !== "assistant") return [];
   const m = rec.message;
   const u = m?.usage;
   if (typeof m?.id !== "string" || !m.id || !u || typeof u !== "object") return [];
   const base = { session: rec.sessionId ?? null, ts: rec.timestamp ?? null, branch: rec.gitBranch ?? null, cwd: rec.cwd ?? null };
+  return usageRows(m.id, m.model, u, base, [...(Array.isArray(extraHops) ? extraHops : []), ...fallbackHopsOf(rec)]);
+}
+
+/** The rows one API `usage` block (message `id`, served by `model`) bills, the one parser the ledger and the meter share.
+ * `hops` are the `fallback` content blocks of the message (`fallbackHopsOf`).
+ * `usage.iterations`:
+ *  - When no `fallback_message` ran, `message` iterations are already covered by top-level `usage` and are not added again.
+ *  - When a `fallback_message` ran, top-level `usage` covers only the serving fallback attempt (priced on `fallback_message.model ?? model`),
+ *    and each declined `message` attempt that produced output (or matches a `fallback` content block whose `trigger.category` is billed)
+ *    becomes its own row.
+ *  - Other iteration types (`advisor_message` on `it.model`, `compaction` inheriting `model` when `it.model` is omitted) become their own rows. */
+export function usageRows(id, model, u, base, hops = []) {
   const iters = Array.isArray(u.iterations) ? u.iterations : [];
   const fallback = iters.find((it) => it && it.type === "fallback_message");
-  const rows = [tokensOf(m.id, fallback?.model ?? m.model, u, base)];
-  const ownHops = fallbackHopsOf(rec);
-  const remainingHops = [...(Array.isArray(extraHops) ? extraHops : []), ...ownHops];
+  const rows = [tokensOf(id, fallback?.model ?? model, u, base)];
+  const remainingHops = [...hops];
   iters.forEach((it, i) => {
     if (!it || typeof it.type !== "string" || it.type === "fallback_message") return;
     if (it.type === "message") {
       if (!fallback) return;
-      const itModel = it.model ?? m.model;
+      const itModel = it.model ?? model;
       let category = null;
       const hi = remainingHops.findIndex((h) => !h.model || h.model === itModel);
       if (hi >= 0) {
@@ -73,10 +79,10 @@ export function rowsOf(rec, extraHops = []) {
         remainingHops.splice(hi, 1);
       }
       const billed = n(it.output_tokens) > 0 || BILLED_ZERO_OUTPUT_REFUSALS.has(category);
-      if (billed) rows.push(tokensOf(`${m.id}#declined${i}`, itModel, it, base));
+      if (billed) rows.push(tokensOf(`${id}#declined${i}`, itModel, it, base));
       return;
     }
-    rows.push(tokensOf(`${m.id}#${it.type}${i}`, it.model ?? m.model, it, base));
+    rows.push(tokensOf(`${id}#${it.type}${i}`, it.model ?? model, it, base));
   });
   return rows;
 }
@@ -93,7 +99,7 @@ export function dedupe(rows) {
 /** The entry of `table` (default the emitted prices) in force for `model` on `day`: the last whose `from` is not after it; null when none. */
 export function priceFor(model, day, table = prices) {
   let found = null;
-  for (const e of table[model] ?? []) if (day && e.from <= day) found = e;
+  for (const e of Object.hasOwn(table, model) ? table[model] : []) if (day && e.from <= day) found = e;
   return found;
 }
 
@@ -102,15 +108,24 @@ export function promptTokens(row) {
   return row.input + row.cacheRead + row.cache5m + row.cache1h;
 }
 
+/** The rates a prompt of `prompt` input tokens pays under `entry`: its own, or its `over` tier past `above`. */
+export function ratesOf(entry, prompt) {
+  return entry.over && prompt > entry.over.above ? entry.over : entry;
+}
+
+/** A token row's list value in dollars at `entry`'s rates (cache reads, 5 minute and 1 hour writes apart). */
+export function priceTokens(row, entry) {
+  const r = ratesOf(entry, promptTokens(row));
+  return (row.input * r.input + row.output * r.output + row.cacheRead * r.cacheRead + row.cache5m * r.cacheWrite5m + row.cache1h * r.cacheWrite1h) / 1e6;
+}
+
 /** A row's list value in dollars and the price entry's `from` it was priced by: `{ listValue, priceFrom }`, or
  * `{ listValue: 0, priceFrom: null, unpriced: true }` for a model with no entry on the row's day (`<synthetic>`, local models). */
 export function priceRow(row, table = prices) {
   const day = dayOf(row.ts);
   const e = priceFor(row.model, day, table);
   if (!e) return { listValue: 0, priceFrom: null, unpriced: true };
-  const r = e.over && promptTokens(row) > e.over.above ? e.over : e;
-  const listValue = (row.input * r.input + row.output * r.output + row.cacheRead * r.cacheRead + row.cache5m * r.cacheWrite5m + row.cache1h * r.cacheWrite1h) / 1e6;
-  return { listValue, priceFrom: e.from };
+  return { listValue: priceTokens(row, e), priceFrom: e.from };
 }
 
 /** Every distinct issue key (`PRONTO-n`, the number without its zeros) the text names as a whole word, in order. */

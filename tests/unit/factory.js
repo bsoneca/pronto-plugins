@@ -1,11 +1,12 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
-import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
+import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {
   buildPrBody, buildPrTitle, checkGhToken, checkPrHeld, credentialArgs, ghSecretManifest, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
   planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
 } from '../../factory/publish.js';
+import { meter, settleCall, usageFromJson, usageFromSse } from '../../factory/meter.js';
 import { publishVerified } from '../../factory/publish.ts';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
@@ -116,6 +117,47 @@ function canonSame(a, b) {
 /** Whether the committed prices.json is what factory/prices.cue exports. */
 export function pricesSame(exported) {
   return canonSame(exported, prices);
+}
+
+/** Whether the committed meter.json is what factory/meter.cue exports. */
+export function meterSame(exported) {
+  return canonSame(exported, meter);
+}
+
+/** The models the meter has a window for and `prices` has no entry for. */
+export function modelsUnpriced() {
+  return Object.keys(meter.contextTokens).filter((m) => !Object.hasOwn(prices, m));
+}
+
+/** What a streamed response settles at: its events' usage priced, or `worst` when the stream never finished. */
+export function settleStream(events, model, worst) {
+  return settleCall({ usage: usageFromSse(events), model, worst });
+}
+
+/** The dollars a call settles at (`settleCall`'s `usd`). */
+export function settleUsd(call) {
+  return settleCall(call).usd;
+}
+
+/** Whether the meter and the ledger bill an API `usage` block (and the `content` blocks of its message) alike, from a JSON body. */
+export function meterVsLedger(usage, model, content = []) {
+  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage, content } };
+  const ledger = rowsOf(rec).reduce((t, r) => t + priceRow(r).listValue, 0);
+  const settled = settleCall({ usage: usageFromJson({ usage, content }), model, worst: -1, day: "2026-12-01" });
+  return settled.source === "usage" && Math.abs(settled.usd - ledger) < 1e-12;
+}
+
+/** The same, from the events of a stream: the fallback blocks as `content_block_start`, the usage in `message_start` and `message_delta`. */
+export function meterVsLedgerSse(usage, model, content = []) {
+  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage, content } };
+  const ledger = rowsOf(rec).reduce((t, r) => t + priceRow(r).listValue, 0);
+  const events = [
+    { type: "message_start", message: { id: "msg_1", usage: { input_tokens: usage.input_tokens } } },
+    ...content.map((b, i) => ({ type: "content_block_start", index: i, content_block: b })),
+    { type: "message_delta", usage },
+  ];
+  const settled = settleCall({ usage: usageFromSse(events), model, worst: -1, day: "2026-12-01" });
+  return settled.source === "usage" && Math.abs(settled.usd - ledger) < 1e-12;
 }
 
 /** Whether the committed config.json is what factory/config.cue exports. */
