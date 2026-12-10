@@ -36,6 +36,8 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
+export { controllerReview, imagePending, meterManifestView, meterRun, orphanRestart } from './factory_meter.js';
+
 export {
   adminProbePaths,
   annotationClearTolerated,

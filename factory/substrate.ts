@@ -38,6 +38,8 @@ import {
   classifyUdpResult,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
+  meterImagePending,
+  meterManifests,
   resolveImplementModel,
   namespacePolicyConfigMap,
   parseNodeStatuses,
@@ -1051,6 +1053,17 @@ async function cmdStatus(): Promise<number> {
   return 0;
 }
 
+/** Applies the meter service's manifests (meter.cue `deploy`); `pending` while its image is still the placeholder (nothing is applied). */
+async function applyMeter(transport: "host" | "colima", profile: string): Promise<"applied" | "pending"> {
+  if (meterImagePending()) {
+    console.error("meter: image not built yet (factory/meter.cue deploy.image is the placeholder); not applied");
+    return "pending";
+  }
+  const res = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify({ apiVersion: "v1", kind: "List", items: meterManifests() }) });
+  if (!res.ok) throw new Error(`failed to apply the meter: ${res.stderr.trim()}`);
+  return "applied";
+}
+
 /** Command: `up` */
 async function cmdUp(): Promise<number> {
   const profile = substrateCfg.vm.profile;
@@ -1100,7 +1113,8 @@ async function cmdUp(): Promise<number> {
   }
 
   await ensureActorTemplates(transport, profile);
-  console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus }, null, 2));
+  const meterApplied = await applyMeter(transport, profile);
+  console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
   return 0;
 }
 
