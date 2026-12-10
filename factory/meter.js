@@ -2,27 +2,16 @@
 // before it is sent, whether it is admitted, what it cost after, and who and what the relay serves. Zero I/O: the
 // relay service (a later change) feeds it bytes, headers and events.
 import meterJson from "./meter.json" with { type: "json" };
-import { prices as pricesJson, promptTokens } from "./ledger.js";
+import { dayOf, priceFor, priceTokens, prices as pricesJson, ratesOf, tokensOf, usageRows } from "./ledger.js";
 
 export const meter = meterJson;
 
 const MICRO = 1e6;
 const toMicro = (usd) => Math.round(usd * MICRO);
 
-/** The price entry for `model`: the one in force on `day` (YYYY-MM-DD), else the newest; null when the model has none. */
-function entryFor(model, prices, day) {
-  const es = Object.hasOwn(prices, model) ? prices[model] : null;
-  if (!es?.length) return null;
-  if (!day) return es[es.length - 1];
-  let found = null;
-  for (const e of es) if (e.from <= day) found = e;
-  return found;
-}
-
-/** The rates a request of `prompt` input tokens pays: the entry's, or its `over` tier past `above`. */
-function ratesFor(entry, prompt) {
-  return entry.over && prompt > entry.over.above ? entry.over : entry;
-}
+/** The price entry for `model` in force on `day` (YYYY-MM-DD), the ledger's lookup; no `day` means today (the call's own day),
+ * so a future-dated entry never prices a call early. Null when the model has none. */
+const entryFor = (model, prices, day) => priceFor(model, day ?? dayOf(Date.now()), prices);
 
 /**
  * The most a request can cost, in dollars, reserved before it is sent: the input bound, `min(bodyBytes, the model's
@@ -30,7 +19,7 @@ function ratesFor(entry, prompt) {
  * plus `maxTokens` at the output price. A model with a long-prompt tier pays that tier's rates when the bound crosses it.
  * Throws for a model the meter has no window or price for, and for a request with no positive integer `maxTokens` or
  * no non-negative `bodyBytes`: the relay refuses those, it never guesses.
- * `req` is `{ bodyBytes, maxTokens }`; `day` (optional) picks the price in force on it, else the newest.
+ * `req` is `{ bodyBytes, maxTokens }`; `day` (optional) picks the price in force on it, else today's.
  */
 export function worstCaseUsd(req, model, prices = pricesJson, day = null, meterRules = meter) {
   const window = Object.hasOwn(meterRules.contextTokens, model) ? meterRules.contextTokens[model] : null;
@@ -39,7 +28,7 @@ export function worstCaseUsd(req, model, prices = pricesJson, day = null, meterR
   if (!Number.isInteger(req?.maxTokens) || req.maxTokens <= 0) throw new Error("max_tokens must be a positive integer");
   if (!Number.isFinite(req?.bodyBytes) || req.bodyBytes < 0) throw new Error("bodyBytes must be a non-negative number");
   const input = Math.min(Math.ceil(req.bodyBytes), window);
-  const r = ratesFor(entry, input);
+  const r = ratesOf(entry, input);
   return (input * Math.max(r.cacheWrite5m, r.cacheWrite1h) + req.maxTokens * r.output) / MICRO;
 }
 
@@ -65,17 +54,15 @@ export function admitCall({ settled, inflight, worst, caps }) {
   return { admitted: true, status: 200, limiting: null, reason: "" };
 }
 
-const count = (n) => (Number.isFinite(n) && n >= 0 ? n : 0);
-
-/** The usage of an API `usage` object as `{ input, output, cacheRead, cache5m, cache1h }`; cache writes split by the
- * `cache_creation` breakdown when present, else all counted as 5 minute writes. Null when it is not an object. */
+/** The usage of an API `usage` block as `{ input, output, cacheRead, cache5m, cache1h }` (the ledger's `tokensOf`: cache writes
+ * are the 1 hour figure, capped at `cache_creation_input_tokens`, and the rest 5 minute), plus its `iterations` when it has
+ * any (advisor and compaction calls are billed on top). Null when it is not an object. */
 function usageOf(u) {
   if (!u || typeof u !== "object" || Array.isArray(u)) return null;
-  const cc = u.cache_creation && typeof u.cache_creation === "object" ? u.cache_creation : null;
-  const total = count(u.cache_creation_input_tokens);
-  const cache1h = cc ? count(cc.ephemeral_1h_input_tokens) : 0;
-  const cache5m = cc ? count(cc.ephemeral_5m_input_tokens) : total;
-  return { input: count(u.input_tokens), output: count(u.output_tokens), cacheRead: count(u.cache_read_input_tokens), cache5m, cache1h };
+  const { input, output, cacheRead, cache5m, cache1h } = tokensOf("", null, u, {});
+  const usage = { input, output, cacheRead, cache5m, cache1h };
+  if (Array.isArray(u.iterations) && u.iterations.length) usage.iterations = u.iterations;
+  return usage;
 }
 
 const parse = (v) => {
@@ -95,34 +82,51 @@ export function usageFromJson(body) {
 
 /**
  * The usage a streamed response reports, from its events (parsed `data` objects or their JSON text, in order): the
- * `message_start` usage (input and cache tokens, a first output count), then `message_delta`'s CUMULATIVE `output_tokens`
- * (the last one wins; it is not added up). Null when the stream never reported both: no `message_start` or no
- * `message_delta` means it was cut or failed, and the caller settles it at the worst case.
+ * `message_start` usage (input and cache tokens, a first output count), then every figure `message_delta`'s usage carries
+ * (CUMULATIVE and final: each overrides the start's, none is added up), read by the same parser as a JSON body. Null when the
+ * stream never reported both: no `message_start` or no `message_delta` (with an `output_tokens`) means it was cut or failed,
+ * and the caller settles it at the worst case.
  */
 export function usageFromSse(events) {
-  let usage = null;
+  let block = null;
   let finished = false;
   for (const raw of events ?? []) {
     const e = parse(raw);
     if (e?.type === "message_start") {
-      usage = usageOf(e.message?.usage);
-    } else if (e?.type === "message_delta" && usage) {
+      const u = e.message?.usage;
+      block = u && typeof u === "object" && !Array.isArray(u) ? { ...u } : null;
+    } else if (e?.type === "message_delta" && block) {
       const d = e.usage;
-      if (d && Number.isFinite(d.output_tokens)) {
-        usage.output = count(d.output_tokens);
-        finished = true;
+      if (d && typeof d === "object") {
+        for (const [k, v] of Object.entries(d)) if (typeof v === "number" && Number.isFinite(v)) block[k] = v;
+        if (d.cache_creation && typeof d.cache_creation === "object") block.cache_creation = { ...block.cache_creation, ...d.cache_creation };
+        if (Array.isArray(d.iterations)) block.iterations = d.iterations;
+        if (Number.isFinite(d.output_tokens)) finished = true;
       }
     }
   }
-  return usage && finished ? usage : null;
+  return block && finished ? usageOf(block) : null;
 }
 
-/** A usage's price in dollars at `model`'s list rates (cache reads, 5 minute and 1 hour writes apart); null when the model has no price. */
+/** A usage's price in dollars at list rates: the sum over every row it bills (the message itself and each of its iterations, at
+ * that row's own model), the ledger's expansion and pricing. Null when any row's model has no price. */
 function priceUsage(usage, model, prices, day) {
-  const entry = entryFor(model, prices, day);
-  if (!entry) return null;
-  const r = ratesFor(entry, promptTokens(usage));
-  return (usage.input * r.input + usage.output * r.output + usage.cacheRead * r.cacheRead + usage.cache5m * r.cacheWrite5m + usage.cache1h * r.cacheWrite1h) / MICRO;
+  const { input, output, cacheRead, cache5m, cache1h, iterations } = usage;
+  const block = {
+    input_tokens: input,
+    output_tokens: output,
+    cache_read_input_tokens: cacheRead,
+    cache_creation_input_tokens: cache5m + cache1h,
+    cache_creation: { ephemeral_1h_input_tokens: cache1h },
+    iterations,
+  };
+  let usd = 0;
+  for (const row of usageRows("", model, block, {})) {
+    const entry = entryFor(row.model, prices, day);
+    if (!entry) return null;
+    usd += priceTokens(row, entry);
+  }
+  return usd;
 }
 
 /**
@@ -148,8 +152,9 @@ export function runFromAuth(header, runKeys) {
 }
 
 /**
- * How the relay treats a request: `{ allowed, route, status? }`. The URL pathname (the query string, such as `?beta=true`,
- * is ignored) must be exactly one of `meter.paths.forward` (`route: "forward"`: metered and sent to the model API, any method)
+ * How the relay treats a request: `{ allowed, route, metered?, status? }`. The URL pathname (the query string, such as `?beta=true`,
+ * is ignored) must be exactly one of `meter.paths.forward` (`route: "forward"`, sent to the model API, any method; `metered` says
+ * whether it is priced and reserved: `/v1/messages` is, `count_tokens` and the model list are free and carry no `max_tokens`)
  * or one of `meter.paths.local` with that entry's method (`route: "local"`, `status`: answered by the relay itself, never
  * forwarded, never charged; Claude Code's `HEAD /api/hello`). Anything else is `{ allowed: false, route: null }` (403).
  */
@@ -158,7 +163,28 @@ export function pathAllowed(path, method = "POST", rules = meter) {
   if (typeof path !== "string") return no;
   const q = path.indexOf("?");
   const name = q < 0 ? path : path.slice(0, q);
-  if (rules.paths.forward.includes(name)) return { allowed: true, route: "forward" };
+  const f = rules.paths.forward.find((e) => e.path === name);
+  if (f) return { allowed: true, route: "forward", metered: f.metered };
   const l = rules.paths.local.find((e) => e.path === name && e.method === String(method).toUpperCase());
   return l ? { allowed: true, route: "local", status: l.status } : no;
+}
+
+/**
+ * Whether a metered request body may be forwarded: `{ allowed, status, reason }`. The reservation (`worstCaseUsd`) bounds only
+ * what the body holds, so a body that declares a server-side tool (`tools[].type` of the form `<name>_<YYYYMMDD>`, other than
+ * the client-executed `bodyRules.clientTools`) or a key in `bodyRules.deniedKeys` (`mcp_servers`) is refused 403: its results
+ * are input the body never held, and it may charge per use. A body that is not a JSON object is refused too (fail closed).
+ */
+export function bodyAllowed(body, rules = meter) {
+  const b = parse(body);
+  const no = (reason) => ({ allowed: false, status: 403, reason });
+  if (!b || typeof b !== "object" || Array.isArray(b)) return no("body is not a JSON object");
+  for (const k of rules.bodyRules.deniedKeys) if (Object.hasOwn(b, k)) return no(`${k} is not allowed`);
+  if (b.tools !== undefined && !Array.isArray(b.tools)) return no("tools must be a list");
+  const re = new RegExp(rules.bodyRules.toolType);
+  for (const t of b.tools ?? []) {
+    const m = typeof t?.type === "string" ? re.exec(t.type) : null;
+    if (m && !rules.bodyRules.clientTools.includes(m[1])) return no(`server tool ${t.type} is not allowed`);
+  }
+  return { allowed: true, status: 200, reason: "" };
 }

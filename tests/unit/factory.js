@@ -1,12 +1,12 @@
 // What the factory's cases call beyond the pure JS modules (tests/unit/factory_*.cue, namespace `factoryrun`):
 // records to rows, committed JSON against CUE exports, and SQLite ledger/attempt round-trips on temp folders.
-import { dedupe, fallbackHopsOf, ledgerRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
+import { dedupe, fallbackHopsOf, ledgerRow, priceRow, prices, rowsOf, summarise } from '../../factory/ledger.js';
 import { attemptsForKey, attemptsSummary, importAll, linesOf, open, recordAttempt, rowsBetween, sessionListUsd, spendForCaps, undated } from '../../factory/ledger.ts';
 import {
   buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prDisableAutoArgs, prEditArgs,
   planHoldSteps, prHoldLabelArgs, prUndoReadyArgs, prViewHeldArgs, pushArgs, verifyDeadlineMin,
 } from '../../factory/publish.js';
-import { meter, settleCall, usageFromSse } from '../../factory/meter.js';
+import { meter, settleCall, usageFromJson, usageFromSse } from '../../factory/meter.js';
 import { isReleaseHeld, prepareBaseBundle } from '../../factory/run.ts';
 import { config as factoryConfig } from '../../factory/vm.js';
 import { checks as spikeChecks } from '../../factory/spike/spike.js';
@@ -129,6 +129,19 @@ export function modelsUnpriced() {
 /** What a streamed response settles at: its events' usage priced, or `worst` when the stream never finished. */
 export function settleStream(events, model, worst) {
   return settleCall({ usage: usageFromSse(events), model, worst });
+}
+
+/** The dollars a call settles at (`settleCall`'s `usd`). */
+export function settleUsd(call) {
+  return settleCall(call).usd;
+}
+
+/** Whether the meter and the ledger bill an API `usage` block alike: the meter's settlement against the ledger's rows' list value. */
+export function meterVsLedger(usage, model) {
+  const rec = { type: "assistant", timestamp: "2026-12-01T12:00:00Z", message: { id: "msg_1", model, usage } };
+  const ledger = rowsOf(rec).reduce((t, r) => t + priceRow(r).listValue, 0);
+  const settled = settleCall({ usage: usageFromJson({ usage }), model, worst: -1, day: "2026-12-01" });
+  return settled.source === "usage" && Math.abs(settled.usd - ledger) < 1e-12;
 }
 
 /** Whether the committed config.json is what factory/config.cue exports. */

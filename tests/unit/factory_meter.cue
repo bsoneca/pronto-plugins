@@ -139,10 +139,10 @@ cases: {
 		{call: "factorymeter.runFromAuth", args: ["Bearer __proto__", {"rk-abc": "r1"}], expect: {ok: false, status: 403}},
 	]}
 	"factory meter: pathAllowed forwards the model API's paths and ignores the query string": {suite: "factory", steps: [
-		{call: "factorymeter.pathAllowed", args: ["/v1/messages", "POST"], expect: {allowed: true, route: "forward"}},
-		{call: "factorymeter.pathAllowed", args: ["/v1/messages?beta=true", "POST"], expect: {allowed: true, route: "forward"}, why: "Claude Code sends ?beta=true"},
-		{call: "factorymeter.pathAllowed", args: ["/v1/messages/count_tokens?beta=true", "POST"], expect: {allowed: true, route: "forward"}},
-		{call: "factorymeter.pathAllowed", args: ["/v1/models", "GET"], expect: {allowed: true, route: "forward"}},
+		{call: "factorymeter.pathAllowed", args: ["/v1/messages", "POST"], expect: {allowed: true, route: "forward", metered: true}},
+		{call: "factorymeter.pathAllowed", args: ["/v1/messages?beta=true", "POST"], expect: {allowed: true, route: "forward", metered: true}, why: "Claude Code sends ?beta=true"},
+		{call: "factorymeter.pathAllowed", args: ["/v1/messages/count_tokens?beta=true", "POST"], expect: {allowed: true, route: "forward", metered: false}, why: "free and has no max_tokens: forwarded, never reserved"},
+		{call: "factorymeter.pathAllowed", args: ["/v1/models", "GET"], expect: {allowed: true, route: "forward", metered: false}, why: "no body to price"},
 	]}
 	"factory meter: pathAllowed answers HEAD /api/hello locally, never forwarded": {suite: "factory", steps: [
 		{call: "factorymeter.pathAllowed", args: ["/api/hello", "HEAD"], expect: {allowed: true, route: "local", status: 200}},
@@ -161,5 +161,37 @@ cases: {
 		{call: "factorymeter.pathAllowed", args: ["/state", "GET"], expect: {allowed: false, route: null}},
 		{call: "factorymeter.pathAllowed", args: ["", "POST"], expect: {allowed: false, route: null}},
 		{call: "factorymeter.pathAllowed", args: [null, "POST"], expect: {allowed: false, route: null}},
+	]}
+	"factory meter: a call prices every row its usage bills, advisor iterations included": {suite: "factory", steps: [
+		// sonnet 5.5 message: 1000 in x $2/M + 100 out x $10/M = 0.003; opus advisor: 2000 x $4/M + 500 x $20/M = 0.018
+		{call: "factorymeter.usageFromJson", args: [{usage: {input_tokens: 1000, output_tokens: 100, iterations: [{type: "advisor_message", model: "claude-opus-5-5", input_tokens: 2000, output_tokens: 500}]}}], holds: {input: 1000, output: 100}},
+		{call: "factoryrun.settleUsd", args: [{usage: {input: 1000, output: 100, cacheRead: 0, cache5m: 0, cache1h: 0, iterations: [{type: "advisor_message", model: "claude-opus-5-5", input_tokens: 2000, output_tokens: 500}]}, model: "claude-sonnet-5-5", worst: 9}], near: {value: 0.021, within: 1e-9}},
+		{call: "factorymeter.settleCall", args: [{usage: {input: 1000, output: 100, cacheRead: 0, cache5m: 0, cache1h: 0, iterations: [{type: "advisor_message", model: "claude-unknown", input_tokens: 5, output_tokens: 5}]}, model: "claude-sonnet-5-5", worst: 9}], expect: {usd: 9, source: "worst"}, why: "a row with no price settles at the reservation"},
+		{call: "factoryrun.settleUsd", args: [{usage: {input: 1000, output: 100, cacheRead: 0, cache5m: 0, cache1h: 0, iterations: [{type: "message", input_tokens: 1000, output_tokens: 100}]}, model: "claude-sonnet-5-5", worst: 9}], near: {value: 0.003, within: 1e-9}, why: "a message iteration is the top-level usage again"},
+	]}
+	"factory meter: the meter and the ledger price a usage block alike": {suite: "factory", steps: [
+		{call: "factoryrun.meterVsLedger", args: [{input_tokens: 1000, output_tokens: 100, iterations: [{type: "advisor_message", model: "claude-opus-5-5", input_tokens: 2000, output_tokens: 500}]}, "claude-sonnet-5-5"], expect: true},
+		// 9 written in all, 5 of them 1 hour: the 5 minute figure is what is left (4), not the breakdown's own 2
+		{call: "factoryrun.meterVsLedger", args: [{input_tokens: 1, output_tokens: 2, cache_creation_input_tokens: 9, cache_creation: {ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 5}}, "claude-opus-5-5"], expect: true},
+		{call: "factorymeter.usageFromJson", args: [{usage: {cache_creation_input_tokens: 9, cache_creation: {ephemeral_5m_input_tokens: 2, ephemeral_1h_input_tokens: 5}}}], expect: {input: 0, output: 0, cacheRead: 0, cache5m: 4, cache1h: 5}},
+		{call: "factorymeter.usageFromJson", args: [{usage: {cache_creation_input_tokens: 3, cache_creation: {ephemeral_1h_input_tokens: 5}}}], expect: {input: 0, output: 0, cacheRead: 0, cache5m: 0, cache1h: 3}, why: "the 1 hour figure is capped at the total"},
+	]}
+	"factory meter: no day prices at today's entry, never a future-dated one": {suite: "factory", steps: [
+		{call: "factorymeter.worstCaseUsd", args: [{bodyBytes: 1000, maxTokens: 100}, "claude-opus-5-5", {"claude-opus-5-5": [{from: "2026-11-01", input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8}, {from: "2999-01-01", input: 400, output: 2000, cacheRead: 20, cacheWrite5m: 500, cacheWrite1h: 800}]}], near: {value: 0.01, within: 1e-9}},
+		{call: "factorymeter.worstCaseUsd", args: [{bodyBytes: 1000, maxTokens: 100}, "claude-opus-5-5", {"claude-opus-5-5": [{from: "2999-01-01", input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8}]}], throws: "no window or price", why: "only a future price: none in force"},
+	]}
+	"factory meter: a stream's message_delta usage overrides the start's, field by field": {suite: "factory", steps: [
+		{call: "factorymeter.usageFromSse", args: [[_meterStart, {type: "message_delta", usage: {input_tokens: 1200, output_tokens: 500}}]], expect: {input: 1200, output: 500, cacheRead: 0, cache5m: 0, cache1h: 0}, why: "the delta raised input_tokens"},
+		{call: "factorymeter.usageFromSse", args: [[_meterStart, {type: "message_delta", usage: {output_tokens: 500, cache_read_input_tokens: 40, cache_creation_input_tokens: 10}}]], expect: {input: 1000, output: 500, cacheRead: 40, cache5m: 10, cache1h: 0}},
+		{call: "factorymeter.usageFromSse", args: [[_meterStart, {type: "message_delta", usage: {output_tokens: 500, iterations: [{type: "advisor_message", model: "claude-opus-5-5", input_tokens: 2000, output_tokens: 500}]}}]], holds: {input: 1000, output: 500}},
+	]}
+	"factory meter: bodyAllowed refuses server-side tools and the MCP connector": {suite: "factory", steps: [
+		{call: "factorymeter.bodyAllowed", args: [{model: "claude-opus-5-5", max_tokens: 10, tools: [{name: "web_search", type: "web_search_20250305"}]}], expect: {allowed: false, status: 403, reason: "server tool web_search_20250305 is not allowed"}},
+		{call: "factorymeter.bodyAllowed", args: ["{\"tools\":[{\"type\":\"code_execution_20250522\",\"name\":\"code_execution\"}]}"], holds: {allowed: false, status: 403}, why: "text bodies too"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, mcp_servers: [{type: "url", url: "https://example.invalid", name: "x"}]}], holds: {allowed: false, status: 403}},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: [{name: "Read", input_schema: {type: "object"}}, {type: "custom", name: "x", input_schema: {type: "object"}}, {type: "bash_20250124", name: "bash"}]}], expect: {allowed: true, status: 200, reason: ""}, why: "client tools: no type, custom, or the client-executed Anthropic ones"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10}], holds: {allowed: true}},
+		{call: "factorymeter.bodyAllowed", args: ["not json"], holds: {allowed: false, status: 403}, why: "fail closed"},
+		{call: "factorymeter.bodyAllowed", args: [{max_tokens: 10, tools: "web_search_20250305"}], holds: {allowed: false, status: 403}},
 	]}
 }
