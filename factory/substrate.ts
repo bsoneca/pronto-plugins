@@ -45,6 +45,9 @@ import {
   parseNodeStatuses,
   planMultiNodeActors,
   POST_BUDGET_MIN,
+  registryManifests,
+  ateletRegistryPatch,
+  upOrder,
   SETUP_BUDGET_MIN,
   substrate as substrateCfg,
   tokenMarginMs,
@@ -1053,6 +1056,43 @@ async function cmdStatus(): Promise<number> {
   return 0;
 }
 
+/** Applies the in-cluster registry (substrate.cue `registry`) and waits for it: the pools and actor templates pull from it. */
+async function applyRegistry(transport: "host" | "colima", profile: string) {
+  const r = substrateCfg.registry;
+  for (const m of registryManifests(r)) {
+    const res = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(m) });
+    if (!res.ok) throw new Error(`failed to apply registry ${m.kind}: ${res.stderr.trim()}`);
+  }
+  const wait = await runKubectl(transport, profile, [
+    "-n", r.namespace, "rollout", "status", `deployment/${r.name}`, "--timeout=180s",
+  ]);
+  if (!wait.ok) throw new Error(`registry did not become Ready: ${wait.stderr.trim()}`);
+}
+
+/** Points atelet's `--localhost-registry-replacement` at the in-cluster registry (idempotent), waits for its rollout and reads the arg back. */
+async function applyAteletRegistry(transport: "host" | "colima", profile: string) {
+  const r = substrateCfg.registry;
+  const a = r.atelet;
+  const dsArgs = ["-n", a.namespace, "get", "daemonset", a.daemonSet, "-o", "json"];
+  const got = await runKubectl(transport, profile, dsArgs);
+  if (!got.ok) throw new Error(`failed to read DaemonSet ${a.daemonSet}: ${got.stderr.trim()}`);
+  const { changed, patch } = ateletRegistryPatch(JSON.parse(got.stdout), r);
+  if (changed) {
+    const res = await runKubectl(transport, profile, [
+      "-n", a.namespace, "patch", "daemonset", a.daemonSet, "--type=json", "-p", JSON.stringify(patch),
+    ]);
+    if (!res.ok) throw new Error(`failed to patch DaemonSet ${a.daemonSet}: ${res.stderr.trim()}`);
+  }
+  const wait = await runKubectl(transport, profile, [
+    "-n", a.namespace, "rollout", "status", `daemonset/${a.daemonSet}`, "--timeout=180s",
+  ]);
+  if (!wait.ok) throw new Error(`${a.daemonSet} rollout failed: ${wait.stderr.trim()}`);
+  const back = await runKubectl(transport, profile, dsArgs);
+  if (!back.ok || ateletRegistryPatch(JSON.parse(back.stdout), r).changed) {
+    throw new Error(`${a.daemonSet} does not run with ${a.flag}=${r.inCluster}`);
+  }
+}
+
 /** Applies the meter service's manifests (meter.cue `deploy`); `pending` while its image is still the placeholder (nothing is applied). */
 async function applyMeter(transport: "host" | "colima", profile: string): Promise<"applied" | "pending"> {
   if (meterImagePending()) {
@@ -1095,25 +1135,32 @@ async function cmdUp(): Promise<number> {
     throw new Error(`need >= 2 Ready worker nodes, got ${nodes.readyWorkers}`);
   }
   await ensureNamespaceAndAtespace(transport, profile);
-
-  for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
-    const wp = workerPoolManifest(pool, substrateCfg.workerImage);
-    const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
-    if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
-  }
-
-  const deadline = Date.now() + 180_000;
-  let poolStatus = await checkWorkerPoolsReady(transport, profile);
-  while (!poolStatus.ready && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3000));
-    poolStatus = await checkWorkerPoolsReady(transport, profile);
-  }
-  if (!poolStatus.ready) {
-    throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
-  }
-
-  await ensureActorTemplates(transport, profile);
-  const meterApplied = await applyMeter(transport, profile);
+  let meterApplied: "applied" | "pending" = "pending";
+  let poolStatus: Awaited<ReturnType<typeof checkWorkerPoolsReady>> | null = null;
+  const steps: Record<string, () => Promise<void>> = {
+    "namespace": () => Promise.resolve(), // applied above
+    "registry": () => applyRegistry(transport, profile),
+    "atelet-registry": () => applyAteletRegistry(transport, profile),
+    "worker-pools": async () => {
+      for (const pool of [substrateCfg.workerPools.a, substrateCfg.workerPools.b]) {
+        const wp = workerPoolManifest(pool, substrateCfg.workerImage);
+        const appRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(wp) });
+        if (!appRes.ok) throw new Error(`failed to apply WorkerPool ${pool.name}: ${appRes.stderr.trim()}`);
+      }
+      const deadline = Date.now() + 180_000;
+      poolStatus = await checkWorkerPoolsReady(transport, profile);
+      while (!poolStatus.ready && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 3000));
+        poolStatus = await checkWorkerPoolsReady(transport, profile);
+      }
+      if (!poolStatus.ready) {
+        throw new Error(`WorkerPools did not become Ready: ${JSON.stringify(poolStatus.byName)}`);
+      }
+    },
+    "actor-templates": () => ensureActorTemplates(transport, profile),
+    "meter": async () => { meterApplied = await applyMeter(transport, profile); },
+  };
+  for (const step of upOrder(substrateCfg)) await steps[step]();
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
   return 0;
 }

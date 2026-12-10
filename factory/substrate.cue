@@ -20,30 +20,62 @@ import "strings"
 	mountDir:  string & =~"^[a-z0-9][a-z0-9_-]*$"
 }
 
+// The in-cluster image registry (PRONTO-3374): every node pulls `pull`/<name>@sha256:... over plain HTTP through the NodePort.
+#Registry: {
+	image:     #ImageDigestRef
+	namespace: string & =~"^[a-z0-9-]+$"
+	name:      string & =~"^[a-z0-9-]+$"
+	replicas:  1
+	port:      int & >=1 & <=65535
+	nodePort:  int & >=30000 & <=32767
+	pvcSize:   string & =~"^[0-9]+(Mi|Gi|Ti)$"
+	uid:       int & >=1
+	// Host:port containerd on every node pulls from (a plain-HTTP localhost registry).
+	pull: string & =~"^localhost:[0-9]+$"
+	// Host:port the operator pushes to, through `kubectl port-forward` to the Service.
+	push:        string & =~"^localhost:[0-9]+$"
+	portForward: string & =~"^[a-z0-9-]+$"
+	// Address atelet (a pod in ate-system) pulls from: its `--localhost-registry-replacement` rewrites every localhost:<port>/ ref to it.
+	inCluster: string & =~"^[a-z0-9.-]+:[0-9]+$"
+	atelet: {
+		namespace: string & =~"^[a-z0-9-]+$"
+		daemonSet: string & =~"^[a-z0-9-]+$"
+		container: string & =~"^[a-z0-9-]+$"
+		flag:      string & =~"^--[a-z-]+$"
+		labels: {[string]: string}
+	}
+	// CIDR of the kind nodes: the NodePort answers kubelet and containerd pulls from there only.
+	nodeCidr: string & =~"^[0-9.]+/[0-9]+$"
+	resources: {
+		requests: {cpu: string, memory: string}
+		limits: {cpu: string, memory: string}
+	}
+}
+
 #SubstrateKind: {
-	clusterName:              string & =~"^[a-z0-9-]+$"
-	apiVersion:               "kind.x-k8s.io/v1alpha4"
-	kind:                     "Cluster"
-	nodes:                    ["control-plane", "worker", "worker"]
-	featureGates:             {[string]: bool}
-	runtimeConfig:            {[string]: string}
+	clusterName: string & =~"^[a-z0-9-]+$"
+	apiVersion:  "kind.x-k8s.io/v1alpha4"
+	kind:        "Cluster"
+	nodes: ["control-plane", "worker", "worker"]
+	featureGates: {[string]: bool}
+	runtimeConfig: {[string]: string}
 	ipFamily:                 "ipv4"
 	serializeImagePulls:      false
 	maxParallelImagePulls:    #PositiveInt
-	registryHost:             string
+	registryHost:             string // the node-local kind-registry that bootstrapped the cluster; images are pulled from `registry.pull`
 	registryContainerName:    string
 	registryInternalEndpoint: string
 	minReadyWorkers:          int & >=2
 }
 
 #SubstratePool: {
-	name:                string & =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" & strings.MaxRunes(63)
-	namespace:           string & =~"^[a-z0-9-]+$"
-	slot:                string & =~"^[a-z0-9-]+$"
-	nodeName:            string & =~"^[a-z0-9-]+$"
-	replicas:            #PositiveInt
-	sandboxClass:        "gvisor"
-	labels:              {[#K8sLabelKey]: string}
+	name:         string & =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" & strings.MaxRunes(63)
+	namespace:    string & =~"^[a-z0-9-]+$"
+	slot:         string & =~"^[a-z0-9-]+$"
+	nodeName:     string & =~"^[a-z0-9-]+$"
+	replicas:     #PositiveInt
+	sandboxClass: "gvisor"
+	labels: {[#K8sLabelKey]: string}
 	requestsCpu:         string
 	requestsMemory:      string
 	requestsGiB:         #PositiveInt
@@ -64,7 +96,7 @@ import "strings"
 	workerSlot:       string & =~"^[a-z0-9-]+$"
 	nodeName:         string & =~"^[a-z0-9-]+$"
 	injectCredential: bool
-	workerSelector:   {[#K8sLabelKey]: string}
+	workerSelector: {[#K8sLabelKey]: string}
 }
 
 #BlockedTarget: {
@@ -75,14 +107,14 @@ import "strings"
 }
 
 #Substrate: {
-	vm:         #SubstrateVm
-	admit:      #AdmitConfig
-	evict:      #EvictConfig
-	cueMemGB:   #PositiveInt
-	slotWeight: #PositiveInt
-	macMemGiB:  #PositiveInt
+	vm:               #SubstrateVm
+	admit:            #AdmitConfig
+	evict:            #EvictConfig
+	cueMemGB:         #PositiveInt
+	slotWeight:       #PositiveInt
+	macMemGiB:        #PositiveInt
 	systemReserveMiB: #PositiveInt
-	kind:       #SubstrateKind
+	kind:             #SubstrateKind
 
 	atespace:  string & =~"^[a-z0-9-]+$"
 	namespace: string & =~"^[a-z0-9-]+$"
@@ -104,11 +136,14 @@ import "strings"
 		volumeName: string & =~"^[a-z0-9-]+$"
 		mountPath:  string & =~"^/[a-zA-Z0-9/_-]+$"
 		path:       string & =~"^[a-zA-Z0-9._/-]+$"
-		names:      [string, ...string]
+		names: [string, ...string]
 	}
 
-	workerImage: #ImageDigestRef
-	actorImage:  #ImageDigestRef
+	registry: #Registry
+
+	// Images come from the in-cluster registry only: a ref on another host (the old localhost:5001) is refused.
+	workerImage: #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
+	actorImage:  #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
 
 	workerPools: {
 		a: #SubstratePool
@@ -127,7 +162,7 @@ import "strings"
 		placeholderToken:     "placeholder-do-not-use"
 		claudeConfigDir:      "/work/claude"
 		workdir:              "/work/repo"
-		env:                  [#EnvPair, ...#EnvPair]
+		env: [#EnvPair, ...#EnvPair]
 	}
 
 	actors: {
@@ -137,25 +172,25 @@ import "strings"
 
 	egress: {
 		allowedHosts: [#EgressHost, ...#EgressHost]
-		port:         443
-		header:       "Authorization"
-		prefix:       "Bearer "
+		port:   443
+		header: "Authorization"
+		prefix: "Bearer "
 	}
 
 	isolation: {
-		expectedUid:              1000
-		kernelMarker:             "gvisor"
-		forbiddenPaths:           [string, ...string]
+		expectedUid:  1000
+		kernelMarker: "gvisor"
+		forbiddenPaths: [string, ...string]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		// The egress MITM CA the probes trust explicitly (curl -q ignores any ~/.curlrc a bundle could plant).
 		trustBundlePath: string & =~"^/"
-		allowedUrl:               string & =~"^https://"
+		allowedUrl:      string & =~"^https://"
 		// Per actor role: the credential-injecting actor may see 200 (real token injected); the verify actor must see 401.
 		allowedHttpStatuses: {
 			implement: [int, ...int]
-			verify:    [int, ...int]
+			verify: [int, ...int]
 		}
-		blockedTargets:           [#BlockedTarget, ...#BlockedTarget]
+		blockedTargets: [#BlockedTarget, ...#BlockedTarget]
 	}
 
 	// The implement actor's `claude --model`: code runs on Sonnet (owner rule); `--model` picks another of `allowed`.
@@ -170,18 +205,18 @@ import "strings"
 	}
 
 	// Cross-field invariants.
-	_evictBelowMem:    (evict.freeMemBelow < admit.freeMemMin) & true
-	_evictAboveSwp:    (evict.swapAboveGB > admit.swapMaxGB) & true
-	_poolsFitVmMem:    ((workerPools.a.requestsGiB + workerPools.b.requestsGiB) < vm.memoryGiB) & true
-	_distinctNodes:    (workerPools.a.nodeName != workerPools.b.nodeName) & true
-	_distinctSlots:    (workerPools.a.slot != workerPools.b.slot) & true
-	_distinctActors:   (actors.implement.workerSlot != actors.verify.workerSlot) & true
-	_actor1Cred:       (actors.implement.injectCredential == true) & true
-	_actor2NoCred:     (actors.verify.injectCredential == false) & true
-	_cueFitsBesideVm:  (cueMemGB + vm.memoryGiB <= macMemGiB / 2) & true
-	_poolLimitsFitVm:  (workerPools.a.poolMemoryLimitsMiB + workerPools.b.poolMemoryLimitsMiB + systemReserveMiB <= vm.memoryGiB * 1024) & true
-	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.a.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
-	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.b.poolMemoryLimitsMiB - 64) * 1024 * 1024) & true
+	_evictBelowMem:     (evict.freeMemBelow < admit.freeMemMin) & true
+	_evictAboveSwp:     (evict.swapAboveGB > admit.swapMaxGB) & true
+	_poolsFitVmMem:     ((workerPools.a.requestsGiB + workerPools.b.requestsGiB) < vm.memoryGiB) & true
+	_distinctNodes:     (workerPools.a.nodeName != workerPools.b.nodeName) & true
+	_distinctSlots:     (workerPools.a.slot != workerPools.b.slot) & true
+	_distinctActors:    (actors.implement.workerSlot != actors.verify.workerSlot) & true
+	_actor1Cred:        (actors.implement.injectCredential == true) & true
+	_actor2NoCred:      (actors.verify.injectCredential == false) & true
+	_cueFitsBesideVm:   (cueMemGB+vm.memoryGiB <= macMemGiB/2) & true
+	_poolLimitsFitVm:   (workerPools.a.poolMemoryLimitsMiB+workerPools.b.poolMemoryLimitsMiB+systemReserveMiB <= vm.memoryGiB*1024) & true
+	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.a.poolMemoryLimitsMiB-64)*1024*1024) & true
+	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.b.poolMemoryLimitsMiB-64)*1024*1024) & true
 }
 
 _trustPemPath: "/run/ate/egress-trust-bundle/trust-bundle.pem"
@@ -206,9 +241,9 @@ substrate: #Substrate & {
 		swapAboveGB:  8
 		forSeconds:   60
 	}
-	cueMemGB:   40
-	slotWeight: 2
-	macMemGiB:  128
+	cueMemGB:         40
+	slotWeight:       2
+	macMemGiB:        128
 	systemReserveMiB: 4096
 
 	kind: {
@@ -255,17 +290,44 @@ substrate: #Substrate & {
 		names: ["egress-mitm.ate.dev", "system-roots.ate.dev"]
 	}
 
-	workerImage: "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
-	actorImage:  "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
+	registry: {
+		image:       "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373" // registry:2, the multi-arch index
+		namespace:   "pronto-factory-registry"
+		name:        "factory-registry"
+		replicas:    1
+		port:        5000
+		nodePort:    30500
+		pvcSize:     "40Gi"
+		uid:         1000
+		pull:        "localhost:30500"
+		push:        "localhost:5000"
+		portForward: "factory-registry"
+		inCluster:   "\(name).\(namespace).svc:\(port)"
+		atelet: {
+			namespace: "ate-system"
+			daemonSet: "atelet"
+			container: "atelet"
+			flag:      "--localhost-registry-replacement"
+			labels: app: "atelet"
+		}
+		nodeCidr: "172.18.0.0/16"
+		resources: {
+			requests: {cpu: "50m", memory: "128Mi"}
+			limits: {cpu: "500m", memory: "512Mi"}
+		}
+	}
+
+	workerImage: "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"
+	actorImage:  "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
 
 	workerPools: {
 		a: {
-			name:                "factory-worker-a"
-			namespace:           "pronto-factory"
-			slot:                "worker-a"
-			nodeName:            "kind-worker"
-			replicas:            1
-			sandboxClass:        "gvisor"
+			name:         "factory-worker-a"
+			namespace:    "pronto-factory"
+			slot:         "worker-a"
+			nodeName:     "kind-worker"
+			replicas:     1
+			sandboxClass: "gvisor"
 			labels: {
 				workload:               "pronto-factory"
 				"pronto.dev/node-slot": "worker-a"
@@ -278,12 +340,12 @@ substrate: #Substrate & {
 			poolMemoryLimitsMiB: 8704
 		}
 		b: {
-			name:                "factory-worker-b"
-			namespace:           "pronto-factory"
-			slot:                "worker-b"
-			nodeName:            "kind-worker2"
-			replicas:            1
-			sandboxClass:        "gvisor"
+			name:         "factory-worker-b"
+			namespace:    "pronto-factory"
+			slot:         "worker-b"
+			nodeName:     "kind-worker2"
+			replicas:     1
+			sandboxClass: "gvisor"
 			labels: {
 				workload:               "pronto-factory"
 				"pronto.dev/node-slot": "worker-b"
@@ -361,15 +423,15 @@ substrate: #Substrate & {
 	}
 
 	isolation: {
-		expectedUid:              1000
-		kernelMarker:             "gvisor"
-		forbiddenPaths:           ["/Users", "/Volumes"]
+		expectedUid:  1000
+		kernelMarker: "gvisor"
+		forbiddenPaths: ["/Users", "/Volumes"]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		trustBundlePath:          _trustPemPath
 		allowedUrl:               "https://api.anthropic.com/v1/models"
 		allowedHttpStatuses: {
 			implement: [200, 401]
-			verify:    [401]
+			verify: [401]
 		}
 		blockedTargets: [
 			{name: "github-https", host: "github.com", port: 443, proto: "tcp"},

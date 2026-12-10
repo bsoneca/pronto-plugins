@@ -65,6 +65,7 @@ export function workerPoolManifest(poolCfg, workerImageOverride = null) {
   if (!DIGEST_RE.test(workerImage)) {
     throw new Error(`workerPool ${poolCfg.name}: workerImage must be pinned by @sha256 digest: ${workerImage}`);
   }
+  assertRegistryRef(workerImage, substrate.registry, `workerPool ${poolCfg.name}`);
   const labels = { ...(poolCfg.labels ?? {}) };
   assertNoReservedAteLabels(labels, `workerPool ${poolCfg.name}`);
   return {
@@ -113,6 +114,7 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
   if (!DIGEST_RE.test(image)) {
     throw new Error(`actorTemplate ${actorCfg.templateName}: container image must be pinned by @sha256 digest: ${image}`);
   }
+  assertRegistryRef(image, substrateCfg.registry, `actorTemplate ${actorCfg.templateName}`);
   const defaults = substrateCfg.actorDefaults;
   if (defaults.goldenSnapshotMode !== "GOLDEN_SNAPSHOT_MODE_DISABLED") {
     throw new Error(`actorTemplate ${actorCfg.templateName}: goldenSnapshotConfig.mode must be GOLDEN_SNAPSHOT_MODE_DISABLED`);
@@ -789,6 +791,120 @@ export const POST_BUDGET_MIN = 15;
  * @param {number} timeoutMin @param {number} [maxWaitMin] */
 export function tokenMarginMs(timeoutMin, maxWaitMin = 0) {
   return (SETUP_BUDGET_MIN + timeoutMin + 1 + POST_BUDGET_MIN + maxWaitMin) * 60_000;
+}
+
+// In-cluster registry (PRONTO-3374). Facts live in substrate.cue `registry`; nothing here names a host or port.
+
+/** Returns the ref, or refuses one that is not `<registry.pull>/<name>@sha256:<64 hex>`: another host (the old node-local registry) or a tag.
+ * A config without a `registry` block (a test fixture) skips the host check.
+ * @param {string} ref @param {any} registryCfg @param {string} [context] */
+export function assertRegistryRef(ref, registryCfg, context = "image") {
+  if (!DIGEST_RE.test(String(ref))) throw new Error(`${context}: ${ref} must carry @sha256:<digest>`);
+  if (registryCfg && !String(ref).startsWith(registryCfg.pull + "/")) {
+    throw new Error(`${context}: ${ref} must start with ${registryCfg.pull}/ (the in-cluster registry)`);
+  }
+  return ref;
+}
+
+/** Namespace, PVC, Deployment (1 replica, Recreate, non-root, resource limits, no hostPath), NodePort Service and NetworkPolicy of the in-cluster registry, in apply order.
+ * @param {any} [registryCfg] */
+export function registryManifests(registryCfg = substrate.registry) {
+  const r = registryCfg;
+  if (!r) throw new Error("registry config is required");
+  if (!DIGEST_RE.test(String(r.image))) throw new Error(`registry image must be pinned by @sha256 digest: ${r.image}`);
+  const labels = { app: r.name };
+  const meta = { name: r.name, namespace: r.namespace, labels };
+  return [
+    { apiVersion: "v1", kind: "Namespace", metadata: { name: r.namespace } },
+    {
+      apiVersion: "v1",
+      kind: "PersistentVolumeClaim",
+      metadata: meta,
+      spec: { accessModes: ["ReadWriteOnce"], resources: { requests: { storage: r.pvcSize } } },
+    },
+    {
+      apiVersion: "apps/v1",
+      kind: "Deployment",
+      metadata: meta,
+      spec: {
+        replicas: r.replicas,
+        strategy: { type: "Recreate" },
+        selector: { matchLabels: labels },
+        template: {
+          metadata: { labels },
+          spec: {
+            securityContext: { runAsNonRoot: true, runAsUser: r.uid, runAsGroup: r.uid, fsGroup: r.uid, seccompProfile: { type: "RuntimeDefault" } },
+            containers: [{
+              name: "registry",
+              image: r.image,
+              ports: [{ name: "registry", containerPort: r.port }],
+              env: [{ name: "REGISTRY_HTTP_ADDR", value: `:${r.port}` }],
+              resources: r.resources,
+              readinessProbe: { httpGet: { path: "/v2/", port: r.port }, periodSeconds: 5 },
+              securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } },
+              volumeMounts: [{ name: "data", mountPath: "/var/lib/registry" }],
+            }],
+            volumes: [{ name: "data", persistentVolumeClaim: { claimName: r.name } }],
+          },
+        },
+      },
+    },
+    {
+      apiVersion: "v1",
+      kind: "Service",
+      metadata: meta,
+      spec: { type: "NodePort", selector: labels, ports: [{ name: "registry", port: r.port, targetPort: r.port, nodePort: r.nodePort }] },
+    },
+    registryNetworkPolicy(r),
+  ];
+}
+
+/** The registry's NetworkPolicy: ingress to its pod only from the kind nodes (kubelet and containerd pulls through the NodePort) and atelet pods.
+ * @param {any} [registryCfg] */
+export function registryNetworkPolicy(registryCfg = substrate.registry) {
+  const r = registryCfg;
+  return {
+    apiVersion: "networking.k8s.io/v1",
+    kind: "NetworkPolicy",
+    metadata: { name: r.name, namespace: r.namespace },
+    spec: {
+      podSelector: { matchLabels: { app: r.name } },
+      policyTypes: ["Ingress"],
+      ingress: [{
+        from: [
+          { ipBlock: { cidr: r.nodeCidr } },
+          {
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": r.atelet.namespace } },
+            podSelector: { matchLabels: r.atelet.labels },
+          },
+        ],
+        ports: [{ protocol: "TCP", port: r.port }],
+      }],
+    },
+  };
+}
+
+/** The JSON patch that points atelet's `--localhost-registry-replacement` at the in-cluster registry: replaces the flag's value, adds the flag when missing,
+ * and is empty when it already holds. `changed` says whether to apply it. Throws when the DaemonSet has no such container.
+ * @param {any} ds the atelet DaemonSet as JSON @param {any} [registryCfg] */
+export function ateletRegistryPatch(ds, registryCfg = substrate.registry) {
+  const a = registryCfg.atelet;
+  const containers = ds?.spec?.template?.spec?.containers ?? [];
+  const idx = containers.findIndex((c) => c.name === a.container);
+  if (idx < 0) throw new Error(`DaemonSet ${a.daemonSet} has no container ${a.container}`);
+  const want = `${a.flag}=${registryCfg.inCluster}`;
+  const args = [...(containers[idx].args ?? [])];
+  const at = args.findIndex((x) => x === a.flag || x.startsWith(a.flag + "="));
+  if (at >= 0 && args[at] === want) return { changed: false, patch: [] };
+  if (at >= 0) args[at] = want; else args.unshift(want);
+  return { changed: true, patch: [{ op: "replace", path: `/spec/template/spec/containers/${idx}/args`, value: args }] };
+}
+
+/** What `substrate up` does, in order: the registry is applied before the pools and actor templates that pull from it.
+ * @param {any} [cfg]
+ * @returns {string[]} */
+export function upOrder(cfg = substrate) {
+  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "actor-templates", "meter"];
 }
 
 /** Whether the meter's image is still the all-zero placeholder in meter.cue (not built and pushed yet): `substrate up` leaves the meter out until it is. */
