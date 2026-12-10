@@ -1965,11 +1965,18 @@ def runtime-dir-1-36 []: nothing -> string {
 	$d
 }
 
+# The 1.37 runtime and module (module v1.37.1 names the 1.37.0 tool; module v1.37.0 names 1.36.0, never pinned): PRONTO_RUNTIME_1_37 (ci installs it), else mise's.
+def runtime-dir-1-37 []: nothing -> string {
+	let d = if ($env.PRONTO_RUNTIME_1_37? | is-not-empty) { $env.PRONTO_RUNTIME_1_37 } else { ^mise where "github:bonisoft3/pronto@1.37.0" | str trim }
+	assert ($d | path join k8s release.nu | path exists) $"no pronto runtime 1.37.0 at ($d): set PRONTO_RUNTIME_1_37 or install github:bonisoft3/pronto@1.37.0"
+	$d
+}
+
 # From 1.29 the release data names the deployment (`App.name`), the App's namespace is its name, and the engine releases a preview into `<app>-rc` by moving upstream's objects there,
 # every name kept (the rc's Secrets): a preview's objects are production's, in the other namespace. Runtimes before 1.29 send no name.
 def test_the_named_release_data_and_a_preview_in_its_own_namespace [] {
-	print "test on runtimes 1.31, 1.32, 1.34 and 1.36 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
-	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"} {rt: (runtime-dir-1-36), module: "v1.36.1"}] {
+	print "test on runtimes 1.31, 1.32, 1.34, 1.36 and 1.37 the data names the release and a preview's objects are production's in <app>-rc, and 1.28's data names none..."
+	for shape in [{rt: (runtime-dir-1-31), module: "v1.31.2"} {rt: (runtime-dir-1-32), module: "v1.32.1"} {rt: (runtime-dir-1-34), module: "v1.34.1"} {rt: (runtime-dir-1-36), module: "v1.36.1"} {rt: (runtime-dir-1-37), module: "v1.37.1"}] {
 		let w = (sandbox-1-28)
 		# the sandbox is removed whether the checks pass or an assert fails
 		try { named-release-checks $w $shape.rt $shape.module } catch {|e| rm -rf $w.dir; error make {msg: $e.msg} }

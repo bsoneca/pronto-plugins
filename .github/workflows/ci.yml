@@ -409,6 +409,7 @@ jobs:
           MECHA_VERSION_1_32: 0.47.0
           MECHA_VERSION_1_34: 0.50.0
           MECHA_VERSION_1_36: 0.52.0
+          MECHA_VERSION_1_37: 0.53.0
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION"
           PRONTO_RUNTIME=$(sayt --script tools.nu mise where "github:bonisoft3/pronto@$PRONTO_RUNTIME_VERSION" | tail -n 1)
@@ -452,6 +453,11 @@ jobs:
           PRONTO_RUNTIME_1_36=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.36.0 | tail -n 1)
           test -f "$PRONTO_RUNTIME_1_36/k8s/release.nu"
           export PRONTO_RUNTIME_1_36
+          # 1.37 changed k8s/ in two lines (the auth service's environment may carry AUTH_ACCOUNTS_ONLY and AUTH_ADMISSION): a seventh contract run, on module v1.37.1 under runtime 1.37.0 (the tool that module names).
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:bonisoft3/pronto@1.37.0
+          PRONTO_RUNTIME_1_37=$(sayt --script tools.nu mise where github:bonisoft3/pronto@1.37.0 | tail -n 1)
+          test -f "$PRONTO_RUNTIME_1_37/k8s/release.nu"
+          export PRONTO_RUNTIME_1_37
           # The fixture apps' module.cue declare CUE language v0.18.0, which the apps' pinned cue (0.16.1) refuses, and schema_test.nu exports one case of
           # tests/refused at a time, which only cue 0.18 evaluates alone (0.16.1 reports every case's error): the node engine's tests run under 0.18.
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install github:cue-lang/cue@0.18.0
@@ -487,6 +493,9 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_36"
           ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_36" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
           CONTRACT_PIN=1.36.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_36" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
+          "$GITHUB_WORKSPACE/.github/scripts/retry-mise.sh" sayt --script tools.nu mise install "github:bonisoft3/mecha@$MECHA_VERSION_1_37"
+          ln -sfn "$(sayt --script tools.nu mise where "github:bonisoft3/mecha@$MECHA_VERSION_1_37" | tail -n 1)" "$PRONTO_RUNTIME/../../libraries/mecha"
+          CONTRACT_PIN=1.37.1 PRONTO_RUNTIME="$PRONTO_RUNTIME_1_37" sayt --script tools.nu nu node/engine/contract_test.nu || exit 1
       - name: The machine's cue wrapper against a fake cue
         run: |
           sh -n machine/install.sh && sh -n machine/sysv-shm.sh && sh -n bin/pronto-machine
