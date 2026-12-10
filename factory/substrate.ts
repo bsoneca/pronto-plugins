@@ -48,7 +48,7 @@ import {
   tokenMarginMs,
   workerPoolManifest,
 } from "./substrate.js";
-import { ghKeychainService, ghSecretManifest, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
+import { ghKeychainService, annotationClearTolerated, ghSecretManifest, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
 import { checkTokenCapabilities } from "./ghtoken.ts";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
@@ -609,6 +609,8 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
       "--dry-run=client", "-o", "json",
     ], { stdinText: token, timeoutMs: 20_000 });
     if (!dry.ok) throw new Error(`kubectl create secret dry-run failed: ${dry.stderr.trim()}`);
+    const clear = await runCmd("kubectl", secretAnnotationClearArgs(substrateCfg.secret.name, substrateCfg.secret.namespace), { timeoutMs: 20_000 });
+    if (!annotationClearTolerated(clear)) throw new Error(`kubectl annotate secret failed: ${clear.stderr.trim()}`);
     const apply = await runCmd("kubectl", secretApplyArgs(), { stdinText: dry.stdout, timeoutMs: 20_000 });
     if (!apply.ok) throw new Error(`kubectl apply secret failed: ${apply.stderr.trim()}`);
     return;
@@ -616,6 +618,7 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
   const cmdLine = [
     `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
     "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
+    `if kubectl get secret ${shellQuote(substrateCfg.secret.name)} -n ${shellQuote(substrateCfg.secret.namespace)} -o name >/dev/null 2>&1; then kubectl ${secretAnnotationClearArgs(substrateCfg.secret.name, substrateCfg.secret.namespace).map(shellQuote).join(" ")} || exit 1; fi`,
     `kubectl create secret generic ${shellQuote(substrateCfg.secret.name)} -n ${shellQuote(substrateCfg.secret.namespace)} --from-file=${shellQuote(`${substrateCfg.secret.key}=/dev/stdin`)} --dry-run=client -o yaml | kubectl ${secretApplyArgs().join(" ")}`,
   ].join("; ");
   const res = await runCmd("colima", ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], {
@@ -1163,6 +1166,12 @@ async function cmdProvisionGhSecret(args: string[]): Promise<number> {
   const transport = await resolveKubeTransport(profile);
   await ensureNamespaceAndAtespace(transport, profile);
   const manifest = ghSecretManifest(owner, repo);
+  // An earlier client-side apply left the old token in last-applied-configuration: clear it, then apply server-side.
+  const clear = await runKubectl(transport, profile, secretAnnotationClearArgs(manifest.metadata.name, manifest.metadata.namespace), { timeoutMs: 20_000 });
+  if (!annotationClearTolerated(clear)) {
+    console.error(`kubectl annotate secret failed: ${redactSecrets(clear.stderr.trim(), [token])}`);
+    return 1;
+  }
   const apply = await runKubectl(transport, profile, secretApplyArgs(), {
     stdinText: JSON.stringify({ ...manifest, stringData: { [substrateCfg.ghToken.key]: token } }),
     timeoutMs: 20_000,
@@ -1924,7 +1933,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       deadlineMin = PUBLISH_BUDGET_MIN;
       const pub = await publishVerified({
         repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
-        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
+        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, changedFiles, targets: wf.targets, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
         body: {
           attempt: attemptN, base: slugBranch, isolation: isoSummary.passed, costUsd, ledgerCostUsd, model,
           steps: stepResults.map((s) => ({ name: s.name, code: s.code, durationMs: s.durationMs })),

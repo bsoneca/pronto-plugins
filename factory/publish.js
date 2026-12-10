@@ -161,13 +161,16 @@ export function pushProbeArgs(dir, url, credArgs = []) {
 /** Whether a token may be used or provisioned, from what it can do: fine-grained (`github_pat_` prefix, never a classic `ghp_`);
  * every admin-only read refused (403 or 404; a 2xx means admin or secrets access, anything else is unconfirmed and refused too);
  * and a `git push --dry-run` over https that succeeded.
- * @param {{ prefix?: string, adminStatuses?: number[]|null, pushDryRun?: { ok?: boolean }|null }} o @returns {{ ok: boolean, reason: string|null }} */
+ * @param {{ prefix?: string, adminStatuses?: (number|{ status: number, remaining?: string|null, retryAfter?: string|null })[]|null, pushDryRun?: { ok?: boolean }|null }} o @returns {{ ok: boolean, reason: string|null }} */
 export function checkGhToken(o) {
   if (typeof o?.prefix !== "string" || !o.prefix.startsWith(gh.patPrefix)) return { ok: false, reason: `token is not a fine-grained ${gh.patPrefix}… token` };
   const st = o.adminStatuses;
   if (!Array.isArray(st) || st.length === 0) return { ok: false, reason: "token's admin access was not checked" };
-  if (st.some((c) => Number.isInteger(c) && c >= 200 && c < 300)) return { ok: false, reason: "token has admin or secrets access on the repo" };
-  if (!st.every((c) => c === 403 || c === 404)) return { ok: false, reason: "token's admin access could not be confirmed denied" };
+  const rs = st.map((r) => (typeof r === "number" ? { status: r } : { status: r?.status, remaining: r?.remaining, retryAfter: r?.retryAfter }));
+  if (rs.some((r) => Number.isInteger(r.status) && r.status >= 200 && r.status < 300)) return { ok: false, reason: "token has admin or secrets access on the repo" };
+  // A 403 is a denial only when it is not a rate limit (no x-ratelimit-remaining of 0, no retry-after): a limited answer says nothing about the token.
+  const limited = (r) => String(r.remaining ?? "") === "0" || (r.retryAfter !== undefined && r.retryAfter !== null && r.retryAfter !== "");
+  if (!rs.every((r) => r.status === 404 || (r.status === 403 && !limited(r)))) return { ok: false, reason: "token's admin access could not be confirmed denied" };
   if (o.pushDryRun?.ok !== true) return { ok: false, reason: "token cannot push to the repo" };
   return { ok: true, reason: null };
 }
@@ -181,10 +184,33 @@ export function publishEnvExtras(token, askpass) {
   };
 }
 
-/** `kubectl apply` arguments for a Secret carrying a token: server-side, so no `last-applied-configuration` annotation copies the token.
+/** `kubectl apply` arguments for a Secret carrying a token: server-side, so no `last-applied-configuration` annotation copies the token;
+ * `--force-conflicts` so a Secret first made by client-side apply (data owned by kubectl-client-side-apply) can be rotated.
  * `kubectl apply -f -` (client-side) would store the whole manifest, token included, in that annotation. */
 export function secretApplyArgs() {
-  return ["apply", "--server-side", "--field-manager=pronto-factory", "-f", "-"];
+  return ["apply", "--server-side", "--force-conflicts", "--field-manager=pronto-factory", "-f", "-"];
+}
+
+/** Removes the `last-applied-configuration` annotation an earlier client-side apply left holding the old token; run before `secretApplyArgs`.
+ * @param {string} name @param {string} namespace */
+export function secretAnnotationClearArgs(name, namespace) {
+  return ["annotate", "secret", name, "-n", namespace, "kubectl.kubernetes.io/last-applied-configuration-"];
+}
+
+/** Whether clearing the annotation may go on to the apply: it worked, or the Secret is not there yet (NotFound).
+ * @param {{ ok: boolean, stderr?: string }} r */
+export function annotationClearTolerated(r) {
+  return r?.ok === true || /NotFound|not found/i.test(String(r?.stderr ?? ""));
+}
+
+/** The environment git gets: the allow-listed base without any ssh agent or ssh command, no user or system git config (so no `insteadOf`
+ * rewrite can swap the https URL and token for an SSH key), plus `extra` (askpass and its token var).
+ * @param {Record<string, string>} base @param {Record<string, string>} extra */
+export function gitEnvFrom(base, extra = {}) {
+  const env = { ...base };
+  delete env.SSH_AUTH_SOCK;
+  delete env.GIT_SSH_COMMAND;
+  return { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...extra };
 }
 
 /** The Secret of the scoped token, without the token: provision-gh-secret adds `stringData` on stdin.

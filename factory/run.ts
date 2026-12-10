@@ -24,7 +24,7 @@ import {
   textContainsSecret,
   validateTranscriptEntry,
 } from "./run.js";
-import { credentialArgs, publishEnvExtras } from "./publish.js";
+import { credentialArgs, gitEnvFrom, publishEnvExtras } from "./publish.js";
 import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
 import { childEnvFrom } from "./substrate.js";
 import { dockerContextName } from "./vm.js";
@@ -333,7 +333,7 @@ async function publishWork(opts: {
     Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
     const extras = publishEnvExtras(token, askpass);
     const baseEnv = childEnvFrom((n) => Deno.env.get(n));
-    const gitEnv = { ...baseEnv, ...extras.git };
+    const gitEnv = gitEnvFrom(baseEnv, extras.git);
     const ghEnv = { ...baseEnv, ...extras.gh };
     const secrets = [token, opts.claudeToken];
 

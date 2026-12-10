@@ -1,10 +1,10 @@
 // Publish effects (gap 4): after Actor 2 verified a head, the controller pushes that branch from its own verify clone to the repo's
 // origin and opens or updates the PR. Decisions and argument lists are pure in factory/publish.js.
 import { join } from "node:path";
-import { redactSecrets } from "./run.js";
+import { checkPublish, redactSecrets } from "./run.js";
 import {
   buildPrBody, buildPrTitle, checkPrHeld, credentialArgs, parseGithubRemote, planPublish, prCreateArgs, prEditArgs,
-  planHoldSteps, prViewHeldArgs, publishEnvExtras, pushArgs,
+  planHoldSteps, prViewHeldArgs, publishEnvExtras, pushArgs, gitEnvFrom,
 } from "./publish.js";
 import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
 import { childEnvFrom } from "./substrate.js";
@@ -52,6 +52,8 @@ export type PublishResult = { ok: boolean; published: boolean; action: string; p
 export async function publishVerified(o: {
   repoDir: string; verifyClone: string; key: string; title: string; branch: string; verifiedHead: string; actor2Head: string | null;
   lastPushedHead: string | null; noPublish: boolean; claudeToken: string;
+  /** Files the branch changes against main, and the admitted targets' folders: checkPublish refuses `.github/`, gate files and anything outside them before any push. */
+  changedFiles: string[]; targets?: string[] | null;
   /** File holding the scoped GitHub token (a mounted Secret); defaults to PRONTO_FACTORY_GH_TOKEN_FILE. */
   ghTokenFile?: string;
   /** Stops the publish (the controller's publish phase deadline, eviction, a signal): children are killed. */
@@ -63,6 +65,8 @@ export async function publishVerified(o: {
   const fail = (reason: string, pr: number | null = null, pushedHead: string | null = null): PublishResult =>
     ({ ok: false, published: false, action: "refuse", pr, pushedHead, reason: redactSecrets(`publish: ${reason}`, [o.claudeToken]) });
   if (o.noPublish) return { ok: true, published: false, action: "skip", pr: null, pushedHead: null, reason: null };
+  const gate = checkPublish({ changedFiles: o.changedFiles, secretFindings: 0, existingPr: null, targets: o.targets ?? null });
+  if (!gate.ok) return fail(gate.reason ?? "refused");
   const tmp = Deno.makeTempDirSync({ prefix: "factory-publish-" });
   try {
     const sig = { signal: o.signal };
@@ -85,7 +89,7 @@ export async function publishVerified(o: {
     const askpass = join(tmp, "askpass.sh");
     Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
     const extras = publishEnvExtras(token, askpass);
-    const env = { ...base, ...extras.git }; // git: the askpass and its token var only
+    const env = gitEnvFrom(base, extras.git); // git: the askpass and its token var only, no ssh, no user or system config
     const ghEnv = { ...base, ...extras.gh }; // gh: GH_TOKEN only
     const scrub = (s: string) => redactSecrets(s, secrets);
 

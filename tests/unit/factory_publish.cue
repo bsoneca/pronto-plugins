@@ -147,8 +147,34 @@ cases: {
 		{call: "factoryrun.publishEnvExtras", args: ["github_pat_x", "/t/askpass.sh"]},
 		{get: "git", matches: "^(?![\\s\\S]*GH_TOKEN)", why: "no GH_TOKEN for git"},
 	]}
-	"factory publish: secretApplyArgs applies server-side so the token is not copied into last-applied-configuration": {suite: "factory", steps: [
-		{call: "factoryrun.secretApplyArgs", args: [], expect: ["apply", "--server-side", "--field-manager=pronto-factory", "-f", "-"]},
+	"factory publish: secretApplyArgs applies server-side, forcing conflicts with a client-side apply's owner, so no annotation copies the token": {suite: "factory", steps: [
+		{call: "factoryrun.secretApplyArgs", args: [], expect: ["apply", "--server-side", "--force-conflicts", "--field-manager=pronto-factory", "-f", "-"]},
+	]}
+	"factory publish: the old last-applied-configuration annotation is cleared before the apply, a missing Secret tolerated": {suite: "factory", steps: [
+		{call: "factoryrun.secretAnnotationClearArgs", args: ["github-token-o-r", "pronto-factory"], expect: ["annotate", "secret", "github-token-o-r", "-n", "pronto-factory", "kubectl.kubernetes.io/last-applied-configuration-"]},
+		{call: "factoryrun.annotationClearTolerated", args: [{ok: true}], expect: true},
+		{call: "factoryrun.annotationClearTolerated", args: [{ok: false, stderr: "Error from server (NotFound): secrets \"x\" not found"}], expect: true},
+		{call: "factoryrun.annotationClearTolerated", args: [{ok: false, stderr: "Unable to connect to the server"}], expect: false},
+	]}
+	"factory publish: checkGhToken counts a 403 as denied only when it is not a rate limit": {suite: "factory", steps: [
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [{status: 403, remaining: "4999"}, {status: 404}], pushDryRun: {ok: true}}], holds: {ok: true}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [{status: 403, remaining: "0"}, {status: 404}], pushDryRun: {ok: true}}], holds: {ok: false}},
+		{get: "reason", matches: "could not be confirmed"},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [{status: 403, remaining: "10", retryAfter: "60"}, {status: 404}], pushDryRun: {ok: true}}], holds: {ok: false}},
+		{call: "factoryrun.checkGhToken", args: [{prefix: "github_pat_", adminStatuses: [{status: 404, remaining: "0"}, {status: 404}], pushDryRun: {ok: true}}], holds: {ok: true}, why: "a 404 is the token's own answer"},
+	]}
+	"factory publish: gitEnvFrom drops the ssh agent and command and the user and system git config, keeping the askpass vars": {suite: "factory", steps: [
+		{call: "factoryrun.gitEnvFrom", args: [{PATH: "/bin", HOME: "/h", SSH_AUTH_SOCK: "/s", GIT_SSH_COMMAND: "ssh -i k"}, {GIT_ASKPASS: "/a", PRONTO_FACTORY_ASKPASS_TOKEN: "t"}], expect: {PATH: "/bin", HOME: "/h", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ASKPASS: "/a", PRONTO_FACTORY_ASKPASS_TOKEN: "t"}},
+	]}
+	"factory publish: publishVerified refuses a .github/ or gate-file change, or one outside the target, before any token or network use": {suite: "factory", steps: [
+		{call: "factoryrun.publishWithTokenFile", args: [null, [".github/workflows/x.yml"]], holds: {ok: false, published: false}},
+		{get: "reason", matches: "^publish: refused \\.github/ change"},
+		{call: "factoryrun.publishWithTokenFile", args: [null, ["apps/a/saytw"]], holds: {ok: false}},
+		{get: "reason", matches: "factory gate change"},
+		{call: "factoryrun.publishWithTokenFile", args: [null, []], holds: {ok: false}},
+		{get: "reason", matches: "no changed files"},
+		{call: "factoryrun.publishWithTokenFile", args: [null, ["apps/a/x.js"]], holds: {ok: false}},
+		{get: "reason", matches: "^publish: no scoped token$", why: "a clean change gets as far as the token"},
 	]}
 	"factory publish: ghSecretManifest is the Secret in pronto-factory with no token in it, its name safe for Kubernetes": {suite: "factory", steps: [
 		{call: "factoryrun.ghSecretManifest", args: ["bsoneca", "pronto"], holds: {apiVersion: "v1", kind: "Secret", type: "Opaque", metadata: {name: "github-token-bsoneca-pronto", namespace: "pronto-factory"}}},

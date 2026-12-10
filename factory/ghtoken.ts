@@ -2,7 +2,7 @@
 // reading it, and testing what it can do. Decisions are pure in factory/publish.js.
 import { join } from "node:path";
 import { redactSecrets } from "./run.js";
-import { adminProbePaths, checkGhToken, credentialArgs, ghKeychainService, pushProbeArgs, tokenSource } from "./publish.js";
+import { adminProbePaths, checkGhToken, credentialArgs, ghKeychainService, gitEnvFrom, pushProbeArgs, tokenSource } from "./publish.js";
 import { childEnvFrom, substrate } from "./substrate.js";
 
 const PROBE_TIMEOUT_MS = 60_000;
@@ -42,7 +42,7 @@ export async function checkTokenCapabilities(o: { owner: string; repo: string; t
   const scrub = (s: string) => redactSecrets(s, [o.token]);
   const tmp = Deno.makeTempDirSync({ prefix: "factory-tokencheck-" });
   try {
-    const adminStatuses: number[] = [];
+    const adminStatuses: ({ status: number; remaining?: string | null; retryAfter?: string | null })[] = [];
     for (const path of adminProbePaths(o.owner, o.repo)) {
       try {
         const res = await fetch(`https://api.github.com${path}`, {
@@ -50,14 +50,14 @@ export async function checkTokenCapabilities(o: { owner: string; repo: string; t
           signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(o.signal ? [o.signal] : [])]),
         });
         await res.body?.cancel();
-        adminStatuses.push(res.status);
+        adminStatuses.push({ status: res.status, remaining: res.headers.get("x-ratelimit-remaining"), retryAfter: res.headers.get("retry-after") });
       } catch {
-        adminStatuses.push(0);
+        adminStatuses.push({ status: 0 });
       }
     }
     const askpass = join(tmp, "askpass.sh");
     Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
-    const env = childEnvFrom((n) => Deno.env.get(n), { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: askpass, PRONTO_FACTORY_ASKPASS_TOKEN: o.token });
+    const env = gitEnvFrom(childEnvFrom((n) => Deno.env.get(n)), { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: askpass, PRONTO_FACTORY_ASKPASS_TOKEN: o.token });
     const repoDir = join(tmp, "probe");
     const init = await exec("git", ["init", "-q", repoDir], env, o.signal);
     const commit = init.ok
