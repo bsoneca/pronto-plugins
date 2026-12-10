@@ -148,7 +148,7 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     try {
       up = await fetchUpstream(target, { method: req.method, headers: forwardHeaders([...req.headers], token, rules), body: buf as unknown as BodyInit } as RequestInit);
     } catch {
-      settle(null, null, "upstream unreachable", true);
+      settle(null, null, "upstream unreachable");
       return json(502, errorBody("api_error", "the model API is unreachable"));
     }
     setRatelimit(db, ratelimitOf([...up.headers], rules));

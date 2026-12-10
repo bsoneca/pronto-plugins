@@ -95,15 +95,18 @@ cases: {
 			tokenEchoed: false, keyEchoed: false
 		}, why: "the upstream's own body carried the token and the relay redacted it"},
 	]}
-	"factory meter service: a failed request (an upstream error, or no answer) is not billed: it settles at nothing and the error is passed on": {suite: "factory", steps: [
+	"factory meter service: a received non-2xx is not billed (settles at nothing) and the error is passed on": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{
 			token: _mToken, run: _mRun, upstream: {kind: "error", status: 529, leak: true}
 			steps: [_mMessages]
 		}], holds: {steps: [{status: 529}], calls: [{source: "none", status: 529, usd: 0}], reservations: 0, tokenEchoed: false}},
+	]}
+	"factory meter service: a fetch that throws with no response settles at worst case, since the API may have processed it": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{
 			token: _mToken, run: _mRun, upstream: {kind: "throw"}
 			steps: [_mMessages]
-		}], holds: {steps: [{status: 502}], calls: [{source: "none", status: null, usd: 0}], reservations: 0}},
+		}], holds: {steps: [{status: 502}], calls: [{source: "worst", status: null}], reservations: 0}},
+		{get: "calls.0.usd", near: {value: 0.002816, within: 1e-9}},
 	]}
 	"factory meter service: an answer whose body fails mid-read is 502 and never leaks the reservation": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{
