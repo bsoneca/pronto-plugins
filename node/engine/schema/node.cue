@@ -1006,7 +1006,8 @@ import (
 	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). Production's objects are untouched.
 	previewYield: {
 		priorityClass: *"pronto-preview" | (string & =~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" & !~"^system-")
-		priority:      int & <0 | *-1000
+		// Fixed: Kubernetes refuses to change a PriorityClass's value once it exists, and the class is the node's, shared by every app that names it.
+		priority: -1000
 		requests: {cpu: *"25m" | =~"^[0-9]+m$", memory: *"64Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
 		limits: {cpu: *"300m" | =~"^[0-9]+m$"}
 		database: {

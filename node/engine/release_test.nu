@@ -599,8 +599,6 @@ def test_check_on_a_missing_namespace_asks_in_default [] {
 	rm -rf $w.dir
 }
 
-# brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
-# forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
 def test_a_previews_priority_class_is_below_every_pod_and_never_preempts [] {
 	print "test a preview's PriorityClass is below every pod's, global to none and never preempts..."
 	let c = (preview-priority-class {priorityClass: "pronto-preview", priority: -1000})
@@ -611,6 +609,8 @@ def test_a_previews_priority_class_is_below_every_pod_and_never_preempts [] {
 	assert equal $c.preemptionPolicy "Never"
 }
 
+# brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
+# forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
 def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
 	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
 	let w = (sandbox)

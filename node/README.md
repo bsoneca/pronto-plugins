@@ -89,9 +89,9 @@ that sets none gets upstream's render as it is, which the contract test holds):
 - `daprProbes: {liveness, readiness}: {period, timeout, threshold}`: the Dapr sidecar's probes, as pod annotations on every
   Deployment that joins the mesh (a tenant's pods are left alone). Dapr's own fail on a node whose load outruns its cores.
 - `previewYield`: a preview yields to production on the node they share. Its pods run under a PriorityClass (default
-  `pronto-preview`, -1000, never preempting) that the engine applies before the preview's objects; each container's CPU
+  name `pronto-preview`, value -1000 always, never preempting) that the engine applies before the preview's objects; each container's CPU
   request and limit are the preview's (`requests.cpu` 25m, `limits.cpu` 300m) and a container with no memory request gets
-  one; the database Cluster gets the class and `database.requests`/`database.limits` where `containerResources.postgres` is
+  one; the database Cluster (where the app sets `database`) gets the class and `database.requests`/`database.limits` where `containerResources.postgres` is
   not set. `database.previewInstances` sets a preview's instances (the kill rehearsal needs one standby, not a quorum).
   Production's objects are untouched.
 - `containerResources: <container>: {requests, limits}`: the fields named replace upstream's in that container, in
