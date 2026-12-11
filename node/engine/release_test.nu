@@ -113,12 +113,15 @@ case "$*" in
       printf 'services:\n  database:\n    build:\n      context: %s\n      dockerfile: Dockerfile.database\n      target: database\n      additional_contexts:\n        base: docker-image://%s\n' "$PWD" "$ref"
     else echo "services: {}"; fi ;;
   "buildx version") echo "github.com/docker/buildx v0 fake" ;;
-  "buildx create "*) echo "$DOCKER_CONFIG" > "$d/docker_config" ;;
-  "buildx inspect "*) if [ -f "$d/platform_arm" ]; then echo "Platforms:        linux/arm64"; else echo "Platforms:        linux/amd64, linux/amd64/v2, linux/386"; fi ;;
+  "buildx create "*) echo "$DOCKER_CONFIG" > "$d/docker_config"; touch "$d/builder_made" ;;
+  "buildx inspect "*) if [ -f "$d/builder_absent" ] && [ ! -f "$d/builder_made" ]; then echo "ERROR: no builder" >&2; exit 1; fi; if [ -f "$d/platform_arm" ]; then echo "Platforms:        linux/arm64"; else echo "Platforms:        linux/amd64, linux/amd64/v2, linux/386"; fi ;;
   "buildx rm "*) ;;
   "buildx bake "*)
     pwd > "$d/bake_pwd"
     env > "$d/bake_env"
+    # a build before the tunnel and the registry's lease: neither exists yet when a local build bakes
+    [ -f "$d/ssh.log" ] && echo yes > "$d/bake_after_tunnel"
+    grep -c "registry-lease-" "$d/state/calls.jsonl" > "$d/bake_lease_calls" 2>/dev/null
     cat > "$d/bake_compose"
     find . -type f | sort > "$d/bake_tree"
     if [ -f "$d/bake_fail" ]; then { echo "ERROR: failed to solve"; cat "$d/bake_fail"; } >&2; exit 1; fi
@@ -153,7 +156,7 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/crane.log"
 # `crane push <layout> <ref>`: the pinned reference it answers, the digest the hash of the reference
 case "$1" in
-  push) for a; do ref="$a"; done; printf '%s@sha256:%s\n' "${ref%:*}" "$(printf %s "$ref" | shasum -a 256 | cut -d' ' -f1)"; exit 0 ;;
+  push) grep -c "registry-lease-" "$d/state/calls.jsonl" >> "$d/crane_lease_calls" 2>/dev/null; for a; do ref="$a"; done; printf '%s@sha256:%s\n' "${ref%:*}" "$(printf %s "$ref" | shasum -a 256 | cut -d' ' -f1)"; exit 0 ;;
   copy) exit 0 ;;
   digest) cat "$d/crane_digest" 2>/dev/null || echo "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598"; exit 0 ;;
 esac
@@ -241,7 +244,7 @@ printf 200
 # The environment a run has: the fakes first on the PATH, the fakes' state, upstream's runtime.
 def --wrapped in-world [w: record, --runtime: string = "", ...rest]: nothing -> record {
 	let path = ([($w.dir | path join bin)] | append $env.PATH)
-	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (if ($runtime | is-empty) { runtime-dir } else { $runtime }), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
+	with-env {PATH: $path, FAKE_DIR: $w.state, PRONTO_RUNTIME: (if ($runtime | is-empty) { runtime-dir } else { $runtime }), PRONTO_NODE_BUILD_HOME: ($w.dir | path join builder-home), SOPS_AGE_KEY: "AGE-SECRET-KEY-FAKE"} {
 		do { cd $w.app; ^$nu.current-exe --no-config-file ...$rest } | complete
 	}
 }
@@ -386,6 +389,11 @@ def main [] {
 	test_sops_keeps_secrets_alone_and_no_backup_credentials_for_a_preview
 	test_a_release_builds_on_the_nodes_buildkitd_and_pushes_to_its_registry
 	test_the_build_context_is_the_tree_git_sees
+	test_a_local_build_bakes_before_the_tunnel_and_the_lease_and_pushes_with_crane
+	test_a_local_build_creates_its_builder_when_it_is_missing
+	test_a_local_builder_for_another_platform_fails_before_the_tunnel
+	test_a_failed_local_bake_opens_no_tunnel_and_leaves_no_scratch_folder
+	test_a_local_check_build_pushes_under_the_tag_check
 	test_the_door_image_is_built_only_with_the_dapr_guard
 	test_untracked_secret_looking_files_are_not_staged
 	test_build_include_stages_the_ignored_files_it_names
@@ -2982,6 +2990,115 @@ def test_build_alone_is_refused [] {
 	assert ($r.exit_code != 0)
 	assert (has $r.stderr "--build only goes with --check: a release always builds") $r.stderr
 	assert (not ($w.dir | path join ssh.log | path exists)) "ssh was not started"
+	assert equal (writes $w) []
+	rm -rf $w.dir
+}
+
+# A release whose Node builds on the machine that releases it (`Node: build: builder: "local"`).
+def local-builder [w: record] {
+	"\nNode: build: builder: \"local\"\n" | save --append ($w.app | path join release.cue)
+}
+
+def test_a_local_build_bakes_before_the_tunnel_and_the_lease_and_pushes_with_crane [] {
+	print "test build.builder local bakes OCI archives on a docker-container builder before the tunnel opens and before the registry's lease, pushes each with crane through the registry's forward, forwards no buildkitd, and answers the same record; the default builder is unchanged..."
+	let w = (sandbox)
+	local-builder $w
+	let r = (in-world $w $release_nu --app $w.app)
+	assert (released $r) $"($r.stdout)\n($r.stderr)"
+	let docker = (docker-calls $w)
+	assert equal ($docker | where {|l| $l | str contains "--driver remote" } | length) 0 "no remote builder: the node's buildkitd is not used"
+	assert equal ($docker | where {|l| $l | str starts-with "buildx inspect pronto-node-build --bootstrap" } | length) 1
+	let bake = ($docker | where {|l| $l | str starts-with "buildx bake" })
+	assert equal ($bake | length) 1 "one bake for every service"
+	assert (has $bake.0 "--builder pronto-node-build ")
+	assert (has $bake.0 "--provenance=false")
+	assert (has $bake.0 "--set *.platform=linux/amd64")
+	assert (not ($bake.0 | str contains "--push")) "the bake pushes nothing: crane does"
+	for svc in [database crud electric auth caddy migrate] {
+		assert (has $bake.0 $"--set ($svc).output=type=oci,dest=") $"($svc) is exported as an OCI archive"
+		assert (has $bake.0 $"--set ($svc).tags=127.0.0.1:5000/aprende-($svc):release") $"($svc) is tagged as the node names it"
+	}
+	assert (open --raw ($w.dir | path join bake_env) | str contains "SOURCE_DATE_EPOCH=0") "a reproducible build"
+	assert (not ($w.dir | path join bake_after_tunnel | path exists)) "the bake ran before the tunnel was opened"
+	assert ((open --raw ($w.dir | path join bake_lease_calls) | str trim) in ["" "0"]) "the bake ran before the registry's lease"
+	# the tunnel carries the API and the registry alone
+	let ssh = (open --raw ($w.dir | path join ssh.log) | lines | first)
+	assert equal ($ssh | split row " -L " | length) 3 "two forwards"
+	assert (not ($ssh | str contains "bk.sock")) "no buildkitd socket is forwarded"
+	# crane pushed each service to the registry's forward, with the lease held
+	let pushes = (open --raw ($w.dir | path join crane.log) | lines | where {|l| $l | str starts-with "push " })
+	assert equal ($pushes | length) 6
+	for svc in [database crud electric auth caddy migrate] {
+		assert ($pushes | any {|l| $l =~ $"^push --insecure \\S+ 127\\.0\\.0\\.1:\\d+/aprende-($svc):release$" }) $"($svc) was pushed: ($pushes | str join ' | ')"
+	}
+	assert (open --raw ($w.dir | path join crane_lease_calls) | lines | all {|n| ($n | into int) > 0 }) "every push held the lease"
+	# the record's shape: the database's tag is its Postgres major, the digest the one crane reported
+	assert ((open --raw ($w.state | path join cluster_image) | str trim) =~ '^127.0.0.1:5000/aprende-database:17@sha256:[0-9a-f]{64}$')
+	let work = (open --raw ($w.dir | path join bake_pwd) | str trim | path dirname)
+	assert (not ($work | path exists)) "the scratch folder is gone"
+	# the default builder: the node's buildkitd, pushed by the bake
+	let d = (sandbox)
+	let rd = (in-world $d $release_nu --app $d.app)
+	assert (released $rd)
+	let dock = (docker-calls $d)
+	assert equal ($dock | where {|l| $l | str contains "pronto-node-build" } | length) 0
+	assert (has ($dock | where {|l| $l | str starts-with "buildx bake" } | first) "--push")
+	assert equal (open --raw ($d.dir | path join crane.log) | lines | where {|l| $l | str starts-with "push " } | length) 0
+	rm -rf $w.dir $d.dir
+}
+
+def test_a_local_build_creates_its_builder_when_it_is_missing [] {
+	print "test a local build creates its docker-container builder when the docker context has none..."
+	let w = (sandbox)
+	local-builder $w
+	"" | save -f ($w.dir | path join builder_absent)
+	let r = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	let docker = (docker-calls $w)
+	assert equal ($docker | where {|l| $l == "buildx create --name pronto-node-build --driver docker-container" } | length) 1 ($docker | str join "\n")
+	assert equal (bakes $w) 1
+	rm -rf $w.dir
+}
+
+def test_a_local_builder_for_another_platform_fails_before_the_tunnel [] {
+	print "test a local builder that does not offer the environment's platform fails the release before the tunnel opens, and builds nothing..."
+	let w = (sandbox)
+	local-builder $w
+	"" | save -f ($w.dir | path join platform_arm)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "builds for linux/arm64, not linux/amd64") $r.stderr
+	assert (not ($w.dir | path join ssh.log | path exists)) "no tunnel was opened"
+	assert equal (bakes $w) 0
+	assert equal (writes $w) []
+	rm -rf $w.dir
+}
+
+def test_a_failed_local_bake_opens_no_tunnel_and_leaves_no_scratch_folder [] {
+	print "test a local bake that fails opens no tunnel, pushes nothing and removes its scratch folder..."
+	let w = (sandbox)
+	local-builder $w
+	"" | save -f ($w.dir | path join bake_fail)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "docker buildx bake on the local builder failed") $r.stderr
+	assert (has $r.stderr "failed to solve") $r.stderr
+	assert (not ($w.dir | path join ssh.log | path exists)) "no tunnel was opened"
+	assert (not ($w.dir | path join crane.log | path exists)) "nothing was pushed"
+	assert equal (writes $w) []
+	let work = (open --raw ($w.dir | path join bake_pwd) | str trim | path dirname)
+	assert (not ($work | path exists)) "the scratch folder is gone"
+	rm -rf $w.dir
+}
+
+def test_a_local_check_build_pushes_under_the_tag_check [] {
+	print "test a --check --build with a local builder builds here and pushes under the tag check, writing nothing..."
+	let w = (sandbox)
+	local-builder $w
+	let r = (in-world $w $release_nu --app $w.app --check --build)
+	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
+	assert (has (docker-calls $w | where {|l| $l | str starts-with "buildx bake" } | first) "--set crud.tags=127.0.0.1:5000/aprende-crud:check")
+	assert ((open --raw ($w.dir | path join crane.log)) =~ 'push --insecure \S+ 127\.0\.0\.1:\d+/aprende-crud:check')
 	assert equal (writes $w) []
 	rm -rf $w.dir
 }

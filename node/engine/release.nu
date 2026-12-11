@@ -15,6 +15,7 @@
 #   1  preflight: the operators' versions, CRDs, GatewayClass; refusals (airlock, TRUSTED_JWKS, a folder
 #      that is not the app's name, a preview in the release's namespace)
 #   2  build: the node's buildkitd, pushed to the node's registry                 (none with --check)
+#      (`build.builder: "local"`: built on this machine before the tunnel opens, pushed with crane)
 #   3  release data, and CUE's render
 #   4  the Namespace; a server dry run of the rest, which stops the release on a rejection
 #   4b the app's cluster part (Node.clusterPart; cluster.nu): read, classified, applied, the leftovers retired; live release only   (engine)
@@ -1347,15 +1348,16 @@ def check-registry-pull [node: record] {
 	}
 }
 
-# What a build needs from the node, read before anything is built: the operator's buildkitd and the registry
+# What a build needs from the node, read before anything is built: the operator's buildkitd (a local build has none) and the registry
 # run, the registry answers through the tunnel (the way the build's push is read back), and the buildkitd
 # answers and builds for the environment's platform. Writes nothing. The services themselves are pronto's
 # (services/buildkit, services/registry): a release never creates or changes them.
 export def check-node-build [node: record, fwd: record] {
-	for s in [
+	let local = ($node.build.builder? | default "node") == "local"
+	for s in ([
 		{what: "builder", ns: $node.build.buildkit.namespace, name: $node.build.buildkit.deployment}
 		{what: "registry", ns: $node.build.registry.namespace, name: $node.build.registry.deployment}
-	] {
+	] | where {|s| not ($local and $s.what == "builder") }) {
 		let d = (^kubectl get deployment $s.name -n $s.ns -o json | complete)
 		let ready = if $d.exit_code == 0 { $d.stdout | from json | get status?.availableReplicas? | default 0 } else { 0 }
 		if $ready < 1 { error make {msg: $"the node's ($s.what) is not running: deployment ($s.name) in ($s.ns) has no available replica: its manifests are pronto's services/buildkit and services/registry"} }
@@ -1363,6 +1365,8 @@ export def check-node-build [node: record, fwd: record] {
 	let code = (^curl -s -o /dev/null -w "%{http_code}" --max-time 10 $"http://127.0.0.1:($fwd.registry)/v2/" | complete)
 	let status = ($code.stdout | str trim)
 	if $status != "200" { error make {msg: $"the node's registry does not answer through the tunnel on 127.0.0.1:($fwd.registry)/v2/ \(HTTP $status\)"} }
+	# a local build asked its own builder for the platform before it built (push.nu with-local-builder), and has no buildkitd here
+	if $local { return }
 	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-preflight.XXXXXX | str trim)
 	try {
 		let have = (push with-builder $work $fwd {|builder| push platforms $builder })
@@ -2089,7 +2093,16 @@ def main [
 	if not $delete { refuse $app_info $node $meta $compose $meta.render.enabled }
 	let facts = if $delete { {} } else { render facts $app_info.dir }
 	check-release-refusals $facts
-	let maintenance_failure = (tunnel with-tunnel $node.api $node.build {|fwd|
+	# `build.builder: "local"`: the images are built here, before the tunnel is open and before the registry's lease is asked, so a slow
+	# build holds neither; the push (with the lease) comes after. Everything the build reads is local (the app, the rendered compose).
+	let local_build = if (not $delete) and ($node.build.builder? | default "node") == "local" and ((not $check) or $build) {
+		require-tools ["docker" "crane"]
+		let services = (render build-services $compose $meta.render.enabled (render own-images $node) $facts)
+		let tag = if $check { "check" } else if ($node.preview | is-empty) { "release" } else { $node.preview }
+		print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on this machine"
+		push build-local $app_info.dir $node $services $tag
+	} else { null }
+	let maintenance_failure = (try { tunnel with-tunnel $node.api $node.build {|fwd|
 		let kubeconfig = (tunnel kubeconfig $node.context $fwd.api)
 		try {
 			with-env {KUBECONFIG: $kubeconfig} {
@@ -2114,6 +2127,9 @@ def main [
 						let preview_tag = if ($node.preview | is-empty) { "release" } else { $node.preview }
 						let pushed = if $check and not $build {
 							render placeholder-pushed $services $preview_tag (placeholder-database-major $app_info.name [$node.namespace $node.name])
+						} else if $local_build != null {
+							print $"node: (stamp) pushing ($services | str join ', ') for ($app_info.name) to the node's registry"
+							push push-built $local_build $node $fwd $services (if $check { "check" } else { $preview_tag }) $lease
 						} else {
 							print $"node: (stamp) building ($services | str join ', ') for ($app_info.name) on the node's buildkitd"
 							build-images $app_info $node $fwd $services (if $check { "check" } else { $preview_tag }) $lease
@@ -2158,7 +2174,7 @@ def main [
 		} finally {
 			rm -f $kubeconfig
 		}
-	})
+	} } finally { push discard-local $local_build })
 	if $maintenance_failure != null {
 		if $check {
 			print -e $"node: (stamp) MAINTENANCE FAILED: the check released nothing, but its registry lease was left behind, which blocks the registry's maintenance for an hour: ($maintenance_failure)"

@@ -919,6 +919,11 @@ import (
 			namespace:  *"pronto-buildkit" | string
 			deployment: *"buildkitd" | string
 		}
+		// Where the images are built: "node" on the operator's buildkitd above (through the tunnel), "local" on the machine that runs the
+		// release (a buildx docker-container builder, linux/amd64 by the environment's platform), pushed to the registry through the
+		// tunnel. The node's CPUs are not a build farm: an app opts into "local" once it has been released that way. A tenant's
+		// release never reads it (its builds are the tenants' sandboxed buildkitd's).
+		builder: *"node" | "local"
 	}
 	// Public hosts: production's, and each preview's that has one. A preview without one is served
 	// at <namespace>.<domainSuffix>, which nothing routes to.
