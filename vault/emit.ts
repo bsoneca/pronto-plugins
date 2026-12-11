@@ -35,15 +35,16 @@ export function emitJs(spec: unknown): string {
 
 const cueBin = () => Deno.env.get("CUE") ?? "cue";
 
-/** emitJs, after the spec is vetted against #Vault (vault.cue), as `#Vault & vault`. */
-export async function emitChecked(spec: unknown): Promise<string> {
-  const js = emitJs(spec);
+const vaultDir = () => decodeURIComponent(new URL("./", import.meta.url).pathname);
+
+/** Vets a spec against #Vault (vault.cue), as `#Vault & vault`; throws, with cue's complaint redacted, if it does not meet it. */
+export async function vetSpec(spec: unknown): Promise<void> {
   const file = await Deno.makeTempFile({ suffix: ".json" });
   try {
     await Deno.writeTextFile(file, JSON.stringify(spec));
     const r = await new Deno.Command(cueBin(), {
       args: ["vet", "-c", "-d", "#Vault", ".", file],
-      cwd: decodeURIComponent(new URL("./", import.meta.url).pathname),
+      cwd: vaultDir(),
       stdout: "piped",
       stderr: "piped",
     }).output();
@@ -51,7 +52,21 @@ export async function emitChecked(spec: unknown): Promise<string> {
   } finally {
     await Deno.remove(file);
   }
+}
+
+/** emitJs, after the spec is vetted against #Vault (vault.cue), as `#Vault & vault`. */
+export async function emitChecked(spec: unknown): Promise<string> {
+  const js = emitJs(spec);
+  await vetSpec(spec);
   return js;
+}
+
+/** The two patterns a key source must match and must not (vault.cue `refRules`), read from CUE so they are written once. */
+export async function refRules(): Promise<{ allow: RegExp; deny: RegExp }> {
+  const r = await new Deno.Command(cueBin(), { args: ["export", ".", "-e", "refRules", "--out", "json"], cwd: vaultDir(), stdout: "piped", stderr: "piped" }).output();
+  if (!r.success) throw new Error("cue export failed:\n" + redact(new TextDecoder().decode(r.stderr)));
+  const j = JSON.parse(new TextDecoder().decode(r.stdout));
+  return { allow: new RegExp(j.allow), deny: new RegExp(j.deny) };
 }
 
 /** The `vault` of the CUE in `dir`, as JSON. cue's stderr can quote a value, so it is redacted, never inherited. */

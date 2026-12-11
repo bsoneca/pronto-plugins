@@ -5,7 +5,7 @@
 // sealed fields the reader reads are resolved. Each value must be a private key that pairs with the
 // kid's public key in the spec. An error names the kid and the ref, never a value.
 import { open, type PrivateKey, seal } from "./vault.ts";
-import { exportSpec, redact } from "./emit.ts";
+import { exportSpec, redact, refRules, vetSpec } from "./emit.ts";
 
 /** Reads one reference: the secret's text. */
 export type Run = (ref: string) => Promise<string>;
@@ -19,24 +19,27 @@ interface Spec {
 const PROBE = { app: "keys", table: "probe", column: "probe", row: "probe", owner: "probe" };
 const message = (e: unknown) => redact(e instanceof Error ? e.message : String(e));
 
-/** The default run: `vals get <ref>`, its stderr redacted. */
-export const valsRun: Run = async (ref) => {
-  const r = await new Deno.Command("vals", { args: ["get", ref], stdout: "piped", stderr: "piped" }).output();
+/** The default run: `vals get -- <ref>` from inside `dir` (a relative sops path is the app's), its stderr redacted. */
+export const valsRun = (dir: string): Run => async (ref) => {
+  const r = await new Deno.Command("vals", { args: ["get", "--", ref], cwd: dir, stdout: "piped", stderr: "piped" }).output();
   if (!r.success) throw new Error(redact(new TextDecoder().decode(r.stderr)).trim() || `vals exited ${r.code}`);
   return new TextDecoder().decode(r.stdout);
 };
 
 /** The private keys of every kid that a sealed field `reader` reads is wrapped to. */
-export async function resolveKeys(spec: Spec, reader: string, run: Run): Promise<PrivateKey[]> {
+export async function resolveKeys(spec: Spec, reader: string, run: Run, rules?: { allow: RegExp; deny: RegExp }): Promise<PrivateKey[]> {
+  // Whoever hands this a spec, a ref is held to vault.cue's rule here too: it is what vals is given.
+  const { allow, deny } = rules ?? await refRules();
   const kids = new Set<string>();
   for (const s of Object.values(spec.sealed ?? {})) {
     if (s.readers.includes(reader)) for (const k of s.recipients) kids.add(k);
   }
   const out: PrivateKey[] = [];
   for (const kid of [...kids].sort()) {
-    const publicKey = spec.keys[kid]?.publicKey;
-    const ref = spec.keySource?.[kid] ?? `ref+sops://vault.enc.yaml#/${kid}`;
+    const publicKey = Object.hasOwn(spec.keys ?? {}, kid) ? spec.keys[kid]?.publicKey : undefined;
+    const ref = Object.hasOwn(spec.keySource ?? {}, kid) ? spec.keySource![kid] : `ref+sops://vault.enc.yaml#/${kid}`;
     if (!publicKey) throw new Error(`key ${kid}: not in the spec's keys`);
+    if (typeof ref !== "string" || !allow.test(ref) || deny.test(ref)) throw new Error(`key ${kid}: its source is not an allowed reference`);
     let value: string;
     try {
       value = (await run(ref)).trim();
@@ -60,7 +63,10 @@ if (import.meta.main) {
   const [dir, reader] = Deno.args;
   if (!dir || !reader) throw new Error("usage: keys.ts <cue dir> <reader>");
   try {
-    const keys = await resolveKeys(await exportSpec(dir) as Spec, reader, valsRun);
+    // The spec is vetted against #Vault first, as the emitter does: a CLI never resolves what the design refuses.
+    const spec = await exportSpec(dir);
+    await vetSpec(spec);
+    const keys = await resolveKeys(spec as Spec, reader, valsRun(dir));
     console.log(JSON.stringify(keys));
   } catch (e) {
     console.error(message(e));

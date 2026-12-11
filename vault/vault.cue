@@ -13,8 +13,18 @@ import "list"
 #PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$"
 
 // Where a private key is read from, as a vals reference (github.com/helmfile/vals): a secret store the
-// reader's runtime already has. No `ref+echo`, which would put the key in the spec, and no whitespace or `|`.
-#Ref: =~"^ref\\+(vault|gcpsecrets|sops)://[^\\s|]+$"
+// reader's runtime already has. Only these three, written so that no vals option fits: no query (so no
+// `address`, `token_file` or `auth_*`, which send a token or a local file to any host; gcpsecrets keeps its
+// `version`), no absolute path, no `..`, and never echo, file, envsubst or exec. keys.ts reads the two
+// patterns below from here (vault/emit.ts refRules), so they are written once.
+//   sops:        ref+sops://<relative path>.enc.yaml|.json#/<key>
+//   vault:       ref+vault://<kv path>#/<field>
+//   gcpsecrets:  ref+gcpsecrets://<project>/<secret>[?version=<n>][#/<key>]
+refRules: {
+	allow: "^ref\\+(sops://[A-Za-z0-9_][A-Za-z0-9_./-]*\\.enc\\.(yaml|json)#/[a-z0-9_@/-]+|vault://[A-Za-z0-9_/-]+#/?[A-Za-z0-9_-]+|gcpsecrets://[a-z0-9-]+/[A-Za-z0-9_-]+(\\?version=[0-9]+)?(#/[A-Za-z0-9_/-]+)?)$"
+	deny:  "\\.\\."
+}
+#Ref: =~refRules.allow & !~refRules.deny
 
 #Recipient: {
 	kid:       #Kid
