@@ -14,6 +14,7 @@ use scratch.nu
 use rollback.nu
 use release.nu [stamp-dapr-config cluster-steps delay-step guard-switchover error-text release-lease-after-tunnel-death split-generated read-secrets stamp-secret-hashes db_exec_script db_exec_pack_script db_dump_client db_exec_done run-hooks decrypt-secrets preflight release-app check-operators dry-run require-tools check-ownership]
 use render.nu
+use release.nu [preview-priority-class]
 use runtime.nu
 use registry.nu
 use push.nu
@@ -290,6 +291,7 @@ def main [] {
 	test_check_on_a_missing_namespace_asks_in_default
 	test_release_steps_in_order
 	test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply
+	test_a_previews_priority_class_is_below_every_pod_and_never_preempts
 	test_a_multi_instance_image_change_over_a_long_switchover_delay_is_refused
 	test_a_database_changing_image_and_parameters_gets_two_applies_in_order
 	test_a_database_changing_only_its_image_gets_one_apply
@@ -599,6 +601,16 @@ def test_check_on_a_missing_namespace_asks_in_default [] {
 
 # brawl-chess-metrics-export, 2026-12-03: an older client-side apply left `rollingUpdate` on a Deployment the render makes Recreate, and a
 # forced server-side apply keeps it (another manager's), so the apiserver refused the release's apply.
+def test_a_previews_priority_class_is_below_every_pod_and_never_preempts [] {
+	print "test a preview's PriorityClass is below every pod's, global to none and never preempts..."
+	let c = (preview-priority-class {priorityClass: "pronto-preview", priority: -1000})
+	assert equal $c.kind "PriorityClass"
+	assert equal $c.metadata.name "pronto-preview"
+	assert equal $c.value (-1000)
+	assert equal $c.globalDefault false
+	assert equal $c.preemptionPolicy "Never"
+}
+
 def test_a_recreate_deployment_loses_an_older_rolling_update_before_the_apply [] {
 	print "test a Recreate Deployment that still carries an older rollingUpdate is patched to Recreate alone, as a dry run under --check..."
 	let w = (sandbox)

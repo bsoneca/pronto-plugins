@@ -199,6 +199,11 @@ def apply-rendered [objects: list, namespace: string] {
 
 def of-kind [objects: list, kind: string]: nothing -> list { $objects | where kind == $kind }
 
+# The PriorityClass a preview's pods run under (Release.previewYield): below every other pod's, and never preempting one (a preview that yields evicts nothing).
+export def preview-priority-class [yield: record]: nothing -> record {
+	{apiVersion: "scheduling.k8s.io/v1", kind: "PriorityClass", metadata: {name: $yield.priorityClass, labels: {"app.kubernetes.io/managed-by": "pronto-release"}}, value: $yield.priority, globalDefault: false, preemptionPolicy: "Never", description: "A release preview: it yields to production's pods (Release.previewYield)"}
+}
+
 # --- 1. preflight ---
 
 # The image tag that states an operator's version, `v` dropped.
@@ -1567,6 +1572,8 @@ export def release-app [app_info: record, node: record, meta: record, compose: r
 		let before = (rollback revisions ($deployments | get metadata.name) $ns)
 		# A tenant's render has no Namespace: its provisioner made it.
 		if ($parts.namespace | is-not-empty) { apply-objects $parts.namespace }
+		# A preview's pods name a PriorityClass below every other pod's (Release.previewYield): it is applied before the objects that name it.
+		if ($node.preview | is-not-empty) { apply-objects [(preview-priority-class $node.previewYield)] }
 		dry-run $parts.rest $ns --tenant=$tenant
 		# What serves is about to change (the server accepted the render): the record of the public site's verification, which cd
 		# trusts, is invalidated before the first write that can change it, the cluster's permissions and policies (4b) and its

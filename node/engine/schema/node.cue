@@ -713,8 +713,10 @@ import (
 // The database's replicas and settings, as patches over upstream's CloudNativePG Cluster (`<app>-db`). Each field
 // is a patch: where `database` is not set, upstream's Cluster is applied as it renders.
 #Database: {
-	// One primary and instances-1 standbys; the operator keeps their PodDisruptionBudget. A preview runs as many.
-	instances: int & >=1 | *1
+	// One primary and instances-1 standbys; the operator keeps their PodDisruptionBudget. A preview runs as many, or `previewInstances` where that is set
+	// (a preview needs one standby to rehearse a failover, not production's whole quorum).
+	instances:        int & >=1 | *1
+	previewInstances?: int & >=1
 	// The volume of each instance. Each replication slot may hold a quarter of it in WAL (max_slot_wal_keep_size,
 	// below), so a hung replica gives its slot up before it fills the disk.
 	storage?:       =~"^[1-9][0-9]*(Mi|Gi|Ti)$"
@@ -997,6 +999,20 @@ import (
 	daprProbes: {
 		liveness:  {period: int & >=1 | *20, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
 		readiness: {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
+	}
+	// A preview yields to production on the one node they share. Its pods run under a PriorityClass below every other pod's (the engine applies the class before the
+	// preview's objects), so the scheduler and the kubelet's eviction give way to production's; and each of its containers states its CPU: the request and the limit
+	// below replace the app's own (a preview's budget is what the node's other tenants leave, not what production is sized for), and a container with no memory
+	// request gets one. The database's instances take `database` (the Cluster's resources, where the app names none for `postgres`). Production's objects are untouched.
+	previewYield: {
+		priorityClass: *"pronto-preview" | (string & =~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" & !~"^system-")
+		priority:      int & <0 | *-1000
+		requests: {cpu: *"25m" | =~"^[0-9]+m$", memory: *"64Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+		limits: {cpu: *"300m" | =~"^[0-9]+m$"}
+		database: {
+			requests: {cpu: *"100m" | =~"^[0-9]+m$", memory: *"256Mi" | =~"^[1-9][0-9]*(Mi|Gi)$"}
+			limits: {cpu: *"1" | =~"^[0-9]+m?$"}
+		}
 	}
 	// Requests and limits by container name (crud, caddy, ...), and `postgres` for the database's.
 	containerResources: {[string]: #ContainerResources}
@@ -2622,6 +2638,25 @@ import (
 	}
 }
 
+// A preview container's resources (Release.previewYield): its CPU request and limit are the preview's, its memory request the app's or, with none, the preview's.
+#YieldResources: {
+	in: {requests?: {[string]: string}, limits?: {[string]: string}, ...}
+	y: {requests: {cpu: string, memory: string}, limits: {cpu: string}, ...}
+	let rq = [if in.requests != _|_ {in.requests}, {}][0]
+	let lm = [if in.limits != _|_ {in.limits}, {}][0]
+	out: {
+		requests: {
+			for k, v in rq if k != "cpu" {(k): v}
+			cpu: y.requests.cpu
+			if rq.memory == _|_ {memory: y.requests.memory}
+		}
+		limits: {
+			for k, v in lm if k != "cpu" {(k): v}
+			cpu: y.limits.cpu
+		}
+	}
+}
+
 #TuneDeployment: {
 	in:      _
 	release: #Release
@@ -2672,7 +2707,8 @@ import (
 					}
 				}
 				spec: {
-					for k, v in in.spec.template.spec if k != "containers" {(k): v}
+					for k, v in in.spec.template.spec if k != "containers" && (production || k != "priorityClassName") {(k): v}
+					if !production {priorityClassName: release.previewYield.priorityClass}
 					containers: [for c in in.spec.template.spec.containers {
 						for k, v in c if k != "resources" && k != "env" {(k): v}
 						let added = [if release.componentEnv[c.name] != _|_ for k, v in release.componentEnv[c.name] {name: k, value: v}]
@@ -2689,17 +2725,23 @@ import (
 							}], added])
 						}
 						let given = release.containerResources[c.name]
-						if given == _|_ {if c.resources != _|_ {resources: c.resources}}
-						if given != _|_ {
-							resources: {
+						let tuned = [
+							if given == _|_ if c.resources != _|_ {c.resources},
+							if given != _|_ {{
 								for sec in ["requests", "limits"] if c.resources[sec] != _|_ || given[sec] != _|_ {
 									(sec): {
 										if c.resources[sec] != _|_ for k, v in c.resources[sec] if given[sec] == _|_ || given[sec][k] == _|_ {(k): v}
 										if given[sec] != _|_ for k, v in given[sec] {(k): v}
 									}
 								}
-							}
+							}},
+							{},
+						][0]
+						if production {
+							if given == _|_ {if c.resources != _|_ {resources: c.resources}}
+							if given != _|_ {resources: tuned}
 						}
+						if !production {resources: (#YieldResources & {in: tuned, y: release.previewYield}).out}
 					}]
 				}
 			}
@@ -2765,6 +2807,9 @@ import (
 	in:      _
 	release: #Release
 	let db = release.database
+	let production = release.preview == ""
+	// A preview's instances (Database.previewInstances), else the release's.
+	let n = [if !production if db.previewInstances != _|_ {db.previewInstances}, db.instances][0]
 
 	// a quarter of the volume, in MB, for each slot's WAL
 	let sizeOf = [if db.storage != _|_ {regexp.FindSubmatch("^([0-9]+)(Mi|Gi|Ti)$", db.storage)}]
@@ -2772,7 +2817,7 @@ import (
 		if db.slotWalKeepMB != _|_ {db.slotWalKeepMB},
 		if len(sizeOf) > 0 {div(strconv.Atoi(sizeOf[0][1])*{Mi: 1, Gi: 1024, Ti: 1048576}[sizeOf[0][2]], 4)},
 	]
-	let smart = [if db.smartShutdown != _|_ {db.smartShutdown}, if db.instances > 1 {0}]
+	let smart = [if db.smartShutdown != _|_ {db.smartShutdown}, if n > 1 {0}]
 	let own = {
 		if len(slotKeep) > 0 {max_slot_wal_keep_size: "\(list.Max([64, slotKeep[0]]))MB"}
 		db.parameters
@@ -2781,8 +2826,8 @@ import (
 		for k, v in in if k != "spec" {(k): v}
 		spec: {
 			// switchoverDelay is the render's where there is more than one instance (set below): an input that names it (3600, CloudNativePG's default, say) is not copied, or it could not unify with 120.
-			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) if k != "switchoverDelay" || db.instances == 1 {(k): v}
-			instances: db.instances
+			for k, v in in.spec if !list.Contains(["instances", "storage", "postgresql", "managed"], k) if production || !list.Contains(["resources", "priorityClassName"], k) if k != "switchoverDelay" || n == 1 {(k): v}
+			instances: n
 			storage: {
 				for k, v in in.spec.storage if k != "size" {(k): v}
 				if db.storage != _|_ {size: db.storage}
@@ -2794,7 +2839,7 @@ import (
 					for k, v in in.spec.postgresql.parameters if own[k] == _|_ {(k): v}
 					for k, v in own {(k): v}
 				}
-				if db.instances > 1 {synchronous: db.synchronous}
+				if n > 1 {synchronous: db.synchronous}
 			}
 			managed: {
 				for k, v in in.spec.managed if k != "roles" {(k): v}
@@ -2809,12 +2854,12 @@ import (
 			}
 			// A change the primary must restart for promotes a synchronised standby first and restarts the old
 			// primary after it; one instance has no standby to promote.
-			if db.instances > 1 {
+			if n > 1 {
 				primaryUpdateStrategy: "unsupervised"
 				primaryUpdateMethod:   "switchover"
 			}
-			if db.instances > 1 || db.haSlots {replicationSlots: highAvailability: enabled: db.haSlots}
-			if db.instances > 1 || !db.enablePDB {enablePDB: db.enablePDB}
+			if n > 1 || db.haSlots {replicationSlots: highAvailability: enabled: db.haSlots}
+			if n > 1 || !db.enablePDB {enablePDB: db.enablePDB}
 
 			// A stop is bounded: a smart shutdown for `smartShutdown` seconds, a fast one after, the pod killed at
 			// stopDelay. Written only where named or with standbys; else CloudNativePG's defaults stay.
@@ -2823,8 +2868,13 @@ import (
 				stopDelay:            120
 			}
 			// PRONTO-2918: an image switchover waits up to switchoverDelay for the old primary to stop (CloudNativePG's default is 3600 s).
-			if db.instances > 1 {switchoverDelay: #SwitchoverDelaySeconds}
+			if n > 1 {switchoverDelay: #SwitchoverDelaySeconds}
 			if release.containerResources["postgres"] != _|_ {resources: release.containerResources["postgres"]}
+			// A preview's database yields to production's (Release.previewYield).
+			if !production {
+				priorityClassName: release.previewYield.priorityClass
+				if release.containerResources["postgres"] == _|_ {resources: {requests: release.previewYield.database.requests, limits: release.previewYield.database.limits}}
+			}
 		}
 	}
 }
