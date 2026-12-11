@@ -273,8 +273,8 @@ workflow: {
 			says!:  string
 			next!:  [...string]
 			actor!: "agent" | "architect" | "engineer" | "reviewer"
-			// The model the actor runs on, where the rules name one.
-			model?: "opus" | "sonnet"
+			// The model the actor runs on, where the rules name one (`code-route`: local Qwen4 or Sonnet, as ~/bin/code-route picks for each hand-off).
+			model?: "opus" | "sonnet" | "code-route"
 			when!:  string & !=""
 			src!:   #Source
 			// What else the step holds to, each with its source.
@@ -322,12 +322,12 @@ workflow: {
 						src:   {file: "pronto:AGENTS.md", quote: "Opus designs before a change and runs the local review passes."}
 					}
 					build: {
-						says:  "Sonnet writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases"
+						says:  "local-executor or Sonnet, as code-route picks, writes the change, after reading the app's AGENTS.md and the docs its 'Read before' table names for this change: app facts in CUE emitted by `generate`, tests as cases or scenarios, behaviour behind a flag with its cases"
 						next:  ["local-gate"]
 						actor: "engineer"
-						model: "sonnet"
+						model: "code-route"
 						when:  "after the design, and again whenever a gate or a reviewer confirms a problem"
-						src:   {file: "pronto:AGENTS.md", quote: "Sonnet writes every code change, a release's bug included; never a local model, never DeepSeek."}
+						src:   {file: "pronto:AGENTS.md", quote: "`local-executor` writes every code change, a release's bug included"}
 						rules: [
 							{says: "read the app's own AGENTS.md before changing it", src: {file: "pronto:AGENTS.md", quote: "Before changing an app, read its own `AGENTS.md`."}},
 							{says: "app facts are written once in CUE and emitted by `generate`", src: {file: "pronto:AGENTS.md", quote: "Design is CUE. What an app *is*"}},
