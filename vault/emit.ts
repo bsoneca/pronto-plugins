@@ -53,7 +53,9 @@ export async function emitChecked(spec: unknown): Promise<string> {
 /** The `vault` of the CUE in `dir`, as JSON. cue's stderr can quote a value, so it is redacted, never inherited. */
 export async function exportSpec(dir: string): Promise<unknown> {
   const r = await new Deno.Command(cueBin(), {
-    args: ["export", dir, "-e", "vault", "--out", "json"],
+    // From inside `dir`, so a temp or absolute directory is a package path too ("." is).
+    args: ["export", ".", "-e", "vault", "--out", "json"],
+    cwd: dir,
     stdout: "piped",
     stderr: "piped",
   }).output();
