@@ -62,12 +62,12 @@ export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name
 
 // Redaction, and the emitter's own stderr: a misplaced private key never reaches a terminal or a log.
 export const redacts = (text) => redact(text);
-export const emitMainStderr = async () => {
+export const emitMainStderr = async (esc = "") => {
   const dir = await Deno.makeTempDir();
   const out = await Deno.makeTempFile({ suffix: ".js" });
   try {
     // cue's own error quotes the value that broke its constraint: a private key where a public one belongs.
-    await Deno.writeTextFile(`${dir}/spec.cue`, 'package spec\nvault: keys: "k@1": publicKey: "sk1.TESTONLYmisplacedKeyAAAAAAAAAAAAAAAAAAAAAAAA" & =~"^pk1\\\\."\n');
+    await Deno.writeTextFile(`${dir}/spec.cue`, `package spec\nvault: keys: "k@1": publicKey: "x${esc}sk1.TESTONLYmisplacedKeyAAAAAAAAAAAAAAAAAAAAAAAA" & =~"^pk1\\\\."\n`);
     const r = await new Deno.Command(Deno.execPath(), {
       args: ["run", "-A", "--no-config", decodeURIComponent(new URL("../../vault/emit.ts", import.meta.url).pathname), dir, out],
       stdout: "piped",
