@@ -176,6 +176,18 @@ reproduces the same digest. Never the tenants' buildkitd (`pronto-buildkit-tenan
 Dockerfiles and cannot reach the registry. The node's builder and registry are pronto's services, which a
 release never creates or changes; the preflight refuses when either is down.
 
+### Building on the machine that releases (`Node.build.builder: "local"`)
+
+The node's CPUs are few, and a build there competes with the cluster. An app that sets `Node: build: builder: "local"` (default `"node"`, which changes nothing) is built on the Mac instead:
+
+- `push.nu build-local` bakes every service for the environment's platform (`linux/amd64`) on a persistent buildx `docker-container` builder, `pronto-node-build`, on the current docker context (created when missing, kept with its layer cache; the Mac needs a Docker daemon such as colima), with `SOURCE_DATE_EPOCH=0` and `--provenance=false`, each target written as an OCI archive (`output=type=oci`) and nothing pushed. The builder must offer the platform, or the release stops before anything else. The engine's pinned buildx is used through a docker config of its own (`$PRONTO_NODE_BUILD_HOME`, default `~/.cache/pronto-node-build`), which carries only the credential helpers of the user's config.
+- The build runs before the tunnel opens and before the registry's lease is taken: a slow build holds neither. The tunnel carries the API and the registry alone (no buildkitd forward), and `--check` without `--build` builds nothing.
+- `push.nu push-built` then pushes each archive with `crane push` through the tunnel's registry port (the way a tenant's build is pushed), with the lease held, under the same tags and the same lost-image check and restart-alone retry (PRONTO-1868) as the node's build, and answers the same `{svc: {tag, digest}}` record.
+
+A local build is not byte-identical to the node's (another BuildKit, another host), so switching an app to `"local"` changes its image digests once and re-rolls its Deployments once; a later local build of an unchanged service reproduces its digest. The builder's BuildKit is pinned (`moby/buildkit:v0.29.0@sha256:0039c1d4...`, `push.nu`).
+
+A tenant's build is not affected: it stays on the tenants' sandboxed buildkitd.
+
 `--check` is the first steps with every write a server dry run and no build: an image is a placeholder digest.
 `--check --build` builds and pushes for real under the tag `check` (it changes no object of the app's namespace, but it writes to the registry, takes and releases its Leases, and may restart the registry),
 then dry-runs with the real digests: a builder's way to prove an app builds without releasing it. `--build`

@@ -8,6 +8,10 @@
 # issued), staged in a scratch folder: buildx sends a local context from the client, and the whole folder
 # would carry node_modules and keys into the upload. Images are not reused by source key: an unchanged
 # service is a cache hit in the buildkitd, and a reproducible build pushes the digest it pushed before.
+#
+# `build.builder: "local"` (schema/node.cue) builds on the Mac instead: `build-local` bakes each service as an OCI archive on a
+# persistent buildx docker-container builder, before any tunnel is open, and `push-built` pushes the archives with crane through
+# the tunnel's registry port, the same tags, the same lost-image check and retry (a digest of an app's first local build differs from its node-built one: another BuildKit, so its Deployments roll once). The node builds nothing.
 
 use scratch.nu
 use layout.nu
@@ -48,6 +52,156 @@ def failed-step [output: string]: nothing -> string {
 def buildx-hint [output: string]: nothing -> string {
 	if not ($output =~ 'PROTOCOL_ERROR|431 \(Request Header Fields Too Large\)|Request Header Field') { return "" }
 	$"\nthe session between buildx and the buildkitd broke: the Dockerfile's COPY sources travel as header values and a buildx built with Go 1.27 caps them at 500. buildx here: (buildx-binary), see node/README.md \(pin aqua:docker/buildx@0.39.1\)."
+}
+
+# Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to
+# `<registry>/<repo>:<tag>`. Answers [{svc, repo, digest}], the digest being the one crane reports for what it pushed.
+def push-archives [out: string, registry: string, items: list, tag: string]: nothing -> list {
+	# a loop, not `each`: an error raised in a closure reaches the caller as "Eval block failed", without its message
+	mut pushed = []
+	for i in $items {
+		let layout = ($out | path join $i.svc)
+		mkdir $layout
+		^tar -xf ($out | path join $"($i.svc).tar") -C $layout
+		let r = (^crane push --insecure $layout $"($registry)/($i.repo):($tag)" | complete)
+		if $r.exit_code != 0 { error make {msg: $"crane push of ($i.repo) to the node's registry failed: ($r.stderr | str trim)"} }
+		let digest = ($"($r.stdout)($r.stderr)" | lines | each {|l| $l | parse --regex '@(?<d>sha256:[0-9a-f]{64})' | get -o d.0 } | compact | last)
+		$pushed = ($pushed | append {svc: $i.svc, repo: $i.repo, digest: $digest})
+	}
+	$pushed
+}
+
+# What a build answers: {<svc>: {tag, digest}} from [{svc, repo, digest}], the database's tag being its Postgres major (CloudNativePG reads
+# it as one), every other service's `tag`.
+def built-record [built: list, registry: string, tag: string]: nothing -> record {
+	$built | each {|b|
+		let final = if $b.svc == "database" { render database-tag $registry $b.repo $b.digest } else { $tag }
+		[$b.svc {tag: $final, digest: $b.digest}]
+	} | into record
+}
+
+# The folder the local builder's docker config lives in: stable, so the builder (its container and its layer cache) outlives a release.
+def local-home []: nothing -> string {
+	$env.PRONTO_NODE_BUILD_HOME? | default ($env.XDG_CACHE_HOME? | default ($env.HOME | path join ".cache") | path join "pronto-node-build")
+}
+
+# The name of the persistent local builder.
+const local_builder = "pronto-node-build"
+
+# The BuildKit the builder runs, pinned (the node's own is v0.29): a moving tag would move every digest.
+const local_buildkit = "moby/buildkit:v0.29.0@sha256:0039c1d47e8748b5afea56f4e85f14febaf34452bd99d9552d2daa82262b5cc5"
+
+# `body` run with the local buildx builder (a `docker-container` builder on the current docker context, created when missing, and kept):
+# `{|builder| ... }`. The docker config is the engine's own (the pinned buildx plugin), with the registry credentials helper of the
+# user's own config and the current context's daemon, so nothing of it is left in ~/.docker.
+export def with-local-builder [platform: string, body: closure]: nothing -> any {
+	let plugin = (buildx-binary)
+	let home = (local-home)
+	let config = ($home | path join docker)
+	mkdir ($config | path join cli-plugins)
+	# Two releases on one Mac share this folder: the link is made only when it differs, through a temp name and an atomic `mv`.
+	let link = ($config | path join cli-plugins docker-buildx)
+	if (try { ^readlink $link | str trim } catch { "" }) != $plugin {
+		let tmp = $"($link).(random chars --length 8)"
+		^ln -s $plugin $tmp
+		^mv -f $tmp $link
+	}
+	# the daemon the current context names, read before DOCKER_CONFIG moves; a DOCKER_HOST already set wins
+	let ctx = if ($env.DOCKER_HOST? | is-not-empty) { {} } else {
+		let h = (^docker context inspect --format '{{.Endpoints.docker.Host}}' | complete)
+		if $h.exit_code == 0 and ($h.stdout | str trim | is-not-empty) { {DOCKER_HOST: ($h.stdout | str trim)} } else { {} }
+	}
+	# base images pull with the user's credentials helper, never with a secret copied here
+	let mine = ($env.DOCKER_CONFIG? | default ($env.HOME | path join ".docker") | path join config.json)
+	if not ($config | path join config.json | path exists) and ($mine | path exists) {
+		let c = (try { open $mine } catch { {} })
+		let tmp = ($config | path join $"config.json.(random chars --length 8)")
+		mut keep = {}
+		for k in [credsStore credHelpers] { if ($c | get -o $k) != null { $keep = ($keep | insert $k ($c | get $k)) } }
+		$keep | to json | save -f $tmp
+		^mv -f $tmp ($config | path join config.json)
+	}
+	with-env ({DOCKER_CONFIG: $config} | merge $ctx) {
+		let v = (^docker buildx version | complete)
+		if $v.exit_code != 0 { error make {msg: $"docker buildx does not run with ($plugin): ($v.stderr | str trim)"} }
+		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin), building here"
+		let up = (^docker buildx inspect $local_builder --bootstrap | complete)
+		let up = if $up.exit_code == 0 { $up } else {
+			# a builder whose daemon is gone is dropped before it is made again (its failure is no matter); another release may make it
+			# at the same moment: an existing instance is there, which is what is wanted
+			do { ^docker buildx rm $local_builder } | complete | ignore
+			let c = (^docker buildx create --name $local_builder --driver docker-container --driver-opt $"image=($local_buildkit)" | complete)
+			if $c.exit_code != 0 and not ($c.stderr | str contains "existing instance") { error make {msg: $"docker buildx create of the local builder ($local_builder) failed: ($c.stderr | str trim); the Mac needs a running Docker daemon \(colima, Docker Desktop\)"} }
+			let again = (^docker buildx inspect $local_builder --bootstrap | complete)
+			if $again.exit_code != 0 { error make {msg: $"the local builder ($local_builder) does not start: ($again.stderr | str trim)"} }
+			$again
+		}
+		let have = ($up.stdout | lines | where {|l| $l starts-with "Platforms:" } | each {|l| $l | str replace "Platforms:" "" | split row "," | each {|p| $p | str trim } } | flatten)
+		if $platform not-in $have { error make {msg: $"the local builder ($local_builder) builds for ($have | str join ', '), not ($platform): the node runs ($platform), so a Mac without its emulation cannot build for it here"} }
+		do $body $local_builder
+	}
+}
+
+# `build.builder: "local"`: builds the services' images here, as OCI archives, and pushes nothing (`push-built` does). Answers what the
+# push needs: {work, out, base}: the scratch folder (`discard-local` removes it), the archives' folder and the database's base the stage
+# copies onto (or null). Run before any tunnel or registry lease: a slow build holds neither.
+export def build-local [app_dir: string, node: record, services: list<string>, tag: string]: nothing -> record {
+	let app = $node.name
+	let host = $node.build.registry.host
+	let odd = ($services | where {|s| not ($s =~ '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$') })
+	if ($odd | is-not-empty) { error make {msg: $"a build's targets are service names: ($odd | length) of them are not \(lowercase letters, digits and '-'\)"} }
+	let dir = ($app_dir | path expand)
+	let work = (mktemp -d --tmpdir-path (scratch temp-dir) node-build.XXXXXX | str trim | path expand)
+	try {
+		let staged = ($work | path join app)
+		let count = (stage-context $dir $work $staged $node.build.include)
+		verify-door-guard $staged $services
+		let kib = (^du -sk $staged | split row "\t" | first | into int)
+		print $"node: (stamp) build context: ($count) files, ($kib) KiB"
+		let compose = (render compose-run $staged --profile "*" config)
+		if $compose.exit_code != 0 { error make {msg: $"docker compose config failed in ($dir): ($compose.stderr | str trim)"} }
+		runtime release-tree $compose.stdout | save -f ($work | path join release.compose.yaml)
+		let out = ($work | path join oci)
+		mkdir $out
+		let sets = ($services | each {|s| ["--set" $"($s).tags=($host)/($app)-($s):($tag)" "--set" $"($s).output=type=oci,dest=($out)/($s).tar"] } | flatten)
+		with-local-builder $node.environment.platform {|builder|
+			with-env {SOURCE_DATE_EPOCH: "0"} {
+				let r = (do { cd $staged; open --raw ($work | path join release.compose.yaml) | ^docker buildx bake -f - --builder $builder --provenance=false --progress=plain $"--allow=fs.read=($staged)" $"--allow=fs.write=($out)" --set $"*.platform=($node.environment.platform)" ...$sets -- ...$services } | complete)
+				if $r.exit_code != 0 { error make {msg: $"docker buildx bake on the local builder failed:\n(($r.stdout + $r.stderr) | lines | last 40 | str join (char nl))(failed-step ($r.stdout + $r.stderr))(buildx-hint ($r.stdout + $r.stderr))"} }
+			}
+		}
+		{work: $work, out: $out, base: (if "database" in $services { $compose.stdout | render database-base } else { null })}
+	} catch {|e|
+		rm -rf $work
+		error make $e.raw
+	}
+}
+
+# The scratch folder of a local build, removed (a null build has none).
+export def discard-local [built: any] {
+	if $built != null { rm -rf $built.work }
+}
+
+# Pushes what `build-local` built to the node's registry (through the tunnel's `fwd.registry`), tagged `tag`: crane push per service, the
+# database's base copied beside them, then each pushed manifest, config and layer asked of the registry (PRONTO-1868: a stale blob cache takes a
+# reproducible push as already there). The first miss restarts the registry (`lease` is this release's own) and pushes once more. Answers
+# {<svc>: {tag, digest}}, as `images` does.
+export def push-built [built: record, node: record, fwd: record, services: list<string>, tag: string, lease: string = ""]: nothing -> record {
+	let app = $node.name
+	let registry = $"127.0.0.1:($fwd.registry)"
+	mut result = {}
+	for attempt in 1..2 {
+		let pushed = (push-archives $built.out $registry ($services | each {|s| {svc: $s, repo: $"($app)-($s)"} }) $tag)
+		let lost = (registry lost-images $registry ($pushed | each {|p| {repo: $p.repo, digest: $p.digest} }))
+		if ($lost | is-empty) { $result = (built-record $pushed $registry $tag); break }
+		let names = ($lost | each {|i| $"($i.repo)@($i.digest)" } | str join ", ")
+		if $attempt == 2 { error make {msg: $"registry lost ($names): it still does not serve them after a restart and a second push, so nothing is rolled out"} }
+		print -e $"node: (stamp) registry lost ($names) \(a stale blob cache\): restarting the registry and pushing again"
+		let why = (registry restart-alone $node.build $lease)
+		if $why != "" { error make {msg: $"registry lost ($names): ($why)"} }
+	}
+	# The primary runs the database's base where the stage only copies files onto it (PRONTO-615).
+	if $built.base == null { $result } else { $result | insert "database-base" (render database-base-copy $built.base $app $registry) }
 }
 
 # `body` run with a remote builder at the node's buildkitd, given its name: `{|builder| ... }`. The builder
@@ -252,11 +406,7 @@ export def images [app_dir: string, node: record, fwd: record, services: list<st
 			}
 		}
 		let digests = (open $meta)
-		let built = ($services | each {|s|
-			let digest = ($digests | get $s | get "containerimage.digest")
-			let final = if $s == "database" { render database-tag $"127.0.0.1:($fwd.registry)" $"($app)-($s)" $digest } else { $tag }
-			[$s {tag: $final, digest: $digest}]
-		} | into record)
+		let built = (built-record ($services | each {|s| {svc: $s, repo: $"($app)-($s)", digest: ($digests | get $s | get "containerimage.digest")} }) $"127.0.0.1:($fwd.registry)" $tag)
 		# The primary runs the database's base where the stage only copies files onto it (PRONTO-615): the image
 		# CloudNativePG recreates the instance for then never moves with the app's SQL.
 		let base = if "database" in $services { $compose.stdout | render database-base } else { null }
@@ -335,16 +485,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 		}
 		let pushed = (tenant with-registry-forward $push_kubeconfig {|port|
 			let registry = $"127.0.0.1:($port)"
-			let built = ($services | each {|svc|
-				let layout = ($out | path join $svc)
-				mkdir $layout
-				^tar -xf ($out | path join $"($svc).tar") -C $layout
-				let repo = $"($ns)/($app)-($svc)"
-				let r = (^crane push --insecure $layout $"($registry)/($repo):($tag)" | complete)
-				if $r.exit_code != 0 { error make {msg: $"crane push of ($repo) to the node's registry failed: ($r.stderr | str trim)"} }
-				let digest = ($"($r.stdout)($r.stderr)" | lines | each {|l| $l | parse --regex '@(?<d>sha256:[0-9a-f]{64})' | get -o d.0 } | compact | last)
-				{svc: $svc, repo: $repo, digest: $digest}
-			})
+			let built = (push-archives $out $registry ($services | each {|svc| {svc: $svc, repo: $"($ns)/($app)-($svc)"} }) $tag)
 			# The approved base, the engine's own ref, copied to the tenant's path under its Postgres major, and read back at the digest the engine approved.
 			let base_pushed = if $approved_base == null { null } else {
 				let repo = $"($ns)/($app)-database-base"
@@ -359,10 +500,7 @@ export def tenant-images [app_dir: string, node: record, services: list<string>,
 				let names = ($lost | each {|i| $"($i.repo)@($i.digest)" } | str join ", ")
 				error make {msg: $"registry lost ($names) after the push: a tenant's release cannot restart the registry, so nothing is rolled out; publish again"}
 			}
-			let result = ($built | each {|b|
-				let final = if $b.svc == "database" { render database-tag $registry $b.repo $b.digest } else { $tag }
-				[$b.svc {tag: $final, digest: $b.digest}]
-			} | into record)
+			let result = (built-record $built $registry $tag)
 			if $base_pushed == null { $result } else { $result | insert "database-base" {tag: $base_pushed.major, digest: $base_pushed.digest} }
 		})
 		$pushed
