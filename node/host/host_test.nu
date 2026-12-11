@@ -52,6 +52,7 @@ def main [] {
 	test_check_lists_the_image_cron_files_to_retire
 	test_apply_retires_the_image_cron_files_and_a_second_run_finds_none
 	test_a_path_no_longer_listed_is_moved_back
+	test_a_link_is_never_retired_and_a_retired_copy_is_never_overwritten
 	print "\nAll node host tests passed."
 }
 
@@ -1047,6 +1048,38 @@ def test_a_path_no_longer_listed_is_moved_back [] {
 		let e = (try { apply (defaults) --root $root; "applied" } catch {|e| $e.msg })
 		assert str contains $e "exists again"
 		assert equal (open --raw ($root + "/etc/cron.hourly/free")) "#!/bin/sh\nnew\n"
+	}
+	rm -rf $dir
+}
+
+def test_a_link_is_never_retired_and_a_retired_copy_is_never_overwritten [] {
+	print "test a symlink is refused, a held retired copy is never overwritten, and a retired link is listed and restored..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = (cron-root $dir)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (defaults) --root $root | ignore
+		^ln -s /usr/bin/true ($root + "/etc/cron.hourly/link")
+		let e = (try { apply (with-cron ["/etc/cron.hourly/link"]) --root $root; "applied" } catch {|e| $e.msg })
+		assert str contains $e "is not a plain file"
+		assert ($root + "/etc/cron.hourly/link" | path exists) "the link stays"
+		let c = (try { apply (with-cron ["/etc/cron.hourly/link"]) --root $root --check; "checked" } catch {|e| $e.msg })
+		assert str contains $c "is not a plain file"
+		rm -f ($root + "/etc/cron.hourly/link")
+		# A retired copy already held: refused, both files stay.
+		apply (with-cron ["/etc/cron.hourly/free"]) --root $root | ignore
+		"#!/bin/sh\nagain\n" | save --raw ($root + "/etc/cron.hourly/free")
+		let h = (try { apply (with-cron ["/etc/cron.hourly/free"]) --root $root; "applied" } catch {|e| $e.msg })
+		assert str contains $h "a retired copy is already at"
+		assert equal (open --raw ($root + "/etc/cron.hourly/free")) "#!/bin/sh\nagain\n"
+		assert equal (open --raw ($root + "/var/lib/pronto/retired/etc/cron.hourly/free")) "#!/bin/sh\nsync\n"
+		rm -f ($root + "/etc/cron.hourly/free")
+		# A link that is somehow in the retired folder is still seen and moved back.
+		^ln -s /usr/bin/true ($root + "/var/lib/pronto/retired/etc/cron.hourly/odd")
+		let d = (apply (with-cron ["/etc/cron.hourly/free"]) --root $root --check)
+		assert (($d | where {|x| $x | str contains "odd is retired but the host no longer lists it"} | length) == 1)
+		apply (with-cron ["/etc/cron.hourly/free"]) --root $root | ignore
+		assert (($root + "/etc/cron.hourly/odd" | path type) == "symlink") "the link is restored"
 	}
 	rm -rf $dir
 }

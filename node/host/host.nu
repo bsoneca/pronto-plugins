@@ -224,17 +224,24 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 	let listed = ($host.imageCron?.remove? | default [])
 	for p in $listed {
 		let path = $root + $p
-		let there = ((must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes")
+		let there = ((must (sh $node $"if [ -e '($path)' ] || [ -L '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes")
 		if not $there { continue }
 		let to = $root + $retired_dir + $p
+		# Only a plain file is retired: a link or a folder could not be told apart from a file when it is moved back.
+		let plain = (sh $node $"[ -f '($path)' ] && [ ! -L '($path)' ]")
+		if $plain.exit_code == 255 { error make {msg: $"node-host: checking ($path): ($plain.stderr | str trim)"} }
+		if $plain.exit_code != 0 { error make {msg: $"node-host: ($path) is not a plain file: it is not retired"} }
+		# An earlier retired copy is never overwritten.
+		let held = ((must (sh $node $"if [ -e '($to)' ] || [ -L '($to)' ]; then echo yes; fi") $"looking for ($to)" | str trim) == "yes")
+		if $held { error make {msg: $"node-host: ($path) cannot be retired: a retired copy is already at ($to)"} }
 		$drift = ($drift | append $"($path) is an image cron file the host retires")
 		print $"drift: ($path) is an image cron file the host retires"
 		if not $check {
-			must (sh $node $"mkdir -p '($to | path dirname)' && mv -f '($path)' '($to)'") $"retiring ($path)" | ignore
+			must (sh $node $"mkdir -p '($to | path dirname)' && mv -n '($path)' '($to)'") $"retiring ($path)" | ignore
 			print $"retired ($path) to ($to)"
 		}
 	}
-	let kept = (must (sh $node $"if [ -d '($root + $retired_dir)/etc' ]; then find '($root + $retired_dir)/etc' -mindepth 2 -maxdepth 2 -type f; fi") "listing the retired cron files" | split row "\n" | where {|l| $l != ""})
+	let kept = (must (sh $node $"if [ -d '($root + $retired_dir)/etc' ]; then find '($root + $retired_dir)/etc' -mindepth 2 -maxdepth 2 ! -type d; fi") "listing the retired cron files" | split row "\n" | where {|l| $l != ""})
 	for k in $kept {
 		let p = ($k | str replace ($root + $retired_dir) "")
 		if ($p =~ '^/etc/cron\.(hourly|daily|weekly)/[A-Za-z0-9._-]+$') and ($p not-in $listed) {
@@ -242,9 +249,10 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 			$drift = ($drift | append $"($back) is retired but the host no longer lists it")
 			print $"drift: ($back) is retired but the host no longer lists it"
 			if not $check {
-				let taken = ((must (sh $node $"if [ -e '($back)' ]; then echo yes; fi") $"looking for ($back)" | str trim) == "yes")
-				if $taken { error make {msg: $"node-host: ($back) exists again: the retired copy is kept at ($k)"} }
-				must (sh $node $"mkdir -p '($back | path dirname)' && mv '($k)' '($back)'") $"restoring ($back)" | ignore
+				# One script, so the check and the move are not two logins: nothing is overwritten.
+				let r = (sh $node $"mkdir -p '($back | path dirname)' && { [ -e '($back)' ] || [ -L '($back)' ]; } && exit 3; mv -n '($k)' '($back)'")
+				if $r.exit_code == 3 { error make {msg: $"node-host: ($back) exists again: the retired copy is kept at ($k)"} }
+				must $r $"restoring ($back)" | ignore
 				print $"restored ($back)"
 			}
 		}
