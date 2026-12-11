@@ -67,7 +67,8 @@
         "tunnelReopens": 3,
         "tokenTtlS": 3600,
         "tokenRefreshMs": 1800000,
-        "sweepGraceMs": 600000
+        "sweepGraceMs": 600000,
+        "heartbeatMs": 60000
     },
     "ghToken": {
         "keychainPrefix": "pronto-factory-gh",

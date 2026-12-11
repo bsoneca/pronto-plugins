@@ -400,14 +400,174 @@ export function reviewAllowed(review, rules = meter) {
   return typeof st.user?.username === "string" && rules.state.serviceAccounts.includes(st.user.username);
 }
 
-/** The state API route of a request: `{ name, runId? }` for `POST /v1/runs` (register), `GET|DELETE /v1/runs/<id>`, or null.
- * @returns {{ name: string, runId?: string } | null} */
+/** The state API route of a request: `{ name, runId? }` for `POST /v1/runs` (register), `GET|DELETE /v1/runs/<id>`; and the attempt routes
+ * (PRONTO-3374): `POST /v1/attempts` (open), `GET /v1/attempts/<ISSUE>` (list), `GET /v1/attempts/<ISSUE>/<n>`, `POST /v1/attempts/<ISSUE>/<n>/transition`
+ * and `/heartbeat`, `PUT|GET /v1/attempts/<ISSUE>/<n>/transcripts/<name>`; each with `{ issue, n, name? }`. Anything else is null.
+ * @returns {{ name: string, runId?: string, issue?: string, n?: number, file?: string } | null} */
 export function stateRoute(method, pathname, rules = meter) {
   const m = String(method).toUpperCase();
   if (pathname === "/v1/runs") return m === "POST" ? { name: "register" } : null;
+  if (pathname === "/v1/attempts") return m === "POST" ? { name: "attemptOpen" } : null;
+  const a = /^\/v1\/attempts\/([^/]+)(?:\/([0-9]{1,9})(?:\/(transition|heartbeat|transcripts\/([^/]+)))?)?$/.exec(pathname);
+  if (a) {
+    if (!new RegExp(rules.state.registration.issue).test(a[1])) return null;
+    const issue = a[1];
+    if (a[2] === undefined) return m === "GET" ? { name: "attemptList", issue } : null;
+    const n = Number(a[2]);
+    if (a[3] === undefined) return m === "GET" ? { name: "attemptGet", issue, n } : null;
+    if (a[3] === "transition") return m === "POST" ? { name: "attemptTransition", issue, n } : null;
+    if (a[3] === "heartbeat") return m === "POST" ? { name: "attemptHeartbeat", issue, n } : null;
+    if (!new RegExp(rules.attempts.transcripts.name).test(a[4])) return null;
+    if (m === "PUT") return { name: "transcriptPut", issue, n, file: a[4] };
+    if (m === "GET") return { name: "transcriptGet", issue, n, file: a[4] };
+    return null;
+  }
   const x = /^\/v1\/runs\/([^/]+)$/.exec(pathname);
   if (!x || !new RegExp(rules.state.registration.runId).test(x[1])) return null;
   if (m === "GET") return { name: "status", runId: x[1] };
   if (m === "DELETE") return { name: "remove", runId: x[1] };
   return null;
+}
+
+// --- The attempt ledger (PRONTO-3374; facts in meter.cue `attempts`) ---
+
+/** Whether an attempt in state `s` may still move (it is not terminal). */
+export const attemptActive = (s, rules = meter) => rules.attempts.active.includes(s);
+
+/**
+ * Whether an attempt may move from `from` to `to`: `{ ok: true }`, or `{ ok: false, status: 409, error }` (a state the table has no move for, a
+ * terminal state's every move, a move to the same state, or a state the table does not know). Terminal states are final.
+ */
+export function attemptMove(from, to, rules = meter) {
+  const t = rules.attempts.transitions;
+  const known = (s) => typeof s === "string" && Object.hasOwn(t, s);
+  if (!known(from) || !known(to)) return { ok: false, status: 400, error: errorBody("invalid_request_error", "unknown attempt state") };
+  if (t[from].includes(to)) return { ok: true };
+  const why = rules.attempts.terminal.includes(from) ? `the attempt is ${from}, which is final` : `an attempt cannot move from ${from} to ${to}`;
+  return { ok: false, status: 409, error: errorBody("invalid_request_error", why) };
+}
+
+/** The terminal state a finished run's exit code means (`attempts.exitStates`; any other exit is `otherExit`). */
+export function exitState(exit, rules = meter) {
+  const a = rules.attempts;
+  return Object.hasOwn(a.exitStates, String(exit)) ? a.exitStates[String(exit)] : a.otherExit;
+}
+
+/** Whether an active attempt last seen at `seen` (ISO) has gone `staleAfterS` without a sign of life at `now`; one with no `seen` is stale. */
+export function attemptStale(seen, now, rules = meter) {
+  const t = Date.parse(seen ?? "");
+  return !Number.isFinite(t) || Date.parse(now) - t > rules.attempts.staleAfterS * 1000;
+}
+
+const bad = (m) => ({ ok: false, status: 400, error: errorBody("invalid_request_error", m) });
+
+/**
+ * An attempt opening, validated: `{ runId, issue, kind, capUsd }` -> `{ ok: true, attempt }` or `{ ok: false, status: 400, error }`.
+ * @returns {{ ok: boolean, status?: number, error?: any, attempt?: { runId: string, issue: string, kind: string, capUsd: number } }}
+ */
+export function validateAttemptOpen(body, rules = meter) {
+  const r = rules.state.registration;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return bad("body must be an object");
+  if (typeof body.issue !== "string" || !new RegExp(r.issue).test(body.issue)) return bad("issue is not valid");
+  if (typeof body.runId !== "string" || !new RegExp(r.runId).test(body.runId)) return bad("runId is not valid");
+  if (typeof body.kind !== "string" || !rules.attempts.kinds.includes(body.kind)) return bad("kind is not valid");
+  if (typeof body.capUsd !== "number" || !Number.isFinite(body.capUsd) || body.capUsd <= 0 || body.capUsd > r.maxCapUsd) return bad(`capUsd must be a number above 0 and at most ${r.maxCapUsd}`);
+  return { ok: true, attempt: { runId: body.runId, issue: body.issue, kind: body.kind, capUsd: body.capUsd } };
+}
+
+/**
+ * An attempt's move, validated: `{ to, session?, exit?, reason?, pr?, head?, pushedHead?, claudeCostUsd?, claudeStarted?, cpuSec?, gibSec? }` ->
+ * `{ ok: true, to, fields }` (the fields it carries, by their ledger column names) or `{ ok: false, status: 400, error }`. A move to `failed` or
+ * `stopped` must say why (`reason`).
+ * @returns {{ ok: boolean, status?: number, error?: any, to?: string, fields?: Record<string, string | number | null> }}
+ */
+export function validateAttemptMove(body, rules = meter) {
+  const a = rules.attempts;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return bad("body must be an object");
+  if (typeof body.to !== "string" || !Object.hasOwn(a.transitions, body.to)) return bad("to is not an attempt state");
+  const fields = {};
+  const str = (k, col, max, re) => {
+    if (body[k] === undefined || body[k] === null) return null;
+    if (typeof body[k] !== "string" || body[k].length > max || (re && !re.test(body[k]))) return `${k} is not valid`;
+    fields[col] = body[k];
+    return null;
+  };
+  const num = (k, col, { int = false, min = 0, max = Number.MAX_SAFE_INTEGER } = {}) => {
+    if (body[k] === undefined || body[k] === null) return null;
+    const v = body[k];
+    if (typeof v !== "number" || !Number.isFinite(v) || (int && !Number.isInteger(v)) || v < min || v > max) return `${k} is not valid`;
+    fields[col] = v;
+    return null;
+  };
+  const sha = new RegExp(a.fields.sha);
+  const errs = [
+    str("reason", "reason", a.fields.reason),
+    str("session", "session", a.fields.session),
+    str("head", "head", a.fields.session, sha),
+    str("pushedHead", "pushed_head", a.fields.session, sha),
+    num("exit", "exit", { int: true, max: 255 }),
+    num("pr", "pr", { int: true, min: 1 }),
+    num("claudeCostUsd", "claude_cost_usd", { max: rules.state.registration.maxCapUsd }),
+    num("claudeStarted", "claude_started", { int: true, max: 1 }),
+    num("cpuSec", "cpu_sec"),
+    num("gibSec", "gib_sec"),
+  ].filter((e) => e !== null);
+  if (errs.length) return bad(errs[0]);
+  if (a.reasonRequired.includes(body.to) && typeof body.reason !== "string") return bad(`a move to ${body.to} must say why (reason)`);
+  return { ok: true, to: body.to, fields };
+}
+
+/**
+ * Whether a transcript of `bytes` named `name` may be stored beside `existing` (`{ name: bytes }`, the attempt's files so far): `{ ok: true }` or
+ * `{ ok: false, status, error }` (400 name, 413 too large, a new file past `maxFiles` or the attempt's total past `maxTotalBytes`, 507 when the folder of every
+ * run (`stored` bytes, this attempt's own files included) would pass `storeBytes`). Replacing a file counts the new size, not the old.
+ */
+export function transcriptAllowed(name, bytes, existing = {}, rules = meter, stored = 0) {
+  const t = rules.attempts.transcripts;
+  if (typeof name !== "string" || !new RegExp(t.name).test(name)) return { ok: false, status: 400, error: errorBody("invalid_request_error", "the transcript name is not valid") };
+  if (!Number.isFinite(bytes) || bytes < 0) return { ok: false, status: 400, error: errorBody("invalid_request_error", "the transcript has no size") };
+  if (bytes > t.maxBytes) return { ok: false, status: 413, error: errorBody("request_too_large", `a transcript may be at most ${t.maxBytes} bytes`) };
+  const others = Object.entries(existing).filter(([n]) => n !== name);
+  if (!Object.hasOwn(existing, name) && others.length >= t.maxFiles) return { ok: false, status: 413, error: errorBody("request_too_large", `an attempt may hold at most ${t.maxFiles} transcripts`) };
+  if (others.reduce((s, [, b]) => s + b, 0) + bytes > t.maxTotalBytes) return { ok: false, status: 413, error: errorBody("request_too_large", `an attempt's transcripts may total at most ${t.maxTotalBytes} bytes`) };
+  if (stored - (existing[name] ?? 0) + bytes > t.storeBytes) return { ok: false, status: 507, error: errorBody("api_error", `the meter's transcript store is full (${t.storeBytes} bytes)`) };
+  return { ok: true };
+}
+
+/** FNV-1a over the UTF-16 code units, as 8 hex digits: a short, deterministic tag for a name (a collision costs one overwritten transcript, never a wrong read). */
+const tag = (text) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16).padStart(8, "0");
+};
+
+/**
+ * The transcript name a file of a run's transcript folder is stored under: its path relative to the folder, `/` written `__` and any character
+ * outside the name's set `_`, then `-` and a tag of the whole original path, so two paths that read alike (`a/b` and `a__b`, `a b` and `a_b`, two long
+ * tails) never share a name. A readable part longer than `nameMax` less the tag keeps its end (the file's own name). Null when nothing is left of the path.
+ * @param {string} rel
+ */
+export function transcriptNameOf(rel, rules = meter) {
+  const t = rules.attempts.transcripts;
+  const re = new RegExp(t.name);
+  const parts = String(rel).split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  const room = t.nameMax - 9;
+  let readable = parts.join("__").replace(/[^A-Za-z0-9._-]/g, "_");
+  if (readable.length > room) readable = readable.slice(readable.length - room);
+  readable = readable.replace(/^[^A-Za-z0-9]+/, "");
+  const name = `${readable === "" ? "t" : readable}-${tag(parts.join("/"))}`;
+  return re.test(name) ? name : null;
+}
+
+/**
+ * Which finished attempts' transcript folders to delete (`transcripts.retainDays`, `retainAttempts`): of `finished` (`{ runId, ended }`, ISO), those that ended
+ * more than `retainDays` before `now`, and those past the newest `retainAttempts`. Returns the run ids.
+ * @param {{ runId: string, ended: string }[]} finished @param {string} now
+ */
+export function transcriptsToDelete(finished, now, rules = meter) {
+  const t = rules.attempts.transcripts;
+  const cutoff = Date.parse(now) - t.retainDays * 86_400_000;
+  const newest = [...finished].filter((f) => f.runId).sort((a, b) => (a.ended < b.ended ? 1 : a.ended > b.ended ? -1 : 0));
+  return newest.filter((f, i) => i >= t.retainAttempts || !(Date.parse(f.ended) >= cutoff)).map((f) => f.runId);
 }

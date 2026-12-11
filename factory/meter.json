@@ -27,6 +27,75 @@
             }
         ]
     },
+    "attempts": {
+        "kinds": [
+            "implement",
+            "fix",
+            "review"
+        ],
+        "initial": "open",
+        "active": [
+            "open",
+            "running",
+            "publishing"
+        ],
+        "terminal": [
+            "closed",
+            "stopped",
+            "failed"
+        ],
+        "transitions": {
+            "open": [
+                "running",
+                "stopped",
+                "failed"
+            ],
+            "running": [
+                "publishing",
+                "closed",
+                "stopped",
+                "failed"
+            ],
+            "publishing": [
+                "closed",
+                "stopped",
+                "failed"
+            ],
+            "closed": [],
+            "stopped": [],
+            "failed": []
+        },
+        "exitStates": {
+            "0": "closed",
+            "5": "stopped",
+            "7": "stopped"
+        },
+        "otherExit": "failed",
+        "staleAfterS": 1800,
+        "reasonRequired": [
+            "failed",
+            "stopped"
+        ],
+        "takeoverExit": 6,
+        "transcripts": {
+            "nameMax": 128,
+            "name": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+            "maxBytes": 16777216,
+            "maxFiles": 64,
+            "maxTotalBytes": 67108864,
+            "retainDays": 7,
+            "retainAttempts": 8,
+            "sweepEveryS": 3600,
+            "tmpGraceS": 3600,
+            "storeBytes": 805306368
+        },
+        "fields": {
+            "reason": 2000,
+            "session": 200,
+            "sha": "^[0-9a-f]{7,64}$",
+            "body": 16384
+        }
+    },
     "bodyRules": {
         "toolType": "^([a-z][a-z0-9_]*)_[0-9]{8}$",
         "plainTypes": [
@@ -61,7 +130,7 @@
     "deploy": {
         "name": "factory-meter",
         "namespace": "pronto-factory",
-        "image": "localhost:30500/pronto-factory-meter@sha256:022f63cce010039b9af50f823e582e78c689cbcd3e5002197da6cd1fa7b5b133",
+        "image": "localhost:30500/pronto-factory-meter@sha256:72ba48da52e6f7c27dea8375ea931e03d3b01ddfd774b4984b661c4e11c09096",
         "replicas": 1,
         "uid": 1000,
         "relayPort": 8080,
@@ -70,7 +139,10 @@
             "claim": "factory-meter-state",
             "size": "1Gi",
             "mountPath": "/state",
-            "db": "/state/ledger.sqlite"
+            "db": "/state/ledger.sqlite",
+            "runsDir": "/state/runs",
+            "sizeGi": 1,
+            "headroomMi": 256
         },
         "claudeSecret": {
             "name": "claude-oauth",

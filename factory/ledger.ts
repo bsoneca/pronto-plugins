@@ -5,6 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
+import { attemptActive, attemptMove, attemptStale, meter as meterRules } from "./meter.js";
 import { dayOf, fallbackHopsOf, keysIn, ledgerRow, perMergedPr, promptOf, reflogBranchAt, rowsOf, splitSpendByToolKeys, summarise, summariseCompute, toolCallKeysOf } from "./ledger.js";
 
 const HOME = Deno.env.get("HOME") ?? "";
@@ -231,6 +232,13 @@ export function open(path: string): DatabaseSync {
   if (!attCols.includes("gib_sec")) db.exec("ALTER TABLE attempts ADD COLUMN gib_sec REAL");
   if (!attCols.includes("pushed_head")) db.exec("ALTER TABLE attempts ADD COLUMN pushed_head TEXT");
   if (!attCols.includes("claude_started")) db.exec("ALTER TABLE attempts ADD COLUMN claude_started INTEGER");
+  // The meter's attempt ledger (PRONTO-3374): the state an attempt is in, the run it belongs to, and its last sign of life. A row with no `state`
+  // is an attempt the Mac recorded, whole. One active attempt per issue: a unique partial index, so a second open cannot be written at all.
+  for (const [col, type] of [["state", "TEXT"], ["run_id", "TEXT"], ["seen", "TEXT"]]) {
+    if (!attCols.includes(col)) db.exec(`ALTER TABLE attempts ADD COLUMN ${col} ${type}`);
+  }
+  db.exec("DROP INDEX IF EXISTS attempts_one_active");
+  db.exec(`CREATE UNIQUE INDEX attempts_one_active ON attempts (key) WHERE state IN (${meterRules.attempts.active.map((s: string) => `'${s}'`).join(", ")})`);
   lock(path);
   return db;
 }
@@ -782,3 +790,119 @@ export async function main(args: string[]): Promise<number> {
 }
 
 if (import.meta.main) Deno.exit(await main(Deno.args));
+
+
+// --- The attempt ledger (PRONTO-3374): the meter's attempts, with the run lock. Transitions are meter.js `attemptMove` (facts in meter.cue). ---
+
+export interface AttemptRow {
+  key: string; n: number; kind: string; state: string | null; runId: string | null; started: string; ended: string | null; capUsd: number;
+  claudeCostUsd: number | null; session: string | null; exit: number | null; reason: string | null; pr: number | null; head: string | null;
+  pushedHead: string | null; cpuSec: number | null; gibSec: number | null; claudeStarted: number | null; seen: string | null;
+}
+
+const ATTEMPT_COLS = "key, n, kind, state, run_id, started, ended, cap_usd, claude_cost_usd, session, exit, reason, pr, head, pushed_head, cpu_sec, gib_sec, claude_started, seen";
+
+type AttemptSql = Record<string, string | number | null>;
+const attemptOf = (r: AttemptSql): AttemptRow => ({
+  key: r.key as string, n: Number(r.n), kind: r.kind as string, state: r.state as string | null, runId: r.run_id as string | null, started: r.started as string,
+  ended: r.ended as string | null, capUsd: Number(r.cap_usd), claudeCostUsd: r.claude_cost_usd === null ? null : Number(r.claude_cost_usd), session: r.session as string | null,
+  exit: r.exit === null ? null : Number(r.exit), reason: r.reason as string | null, pr: r.pr === null ? null : Number(r.pr), head: r.head as string | null,
+  pushedHead: r.pushed_head as string | null, cpuSec: r.cpu_sec === null ? null : Number(r.cpu_sec), gibSec: r.gib_sec === null ? null : Number(r.gib_sec),
+  claudeStarted: r.claude_started === null ? null : Number(r.claude_started), seen: r.seen as string | null,
+});
+
+export function getAttempt(db: DatabaseSync, key: string, n: number): AttemptRow | null {
+  const r = db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE key = ? AND n = ? ORDER BY kind LIMIT 1`).get(key, n) as AttemptSql | undefined;
+  return r ? attemptOf(r) : null;
+}
+
+/** Every attempt of an issue, oldest first (the Mac's rows too). */
+export function listAttempts(db: DatabaseSync, key: string): AttemptRow[] {
+  return (db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE key = ? ORDER BY started, n`).all(key) as AttemptSql[]).map(attemptOf);
+}
+
+/** The issue's active attempt (open, running or publishing), or null. */
+export function activeAttempt(db: DatabaseSync, key: string): AttemptRow | null {
+  const r = db.prepare(`SELECT ${ATTEMPT_COLS} FROM attempts WHERE key = ? AND state IN (${meterRules.attempts.active.map(() => "?").join(", ")})`).get(key, ...meterRules.attempts.active) as AttemptSql | undefined;
+  return r ? attemptOf(r) : null;
+}
+
+/**
+ * Opens an attempt for an issue: the run lock. `opened` with the new row (state `open`, number one past the issue's highest); `held` with the active attempt
+ * when one is there and not stale. An active attempt that has gone `staleAfterS` without a sign of life is ended `failed` (the controller that held it is
+ * gone) and the new one opens: `takenOver` carries its number, and the old attempt's run is marked stopped at once, so the relay refuses its calls (402) and a
+ * controller that is only slow aborts its live phase. An open for the run that already holds the issue's lock is `same` (a retry after a lost answer), with the
+ * existing row. The unique partial index is the last word: a clash it raises is `held` too.
+ */
+export function openAttempt(
+  db: DatabaseSync, a: { issue: string; kind: string; runId: string; capUsd: number }, now: string,
+): { result: "opened"; attempt: AttemptRow; takenOver: number | null } | { result: "held"; attempt: AttemptRow } | { result: "same"; attempt: AttemptRow } {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    let takenOver: number | null = null;
+    const held = activeAttempt(db, a.issue);
+    if (held) {
+      if (held.runId === a.runId) {
+        db.exec("ROLLBACK");
+        return { result: "same", attempt: held };
+      }
+      if (!attemptStale(held.seen ?? held.started, now)) {
+        db.exec("ROLLBACK");
+        return { result: "held", attempt: held };
+      }
+      db.prepare("UPDATE attempts SET state = 'failed', ended = ?, seen = ?, exit = COALESCE(exit, ?), reason = ? WHERE key = ? AND n = ? AND kind = ?")
+        .run(now, now, meterRules.attempts.takeoverExit, `ended by the meter: no sign of life for ${meterRules.attempts.staleAfterS} s (the controller is gone)`, held.key, held.n, held.kind);
+      if (held.runId) markStopped(db, held.runId, `attempt ${held.n} lost its lock: no sign of life`, now);
+      takenOver = held.n;
+    }
+    const next = Number((db.prepare("SELECT MAX(n) AS n FROM attempts WHERE key = ?").get(a.issue) as { n: number | null }).n ?? 0) + 1;
+    db.prepare("INSERT INTO attempts (key, n, kind, started, ended, cap_usd, state, run_id, seen) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?)")
+      .run(a.issue, next, a.kind, now, a.capUsd, meterRules.attempts.initial, a.runId, now);
+    db.exec("COMMIT");
+    return { result: "opened", attempt: getAttempt(db, a.issue, next) as AttemptRow, takenOver };
+  } catch (e) {
+    try { db.exec("ROLLBACK"); } catch { /* already over */ }
+    if (/UNIQUE constraint failed/.test(String((e as Error).message))) {
+      const held = activeAttempt(db, a.issue);
+      if (held) return { result: "held", attempt: held };
+    }
+    throw e;
+  }
+}
+
+/**
+ * Moves an attempt to `to` (meter.js `attemptMove`: the table's moves only, a terminal state final), setting the fields the move carries (ledger column names) and, for a
+ * terminal state, `ended`. `moved` with the row; `refused` with the move's status and error, `unknown` for no such attempt.
+ */
+export function moveAttempt(
+  db: DatabaseSync, key: string, n: number, to: string, fields: Record<string, string | number | null>, now: string,
+): { result: "moved"; attempt: AttemptRow } | { result: "refused"; status: number; error: unknown; attempt: AttemptRow } | { result: "unknown" } {
+  const have = getAttempt(db, key, n);
+  if (!have || have.state === null) return { result: "unknown" };
+  const verdict = attemptMove(have.state, to) as { ok: boolean; status?: number; error?: unknown };
+  if (!verdict.ok) return { result: "refused", status: verdict.status ?? 409, error: verdict.error, attempt: have };
+  const cols = Object.keys(fields);
+  const sets = ["state = ?", "seen = ?", ...(attemptActive(to) ? [] : ["ended = ?"]), ...cols.map((c) => `${c} = ?`)];
+  const vals: (string | number | null)[] = [to, now, ...(attemptActive(to) ? [] : [now]), ...cols.map((c) => fields[c])];
+  db.prepare(`UPDATE attempts SET ${sets.join(", ")} WHERE key = ? AND n = ? AND kind = ?`).run(...vals, key, n, have.kind);
+  return { result: "moved", attempt: getAttempt(db, key, n) as AttemptRow };
+}
+
+/** A sign of life from an active attempt's controller; false when it is not active (or unknown). */
+export function touchAttempt(db: DatabaseSync, key: string, n: number, now: string): boolean {
+  const states = meterRules.attempts.active;
+  return Number(db.prepare(`UPDATE attempts SET seen = ? WHERE key = ? AND n = ? AND state IN (${states.map(() => "?").join(", ")})`).run(now, key, n, ...states).changes) === 1;
+}
+
+/** A sign of life from the attempt holding a run (a status poll of it), when there is one. */
+export function touchRunAttempt(db: DatabaseSync, runId: string, now: string) {
+  const states = meterRules.attempts.active;
+  db.prepare(`UPDATE attempts SET seen = ? WHERE run_id = ? AND state IN (${states.map(() => "?").join(", ")})`).run(now, runId, ...states);
+}
+
+/** The finished attempts that have a run, as `{ runId, ended }`: whose transcript folders the retention sweep decides on. */
+export function finishedRuns(db: DatabaseSync): { runId: string; ended: string }[] {
+  const states = meterRules.attempts.terminal;
+  return (db.prepare(`SELECT run_id, ended FROM attempts WHERE run_id IS NOT NULL AND ended IS NOT NULL AND state IN (${states.map(() => "?").join(", ")})`).all(...states) as { run_id: string; ended: string }[])
+    .map((r) => ({ runId: r.run_id, ended: r.ended }));
+}

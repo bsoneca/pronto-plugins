@@ -5,7 +5,9 @@ import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
 import { dayOf } from "./ledger.js";
 import { meter as meterRules } from "./meter.js";
-import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps } from "./ledger.ts";
+import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps, walk } from "./ledger.ts";
+import { StateClient } from "./state.ts";
+import type { MoveFields } from "./state.ts";
 import {
   buildBrief,
   branchName,
@@ -279,7 +281,7 @@ function vmToolPathPrefix(profile: string): string {
 }
 
 /** Detects whether `kubectl ate` is available directly on macOS or must run inside the Colima VM. */
-async function resolveKubeTransport(profile: string): Promise<"host" | "colima"> {
+export async function resolveKubeTransport(profile: string): Promise<"host" | "colima"> {
   const direct = await runCmd("kubectl", ["ate", "--version"], { timeoutMs: 8000 });
   if (direct.ok) {
     const nodes = await runCmd("kubectl", ["get", "nodes", "--request-timeout=5s"], { timeoutMs: 8000 });
@@ -444,7 +446,7 @@ function startActorProxy(
 }
 
 /** `kubectl port-forward` to the meter's state port (never through the actors' route: the Mac is the controller here), up once any HTTP answer comes back. */
-function startMeterTunnel(transport: "host" | "colima", profile: string, activeProxies: Set<ProxyHandle>): Promise<ProxyHandle> {
+export function startMeterTunnel(transport: "host" | "colima", profile: string, activeProxies: Set<ProxyHandle>): Promise<ProxyHandle> {
   const port = allocateLoopbackPort();
   const d = meterRules.deploy;
   return startTunnel(transport, profile, ["-n", d.namespace, "port-forward", `svc/${d.name}`, `${port}:${meterRules.ports.state}`, "--address", "127.0.0.1"], port, async (url) => {
@@ -704,7 +706,7 @@ async function teardownActor(transport: "host" | "colima", profile: string, acto
 
 /** The controller's side of one run's key and meter registration (PRONTO-3361): the key Secret in the run-key namespace, the registration at the
  * meter's state API (through a port-forward, with a projected token of the controller's ServiceAccount) and its state, for the watcher. */
-interface MeterRun {
+export interface MeterRun {
   runId: string;
   runKey: string;
   /** What teardown still has to undo: set before the create, so a half-applied one is deleted too. */
@@ -717,7 +719,7 @@ interface MeterRun {
   token: { value: string; at: number } | null;
 }
 
-function newMeterRun(): MeterRun {
+export function newMeterRun(): MeterRun {
   return { runId: crypto.randomUUID(), runKey: newRunKey(crypto.getRandomValues(new Uint8Array(substrateCfg.runKeys.keyBytes))), secretCreated: false, registered: false, tunnel: null, tunnels: null, reopens: 0, token: null };
 }
 
@@ -734,9 +736,13 @@ async function controllerToken(transport: "host" | "colima", profile: string, mr
   return value;
 }
 
-/** One call to the meter's state API through the run's tunnel. */
-async function meterCall(transport: "host" | "colima", profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
-  if (!mr.tunnel) throw new Error("no tunnel to the meter's state API");
+/** One call to the meter's state API through the run's tunnel (a Uint8Array body is sent as it is, anything else as JSON). A run whose tunnel was closed by
+ * its teardown opens one again here: the attempt's last move is made after it. */
+export async function meterCall(transport: "host" | "colima", profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown; bytes: Uint8Array }> {
+  if (!mr.tunnel) {
+    if (!mr.tunnels) throw new Error("no tunnel to the meter's state API");
+    mr.tunnel = await startMeterTunnel(transport, profile, mr.tunnels);
+  }
   // A port-forward dies with its pod (a meter restart): reopen it, a bounded number of times.
   if (!mr.tunnel.alive()) {
     if (mr.reopens >= substrateCfg.controller.tunnelReopens || !mr.tunnels) throw new Error("the tunnel to the meter's state API is down and cannot be reopened");
@@ -745,16 +751,18 @@ async function meterCall(transport: "host" | "colima", profile: string, mr: Mete
     mr.tunnel = await startMeterTunnel(transport, profile, mr.tunnels);
   }
   const token = await controllerToken(transport, profile, mr);
+  const raw = body instanceof Uint8Array;
   const r = await fetch(`${mr.tunnel.url}${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(15_000),
+    headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": raw ? "application/octet-stream" : "application/json" } : {}) },
+    body: body === undefined ? undefined : raw ? body as unknown as BodyInit : JSON.stringify(body),
+    signal: AbortSignal.timeout(raw ? 120_000 : 15_000),
   });
-  const text = await r.text();
+  const bytes = new Uint8Array(await r.arrayBuffer());
+  const text = new TextDecoder().decode(bytes);
   let json: unknown = null;
   try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
-  return { status: r.status, json };
+  return { status: r.status, json, bytes };
 }
 
 /** Creates the run's key Secret (from stdin, never argv), opens the tunnel and registers the run with its caps. */
@@ -769,7 +777,7 @@ async function startMeterRun(
   mr.tunnels = tunnels;
   const created = await runKubectl(transport, profile, runKeySecretCreateArgs(mr.runId), { stdinText: mr.runKey, timeoutMs: 20_000 });
   if (!created.ok) throw new Error(`could not create the run key Secret: ${redactSecrets(created.stderr.trim(), [mr.runKey])}`);
-  mr.tunnel = await startMeterTunnel(transport, profile, tunnels);
+  mr.tunnel ??= await startMeterTunnel(transport, profile, tunnels);
   const body = meterRegistration({ runId: mr.runId, issue: reg.issue, key: mr.runKey, caps: reg.caps });
   mr.registered = true;
   const res = await meterCall(transport, profile, mr, "POST", "/v1/runs", body);
@@ -1543,6 +1551,20 @@ async function cmdVerifyIsolation(): Promise<number> {
   }
 }
 
+/** Uploads every transcript the host copied for an attempt (`ledger.ts walk`: each `*.jsonl`, subagents' too) to the meter, each stored under its path
+ * relative to `dir` (`/` written `__`). A file over the meter's per-file limit is skipped, not read. */
+async function uploadTranscripts(state: StateClient, dir: string) {
+  const max = meterRules.attempts.transcripts.maxBytes;
+  for await (const file of walk(dir)) {
+    const size = Deno.statSync(file).size;
+    if (size > max) {
+      console.error(`transcript ${file.slice(dir.length + 1)}: ${size} bytes is over the meter's limit (${max}); not uploaded`);
+      continue;
+    }
+    await state.putTranscript(file.slice(dir.length + 1), await Deno.readFile(file));
+  }
+}
+
 /** The one final outcome of a run, set after cleanup and the ledger record: the printed JSON, the process exit and the ledger agree. */
 type RunFinal = { code?: number; reason?: string | null; stdout?: string };
 
@@ -1723,6 +1745,50 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
   const mr = newMeterRun();
   const meterTunnels = new Set<ProxyHandle>();
+  mr.tunnels = meterTunnels;
+
+  // The run lock (PRONTO-3374): an attempt opened at the meter, whose ledger is the single authority. One active attempt per issue: a second run of the
+  // same issue is refused here, before anything is started or spent, and so is a run that cannot reach the meter (fail closed). Every exit past this point
+  // ends the attempt in the terminal state its exit code means (`closeAttempt`).
+  // Set once the live phase can be aborted: a heartbeat that learns the lock is gone (the meter ended this attempt for silence and let another run in) stops the run.
+  let lockLost: ((why: string) => void) | null = null;
+  const state = new StateClient((method, path, body) => meterCall(transport, profile, mr, method, path, body), {
+    log: (l) => console.error(redactSecrets(l, [mr.runKey])),
+    onLost: (why) => lockLost?.(why),
+  });
+  let attemptEnded = false;
+  const closeAttempt = async (exit: number, why: string | null, fields: MoveFields = {}) => {
+    if (attemptEnded) return;
+    attemptEnded = true;
+    await state.close(exit, why === null ? null : redactSecrets(why, [mr.runKey]).slice(0, meterRules.attempts.fields.reason), fields).catch((e) => console.error(`attempt not closed: ${(e as Error).message}`));
+  };
+  const closeStateTunnels = async () => {
+    if (mr.tunnel) await mr.tunnel.close().catch(() => {});
+    mr.tunnel = null;
+    for (const t of [...meterTunnels]) await t.close().catch(() => {});
+  };
+  // From the lock until the run's own signal handler is in place, a signal ends the attempt (interrupted, exit 7) and the process: nothing is left holding the issue.
+  const earlySig = () => {
+    closeAttempt(7, "interrupted").finally(() => closeStateTunnels()).finally(() => Deno.exit(130));
+  };
+  {
+    let opened;
+    try {
+      mr.tunnel = await startMeterTunnel(transport, profile, meterTunnels);
+      opened = await state.open({ issue: key, kind: "implement", runId: mr.runId, capUsd: capDecision.cap });
+    } catch (e) {
+      opened = { ok: false as const, why: "error" as const, status: null, message: `the attempt ledger cannot be reached: ${(e as Error).message}` };
+    }
+    if (!opened.ok) {
+      await closeStateTunnels();
+      console.error(`admit refused: ${opened.why === "held" ? `the run lock is held: ${opened.message}` : opened.message}`);
+      return 3;
+    }
+    if (opened.takenOver !== null) console.error(`meter: attempt ${opened.takenOver} of ${key} had no sign of life and was ended; this run took its lock`);
+    state.startHeartbeat(substrateCfg.controller.heartbeatMs);
+    Deno.addSignalListener("SIGINT", earlySig);
+    Deno.addSignalListener("SIGTERM", earlySig);
+  }
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
@@ -1732,9 +1798,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       const v = Deno.env.get(n);
       if (v !== undefined) planeEnv[n] = v;
     }
-    const st = await runCmd(devflow, ["start", repoDir, key], { env: planeEnv });
+    const st = await runCmd(devflow, ["start", repoDir, key], { env: planeEnv }).catch(async (e) => {
+      Deno.removeSignalListener("SIGINT", earlySig);
+      Deno.removeSignalListener("SIGTERM", earlySig);
+      await closeAttempt(6, `devflow start threw: ${(e as Error).message}`.slice(0, 500), { claudeStarted: 0 });
+      await closeStateTunnels();
+      throw e;
+    });
     if (!st.ok) {
       console.error(`devflow start ${key} failed: ${st.stderr.trim()}`);
+      Deno.removeSignalListener("SIGINT", earlySig);
+      Deno.removeSignalListener("SIGTERM", earlySig);
+      await closeAttempt(3, `devflow start failed: ${st.stderr.trim()}`.slice(0, 500), { claudeStarted: 0 });
+      await closeStateTunnels();
       return 3;
     }
   }
@@ -1846,6 +1922,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return remaining;
   };
 
+  /** What the attempt's last move carries: the run's own figures at the moment it ends. */
+  const attemptFields = (): MoveFields => ({
+    session, pr: prNumber, head: headSha, pushedHead, claudeCostUsd: costUsd, claudeStarted: claudeStarted ? 1 : 0,
+  });
   // Only one path (a signal or the run's own finally) records the attempt; the signal path then exits.
   let attemptRecorded = false;
   // Set first thing in the finally: from then on a signal is absorbed (never the default action) while the main path tears down and records.
@@ -1862,7 +1942,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         sigExit = LEAK_EXIT;
         sigReason = `interrupted; cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}`;
       }
-    }).finally(() => {
+    }).finally(async () => {
+      await closeAttempt(sigExit, sigReason, attemptFields());
+      await closeStateTunnels();
       try {
         const rdb = open(dbPath);
         recordAttempt(rdb, {
@@ -1877,8 +1959,15 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       Deno.exit(sigExit === LEAK_EXIT ? LEAK_EXIT : 130);
     });
   };
+  Deno.removeSignalListener("SIGINT", earlySig);
+  Deno.removeSignalListener("SIGTERM", earlySig);
   Deno.addSignalListener("SIGINT", sigHandler);
   Deno.addSignalListener("SIGTERM", sigHandler);
+  lockLost = (why) => {
+    // Exit 5 (a stop by the meter, like a cap): the meter ended this attempt, so it is not this run's to finish.
+    meterStop ??= `stopped by the meter: ${why}`;
+    abortLive(meterStop, false);
+  };
 
   try {
     progress("admitted; preparing the namespace, atespace and actor templates");
@@ -1961,6 +2050,9 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     deadlineMs = Date.now() + (timeoutMin + 1) * 60_000;
     deadlineMin = timeoutMin;
     progress(`claude starting (model ${model}, timeout ${timeoutMin} min)`);
+    // The attempt must be `running` at the meter before Claude spends anything: a move that does not land stops the run here.
+    const toRunning = await state.move("running", { claudeStarted: 1 });
+    if (!toRunning.ok) throw new Error(`the attempt ledger did not take running: ${toRunning.message ?? toRunning.state}`);
     claudeStarted = true;
     const claudeProc = await actorRunProcess(proxyA.url, {
       command: claudeCmd,
@@ -1995,6 +2087,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop }));
 
     await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
+    // The transcripts go to the meter's ledger volume too (a failure is logged, never the run's): the meter holds them beside the attempt.
+    await uploadTranscripts(state, join(projectsDir, `factory-${key}-${attemptN}`)).catch((e) => progress(`transcript upload failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
     // A timed-out Claude prints no result, so its session is the newest transcript the host copied for this attempt.
     if (session === null) session = newestTranscriptSession(join(projectsDir, `factory-${key}-${attemptN}`));
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
@@ -2269,6 +2363,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       phase.signal.throwIfAborted();
       deadlineMs = Date.now() + PUBLISH_BUDGET_MIN * 60_000;
       deadlineMin = PUBLISH_BUDGET_MIN;
+      const toPublishing = await state.move("publishing");
+      if (!toPublishing.ok) {
+        exitCode = 6;
+        reason = `the attempt ledger did not take publishing: ${toPublishing.message ?? toPublishing.state}`;
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
+        return exitCode;
+      }
       const pub = await publishVerified({
         repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
         lastPushedHead: lastPushedHead(prior), noPublish, claudeToken: mr.runKey, changedFiles, targets: wf.targets, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
@@ -2338,6 +2439,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         attemptRecorded = true;
         fin.code = exitCode;
         fin.reason = reason;
+        await closeAttempt(exitCode, reason, attemptFields());
         try {
           const rdb = open(dbPath);
           recordAttempt(rdb, {
@@ -2363,6 +2465,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       }
       try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort: the attempt and its output are already recorded */ }
     } finally {
+      await closeStateTunnels();
       Deno.removeSignalListener("SIGINT", sigHandler);
       Deno.removeSignalListener("SIGTERM", sigHandler);
     }

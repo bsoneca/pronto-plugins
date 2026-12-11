@@ -3,17 +3,22 @@
 //     atenet put in `Authorization` (never the real credential), prices the call before it goes out (worst case), refuses it 402 when a cap
 //     would be passed, swaps in the real OAuth token (a mounted file, never logged or echoed), streams the answer through while reading its
 //     usage, cuts the stream when the running total crosses a cap, and settles the call (at its usage, or at worst case when none is reported).
-//   state API (METER_STATE_PORT, port 8081): the controller registers and removes a run's key and caps and reads its status (stopped, totals).
-//     Callers are checked by TokenReview (audience factory-meter).
+//   state API (METER_STATE_PORT, port 8081): the controller registers and removes a run's key and caps and reads its status (stopped, totals), and
+//     keeps the attempt ledger (PRONTO-3374): opens an attempt (the run lock: one active per issue, else 409), records its moves, and stores its
+//     transcripts under METER_RUNS_DIR/<runId>/. Callers are checked by TokenReview (audience factory-meter).
 // What is decided is meter.js (pure, with cases); this file is the I/O. `createRelay` and `createStateApi` take their dependencies (store,
 // upstream, token, TokenReview client), so the cases run them against a temporary SQLite and a fake upstream.
 import type { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import {
-  betaDenied, cutDecision, errorBody, exhausted, feedStream, forwardHeaders, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth,
-  runningUsd, settleCall, stateRoute, streamUsage, usageFromJson, validateRegistration, admitCall,
+  attemptActive, betaDenied, cutDecision, errorBody, exhausted, feedStream, forwardHeaders, meter, newStream, pathAllowed, ratelimitOf, reservationFor, responseHeaders, reviewAllowed, runFromAuth,
+  runningUsd, settleCall, stateRoute, streamUsage, transcriptAllowed, transcriptsToDelete, usageFromJson, validateAttemptMove, validateAttemptOpen, validateRegistration, admitCall,
 } from "./meter.js";
-import { callCount, figures, getRatelimit, getRun, markStopped, open, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation, setRatelimit } from "./ledger.ts";
+import {
+  callCount, figures, finishedRuns, getAttempt, getRatelimit, getRun, listAttempts, markStopped, moveAttempt, open, openAttempt, registerRun, removeRunKey, reserve, runByKeyHash, settleOrphans, settleReservation,
+  setRatelimit, touchAttempt, touchRunAttempt,
+} from "./ledger.ts";
 import type { CallRecord } from "./ledger.ts";
 
 type Rules = typeof meter;
@@ -250,8 +255,50 @@ export type TokenReviewClient = (token: string, audience: string) => Promise<unk
 export interface StateDeps {
   db: DatabaseSync;
   tokenReview: TokenReviewClient;
+  /** Where an attempt's transcripts are kept, one folder per run (the state volume's `runsDir`). */
+  runsDir?: string;
   now?: () => Date;
   rules?: Rules;
+}
+
+/** Every file's bytes under the runs folder (one level of run folders), temporary files included: what the store has taken of its budget. */
+export function storedBytes(runsDir: string): number {
+  let total = 0;
+  try {
+    for (const d of Deno.readDirSync(runsDir)) {
+      if (!d.isDirectory) continue;
+      for (const f of Deno.readDirSync(join(runsDir, d.name))) if (f.isFile) total += Deno.statSync(join(runsDir, d.name, f.name)).size;
+    }
+  } catch { /* no folder yet */ }
+  return total;
+}
+
+/**
+ * The retention sweep (meter.cue `attempts.transcripts`): deletes the transcript folders of finished attempts past `retainDays` or past the newest
+ * `retainAttempts` (meter.js `transcriptsToDelete`), and any temporary file older than `tmpGraceS`. Returns the run ids whose folders went.
+ */
+export function sweepTranscripts(db: DatabaseSync, runsDir: string, now: Date = new Date(), rules: Rules = meter): string[] {
+  const doomed = transcriptsToDelete(finishedRuns(db), now.toISOString(), rules);
+  const gone: string[] = [];
+  for (const runId of doomed) {
+    // a run id is a validated pattern: no separator can be in it
+    if (!/^[a-z0-9][a-z0-9-]{7,62}$/.test(runId)) continue;
+    try {
+      Deno.removeSync(join(runsDir, runId), { recursive: true });
+      gone.push(runId);
+    } catch { /* none stored */ }
+  }
+  try {
+    for (const d of Deno.readDirSync(runsDir)) {
+      if (!d.isDirectory) continue;
+      for (const f of Deno.readDirSync(join(runsDir, d.name))) {
+        if (f.isFile && f.name.endsWith(".tmp") && now.getTime() - Deno.statSync(join(runsDir, d.name, f.name)).mtime!.getTime() > rules.attempts.transcripts.tmpGraceS * 1000) {
+          Deno.removeSync(join(runsDir, d.name, f.name));
+        }
+      }
+    }
+  } catch { /* no folder yet */ }
+  return gone;
 }
 
 /** The state API's request handler. */
@@ -259,6 +306,97 @@ export function createStateApi(deps: StateDeps): (req: Request) => Promise<Respo
   const { db, tokenReview } = deps;
   const rules = deps.rules ?? meter;
   const now = deps.now ?? (() => new Date());
+  const runsDir = deps.runsDir ?? rules.deploy.stateVolume.runsDir;
+
+  const attemptJson = (a: NonNullable<ReturnType<typeof getAttempt>>) => ({ ...a, active: a.state !== null && attemptActive(a.state, rules) });
+  const dirOf = (runId: string) => join(runsDir, runId);
+  const filesOf = (runId: string): Record<string, number> => {
+    const out: Record<string, number> = {};
+    try {
+      for (const e of Deno.readDirSync(dirOf(runId))) {
+        if (e.isFile && new RegExp(rules.attempts.transcripts.name).test(e.name)) out[e.name] = Deno.statSync(join(dirOf(runId), e.name)).size;
+      }
+    } catch { /* no folder yet */ }
+    return out;
+  };
+
+  /** The attempt routes (PRONTO-3374): open (the run lock), list, get, transition, heartbeat and the transcripts. The caller was reviewed already. */
+  async function attemptRoutes(route: NonNullable<ReturnType<typeof stateRoute>>, req: Request): Promise<Response> {
+    const at = now().toISOString();
+    // A JSON body is read counting its bytes, like every other body here: past `fields.body` it is 413, whatever it declared.
+    const readJson = async (): Promise<{ big: true } | { big: false; value: unknown }> => {
+      const buf = await readLimited(req, rules.attempts.fields.body);
+      if (!buf) return { big: true };
+      try {
+        return { big: false, value: JSON.parse(dec.decode(buf)) };
+      } catch {
+        return { big: false, value: null };
+      }
+    };
+    const tooBig = () => json(413, errorBody("request_too_large", `a request body may be at most ${rules.attempts.fields.body} bytes`));
+    if (route.name === "attemptOpen") {
+      const body = await readJson();
+      if (body.big) return tooBig();
+      const v = validateAttemptOpen(body.value, rules);
+      if (!v.ok || !v.attempt) return json(v.status ?? 400, v.error);
+      const r = openAttempt(db, v.attempt, at);
+      if (r.result === "same") return json(200, { ...attemptJson(r.attempt), takenOver: null });
+      if (r.result === "held") {
+        const h = r.attempt;
+        return json(409, errorBody("invalid_request_error", `${h.key} already has an attempt in progress (n=${h.n}, ${h.state})`, { active: { n: h.n, state: h.state, runId: h.runId, kind: h.kind, started: h.started } }));
+      }
+      return json(201, { ...attemptJson(r.attempt), takenOver: r.takenOver });
+    }
+    const issue = route.issue as string;
+    if (route.name === "attemptList") return json(200, { attempts: listAttempts(db, issue).map(attemptJson) });
+    const n = route.n as number;
+    const have = getAttempt(db, issue, n);
+    if (!have || have.state === null) return json(404, errorBody("not_found_error", "no such attempt"));
+    if (route.name === "attemptGet") return json(200, attemptJson(have));
+    if (route.name === "attemptHeartbeat") {
+      return touchAttempt(db, issue, n, at) ? new Response(null, { status: 204 }) : json(409, errorBody("invalid_request_error", `the attempt is ${have.state}, which is final`));
+    }
+    if (route.name === "attemptTransition") {
+      const body = await readJson();
+      if (body.big) return tooBig();
+      const v = validateAttemptMove(body.value, rules);
+      if (!v.ok || !v.to) return json(v.status ?? 400, v.error);
+      const m = moveAttempt(db, issue, n, v.to, v.fields ?? {}, at);
+      if (m.result === "refused") return json(m.status, { ...(m.error as object), state: m.attempt.state });
+      if (m.result === "unknown") return json(404, errorBody("not_found_error", "no such attempt"));
+      return json(200, attemptJson(m.attempt));
+    }
+    // transcripts
+    const runId = have.runId as string;
+    const name = route.file as string;
+    if (route.name === "transcriptGet") {
+      try {
+        return new Response(Deno.readFileSync(join(dirOf(runId), name)), { status: 200, headers: { "content-type": "application/octet-stream" } });
+      } catch {
+        return json(404, errorBody("not_found_error", "no such transcript"));
+      }
+    }
+    if (!attemptActive(have.state as string, rules)) return json(409, errorBody("invalid_request_error", `the attempt is ${have.state}, which is final`));
+    const max = rules.attempts.transcripts.maxBytes;
+    const buf = await readLimited(req, max);
+    if (!buf) return json(413, errorBody("request_too_large", `a transcript may be at most ${max} bytes`));
+    const existing = filesOf(runId);
+    const ok = transcriptAllowed(name, buf.length, existing, rules, storedBytes(runsDir)) as { ok: boolean; status?: number; error?: unknown };
+    if (!ok.ok) return json(ok.status ?? 400, ok.error);
+    // Written whole beside its name and renamed over it: a reader never sees half a transcript. The dot keeps the temporary out of `filesOf`; a write that
+    // fails (a full disk) removes it, so a failed upload leaves nothing behind.
+    const tmp = join(dirOf(runId), `.${name}.${crypto.randomUUID()}.tmp`);
+    try {
+      Deno.mkdirSync(dirOf(runId), { recursive: true, mode: 0o700 });
+      Deno.writeFileSync(tmp, buf, { mode: 0o600 });
+      Deno.renameSync(tmp, join(dirOf(runId), name));
+    } catch {
+      try { Deno.removeSync(tmp); } catch { /* never written */ }
+      return json(507, errorBody("api_error", "the transcript could not be stored"));
+    }
+    touchAttempt(db, issue, n, at);
+    return json(Object.hasOwn(existing, name) ? 200 : 201, { name, bytes: buf.length });
+  }
 
   return async (req: Request): Promise<Response> => {
     const token = bearer(req.headers.get("authorization"));
@@ -289,11 +427,14 @@ export function createStateApi(deps: StateDeps): (req: Request) => Promise<Respo
       if (r === "conflict") return json(409, errorBody("invalid_request_error", "the run or its key is already registered"));
       return json(r === "created" ? 201 : 200, { runId: run.runId });
     }
+    if (route.name.startsWith("attempt") || route.name.startsWith("transcript")) return await attemptRoutes(route, req);
     if (route.name === "remove") {
       return removeRunKey(db, route.runId as string, now().toISOString()) ? new Response(null, { status: 204 }) : json(404, errorBody("not_found_error", "no such run key"));
     }
     const run = getRun(db, route.runId as string);
     if (!run) return json(404, errorBody("not_found_error", "no such run"));
+    // The controller polls its run's status while it lives: that is a sign of life for the attempt holding the run's lock.
+    touchRunAttempt(db, run.runId, now().toISOString());
     const wf = new Date(now().getTime() - rules.relay.weekDays * 86_400_000).toISOString();
     const f = figures(db, run, wf);
     return json(200, {
@@ -331,8 +472,9 @@ export async function main(): Promise<number> {
   const orphans = settleOrphans(db, new Date().toISOString());
   if (orphans > 0) console.error(`meter: settled ${orphans} call(s) left in flight by a restart, at worst case`);
   const log = (l: string) => console.error(l);
+  const runsDir = env("METER_RUNS_DIR", meter.deploy.stateVolume.runsDir);
   const relay = createRelay({ db, fetchUpstream: (u, i) => fetch(u, i), readToken: () => Deno.readTextFileSync(tokenFile), log });
-  const state = createStateApi({ db, tokenReview: kubeTokenReview() });
+  const state = createStateApi({ db, tokenReview: kubeTokenReview(), runsDir });
   const guard = (h: (r: Request) => Promise<Response>) => async (r: Request) => {
     try {
       return await h(r);
@@ -341,9 +483,20 @@ export async function main(): Promise<number> {
       return json(500, errorBody("api_error", "the meter failed"));
     }
   };
+  const sweep = () => {
+    try {
+      const gone = sweepTranscripts(db, runsDir);
+      if (gone.length > 0) console.error(`meter: transcripts of ${gone.length} finished attempt(s) past retention deleted`);
+    } catch (e) {
+      console.error(`meter: transcript sweep failed: ${(e as Error).name}`);
+    }
+  };
+  sweep();
+  const sweeper = setInterval(sweep, meter.attempts.transcripts.sweepEveryS * 1000);
   const a = Deno.serve({ port: Number(env("METER_RELAY_PORT", String(meter.deploy.relayPort))), hostname: "0.0.0.0" }, guard(relay));
   const b = Deno.serve({ port: Number(env("METER_STATE_PORT", String(meter.deploy.statePort))), hostname: "0.0.0.0" }, guard(state));
   const stop = () => {
+    clearInterval(sweeper);
     a.shutdown().then(() => b.shutdown()).then(() => {
       db.close();
       Deno.exit(0);
