@@ -940,6 +940,12 @@ cases: {
 	"factory substrate: the actor Dockerfile installs the sayt substrate.cue names, with a committed digest, and records it": {suite: "factory", steps: [
 		{call: "factoryrun.actorSaytView", args: [], expect: {arg: fy.substrate.actorSayt, pinned: fy.substrate.actorSayt, digestCases: ["\(fy.substrate.actorSayt)/amd64", "\(fy.substrate.actorSayt)/arm64"], writesRecord: true, labelled: true}, why: "the version is written once in CUE; the Dockerfile's ARG and its digest cases must be that version, so a bump in one place and not the other fails here"},
 	]}
+	"factory substrate: the actor's PID 1 is tini, so killed processes are reaped (PRONTO-3627), or the run is refused before Claude starts": {suite: "factory", steps: [
+		{call: "factoryrun.initRefusal", args: ["tini\n"], expect: null, why: "the image's init is tini"},
+		{call: "factoryrun.initRefusal", args: ["deno\n"], expect: "the actor's PID 1 is `deno`, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before tini: Deno never reaps, brawl-chess's slot suite fails 6 of 46 with `left: 1`"},
+		{call: "factoryrun.initRefusal", args: [null], expect: "the actor's PID 1 is unreadable, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an unreadable /proc/1/comm fails closed"},
+		{call: "factoryrun.actorInitView", args: [], expect: {argv: ["/usr/bin/tini", "-s", "--", "deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"], installsTini: true}, why: "the Dockerfile's whole ENTRYPOINT: tini as a subreaper, then the Deno runner's command unchanged; and the image installs tini"},
+	]}
 	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
 		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},
 		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 14160000, why: "the slot wait is added once, before admission"},
