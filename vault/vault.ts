@@ -30,6 +30,11 @@ const FORMATS: Record<Format, Fmt> = {
   pv1: { pk: "pk1.", sk: "sk1.", enc: 32, suite: new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() }) },
   pv2: { pk: "pk2.", sk: "sk2.", enc: 1120, suite: new CipherSuite({ kem: new XWing(), kdf: new HkdfSha256(), aead: new Aes256Gcm() }) },
 };
+/** The HPKE ids a format wraps with (RFC 9180 / draft-ietf-hpke-pq): pv2 is KEM 0x647a, KDF 1 (HKDF-SHA256), AEAD 2 (AES-256-GCM). */
+export const suiteIds = (format: Format) => {
+  const s = FORMATS[format].suite;
+  return { kem: s.kem.id, kdf: s.kdf.id, aead: s.aead.id };
+};
 const formatOf = (s: string): Format | undefined => (s === "pv1" || s === "pv2" ? s : undefined);
 // A sealed string is at most 64 entries of a kid (64 chars), an encapsulated key and a wrapped key, plus the data in base64url.
 const maxSealed = (f: Format) => 64 * (140 + Math.ceil(FORMATS[f].enc * 4 / 3)) + 100 + Math.ceil((MAX_PLAINTEXT + 16) * 4 / 3);

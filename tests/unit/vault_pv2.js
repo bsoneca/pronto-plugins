@@ -1,9 +1,11 @@
 // What the pv2 cases call (vault/vault.ts, EXPERIMENTAL X-Wing format): pv2 on three fixed TEST-ONLY X-Wing keys d, e and f,
 // generated once for these cases: they protect nothing and appear nowhere else. Keys a, b and c (vault.js) are pv1.
-import { b64, kidsOf, open, rewrap, seal } from "../../vault/vault.ts";
+import { b64, kidsOf, open, rewrap, seal, suiteIds } from "../../vault/vault.ts";
 import { emitChecked } from "../../vault/emit.ts";
 import { XWing } from "npm:@hpke/hybridkem-x-wing@0.7.1";
 import { Aes256Gcm, CipherSuite, HkdfSha256 } from "npm:@hpke/core@1.10.1";
+// Test only: the vector's AEAD (ChaCha20-Poly1305), to run the whole key schedule against it. Not imported by vault.ts.
+import { Chacha20Poly1305 } from "npm:@hpke/chacha20poly1305@1.8.1";
 import { TEST_ONLY_KEYS as PV1 } from "./vault.js";
 
 const PV2 = {
@@ -68,4 +70,20 @@ export const xwingSuite = async (v) => {
   const sealed = await seal({ recipients: [{ kid: "test-k@1", publicKey: "pk2." + b64(hexBytes(v.pkRm)) }], context: ctx, plaintext: "whole suite" });
   const opened = new TextDecoder().decode(await open({ key: { kid: "test-k@1", privateKey: "sk2." + b64(hexBytes(v.skRm)) }, context: ctx, sealed }));
   return { suite: new TextDecoder().decode(back), vault: opened, sealedFormat: sealed.split(".")[0] };
+};
+
+// The suite pv2 ships, by its ids.
+export const productionSuite = () => suiteIds("pv2");
+// The whole HPKE key schedule against the vector (KEM 0x647a, KDF 1, AEAD 3), which is the draft's only suite on this KEM: the
+// recipient context from `enc` must open the vector's first encryption (so its key and base_nonce are the vector's) and give
+// its first export. A wrong KEM id in the suite id or a wrong KDF label would fail here. pv2 itself wraps with AES-256-GCM (AEAD 2).
+export const xwingVector = async (v) => {
+  const suite = new CipherSuite({ kem: new XWing(), kdf: new HkdfSha256(), aead: new Chacha20Poly1305() });
+  const kp = await suite.kem.generateKeyPairDerand(hexBytes(v.skRm));
+  const ctx = await suite.createRecipientContext({ recipientKey: kp.privateKey, enc: hexBytes(v.enc).buffer, info: hexBytes(v.info) });
+  const e = v.encryptions[0];
+  const pt = toHex(await ctx.open(hexBytes(e.ct).buffer, hexBytes(e.aad).buffer));
+  const x = v.exports[0];
+  const exported = toHex(await ctx.export(hexBytes(x.exporter_context).buffer, x.L));
+  return { ids: [suite.kem.id, suite.kdf.id, suite.aead.id], opens: pt === e.pt, exports: exported === x.exported_value };
 };

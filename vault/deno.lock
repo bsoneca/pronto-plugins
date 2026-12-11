@@ -1,6 +1,7 @@
 {
   "version": "5",
   "specifiers": {
+    "npm:@hpke/chacha20poly1305@1.8.1": "1.8.1",
     "npm:@hpke/common@1.13.0": "1.13.0",
     "npm:@hpke/core@1.10.1": "1.10.1",
     "npm:@hpke/dhkem-x25519@1.8.1": "1.8.1",
@@ -8,6 +9,12 @@
     "npm:mlkem@2.7.2": "2.7.2"
   },
   "npm": {
+    "@hpke/chacha20poly1305@1.8.1": {
+      "integrity": "sha512-EqIpqvybIQrdMMbVcrF9cr6q8PZWbKQ60428iZyESjGO8j9jJCsILNHaCyWWBwnJYAKT8nZko5sNIkIXmlHsuw==",
+      "dependencies": [
+        "@hpke/common"
+      ]
+    },
     "@hpke/common@1.13.0": {
       "integrity": "sha512-PqaJR89RWJQmt/WOGuBLrcrtXtEMbWu91XIbxDjKDTDgKvqvhlxOzQ9BAf9a0Q+yqqbTtQ0pK6KUyVi2WMehbA=="
     },
