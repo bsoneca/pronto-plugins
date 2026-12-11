@@ -104,6 +104,7 @@ import {
   substrate as substrateCfg,
   tokenMarginMs,
   workerPoolManifest,
+  BOARD_MOVE_EXIT,
   boardMoveVerdict,
 } from "./substrate.js";
 import { ghKeychainService, annotationClearTolerated, credentialArgs, ghSecretManifest, gitEnvFrom, parseGithubRemote, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
@@ -3126,47 +3127,49 @@ async function cmdSubmit(key: string, args: string[]): Promise<number> {
   let boardMoved = f.dryAdmit;
   const board: { ended: { code: number } | null } = { ended: null };
   let logs: Deno.ChildProcess | null = null;
+  let detached = false;
   const endedCode = (): number | null => board.ended?.code ?? null;
+  // Runs beside the log feed (never awaited by it), so Ctrl-C works while it waits; real time counts against the wait, the command's own too.
   const moveBoard = async () => {
     if (boardMoved) return;
     boardMoved = true;
     const planeEnv: Record<string, string> = {};
-    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]) {
+    // The breaker file the child writes is the one read here: the same directory and timeout reach both.
+    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG", "PLANE_CALLS_DIR", "PLANE_TIMEOUT_MS"]) {
       const v = Deno.env.get(n);
       if (v !== undefined) planeEnv[n] = v;
     }
+    const began = Date.now();
     let tries = 0;
-    let waitedMs = 0;
     for (;;) {
-      const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv }).catch((e) => ({ ok: false, code: 3, stderr: String(e) }));
+      const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv, timeoutMs: 120_000 }).catch((e) => ({ ok: false, code: 3, stdout: "", stderr: String(e) }));
       if (st.ok) return;
+      if (detached) return;
       tries++;
-      const verdict = boardMoveVerdict({ stderr: st.stderr, downUntil: await downUntil(callsDir()), now: Date.now(), waitedMs, tries });
+      const verdict = boardMoveVerdict({ stderr: st.stderr, downUntil: await downUntil(callsDir()), now: Date.now(), waitedMs: Date.now() - began, tries });
       if (verdict.action === "retry") {
         console.error(`submit: devflow start ${key} failed (${st.stderr.trim().split("\n")[0]}); ${verdict.reason}, asking again in ${Math.round(verdict.waitMs / 1000)} s`);
-        waitedMs += verdict.waitMs;
-        await new Promise((r) => setTimeout(r, verdict.waitMs));
+        for (let left = verdict.waitMs; left > 0 && !detached; left -= 1000) await new Promise((r) => setTimeout(r, Math.min(left, 1000)));
+        if (detached) return;
         continue;
       }
-      const code = Number.isInteger(st.code) && (st.code as number) > 0 ? Math.min(st.code as number, 255) : 3;
-      console.error(`devflow start ${key} failed: ${st.stderr.trim()}; ${verdict.reason}; ending the Job`);
+      console.error(`devflow start ${key} failed: ${[st.stderr.trim(), st.stdout.trim()].filter((t) => t !== "").join(" | ")}; ${verdict.reason}; ending the Job`);
       await endJob();
-      board.ended = { code };
+      board.ended = { code: BOARD_MOVE_EXIT };
       try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
       return;
     }
   };
 
   // Follow it: its logs (the controller's own progress lines and final JSON), then the Job's verdict.
-  let detached = false;
   const onSig = () => {
     detached = true;
     try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
   };
   Deno.addSignalListener("SIGINT", onSig);
   Deno.addSignalListener("SIGTERM", onSig);
-  const onLine = async (line: string) => {
-    if (line.startsWith(ADMITTED_MARKER)) await moveBoard();
+  const onLine = (line: string) => {
+    if (line.startsWith(ADMITTED_MARKER)) moveBoard().catch((e) => console.error(`submit: the board move failed: ${(e as Error).message}`));
   };
   try {
     const startBy = Date.now() + substrateCfg.controllerJob.podStartTimeoutS * 1000;

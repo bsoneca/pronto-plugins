@@ -958,6 +958,8 @@ cases: {
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane PATCH /issues/1/: 429 slow down", downUntil: 1765000030000, now: 1765000000000}], holds: {action: "retry", waitMs: 31000}, why: "a 429 that devflow gave up on (its retry budget) is Plane's"},
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane GET /issues/: 503 down", downUntil: null, now: 1765000000000}], holds: {action: "retry", waitMs: 30000}, why: "no breaker file to read: the default wait"},
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane GET /issues/: timeout", downUntil: null, now: 1765000000000}], holds: {action: "retry"}},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "command timed out", downUntil: null, now: 1765000000000}], holds: {action: "retry", waitMs: 1000}, why: "a devflow start that took longer than submit gives it (the call's own wall time counts too)"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane GET /issues/: 500 boom", downUntil: null, now: 1765000000000}], holds: {action: "end"}, why: "only 429, 502, 503, 504, timeout and a lost connection are Plane's (tripsBreaker), not every 5xx"},
 		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane: no request slot free in 30 s (4 in flight on this machine)", downUntil: null, now: 1765000000000}], holds: {action: "retry"}},
 	]}
 	"factory substrate: submit's board move ends the Job at once for a refusal that is not Plane's, and when the waiting is spent": {suite: "factory", steps: [
