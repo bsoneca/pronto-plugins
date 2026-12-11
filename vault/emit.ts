@@ -26,7 +26,9 @@ const hasProto = (v: unknown): boolean =>
 export function emitJs(spec: unknown): string {
   if (hasPrivate(spec)) throw new Error("the vault spec holds a private key: only public keys are emitted");
   if (hasProto(spec)) throw new Error("the vault spec has a __proto__ key");
-  return `// Generated from the app's CUE (vault/vault.cue): do not edit.\nexport const vault = ${JSON.stringify(spec, null, 2)};\n`;
+  // Where the keys are read from (keySource) is for vault/keys.ts, not for the page or the services.
+  const { keySource: _keySource, ...pub } = spec as Record<string, unknown>;
+  return `// Generated from the app's CUE (vault/vault.cue): do not edit.\nexport const vault = ${JSON.stringify(pub, null, 2)};\n`;
 }
 
 const cueBin = () => Deno.env.get("CUE") ?? "cue";

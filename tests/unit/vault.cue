@@ -291,3 +291,57 @@ cases: "vault: emit.ts reports a misplaced private key without printing it": {
 		{use: "err", matches: "^(?![\\s\\S]*sk1\\.)", why: "no key in what it printed"},
 	]
 }
+
+// Where the keys are read from (PRONTO-3597): keySource, and vault/keys.ts.
+_vsrc: {
+	"ref+vault://secret/a#k":                  {key: "a"}
+	"ref+sops://vault.enc.yaml#/test-b@1": {key: "b"}
+	"ref+sops://vault.enc.yaml#/test-c@1": {key: "c"}
+}
+_vsrcBase: {keys: _vraw.keys, sealed: _vraw.sealed}
+_vsrcSpec: _vsrcBase & {keySource: "test-a@1": "ref+vault://secret/a#k"}
+
+cases: "vault: keys.ts resolves only the kids a reader's fields are wrapped to": {
+	suite: "vault"
+	steps: [
+		{call: "vault.resolve", args: ["mailer", _vsrc], expect: ["test-a@1 ok", "test-b@1 ok"]},
+		{call: "vault.resolve", args: ["other", _vsrc], expect: ["test-c@1 ok"]},
+		{call: "vault.resolve", args: ["nobody", _vsrc], expect: [], why: "a reader of no field gets no key"},
+		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {key: "c"}}], expect: ["test-c@1 ok"], why: "the other kids' refs are never read"},
+	]
+}
+
+cases: "vault: keys.ts refuses a value that is not a private key, without printing it": {
+	suite: "vault"
+	steps: [
+		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {raw: "hunter2-not-a-key"}}], throws: "key test-c@1: ref\\+sops://vault.enc.yaml#/test-c@1 does not hold a private key$"},
+		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {raw: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4"}}], throws: "does not hold a private key$", why: "a public key is no private key"},
+	]
+}
+
+cases: "vault: keys.ts refuses a private key that does not pair with its public key": {
+	suite: "vault"
+	steps: [
+		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {key: "a"}}], throws: "key test-c@1: .* does not match its public key$"},
+	]
+}
+
+cases: "vault: keys.ts reports a failing ref by its kid, with the key redacted": {
+	suite: "vault"
+	steps: [
+		{call: "vault.resolve", args: ["other", {"ref+sops://vault.enc.yaml#/test-c@1": {fail: "decrypt failed near sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"}}], throws: "key test-c@1: cannot read ref\\+sops://vault.enc.yaml#/test-c@1: decrypt failed near sk\\?\\.<redacted>$"},
+		{call: "vault.resolve", args: ["other", {}], throws: "key test-c@1: cannot read"},
+	]
+}
+
+cases: "vault: a key source must be a vals reference to a store, on a known key, with no whitespace": {
+	suite: "vault"
+	steps: [
+		{call: "vault.emitRefusesChecked", args: [_vsrcBase & {keySource: "test-a@1": "ref+echo://hunter2"}], expect: true, why: "ref+echo puts the key in the spec"},
+		{call: "vault.emitRefusesChecked", args: [_vsrcBase & {keySource: "test-z@1": "ref+vault://secret/z#k"}], expect: true, why: "a source for a kid that has no key"},
+		{call: "vault.emitRefusesChecked", args: [_vsrcBase & {keySource: "test-a@1": "ref+vault://secret/a b"}], expect: true, why: "whitespace"},
+		{call: "vault.emitRefusesChecked", args: [_vsrcBase & {keySource: "test-a@1": "ref+vault://secret/a|b"}], expect: true, why: "a pipe"},
+		{call: "vault.emitRefusesChecked", args: [_vsrcSpec], expect: false},
+		{call: "vault.emittedHasRef", args: [_vsrcSpec], expect: false, why: "the page's and the services' JS never holds where a key is read from"},
+	]
+}

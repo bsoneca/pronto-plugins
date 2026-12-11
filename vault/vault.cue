@@ -12,6 +12,10 @@ import "list"
 // An X25519 public key, `pk1.` and base64url without padding. A private key is `sk1.`, and has no place here.
 #PublicKey: =~"^pk1\\.[A-Za-z0-9_-]{43}$"
 
+// Where a private key is read from, as a vals reference (github.com/helmfile/vals): a secret store the
+// reader's runtime already has. No `ref+echo`, which would put the key in the spec, and no whitespace or `|`.
+#Ref: =~"^ref\\+(vault|gcpsecrets|sops)://[^\\s|]+$"
+
 #Recipient: {
 	kid:       #Kid
 	publicKey: #PublicKey
@@ -35,6 +39,13 @@ import "list"
 	keys: [#Kid]: {publicKey: #PublicKey}
 	// A sealed field's name is a plain lowercase label (never `__proto__`).
 	sealed: [=~"^[a-z][a-z0-9_]{0,62}$"]: #Sealed
+
+	// Where each key's private half is read from by a service that holds it: `vault/keys.ts` resolves these.
+	// Never emitted to the page's or the services' JS. Defaults to a sops file beside the app.
+	keySource: {for k, _ in keys {(k): *"ref+sops://vault.enc.yaml#/\(k)" | #Ref}}
+	// A source for a kid that has no key is a typo.
+	_orphan: [for k, _ in keySource if keys[k] == _|_ {k}]
+	_orphan: []
 
 	// Every recipient of a sealed field is a key of the app.
 	_missing: [for _, s in sealed for r in s.recipients if keys[r] == _|_ {r}]
