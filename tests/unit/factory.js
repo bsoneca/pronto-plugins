@@ -40,6 +40,10 @@ import {
   evaluateWorkflowRun,
   shapeStepOutput,
   shapeKeptWork,
+  stripAnsi,
+  headBytes,
+  capReason,
+  tailBytes as tailBytesRaw,
   assertRegistryRef,
   kindClusterConfigYaml,
   namespacePolicyConfigMap,
@@ -132,6 +136,9 @@ export {
   evaluateWorkflowRun,
   shapeStepOutput,
   shapeKeptWork,
+  stripAnsi,
+  headBytes,
+  capReason,
   assertRegistryRef,
   kindClusterConfigYaml,
   namespacePolicyConfigMap,
@@ -671,4 +678,14 @@ export function actorSaytView() {
     writesRecord: text.includes('> /usr/local/lib/factory-actor/sayt-version'),
     labelled: text.includes('LABEL pronto.factory.sayt-version="${SAYT_VERSION}"'),
   };
+}
+
+/** tailBytes with a redact that hides the word SECRET: shows the redaction runs before the cut. */
+export function tailRedacted(text, maxBytes) {
+  return tailBytesRaw(text, maxBytes, (t) => t.replaceAll("SECRET", "[REDACTED]"));
+}
+
+/** shapeKeptWork with the default patch bound and a small diffstat bound. */
+export function keptWithStatBound(stat, patch, maxStatBytes) {
+  return shapeKeptWork({ stat, patch }, 65536, (t) => t, maxStatBytes);
 }

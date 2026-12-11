@@ -657,26 +657,36 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   throw new Error(`unsupported repoKind for substrate workflow: ${repoKind}`);
 }
 
-/** Strips ANSI escape sequences (colours, cursor moves) from a tool's output. */
+/** Strips every terminal escape sequence (CSI, OSC, DCS/PM/APC/SOS strings, charset and other ESC pairs, a lone ESC) and every C0 control but
+ * newline and tab (BEL, BS, NUL, lone or paired CR), plus DEL, so output Claude controls cannot redraw or forge a log line. */
 export function stripAnsi(text) {
-  // eslint-disable-next-line no-control-regex
-  return String(text ?? "").replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\r(?!\n)/g, "");
+  return String(text ?? "")
+    .replace(/\u001b[PX^_\]][^\u001b\u0007]*(?:\u0007|\u001b\\|$)/g, "")
+    .replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
+    .replace(/\u001b[ -\/]*[0-~]?/g, "")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
-/** The last `maxBytes` bytes of `text` (UTF-8 safe), after ANSI is stripped and trailing blanks trimmed; a cut tail starts with a "...[cut N bytes]" marker. */
-export function tailBytes(text, maxBytes = 4096) {
-  const clean = stripAnsi(text).trimEnd();
-  const enc = new TextEncoder();
-  const bytes = enc.encode(clean);
+/** Marks every line as quoted output ("| "), so a line of it can never pass for the controller's own. */
+export function quoteLines(text) {
+  const t = String(text ?? "");
+  return t === "" ? "" : t.split("\n").map((l) => `| ${l}`).join("\n");
+}
+
+/** The last `maxBytes` bytes of `text` (UTF-8 safe), after ANSI is stripped, `redact` applied to the whole text (before any cut, so a secret
+ * across the cut cannot leave a fragment) and trailing blanks trimmed; a cut tail starts with a "...[cut N bytes]" marker. */
+export function tailBytes(text, maxBytes = 4096, redact = (t) => t) {
+  const clean = redact(stripAnsi(text)).trimEnd();
+  const bytes = new TextEncoder().encode(clean);
   if (bytes.length <= maxBytes) return clean;
   let start = bytes.length - maxBytes;
   while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
   return `...[cut ${start} bytes]\n${new TextDecoder().decode(bytes.subarray(start))}`;
 }
 
-/** The first `maxBytes` bytes of `text` (UTF-8 safe), ANSI stripped; a cut text ends with a "[cut N bytes]" marker. */
-export function headBytes(text, maxBytes = 65536) {
-  const clean = stripAnsi(text);
+/** The first `maxBytes` bytes of `text` (UTF-8 safe), ANSI stripped and redacted before the cut; a cut text ends with a "[cut N bytes]" marker. */
+export function headBytes(text, maxBytes = 65536, redact = (t) => t) {
+  const clean = redact(stripAnsi(text));
   const bytes = new TextEncoder().encode(clean);
   if (bytes.length <= maxBytes) return clean;
   let end = maxBytes;
@@ -684,17 +694,27 @@ export function headBytes(text, maxBytes = 65536) {
   return `${new TextDecoder().decode(bytes.subarray(0, end))}\n[cut ${bytes.length - end} bytes]`;
 }
 
-/** What a failed gate step printed: the bounded tail of both streams, labelled, ready to redact and record. A step that printed nothing says so. */
-export function shapeStepOutput({ stdout = "", stderr = "" } = {}, maxBytes = 4096) {
-  const out = tailBytes(stdout, maxBytes);
-  const err = tailBytes(stderr, maxBytes);
+/** What a failed gate step printed: the bounded tail of both streams, labelled and quoted line by line. A step that printed nothing (or only blanks) says so. */
+export function shapeStepOutput({ stdout = "", stderr = "" } = {}, maxBytes = 4096, redact = (t) => t) {
+  const out = tailBytes(stdout, maxBytes, redact);
+  const err = tailBytes(stderr, maxBytes, redact);
   if (out === "" && err === "") return "(no output)";
-  return [out !== "" ? `stdout:\n${out}` : "", err !== "" ? `stderr:\n${err}` : ""].filter(Boolean).join("\n");
+  return [out !== "" ? `stdout:\n${quoteLines(out)}` : "", err !== "" ? `stderr:\n${quoteLines(err)}` : ""].filter(Boolean).join("\n");
 }
 
-/** Claude's work kept in the log when verify fails: the diffstat, then the patch bounded to `maxPatchBytes`. */
-export function shapeKeptWork({ stat = "", patch = "" } = {}, maxPatchBytes = 65536) {
-  return `diffstat:\n${stripAnsi(stat).trimEnd()}\npatch:\n${headBytes(patch, maxPatchBytes)}`;
+/** Claude's work kept in the log when verify fails: the diffstat (bounded to `maxStatBytes`), then the patch bounded to `maxPatchBytes`, each quoted line by line. */
+export function shapeKeptWork({ stat = "", patch = "" } = {}, maxPatchBytes = 65536, redact = (t) => t, maxStatBytes = 8192) {
+  return `diffstat:\n${quoteLines(headBytes(stat, maxStatBytes, redact).trimEnd())}\npatch:\n${quoteLines(headBytes(patch, maxPatchBytes, redact))}`;
+}
+
+/** `text` cut to at most `max` UTF-16 units without splitting a surrogate pair. */
+export function capReason(text, max) {
+  const t = String(text ?? "");
+  if (t.length <= max) return t;
+  let end = max;
+  const c = t.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  return t.slice(0, end);
 }
 
 /** Evaluates executed workflow step results into a clean summary verdict. */

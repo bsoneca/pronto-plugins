@@ -740,13 +740,23 @@ cases: {
 		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
 	]}
 	"factory substrate: a failed gate step keeps the bounded tail of stdout and stderr, ANSI stripped, and Claude's work is bounded": {suite: "factory", steps: [
-		{call: "factoryrun.shapeStepOutput", args: [{stdout: "\u001b[31mFAIL\u001b[0m case x\n", stderr: "task: Failed to run task\n"}], expect: "stdout:\nFAIL case x\nstderr:\ntask: Failed to run task", why: "the test runner writes its failures to stdout; the old reason kept stderr alone"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "\u001b[31mFAIL\u001b[0m case x\n", stderr: "task: Failed to run task\n"}], expect: "stdout:\n| FAIL case x\nstderr:\n| task: Failed to run task", why: "the test runner writes its failures to stdout; the old reason kept stderr alone; every line is quoted"},
 		{call: "factoryrun.shapeStepOutput", args: [{stdout: "", stderr: ""}], expect: "(no output)"},
-		{call: "factoryrun.shapeStepOutput", args: [{stdout: "abcdefghij", stderr: ""}, 4], expect: "stdout:\n...[cut 6 bytes]\nghij", why: "a long output keeps its tail and says what was cut"},
-		{call: "factoryrun.shapeStepOutput", args: [{stdout: "ééééé", stderr: ""}, 5], expect: "stdout:\n...[cut 6 bytes]\néé", why: "the cut never splits a character"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: " \n\t\n", stderr: "\n"}], expect: "(no output)", why: "a stream of blanks is no output"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "abcdefghij", stderr: ""}, 4], expect: "stdout:\n| ...[cut 6 bytes]\n| ghij", why: "a long output keeps its tail and says what was cut"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "ééééé", stderr: ""}, 5], expect: "stdout:\n| ...[cut 6 bytes]\n| éé", why: "the cut never splits a character"},
+		{call: "factoryrun.tailRedacted", args: ["xxSECRETyy", 5], expect: "...[cut 9 bytes]\nED]yy", why: "redacted before the cut: no fragment of the secret survives"},
+		{call: "factoryrun.headBytes", args: ["aéb", 2], expect: "a\n[cut 3 bytes]", why: "the cut backs off a multi-byte character"},
+		{call: "factoryrun.headBytes", args: ["aéb", 3], expect: "aé\n[cut 1 bytes]"},
+		{call: "factoryrun.stripAnsi", args: ["a\u001b]0;title\u0007b\u001b]8;;http://x\u001b\\c"], expect: "abc", why: "OSC, ended by BEL or ST"},
+		{call: "factoryrun.stripAnsi", args: ["a\u001bPq data\u001b\\b\u001b(Bc"], expect: "abc", why: "DCS and a charset select"},
+		{call: "factoryrun.stripAnsi", args: ["real\rforged\u0007\u0008\u0000x\ty\nz"], expect: "realforgedx\ty\nz", why: "a lone CR, BEL, BS and NUL go; tab and newline stay"},
 		{call: "factoryrun.evaluateWorkflowRun", args: [[{name: "test", ok: false, code: 201, stderr: "e", output: "stdout:\nFAIL x"}]], holds: {failedSteps: [{name: "test", code: 201, reason: "stdout:\nFAIL x"}]}},
-		{call: "factoryrun.shapeKeptWork", args: [{stat: " a.js | 2 +-\n", patch: "abcdefghij"}, 4], expect: "diffstat:\n a.js | 2 +-\npatch:\nabcd\n[cut 6 bytes]"},
-		{call: "factoryrun.shapeKeptWork", args: [{stat: "s", patch: "p"}], expect: "diffstat:\ns\npatch:\np"},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[{name: "test", ok: false, code: 1, reason: "why", stderr: "e", output: "o"}]], holds: {failedSteps: [{name: "test", code: 1, reason: "why"}]}, why: "an explicit reason wins over the output"},
+		{call: "factoryrun.shapeKeptWork", args: [{stat: " a.js | 2 +-\n", patch: "abcdefghij"}, 4], expect: "diffstat:\n|  a.js | 2 +-\npatch:\n| abcd\n| [cut 6 bytes]"},
+		{call: "factoryrun.keptWithStatBound", args: ["abcdefgh", "p", 3], expect: "diffstat:\n| abc\n| [cut 5 bytes]\npatch:\n| p", why: "the diffstat is bounded in bytes, not only in width"},
+		{call: "factoryrun.capReason", args: ["ab\ud83d\ude00", 3], expect: "ab", why: "the cap never splits a surrogate pair"},
+		{call: "factoryrun.capReason", args: ["abcd", 3], expect: "abc"},
 	]}
 	"factory substrate: classifyTcpReply never counts EOF or a timeout alone as blocked for a DNS target, and only a DNS response as reachable-by-DNS": {suite: "factory", steps: [
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "connect-error", name: "ConnectionRefused"}], holds: {blocked: true, how: "ConnectionRefused"}},
