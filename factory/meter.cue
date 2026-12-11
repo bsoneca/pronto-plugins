@@ -151,8 +151,8 @@ meter: #Meter & {
 	deploy: {
 		name:      "factory-meter"
 		namespace: substrate.namespace
-		// Pending until the image is built and pushed (factory/sandbox/meter/Dockerfile, README): all zeros means `substrate up` leaves the meter out.
-		image:     "localhost:5001/pronto-factory-meter@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts or what it imports changes.
+		image:     "localhost:30500/pronto-factory-meter@sha256:022f63cce010039b9af50f823e582e78c689cbcd3e5002197da6cd1fa7b5b133"
 		replicas:  1
 		uid:       1000
 		relayPort: 8080

@@ -307,8 +307,8 @@ cases: {
 			]
 		}, why: "two rules, one source and one port each: no other pod, namespace or port is let in"},
 	]}
-	"factory meter service: the image is pinned by digest, and `up` leaves the meter out while it is the placeholder": {suite: "factory", steps: [
-		{call: "factoryrun.imagePending", args: [], expect: true},
+	"factory meter service: the image is pinned by digest, and `up` applies the meter once it is pinned": {suite: "factory", steps: [
+		{call: "factoryrun.imagePending", args: [], expect: false, why: "the image is pushed to the in-cluster registry and pinned, so up applies the meter"},
 		{call: "factoryrun.meterManifestView", args: ["registry.example.com/pronto-factory-meter:latest"], throws: "pinned by @sha256"},
 		{call: "factoryrun.meterManifestView", args: ["registry.example.com/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"], holds: {image: "registry.example.com/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"}},
 	]}
