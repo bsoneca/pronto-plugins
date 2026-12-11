@@ -5,7 +5,7 @@ import { kidsOf, MAX_PLAINTEXT, open, rewrap, seal } from "../../vault/vault.ts"
 import { emitChecked, emitJs, redact } from "../../vault/emit.ts";
 import { resolveKeys } from "../../vault/keys.ts";
 
-const TEST_ONLY_KEYS = {
+export const TEST_ONLY_KEYS = {
   a: { kid: "test-a@1", publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", privateKey: "sk1.Pv4iC0tB6uyJqkbj2b72SY0T7CL01rjlaIKDMyVUU74" },
   b: { kid: "test-b@1", publicKey: "pk1.JgWoZLT93wTOcAL8k2AxxEhSRb65aIVQljq_NQml8F4", privateKey: "sk1.f5FjgmJ5ugdsjCkppovNdheluddgc_JnLWr4uMM-DcU" },
   c: { kid: "test-c@1", publicKey: "pk1.9HjphuqfP3QZLr9hafH2rFW0SW3jAciYsJZGE7CdcEQ", privateKey: "sk1.K85b8YBhLTqHXnKY5bi_UX_Q6uQ057pZd4GxxL9pRR0" },

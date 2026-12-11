@@ -3,7 +3,9 @@
   "specifiers": {
     "npm:@hpke/common@1.13.0": "1.13.0",
     "npm:@hpke/core@1.10.1": "1.10.1",
-    "npm:@hpke/dhkem-x25519@1.8.1": "1.8.1"
+    "npm:@hpke/dhkem-x25519@1.8.1": "1.8.1",
+    "npm:@hpke/hybridkem-x-wing@0.7.1": "0.7.1",
+    "npm:mlkem@2.7.2": "2.7.2"
   },
   "npm": {
     "@hpke/common@1.13.0": {
@@ -20,6 +22,16 @@
       "dependencies": [
         "@hpke/common"
       ]
+    },
+    "@hpke/hybridkem-x-wing@0.7.1": {
+      "integrity": "sha512-8BdZnfIagg8MFuShruSbVuj7/ujg63eNaRx/EE8dJzMg1keh2Vm8BPAigEu5Zzskgu9zv001yHYdV7PK8K0+aA==",
+      "dependencies": [
+        "@hpke/common",
+        "mlkem"
+      ]
+    },
+    "mlkem@2.7.2": {
+      "integrity": "sha512-oXYAlmmosZ2bfe75Hb8zr3Egr3KDH5i0dq3Tlx8bqGwvh4BpGxN1GUFc3zmpl/X+vk4QOh89xmpHbhFrQ+nI3g=="
     }
   }
 }
