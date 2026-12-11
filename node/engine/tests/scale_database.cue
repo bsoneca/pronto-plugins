@@ -139,6 +139,12 @@ cases: {
 		_got:  {prod: _prod, rc: _rc}
 		_want: {prod: {"app-crud": 3, "app-caddy": 3, "app-ticker": 2, "app-electric": 1}, rc: {"app-crud": 2, "app-caddy": 2, "app-ticker": 1, "app-electric": 1}}
 	}
+	"a Deployment that joins the mesh gets Dapr's looser sidecar probes unless it sets its own, and one that does not join gets none": {
+		_m: (_tuned & {release: {daprProbes: liveness: period: 30}}).objects
+		_ann: {for o in _m if o.kind == "Deployment" {(o.metadata.name): [if o.spec.template.metadata != _|_ for k, v in o.spec.template.metadata.annotations if strings.HasPrefix(k, "dapr.io/sidecar-") {k + "=" + v}]}}
+		_got:  list.SortStrings(_ann["app-crud"])
+		_want: ["dapr.io/sidecar-liveness-probe-period-seconds=30", "dapr.io/sidecar-liveness-probe-threshold=5", "dapr.io/sidecar-liveness-probe-timeout-seconds=5", "dapr.io/sidecar-readiness-probe-period-seconds=10", "dapr.io/sidecar-readiness-probe-threshold=5", "dapr.io/sidecar-readiness-probe-timeout-seconds=5"]
+	}
 	"scale beats the default": {
 		_got:  (_tuned & {release: {replicas: 3, scale: "app-crud": replicas: 5}}).replicas
 		_want: {"app-crud": 5, "app-caddy": 3, "app-ticker": 1, "app-electric": 1}

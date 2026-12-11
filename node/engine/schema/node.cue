@@ -990,6 +990,14 @@ import (
 	replicas?:        int & >=1
 	previewReplicas?: int & >=1
 	scale:            {[=~"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"]: {replicas?: int & >=1, preview?: int & >=1}}
+	// The probes of the Dapr sidecar on every Deployment of upstream's render that joins the mesh, as pod annotations (dapr.io/sidecar-*-probe-*). Dapr's own
+	// (liveness and readiness every 6 s, a 3 s timeout, 3 misses) fail on a node whose load outruns its cores: a daprd that misses them is restarted or taken out
+	// of every Service, and each restart asks the control plane again, which adds to the load. Looser ones let a busy node stay as it is. A tenant's pods are
+	// refused these annotations (#TenantRefusedAnnotationPrefixes), so a tenant's release leaves them unset.
+	daprProbes: {
+		liveness:  {period: int & >=1 | *20, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
+		readiness: {period: int & >=1 | *10, timeout: int & >=1 | *5, threshold: int & >=1 | *5}
+	}
 	// Requests and limits by container name (crud, caddy, ...), and `postgres` for the database's.
 	containerResources: {[string]: #ContainerResources}
 	// Variables added to a container of upstream's Deployments, by container name as containerResources
@@ -2623,6 +2631,15 @@ import (
 	// single writers: a Recreate strategy, and Electric (one replication slot and advisory lock per database)
 	let recreate = n == "\(release.name)-electric" || len([if in.spec.strategy != _|_ if in.spec.strategy.type == "Recreate" {true}]) > 0
 	let sc = [if release.scale[n] != _|_ {release.scale[n]}]
+	let dp = release.daprProbes
+	let daprProbeAnnotations = {
+		"dapr.io/sidecar-liveness-probe-period-seconds":   "\(dp.liveness.period)"
+		"dapr.io/sidecar-liveness-probe-timeout-seconds":  "\(dp.liveness.timeout)"
+		"dapr.io/sidecar-liveness-probe-threshold":        "\(dp.liveness.threshold)"
+		"dapr.io/sidecar-readiness-probe-period-seconds":  "\(dp.readiness.period)"
+		"dapr.io/sidecar-readiness-probe-timeout-seconds": "\(dp.readiness.timeout)"
+		"dapr.io/sidecar-readiness-probe-threshold":       "\(dp.readiness.threshold)"
+	}
 
 	// the first that applies: the Deployment's own number for the case, then the release's default for it
 	let wanted = [
@@ -2638,7 +2655,22 @@ import (
 			if len(wanted) > 0 {replicas: wanted[0]}
 			if len(wanted) == 0 if in.spec.replicas != _|_ {replicas: in.spec.replicas}
 			template: {
-				for k, v in in.spec.template if k != "spec" {(k): v}
+				for k, v in in.spec.template if k != "spec" && k != "metadata" {(k): v}
+				// Dapr's sidecar probes (Release.daprProbes), on a pod that asks for a sidecar and says nothing of its own about them.
+				let meta = [if in.spec.template.metadata != _|_ {in.spec.template.metadata}, {}][0]
+				let ann = [if meta.annotations != _|_ {meta.annotations}, {}][0]
+				let mesh = len([if ann["dapr.io/enabled"] != _|_ if ann["dapr.io/enabled"] == "true" if !release._publisher {true}]) > 0
+				if in.spec.template.metadata != _|_ {
+					metadata: {
+						for k, v in meta if k != "annotations" {(k): v}
+						if mesh || meta.annotations != _|_ {
+							annotations: {
+								if mesh for k, v in daprProbeAnnotations if ann[k] == _|_ {(k): v}
+								for k, v in ann {(k): v}
+							}
+						}
+					}
+				}
 				spec: {
 					for k, v in in.spec.template.spec if k != "containers" {(k): v}
 					containers: [for c in in.spec.template.spec.containers {
