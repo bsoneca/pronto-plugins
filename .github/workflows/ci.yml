@@ -397,9 +397,8 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
-          # The Dapr control plane (dapr.nu) on a fake node; its rendering's cases are the dapr suite.
+          # The Dapr control plane's fixtures; dapr.nu's cases, on a fake node, are the dapr suite.
           sayt --script tools.nu cue vet -c ./node/host/dapr/fixtures
-          sayt --script tools.nu nu node/host/dapr_test.nu
       # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
       # upstream's schema and run its helpers, so they need the pronto runtimes of the two shapes of upstream's release (node/engine/runtime.nu): 1.21.0 (module v1.21.1) and 1.28.2 (module v1.28.3), which the contract test holds
       # the engine's release data, objects and order against.
