@@ -47,6 +47,7 @@ def main [] {
 	test_the_alarm_rings_before_the_kubelet_evicts
 	test_the_disk_watch_lows_mounts_the_unit_hides_a_quote_and_a_threshold_past_the_kubelet
 	test_mounts_are_written_plainly_and_a_refused_url_is_never_echoed
+	test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone
 	print "\nAll node host tests passed."
 }
 
@@ -929,4 +930,22 @@ def test_mounts_are_written_plainly_and_a_refused_url_is_never_echoed [] {
 		assert (not ($msg | str contains "secret.example")) $"the host of ($v) is not shown"
 	}
 	assert equal (glob ((mktemp --directory --tmpdir) | path dirname | path join "node-host-vet-*") | length) $before "no vet temporary"
+}
+
+def test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone [] {
+	print "test #Files and the export carry dapr.nu and what it renders, byte for byte, and host.nu renders nothing more for a host with dapr..."
+	let r = (do { ^cue export ($here | path join export) -e files --out json } | complete)
+	assert equal $r.exit_code 0 $r.stderr
+	let files = ($r.stdout | from json)
+	for f in ["dapr.nu" "dapr/dapr.cue" "dapr/1.16.21.cue"] {
+		let e = ($files | get -o $"node-host/($f)")
+		assert ($e != null) $"node-host/($f) is exported"
+		assert equal $e.text (open --raw ($here | path join $f)) $"node-host/($f) is the file"
+		assert equal $e.seed false
+	}
+	assert (($files | get -o "node-host/dapr-vendor.nu") == null) "the vendoring script stays on the dev machine"
+	let with = (host-with "{dapr: {}}")
+	assert $with.ok
+	assert equal $with.host.dapr {version: "1.16.21", ha: false, kubectl: "k3s kubectl", replicas: {operator: 1, sentry: 1, injector: 1, placement: 1}, scheduler: 3}
+	assert equal (render $with.host) (render (defaults)) "a staged command of its own: host.nu writes nothing for dapr"
 }

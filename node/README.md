@@ -458,7 +458,7 @@ build reuses); one buildkitd per tenant would isolate it too, at a pod's cost pe
 What any pronto node's host needs, whatever it runs (`node/host/`): this node is a lab for hundreds of apps per VPS,
 so a bound every node needs is written here once, with defaults, and each repository keeps only its own values.
 
-- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical` and `registries`.
+- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical`, `registries` and `dapr`.
   A repository unifies `#Host` with its values; CUE refuses a cap at or under the cache, an age under one hour, a pattern with a quote.
 - `docker-gc.sh`: a static script. Each release@k8s bakes its images with the node's dockerd, tags them `localhost:<port>/...` and
   pushes them to the node's registry; nothing removed them until Docker held 200G and the node went down. The timer's job removes tags
@@ -577,8 +577,50 @@ so a bound every node needs is written here once, with defaults, and each reposi
   are those of the config keyed by the endpoint's host, never inherited from `*`, and nothing about a username is validated: the rules above are this
   repository's, stricter than k3s's.
   Cases: `tests/unit/registries.cue` (suite `registries`: the real script in nu on a fake ssh, sudo, systemctl and k3s).
+- **Dapr control plane** (`dapr.nu`, PRONTO-3569): `render <host.json>` and `apply <host.json> [--check] [--only operator|sentry|injector|placement] --node user@host`
+  size the Dapr control plane in `dapr-system` from `#Host.dapr` (opt-in): `ha` (default `false`), one replica each of the operator,
+  sentry, the injector and placement (3 each when `ha`; placement 1 or 3, a raft group), the scheduler at 3 (the chart runs it at 3
+  whatever `global.ha.enabled` says, and has no HA setting of its own), and `version`, which is the engine's `#Operators.dapr`.
+  The objects are a vendored rendering of Dapr's Helm chart (`dapr/<version>.cue`, `helm template` with the chart's defaults and
+  `global.ha.enabled=true`, the shape a node is installed with), written by `dapr-vendor.nu` on a dev machine
+  (`./saytw --script tools.nu nu node/host/dapr-vendor.nu <version>`; the same chart gives the same bytes), without the CRDs, the
+  Namespace, the `dapr-trust-bundle` Secret and ConfigMap (sentry writes them), the webhook's `caBundle` (the injector writes it) and
+  the `default` namespace's `secret-reader` Role and RoleBinding. `dapr/dapr.cue` sets the replicas and placement's `--initial-cluster`
+  (exactly the members it runs) and, with `ha` off, leaves out the four disruption budgets the chart renders only under HA. A node whose
+  control plane came from `helm template | kubectl apply --server-side` has every field under the field manager `kubectl`, so both the
+  apply and the check use it (`--server-side --field-manager=kubectl`): the objects are taken over with no conflict, and what the chart's
+  objects do not send stays with its writers. Before anything, `--check` too, it refuses when the trust bundle is missing or lacks a
+  non-empty `ca.crt`, `issuer.crt` or `issuer.key` (it reads the keys' names on the node, never their values), or when a workload's
+  live `app.kubernetes.io/version` is not `version` (it sizes a version, it upgrades none). `--check` is `kubectl diff --server-side` and a
+  server dry run of each delete, and exits 1 on any difference. `apply` writes the objects the components share, then each component's
+  workload and waits for its rollout, then deletes the four HA budgets, each with the uid and resourceVersion it read (as
+  `engine/cluster.nu`). `--only` applies one component's workload alone; `--only scheduler` is refused. A shrink of a running placement
+  is refused: its raft log on the `raft-log` claims names the old peers. Each kubectl is an ssh login of its own; ssh's own failure (255)
+  stops the run with no retry. `host.nu apply` never calls it. Tests: `dapr_test.nu` (fake ssh and kubectl) and the cases of
+  `tests/unit/dapr.cue` (the rendering, held to fixtures of a live install in `dapr/fixtures/`).
+
+  **Runbook: turning HA off.** The node's owner says yes first, and no release runs. Run every step from the repository that holds the
+  node's values, with its `node-host.json`; nothing here is run by a pull request.
+  0. *Before.* Back up the namespace (`kubectl get all,pdb,sa,role,rolebinding,svc,configuration -n dapr-system -o yaml`, kept off the
+     node). Record the sha256 of the trust bundle's `ca.crt` and `issuer.crt` and of the webhook's `caBundle`: hashes only, never the
+     contents (`kubectl get secret dapr-trust-bundle -n dapr-system -o jsonpath='{.data.ca\.crt}' | sha256sum`). Run
+     `nu node-host/dapr.nu apply node-host.json --check --node user@host`: the only differences are the replicas of the operator, sentry,
+     the injector and placement, placement's `--initial-cluster`, and the four budgets to retire. The scheduler shows no difference.
+  1. *Operator, 3 to 1:* `apply ... --only operator`. Check: 1/1 ready, its restart count holds, its leader lease is renewed.
+  2. *Sentry, 3 to 1:* `apply ... --only sentry`. Check: the trust-bundle hashes are unchanged, and a daprd log shows a certificate
+     renewal with no TLS errors.
+  3. *Injector, 3 to 1:* `apply ... --only injector`. Check: the `caBundle` hash is unchanged; `kubectl create --dry-run=server` of a pod
+     with `dapr.io/enabled=true` comes back with a `daprd` container; `pronto-dapr-heal` does not fail.
+     Steps 1 to 3 only scale: the cases hold each pod template equal to the live one, so the pod that stays is not restarted.
+  4. *Placement, 3 to 1, last.* Scale it to 0 (`kubectl scale statefulset/dapr-placement-server -n dapr-system --replicas=0`), delete the
+     three `raft-log-dapr-placement-server-<n>` claims (pod 0's log still names three peers and would never reach a quorum), then
+     `apply ... --only placement`. Actors are down for about a minute while the placement tables rebuild from the sidecars. Check:
+     pod 0 is Ready and logs that it is the leader, and the sidecars log that the placement table was updated.
+  5. *Retire the budgets:* `apply` with no `--only` (it changes nothing else now, and deletes the four budgets). Then watch for a day:
+     the load, PSI, the lease count in `dapr-system`, and k3s restarts.
+  *Roll back:* set `ha: true` and run the same steps; placement again needs the scale to 0 and the claims removed first.
 - `export/`: `cue export ./node/host/export -e files --out json`, what `bin/pronto-node --host <dir>` writes into `<dir>/node-host/`, byte for byte.
   A repository pins this repository's merge in a file of its own (`.github/node-host.pin`), apart from the engine's, so a host change
   does not regenerate every app's `node/`.
 
-Tests: `./saytw --script tools.nu cue vet -c ./node/host` and `./saytw --script tools.nu nu node/host/host_test.nu` (a fake docker and systemctl, a temp root); `registries.nu`'s are cases, `deno test --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- registries`.
+Tests: `./saytw --script tools.nu cue vet -c ./node/host` and `./saytw --script tools.nu nu node/host/host_test.nu` (a fake docker and systemctl, a temp root); `registries.nu`'s are cases, `deno test --allow-read --allow-write --allow-env --allow-run --allow-net tests/unit.ts -- registries`; `./saytw --script tools.nu nu node/host/dapr_test.nu`, and `dapr.nu`'s rendering's cases with `-- dapr`.
