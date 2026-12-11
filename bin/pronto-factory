@@ -6,7 +6,7 @@
 #   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 #   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
 #   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
-#   bin/pronto-factory substrate status|up|provision-secret|provision-gh-secret --repo <owner/name>|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]
+#   bin/pronto-factory substrate status|up|provision-secret|provision-gh-secret --repo <owner/name>|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]|submit <KEY> [--repo <path>] [--dry-admit] [--dry-lock]|cancel <KEY>|revoke-controller
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
@@ -74,6 +74,11 @@ case "$cmd" in
         # within the run's length plus up to 180 min of waiting, fails here in seconds. A wait longer than that is rechecked once admitted.
         ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=security factory/substrate.ts check-token "$@"
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate run $key" -- deno run --no-config -A factory/substrate.ts "$@"
+        ;;
+      submit|cancel|revoke-controller)
+        # submit renders and applies the controller Job, then runs the board's `devflow start` (a script that needs the PATH and the board's variables) and follows the Job's logs:
+        # no slot (the work is in the cluster), and the permissions run's real path has.
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A factory/substrate.ts "$@"
         ;;
       up|verify-isolation)
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate $sub" -- deno run --no-config -A factory/substrate.ts "$@"

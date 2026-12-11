@@ -108,6 +108,115 @@ import "strings"
 	probe: "https" | "udp" | "dns" | "ssh" | "tcp"
 }
 
+#RbacRule: {
+	apiGroups: [...string]
+	resources: [...string]
+	resourceNames?: [...string]
+	verbs: [...string]
+}
+
+#ResourceLimits: {
+	requests: {cpu: string, memory: string}
+	limits: {cpu: string, memory: string}
+}
+
+// The controller as a Job (PRONTO-3374): `substrate run` in the cluster it drives, one Job per issue.
+#ControllerJob: {
+	// Pushed to the in-cluster registry (factory/README.md, "Controller image"); rebuild and re-pin when a file the Dockerfile COPYs changes.
+	image: #ImageDigestRef
+	// The content hash of what the Dockerfile COPYs (factory/imagehash.ts: the Dockerfile and each file it copies, with the baked substrate.json's own `image` and `sourceHash` left out),
+	// as of the build that `image` is. It is also the image's label `pronto.factory.source-hash`. A unit case fails when the checkout's hash differs from it, and `submit` refuses:
+	// the pinned image must be the checkout's code. Re-pin (build, push, set `image` and `sourceHash`) whenever a baked file changes.
+	sourceHash: string & =~"^[0-9a-f]{64}$"
+	// The Job is `<namePrefix>-<key lowercased>`: one name per issue, so a second submit for the same issue is refused by the API (AlreadyExists) on top of the meter's run lock.
+	namePrefix:     string & =~"^[a-z0-9-]+$"
+	serviceAccount: string & =~"^[a-z0-9-]+$"
+	// The value of the `pronto.dev/factory-role` label the meter's NetworkPolicy admits to the state port.
+	role:                    "controller"
+	ttlSecondsAfterFinished: int & >=60
+	backoffLimit:            0
+	// A hung controller is ended by the Job controller (its pod gets SIGTERM, then SIGKILL): longer than the run's own deadlines (setup + implement + post + verify + publish).
+	activeDeadlineSeconds: int & >=3600
+	// What the pod's end takes: SIGTERM starts the controller's teardown (actors first, which stops the spend; then the template, key and meter registration), and the kubelet's SIGKILL
+	// comes `terminationGracePeriodSeconds` later, so it is sized from the teardown's own timeouts: the in-flight create's wait, then `kubectlCalls` calls of `kubectlS` each (two per actor,
+	// twice over for a create that landed during the wait, the templates, the key Secret, the meter's registration and the attempt's last move), and a margin.
+	teardown: {
+		pendingS:     int & >=1
+		kubectlS:     int & >=1
+		kubectlCalls: int & >=1
+		marginS:      int & >=0
+	}
+	terminationGracePeriodSeconds: teardown.pendingS + teardown.kubectlS*teardown.kubectlCalls + teardown.marginS
+	// What `submit` checks the run's own timeouts against: the flags' defaults (minutes) and the time setup, publish and teardown take beside them. The Job's deadline must
+	// outlast (implement + verify) + overhead + the grace period, or the cluster would end a run that is within its own limits.
+	runBudget: {
+		implementMin: int & >=1
+		verifyMin:    int & >=1
+		overheadS:    int & >=0
+	}
+	_budgetFits: ((runBudget.implementMin+runBudget.verifyMin)*60+runBudget.overheadS+terminationGracePeriodSeconds <= activeDeadlineSeconds) & true
+	uid:                   int & >=1000
+	resources:             #ResourceLimits
+	// How long `submit` waits for the Job's pod to start (an image that cannot be pulled is reported, not waited on forever).
+	podStartTimeoutS: int & >=30
+	// ate-api-server's address and the audience of the projected ServiceAccount token it checks (the state API's audience is meter.state.audience).
+	ate: {
+		endpoint: string & =~"^[a-z0-9.-]+:[0-9]+$"
+		audience: string & =~"^[a-z0-9.-]+$"
+	}
+	// The controller reaches actors through atenet-router's CONNECT listener with its own pod certificate (no kubectl-ate proxy: that mints router
+	// client certificates through PodCertificateRequests, a right that would let the controller present any identity of ate-system).
+	router: {
+		namespace:   string & =~"^[a-z0-9-]+$"
+		deployment:  string & =~"^[a-z0-9-]+$"
+		service:     string & =~"^[a-z0-9-]+$"
+		port:        int & >=1 & <=65535
+		allowedFlag: string & =~"^--[a-z-]+$"
+		trustDomain: string & =~"^[a-z0-9.-]+$"
+		// The cluster DNS suffix of a Service name (`<service>.<namespace>.<clusterDomain>`), the pod certificate's key type and file names under the router volume (controller.js and actorproxy.ts both read these).
+		clusterDomain: string & =~"^[a-z0-9.-]+$"
+		// The suffix the router's server certificate names its Service by (`<service>.<namespace>.<certDomain>`): shorter than the cluster domain, and the only name it is valid for.
+		certDomain: string & =~"^[a-z0-9.-]+$"
+		keyType:       "ECDSAP256" | "ECDSAP384"
+		bundleFile:    string & =~"^[A-Za-z0-9._-]+$"
+		caFile:        string & =~"^[A-Za-z0-9._-]+$"
+		connectTimeoutS: int & >=1
+		replyTimeoutS:   int & >=1
+		podSigner:   string & =~"^[a-z0-9.-]+/[a-z]+$"
+		dnsSigner:   string & =~"^[a-z0-9.-]+/[a-z]+$"
+		dnsLabel: {[string]: string}
+	}
+	// The label that lets a namespace's pods call ate-api-server (the install's NetworkPolicy admits labelled namespaces, and never their worker pods; ate guides/authentication.md).
+	namespaceLabels: {[string]: string}
+	caps: {
+		configMap: string & =~"^[a-z0-9-]+$"
+		key:       string & =~"^[A-Za-z0-9._-]+$"
+	}
+	// The issue's title and description reach the pod as files of a ConfigMap `submit` makes for the issue (`<namePrefix>-<key>-issue`), never as arguments (a process list shows argv).
+	issueFiles: {
+		titleKey:       string & =~"^[A-Za-z0-9._-]+$"
+		descriptionKey: string & =~"^[A-Za-z0-9._-]+$"
+	}
+	// Where the Job mounts what it is given (the controller reads these through env, named in `substrate.js`).
+	mounts: {
+		githubToken: string & =~"^/[a-z0-9/_-]+$"
+		caps:        string & =~"^/[a-z0-9/_-]+$"
+		issue:       string & =~"^/[a-z0-9/_-]+$"
+		meterToken:  string & =~"^/[a-z0-9/_-]+$"
+		ateToken:    string & =~"^/[a-z0-9/_-]+$"
+		router:      string & =~"^/[a-z0-9/_-]+$"
+		work:        string & =~"^/[a-z0-9/_-]+$"
+		tmp:         string & =~"^/[a-z0-9/_-]+$"
+	}
+	workSizeLimit: string & =~"^[0-9]+(Mi|Gi)$"
+	tmpSizeLimit:  string & =~"^[0-9]+(Mi|Gi)$"
+	// What a pod's end means to `submit` when the controller gave no exit code of its own (the cluster ended it).
+	exits: {oomKilled: int, deadlineExceeded: int, other: int}
+	// The controller ServiceAccount's RBAC: a Role per namespace, bound to it, and nothing cluster-wide (ClusterTrustBundles are readable by every
+	// ServiceAccount already). Secrets are reachable only in the run-key namespace.
+	rbac: {[string]: {namespace: string & =~"^[a-z0-9-]+$", rules: [#RbacRule, ...#RbacRule]}}
+}
+
 #Substrate: {
 	vm:               #SubstrateVm
 	systemReserveMiB: #PositiveInt
@@ -161,6 +270,10 @@ import "strings"
 	}
 
 	registry: #Registry
+
+	controllerJob: #ControllerJob & {
+		image: strings.HasPrefix(registry.pull + "/")
+	}
 
 	// Images come from the in-cluster registry only: a ref on another host (the old localhost:5001) is refused.
 	workerImage: #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
@@ -269,6 +382,14 @@ import "strings"
 	_runKeysNotGithub: (runKeys.namespace != ghToken.namespace) & true
 	// No actor is told the model API's host: the implement actor's Claude route is the meter's, over plain http.
 	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.directHost)}])
+	// The controller's identity is the one the meter's state API admits and the ate access policy names; its Roles reach Secrets in the run-key namespace only.
+	_controllerSa:   (controllerJob.serviceAccount == meter.deploy.controllerServiceAccount) & true
+	_controllerRole: (controllerJob.role == meter.deploy.stateFrom.podLabels["pronto.dev/factory-role"]) & true
+	// The state API's token and the GitHub Secret live in this namespace, which is the controller's own (the Job mounts the GitHub Secret by name from it).
+	_ghTokenInNamespace: (ghToken.namespace == namespace) & true
+	// A Role never names "*" (every resource or verb) or a Secret verb it does not use.
+	_rbacNoWildcards: true & and([for _, r in controllerJob.rbac for rule in r.rules for f in [rule.resources, rule.verbs, rule.apiGroups] for v in f {v != "*"}])
+	_rbacSecretsOnlyRunKeys: true & and([for _, r in controllerJob.rbac for rule in r.rules for res in rule.resources if strings.HasPrefix(res, "secrets") {r.namespace == runKeys.namespace}])
 	_actor2NoCred:      (actors.verify.injectCredential == false) & true
 	_poolLimitsFitVm:   (workerPools.implement.poolMemoryLimitsMiB*workerPools.implement.replicas+workerPools.verify.poolMemoryLimitsMiB*workerPools.verify.replicas+systemReserveMiB <= vm.memoryGiB*1024) & true
 	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.implement.poolMemoryLimitsMiB-64)*1024*1024) & true
@@ -373,6 +494,64 @@ substrate: #Substrate & {
 		resources: {
 			requests: {cpu: "50m", memory: "128Mi"}
 			limits: {cpu: "500m", memory: "512Mi"}
+		}
+	}
+
+	controllerJob: {
+		image:                   "localhost:30500/pronto-factory-controller@sha256:070c84464da3eb8e2b72ce4fc74618ca56b7b3e5fd94fd18f4e686ed56458b25"
+		sourceHash:              "22af344e8386bee4b38f9775fb05987bc68e31ff34b70db0217ffad3582014e6"
+		namePrefix:              "factory"
+		serviceAccount:          "factory-controller"
+		role:                    "controller"
+		ttlSecondsAfterFinished: 3600
+		backoffLimit:            0
+		activeDeadlineSeconds:   14400
+		teardown: {pendingS: 30, kubectlS: 20, kubectlCalls: 12, marginS: 30}
+		runBudget: {implementMin: 45, verifyMin: 90, overheadS: 3600}
+		uid:                     1000
+		podStartTimeoutS:        300
+		resources: {requests: {cpu: "250m", memory: "512Mi"}, limits: {cpu: "2", memory: "2Gi"}}
+		ate: {endpoint: "api.ate-system.svc:443", audience: "api.ate-system.svc"}
+		router: {
+			namespace:   "ate-system"
+			deployment:  "atenet-router"
+			service:     "atenet-router"
+			port:        8444
+			allowedFlag: "--ingress-allowed-spiffe-ids"
+			trustDomain: "cluster.local"
+			clusterDomain: "svc.cluster.local"
+			certDomain:    "svc"
+			keyType:       "ECDSAP256"
+			bundleFile:    "credential-bundle.pem"
+			caFile:        "ca.crt"
+			connectTimeoutS: 10
+			replyTimeoutS:   15
+			podSigner:   "podidentity.podcert.ate.dev/identity"
+			dnsSigner:   "servicedns.podcert.ate.dev/identity"
+			dnsLabel: "podcert.ate.dev/canarying": "live"
+		}
+		namespaceLabels: "ate.dev/api-access": "true"
+		caps: {configMap: "factory-caps", key: "config.json"}
+		issueFiles: {titleKey: "title", descriptionKey: "description"}
+		mounts: {
+			githubToken: "/run/secrets/github"
+			caps:        "/run/factory/caps"
+			issue:       "/run/factory/issue"
+			meterToken:  "/run/factory/meter"
+			ateToken:    "/run/factory/ate"
+			router:      "/run/factory/router"
+			work:        "/work"
+			tmp:         "/tmp"
+		}
+		workSizeLimit: "8Gi"
+		tmpSizeLimit:  "1Gi"
+		exits: {oomKilled: 6, deadlineExceeded: 7, other: 6}
+		rbac: {
+			"run-keys": {namespace: runKeys.namespace, rules: [{apiGroups: [""], resources: ["secrets"], verbs: ["get", "list", "create", "delete"]}]}
+			"meter-and-pools": {namespace: meter.deploy.namespace, rules: [
+				{apiGroups: ["apps"], resources: ["deployments"], resourceNames: [meter.deploy.name], verbs: ["get"]},
+				{apiGroups: ["ate.dev"], resources: ["workerpools"], verbs: ["get", "list"]},
+			]}
 		}
 	}
 

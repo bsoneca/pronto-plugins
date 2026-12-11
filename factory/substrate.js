@@ -743,7 +743,7 @@ export function templateDeleteSucceeded(res, name) {
 /** Environment names child processes may inherit: enough for git (ssh, proxies, CA bundle), gitleaks, kubectl and colima, never tokens. */
 export const CHILD_ENV_ALLOW = [
   "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM",
-  "CUE", "CUE_CACHE", "CUE_CACHE_DIR", "CUE_MEM_GB", "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
+  "CUE", "CUE_CACHE", "CUE_CACHE_DIR", "CUE_MEM_GB", "COLIMA_HOME", "LIMA_HOME", "KUBECONFIG", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
   "SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "SSL_CERT_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 ];
@@ -1123,11 +1123,12 @@ export function ateletRegistryPatch(ds, registryCfg = substrate.registry) {
   return { changed: true, patch: [{ op: "replace", path: `/spec/template/spec/containers/${idx}/args`, value: args }] };
 }
 
-/** What `substrate up` does, in order: the registry is applied before the pools that pull from it (a run's actor templates are made with the run, not here).
+/** What `substrate up` does, in order: the registry is applied before the pools that pull from it (a run's actor templates are made with the run, not here); the controller's
+ * ServiceAccount, RBAC, ate access policy and the router's allow-list entry come last (the Job itself is applied by `submit`).
  * @param {any} [cfg]
  * @returns {string[]} */
 export function upOrder(cfg = substrate) {
-  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "meter"];
+  return ["namespace", ...(cfg.registry ? ["registry", "atelet-registry"] : []), "worker-pools", "meter", ...(cfg.controllerJob ? ["controller"] : [])];
 }
 
 /** Whether the meter's image is still the all-zero placeholder in meter.cue (not built and pushed yet): `substrate up` leaves the meter out until it is. */

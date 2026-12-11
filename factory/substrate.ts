@@ -1,5 +1,5 @@
 // Multi-node Agent Substrate (ate.dev) CLI & orchestrator for pronto-factory.
-// Subcommands: status | up | provision-secret | provision-gh-secret | run <KEY> | verify-isolation
+// Subcommands: status | up | provision-secret | provision-gh-secret | run <KEY> | submit <KEY> | cancel <KEY> | verify-isolation
 // Pure planning, manifest generation, and verdicts live in factory/substrate.js.
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
@@ -7,6 +7,29 @@ import { dayOf } from "./ledger.js";
 import { meter as meterRules } from "./meter.js";
 import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps, walk } from "./ledger.ts";
 import { StateClient } from "./state.ts";
+import { startRouterProxy } from "./actorproxy.ts";
+import { sourceHash } from "./imagehash.ts";
+import {
+  ADMITTED_MARKER,
+  accessPolicyPlan,
+  capsConfigMap,
+  CONTROLLER_ENV,
+  controllerImagePending,
+  controllerJobManifest,
+  controllerJobName,
+  controllerRbacManifests,
+  inClusterFrom,
+  inclusterArgs,
+  inclusterMeterUrl,
+  issueConfigMap,
+  jobOutcome,
+  parseCapsConfig,
+  parseSubmitFlags,
+  routerAllowPatch,
+  runBudgetProblem,
+  selectTransport,
+  submitStep,
+} from "./controller.js";
 import type { MoveFields } from "./state.ts";
 import {
   buildBrief,
@@ -76,10 +99,21 @@ import {
   tokenMarginMs,
   workerPoolManifest,
 } from "./substrate.js";
-import { ghKeychainService, annotationClearTolerated, ghSecretManifest, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
-import { checkTokenCapabilities } from "./ghtoken.ts";
+import { ghKeychainService, annotationClearTolerated, credentialArgs, ghSecretManifest, gitEnvFrom, parseGithubRemote, secretAnnotationClearArgs, secretApplyArgs, verifyDeadlineMin } from "./publish.js";
+import { checkTokenCapabilities, readScopedToken } from "./ghtoken.ts";
 import { publishVerified } from "./publish.ts";
 import { listColimaVms, readMacMemory, vmUp } from "./vm.ts";
+
+/** How commands reach the cluster: from a Mac, a kubectl that sees it (`host`) or the factory VM's (`colima`); in the controller Job (PRONTO-3374), the API server, ate-api-server
+ * and the meter directly (`incluster`: no colima ssh, no port-forward, no Keychain, no host path). Chosen once by `selectTransport`. */
+type Transport = "host" | "colima" | "incluster";
+
+/** Whether this process is the controller Job. */
+const IN_CLUSTER = inClusterFrom((n) => Deno.env.get(n));
+
+/** The controller Job's projected tokens and mounts (named by its env, `controllerJobManifest`). */
+const ateTokenFile = (): string => Deno.env.get(CONTROLLER_ENV.ateTokenFile) ?? "";
+const meterTokenFile = (): string => Deno.env.get(CONTROLLER_ENV.meterTokenFile) ?? "";
 
 const HOME = Deno.env.get("HOME") ?? "";
 const CACHE_ROOT = join(Deno.env.get("XDG_CACHE_HOME") ?? join(HOME, ".cache"), "pronto", "factory");
@@ -234,26 +268,33 @@ function vmToolPathPrefix(profile: string): string {
   return `/mnt/lima-colima-${profile}/go-cache/gopath/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin`;
 }
 
-/** Detects whether `kubectl ate` is available directly on macOS or must run inside the Colima VM. */
-export async function resolveKubeTransport(profile: string): Promise<"host" | "colima"> {
+/** Detects whether `kubectl ate` is available directly on macOS or must run inside the Colima VM; in the controller Job it is the pod's own service account. */
+export async function resolveKubeTransport(profile: string): Promise<Transport> {
+  if (IN_CLUSTER) return selectTransport({ inCluster: true }) as Transport;
   const direct = await runCmd("kubectl", ["ate", "--version"], { timeoutMs: 8000 });
+  let hostOk = false;
   if (direct.ok) {
     const nodes = await runCmd("kubectl", ["get", "nodes", "--request-timeout=5s"], { timeoutMs: 8000 });
-    if (nodes.ok) return "host";
+    hostOk = nodes.ok;
   }
-  const vmCheck = await runCmd("colima", [
-    "ssh", "--profile", profile, "--",
-    "sh", "-c",
-    `export PATH="${vmToolPathPrefix(profile)}:$PATH"; [ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh; kubectl ate --version >/dev/null && kubectl get nodes >/dev/null`,
-  ], { timeoutMs: 12_000 });
-  if (vmCheck.ok) return "colima";
-  throw new Error(`cluster unavailable both locally and inside Colima profile '${profile}'`);
+  let vmOk = false;
+  if (!hostOk) {
+    const vmCheck = await runCmd("colima", [
+      "ssh", "--profile", profile, "--",
+      "sh", "-c",
+      `export PATH="${vmToolPathPrefix(profile)}:$PATH"; [ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh; kubectl ate --version >/dev/null && kubectl get nodes >/dev/null`,
+    ], { timeoutMs: 12_000 });
+    vmOk = vmCheck.ok;
+  }
+  const picked = selectTransport({ inCluster: false, hostOk, vmOk });
+  if (picked === null) throw new Error(`cluster unavailable both locally and inside Colima profile '${profile}'`);
+  return picked;
 }
 
 const KUBECTL_DEFAULT_TIMEOUT_MS = 180_000;
 
 async function runKubectl(
-  transport: "host" | "colima",
+  transport: Transport,
   profile: string,
   args: string[],
   optsIn: { stdinText?: string; timeoutMs?: number } = {},
@@ -262,6 +303,9 @@ async function runKubectl(
   const opts = { ...optsIn, timeoutMs: optsIn.timeoutMs ?? KUBECTL_DEFAULT_TIMEOUT_MS };
   if (transport === "host") {
     return await runCmd("kubectl", args, opts);
+  }
+  if (transport === "incluster") {
+    return await runCmd("kubectl", inclusterArgs(args, ateTokenFile()), opts);
   }
   const cmdLine = [
     `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
@@ -289,7 +333,7 @@ interface ProxyHandle {
 /** Spawns `kubectl <args>` (a long-running proxy or port-forward listening on 127.0.0.1:<port>) on this Mac, or in the VM with the port forwarded
  * back over ssh, and waits until `ready(url)` says the other end answers. */
 async function startTunnel(
-  transport: "host" | "colima",
+  transport: Transport,
   profile: string,
   kubectlArgs: string[],
   port: number,
@@ -384,23 +428,63 @@ async function startTunnel(
 
 /** Spawns `kubectl ate proxy actor <actorName> <localPort>:8080 -a <atespace>` on 127.0.0.1 and waits for `/readyz`. */
 function startActorProxy(
-  transport: "host" | "colima",
+  transport: Transport,
   profile: string,
   atespace: string,
   actorName: string,
   activeProxies: Set<ProxyHandle>,
   timeoutMs = 120_000,
 ): Promise<ProxyHandle> {
-  const port = allocateLoopbackPort();
-  return startTunnel(transport, profile, ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace], port, async (url) => {
+  const ready = async (url: string) => {
     const r = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(2000) });
     await r.body?.cancel();
     return r.ok;
-  }, `actor ${actorName} /readyz`, activeProxies, timeoutMs);
+  };
+  if (transport === "incluster") return startInclusterActorProxy(atespace, actorName, ready, activeProxies, timeoutMs);
+  const port = allocateLoopbackPort();
+  return startTunnel(transport, profile, ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace], port, ready, `actor ${actorName} /readyz`, activeProxies, timeoutMs);
+}
+
+/** In the controller pod: a loopback listener tunnelling to the actor through atenet-router with the pod's own certificate (factory/actorproxy.ts), up once the actor answers. */
+async function startInclusterActorProxy(
+  atespace: string,
+  actorName: string,
+  ready: (url: string) => Promise<boolean>,
+  activeProxies: Set<ProxyHandle>,
+  timeoutMs: number,
+): Promise<ProxyHandle> {
+  const dir = Deno.env.get(CONTROLLER_ENV.routerDir) ?? "";
+  const p = startRouterProxy({ dir, atespace, actor: actorName, remotePort: substrateCfg.actorDefaults.port, warn: (l) => console.error(l) });
+  const handle: ProxyHandle = {
+    port: p.port,
+    url: p.url,
+    alive: p.alive,
+    close: async () => {
+      activeProxies.delete(handle);
+      await p.close();
+    },
+  };
+  activeProxies.add(handle);
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      if (await ready(handle.url)) return handle;
+    } catch { /* wait until the tunnel and its far end respond */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  await handle.close();
+  throw new Error(`timed out waiting for actor ${actorName} /readyz through the router`);
 }
 
 /** `kubectl port-forward` to the meter's state port (never through the actors' route: the Mac is the controller here), up once any HTTP answer comes back. */
-export function startMeterTunnel(transport: "host" | "colima", profile: string, activeProxies: Set<ProxyHandle>): Promise<ProxyHandle> {
+export function startMeterTunnel(transport: Transport, profile: string, activeProxies: Set<ProxyHandle>): Promise<ProxyHandle> {
+  if (transport === "incluster") {
+    // In the pod the meter's Service is reached by name (its NetworkPolicy admits this pod's role label): nothing to forward, nothing to close.
+    const url = inclusterMeterUrl();
+    const handle: ProxyHandle = { port: meterRules.ports.state, url, alive: () => true, close: () => { activeProxies.delete(handle); return Promise.resolve(); } };
+    activeProxies.add(handle);
+    return Promise.resolve(handle);
+  }
   const port = allocateLoopbackPort();
   const d = meterRules.deploy;
   return startTunnel(transport, profile, ["-n", d.namespace, "port-forward", `svc/${d.name}`, `${port}:${meterRules.ports.state}`, "--address", "127.0.0.1"], port, async (url) => {
@@ -578,11 +662,14 @@ async function actorRunProcess(
   }
 }
 
-async function ensureNamespaceAndAtespace(transport: "host" | "colima", profile: string) {
+async function ensureNamespaceAndAtespace(transport: Transport, profile: string) {
+  // The namespaces, the atespace and the credential provider's policy are `substrate up`'s (a cluster-admin's): the controller has no right to make them.
+  if (transport === "incluster") return;
   const nsJson = JSON.stringify({
     apiVersion: "v1",
     kind: "Namespace",
-    metadata: { name: substrateCfg.namespace },
+    // Its pods may call ate-api-server (the install's NetworkPolicy admits namespaces with this label; its worker pods are excluded): the controller Job is one.
+    metadata: { name: substrateCfg.namespace, labels: substrateCfg.controllerJob.namespaceLabels },
   });
   const nsRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: nsJson });
   if (!nsRes.ok) throw new Error(`failed to ensure namespace ${substrateCfg.namespace}: ${nsRes.stderr.trim()}`);
@@ -607,7 +694,7 @@ async function ensureNamespaceAndAtespace(transport: "host" | "colima", profile:
 }
 
 /** Provisions `claude-oauth` Kubernetes Secret strictly via stdin (never disk or argv). */
-async function provisionClaudeSecret(transport: "host" | "colima", profile: string, token: string) {
+async function provisionClaudeSecret(transport: Transport, profile: string, token: string) {
   await ensureNamespaceAndAtespace(transport, profile);
   if (transport === "host") {
     const dry = await runCmd("kubectl", [
@@ -638,7 +725,7 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
 
 /** Waits for an in-flight create to settle, at most `ms`; returns whether it settled (the creates' own 20 s timeouts keep it under 30 s): a settled create only proves the local child exited (a killed
  * `colima ssh` can leave the remote `kubectl apply` still landing), so the teardown that follows deletes by name regardless. */
-async function settlePending(pending: Promise<unknown> | null, ms = 30_000): Promise<boolean> {
+async function settlePending(pending: Promise<unknown> | null, ms = substrateCfg.controllerJob.teardown.pendingS * 1000): Promise<boolean> {
   if (!pending) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const settled = await Promise.race([pending.then(() => true, () => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), ms); })]);
@@ -647,7 +734,7 @@ async function settlePending(pending: Promise<unknown> | null, ms = 30_000): Pro
 }
 
 /** Deletes an actor's egress policy then the actor; returns what leaked (empty when both are confirmed gone). */
-async function teardownActor(transport: "host" | "colima", profile: string, actor: string): Promise<string[]> {
+async function teardownActor(transport: Transport, profile: string, actor: string): Promise<string[]> {
   const leaks: string[] = [];
   const pol = await runKubectl(transport, profile, ["ate", "delete", "egress-policy", actor, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
     .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
@@ -673,12 +760,18 @@ export interface MeterRun {
   token: { value: string; at: number } | null;
 }
 
-export function newMeterRun(): MeterRun {
-  return { runId: crypto.randomUUID(), runKey: newRunKey(crypto.getRandomValues(new Uint8Array(substrateCfg.runKeys.keyBytes))), secretCreated: false, registered: false, tunnel: null, tunnels: null, reopens: 0, token: null };
+export function newMeterRun(runId: string = crypto.randomUUID()): MeterRun {
+  return { runId, runKey: newRunKey(crypto.getRandomValues(new Uint8Array(substrateCfg.runKeys.keyBytes))), secretCreated: false, registered: false, tunnel: null, tunnels: null, reopens: 0, token: null };
 }
 
 /** A projected token of the controller's ServiceAccount for the state API's audience (`kubectl create token`), kept for half its life. */
-async function controllerToken(transport: "host" | "colima", profile: string, mr: MeterRun): Promise<string> {
+async function controllerToken(transport: Transport, profile: string, mr: MeterRun): Promise<string> {
+  // In the pod the kubelet keeps the projected token (audience `meter.state.audience`) fresh: it is read from the file on every call, never cached.
+  if (transport === "incluster") {
+    const value = Deno.readTextFileSync(meterTokenFile()).trim();
+    if (value === "") throw new Error("the projected meter token is empty");
+    return value;
+  }
   if (mr.token && Date.now() - mr.token.at < substrateCfg.controller.tokenRefreshMs) return mr.token.value;
   const d = meterRules.deploy;
   const res = await runKubectl(transport, profile, [
@@ -692,7 +785,7 @@ async function controllerToken(transport: "host" | "colima", profile: string, mr
 
 /** One call to the meter's state API through the run's tunnel (a Uint8Array body is sent as it is, anything else as JSON). A run whose tunnel was closed by
  * its teardown opens one again here: the attempt's last move is made after it. */
-export async function meterCall(transport: "host" | "colima", profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown; bytes: Uint8Array }> {
+export async function meterCall(transport: Transport, profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown; bytes: Uint8Array }> {
   if (!mr.tunnel) {
     if (!mr.tunnels) throw new Error("no tunnel to the meter's state API");
     mr.tunnel = await startMeterTunnel(transport, profile, mr.tunnels);
@@ -721,7 +814,7 @@ export async function meterCall(transport: "host" | "colima", profile: string, m
 
 /** Creates the run's key Secret (from stdin, never argv), opens the tunnel and registers the run with its caps. */
 async function startMeterRun(
-  transport: "host" | "colima",
+  transport: Transport,
   profile: string,
   mr: MeterRun,
   reg: { issue: string; caps: { attempt: number; issue: number; week: number } },
@@ -742,7 +835,7 @@ async function startMeterRun(
 }
 
 /** The run's state at the meter, or null when the meter does not answer (the next poll asks again). */
-async function meterStatus(transport: "host" | "colima", profile: string, mr: MeterRun): Promise<Record<string, unknown> | null> {
+async function meterStatus(transport: Transport, profile: string, mr: MeterRun): Promise<Record<string, unknown> | null> {
   try {
     const res = await meterCall(transport, profile, mr, "GET", `/v1/runs/${mr.runId}`);
     return res.status === 200 ? res.json as Record<string, unknown> : null;
@@ -753,7 +846,7 @@ async function meterStatus(transport: "host" | "colima", profile: string, mr: Me
 
 /** Revokes the run's key at the meter (its calls stay in the ledger), then closes the tunnel. A failure is logged, not a leak: the Secret that
  * held the key is deleted next, so nothing is left that could present it. */
-async function endMeterRun(transport: "host" | "colima", profile: string, mr: MeterRun) {
+async function endMeterRun(transport: Transport, profile: string, mr: MeterRun) {
   if (mr.registered && mr.tunnel) {
     try {
       const res = await meterCall(transport, profile, mr, "DELETE", `/v1/runs/${mr.runId}`);
@@ -768,7 +861,7 @@ async function endMeterRun(transport: "host" | "colima", profile: string, mr: Me
 }
 
 /** Deletes the run's key Secret and requires `get` to say NotFound; throws when it is still there (the caller counts a leak). */
-async function deleteRunKeySecret(transport: "host" | "colima", profile: string, mr: MeterRun) {
+async function deleteRunKeySecret(transport: Transport, profile: string, mr: MeterRun) {
   let last = "";
   for (let i = 0; i < 4; i++) {
     const del = await runKubectl(transport, profile, runKeySecretDeleteArgs(mr.runId), { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
@@ -784,7 +877,7 @@ async function deleteRunKeySecret(transport: "host" | "colima", profile: string,
 }
 
 /** The runs the meter holds an active attempt for (live whatever their actors do at the moment), or null when it cannot be asked: then nothing is swept. */
-async function liveRunIds(transport: "host" | "colima", profile: string): Promise<string[] | null> {
+async function liveRunIds(transport: Transport, profile: string): Promise<string[] | null> {
   if ((await meterReady(transport, profile)) !== null) return null;
   const tunnels = new Set<ProxyHandle>();
   const mr: MeterRun = { runId: "sweep", runKey: "", secretCreated: false, registered: false, tunnel: null, tunnels, reopens: 0, token: null };
@@ -800,7 +893,7 @@ async function liveRunIds(transport: "host" | "colima", profile: string): Promis
 
 /** Deletes run-key Secrets of runs with no active attempt (a controller that died before its teardown) and revokes their registrations at the meter.
  * A Secret younger than `controller.sweepGraceMs` is left. Anything not readable is left alone. Returns the run ids swept. */
-async function sweepRunKeys(transport: "host" | "colima", profile: string, live: string[]): Promise<string[]> {
+async function sweepRunKeys(transport: Transport, profile: string, live: string[]): Promise<string[]> {
   const secs = await runKubectl(transport, profile, ["get", "secrets", "-n", substrateCfg.runKeys.namespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
   if (!secs?.ok) return [];
   let secrets: { name: string; createdAt: string }[];
@@ -832,11 +925,13 @@ async function sweepRunKeys(transport: "host" | "colima", profile: string, live:
 }
 
 /** Checks, before any run or probe spends anything, that the meter can serve it: its image is built and applied, it is available and the Claude Secret it mounts exists. */
-async function meterReady(transport: "host" | "colima", profile: string): Promise<string | null> {
+async function meterReady(transport: Transport, profile: string): Promise<string | null> {
   if (meterImagePending()) return "the meter's image is not built yet (factory/meter.cue deploy.image); see factory/README.md";
   const d = meterRules.deploy;
   const dep = await runKubectl(transport, profile, ["get", "deployment", d.name, "-n", d.namespace, "-o", "jsonpath={.status.availableReplicas}"], { timeoutMs: 20_000 });
   if (!dep.ok || Number(dep.stdout.trim() || 0) < 1) return `the meter is not available (kubectl get deployment ${d.name}: ${dep.ok ? "no replica ready" : dep.stderr.trim()}); run substrate up`;
+  // The controller Job has no right to read the Claude Secret (and must not): the meter mounts it, so an available meter has it.
+  if (transport === "incluster") return null;
   const sec = await runKubectl(transport, profile, ["get", "secret", d.claudeSecret.name, "-n", d.claudeSecret.namespace, "-o", "name", "--ignore-not-found"], { timeoutMs: 20_000 });
   if (!sec.ok || sec.stdout.trim() === "") return `Secret ${d.claudeSecret.namespace}/${d.claudeSecret.name} (the Claude token the meter holds) does not exist; run substrate provision-secret`;
   return null;
@@ -844,7 +939,7 @@ async function meterReady(transport: "host" | "colima", profile: string): Promis
 
 /** Creates a run's ActorTemplates, one per role (`fa-<runId>-implement`, `fa-<runId>-verify`). Each name is added to `created` before its create, so a create that
  * landed but reported an error is still deleted at teardown. A name is never reused (run ids are UUIDs): nothing is recreated, nothing is left for a live actor to block. */
-async function createRunTemplates(transport: "host" | "colima", profile: string, runId: string, created: Set<string>) {
+async function createRunTemplates(transport: Transport, profile: string, runId: string, created: Set<string>) {
   for (const role of ["implement", "verify"] as const) {
     const manifest = actorTemplateManifest(runId, role, substrateCfg);
     created.add(manifest.metadata.name);
@@ -854,7 +949,7 @@ async function createRunTemplates(transport: "host" | "colima", profile: string,
 }
 
 /** Deletes a run's ActorTemplates (after its actors are gone); the names it could not confirm gone are returned as leaks. */
-async function deleteRunTemplates(transport: "host" | "colima", profile: string, created: Set<string>): Promise<string[]> {
+async function deleteRunTemplates(transport: Transport, profile: string, created: Set<string>): Promise<string[]> {
   const leaks: string[] = [];
   for (const name of [...created]) {
     const res = await runKubectl(transport, profile, ["ate", "delete", "actor-template", name, "-a", substrateCfg.atespace], { timeoutMs: 20_000 })
@@ -867,7 +962,7 @@ async function deleteRunTemplates(transport: "host" | "colima", profile: string,
 
 /** Deletes the per-run ActorTemplates a dead controller left (older than the sweep's grace, no active attempt of the run at the meter), at `substrate up` and at each run's start.
  * Returns the run ids it cleaned. */
-async function sweepRunTemplates(transport: "host" | "colima", profile: string, live: string[]): Promise<string[]> {
+async function sweepRunTemplates(transport: Transport, profile: string, live: string[]): Promise<string[]> {
   const tpls = await runKubectl(transport, profile, ["ate", "get", "actor-templates", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
   if (!tpls?.ok) return [];
   let templates: { name: string; createdAt: string }[];
@@ -889,7 +984,7 @@ async function sweepRunTemplates(transport: "host" | "colima", profile: string, 
 }
 
 /** Both sweeps, when the meter says which runs are live; with no answer from it nothing is swept (a live run's templates must never go). Returns what it swept. */
-async function sweepLeftovers(transport: "host" | "colima", profile: string, say: (line: string) => void) {
+async function sweepLeftovers(transport: Transport, profile: string, say: (line: string) => void) {
   const live = await liveRunIds(transport, profile);
   if (live === null) {
     say("sweep skipped: the meter cannot say which runs are live");
@@ -901,7 +996,7 @@ async function sweepLeftovers(transport: "host" | "colima", profile: string, say
   if (templates.length > 0) say(`swept the actor templates of ${templates.length} dead run(s)`);
 }
 
-async function checkWorkerPoolsReady(transport: "host" | "colima", profile: string) {
+async function checkWorkerPoolsReady(transport: Transport, profile: string) {
   const res = await runKubectl(transport, profile, [
     "-n", substrateCfg.namespace, "get", "workerpools", "-o", "json",
   ]);
@@ -917,7 +1012,7 @@ async function checkWorkerPoolsReady(transport: "host" | "colima", profile: stri
 }
 
 async function createAndResumeActor(opts: {
-  transport: "host" | "colima";
+  transport: Transport;
   profile: string;
   actorName: string;
   templateName: string;
@@ -983,7 +1078,7 @@ async function sleepAbortable(ms: number, signal?: AbortSignal) {
 }
 
 /** `kubectl ate get actors -o json`, parsed; a failed list is tried again (`admission.listRetries`), so one hiccup is not a refusal. */
-async function listActors(transport: "host" | "colima", profile: string): Promise<unknown> {
+async function listActors(transport: Transport, profile: string): Promise<unknown> {
   const adm = substrateCfg.admission;
   let last = "";
   for (let i = 0; i < adm.listRetries; i++) {
@@ -1002,7 +1097,7 @@ async function listActors(transport: "host" | "colima", profile: string): Promis
 }
 
 /** Admission by capacity for `roles`: waits (looking every `admission.pollMs`, `say` each time) while a role has no free worker, up to `maxWaitMin`. */
-async function waitForCapacity(transport: "host" | "colima", profile: string, roles: string[], maxWaitMin: number, say: (l: string) => void) {
+async function waitForCapacity(transport: Transport, profile: string, roles: string[], maxWaitMin: number, say: (l: string) => void) {
   let d = admitByCapacity(substrateCfg.workerPools, await listActors(transport, profile), { maxWaitMin, roles });
   const start = Date.now();
   while (d.action === "wait") {
@@ -1015,7 +1110,7 @@ async function waitForCapacity(transport: "host" | "colima", profile: string, ro
 
 /** Refuses a cluster that this version did not configure: a WorkerPool whose labels, node or replicas differ from the config, or a global template an earlier
  * version left. Returns the refusal text, or null. */
-async function checkClusterConfig(transport: "host" | "colima", profile: string): Promise<string | null> {
+async function checkClusterConfig(transport: Transport, profile: string): Promise<string | null> {
   const pools = await runKubectl(transport, profile, ["-n", substrateCfg.namespace, "get", "workerpools", "-o", "json"], { timeoutMs: 30_000 }).catch(() => null);
   const tpls = await runKubectl(transport, profile, ["ate", "get", "actor-templates", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 30_000 }).catch(() => null);
   if (!pools?.ok || !tpls?.ok) return `cluster configuration cannot be read: ${(pools?.ok ? tpls?.stderr : pools?.stderr)?.trim() ?? "no answer"}`;
@@ -1163,7 +1258,7 @@ async function detectRepoKind(repoDir: string): Promise<"pronto-plugins" | "pron
 /** Creates a base git bundle from `origin/main` (or current HEAD with `--from-head`) with hooks disabled.
  * Shrinks large repos (>64 MiB) into a shallow `--depth=1` bare repo archive (`main.tar`) preserving `.git/shallow`
  * so actor uploads stay fast and bounded while delta `main..branch` bundles remain exact against `baseSha`. */
-async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: string, fromHead = false) {
+async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: string, fromHead = false, fetchOrigin = true) {
   const seedDir = join(tmpDir, "seed.git");
   const init = await runCmd("git", ["init", "--bare", seedDir]);
   if (!init.ok) throw new Error(`git init --bare failed: ${init.stderr.trim()}`);
@@ -1175,9 +1270,14 @@ async function prepareRepoBundle(repoDir: string, outBundle: string, tmpDir: str
     const urlRes = await runCmd("git", ["-C", repoDir, "remote", "get-url", "origin"]);
     const originUrl = urlRes.stdout.trim();
     if (!urlRes.ok || !originUrl) throw new Error(`could not read origin URL from ${repoDir}`);
-    await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", repoDir, "refs/remotes/origin/main:refs/heads/main"]).catch(() => {});
-    const fetchOrigin = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", originUrl, "+refs/heads/main:refs/heads/main"]);
-    if (!fetchOrigin.ok) throw new Error(`git fetch origin main failed: ${fetchOrigin.stderr.trim()}`);
+    const fromClone = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", repoDir, "refs/remotes/origin/main:refs/heads/main"]).catch(() => null);
+    // The controller's own clone was made from GitHub moments ago (and a fetch of the origin URL would need the token): its main is the base.
+    if (!fetchOrigin) {
+      if (!fromClone?.ok) throw new Error(`git fetch of the clone's origin/main failed: ${fromClone?.stderr.trim() ?? "no answer"}`);
+    } else {
+      const fetched = await runCmd("git", ["-C", seedDir, "-c", "core.hooksPath=/dev/null", "fetch", "--no-tags", originUrl, "+refs/heads/main:refs/heads/main"]);
+      if (!fetched.ok) throw new Error(`git fetch origin main failed: ${fetched.stderr.trim()}`);
+    }
   }
   const shaRes = await runCmd("git", ["-C", seedDir, "rev-parse", "refs/heads/main"]);
   const baseSha = shaRes.stdout.trim();
@@ -1280,7 +1380,7 @@ async function cmdStatus(): Promise<number> {
   let pools = null;
   let actors = null;
   let capacity = null;
-  let transport: "host" | "colima" | null = null;
+  let transport: Transport | null = null;
   try {
     transport = await resolveKubeTransport(profile);
     const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
@@ -1307,7 +1407,7 @@ async function cmdStatus(): Promise<number> {
 }
 
 /** Applies the in-cluster registry (substrate.cue `registry`) and waits for it: the pools and actor templates pull from it. */
-async function applyRegistry(transport: "host" | "colima", profile: string) {
+async function applyRegistry(transport: Transport, profile: string) {
   const r = substrateCfg.registry;
   for (const m of registryManifests(r)) {
     const res = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(m) });
@@ -1320,7 +1420,7 @@ async function applyRegistry(transport: "host" | "colima", profile: string) {
 }
 
 /** Points atelet's `--localhost-registry-replacement` at the in-cluster registry (idempotent), waits for its rollout and reads the arg back. */
-async function applyAteletRegistry(transport: "host" | "colima", profile: string) {
+async function applyAteletRegistry(transport: Transport, profile: string) {
   const r = substrateCfg.registry;
   const a = r.atelet;
   const dsArgs = ["-n", a.namespace, "get", "daemonset", a.daemonSet, "-o", "json"];
@@ -1344,7 +1444,7 @@ async function applyAteletRegistry(transport: "host" | "colima", profile: string
 }
 
 /** Applies the meter service's manifests (meter.cue `deploy`); `pending` while its image is still the placeholder (nothing is applied). */
-async function applyMeter(transport: "host" | "colima", profile: string): Promise<"applied" | "pending"> {
+async function applyMeter(transport: Transport, profile: string): Promise<"applied" | "pending"> {
   if (meterImagePending()) {
     console.error("meter: image not built yet (factory/meter.cue deploy.image is the placeholder); not applied");
     return "pending";
@@ -1352,6 +1452,45 @@ async function applyMeter(transport: "host" | "colima", profile: string): Promis
   const res = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify({ apiVersion: "v1", kind: "List", items: meterManifests() }) });
   if (!res.ok) throw new Error(`failed to apply the meter: ${res.stderr.trim()}`);
   return "applied";
+}
+
+/** The controller's standing pieces (PRONTO-3374), applied by `up`: its ServiceAccount and Roles, the ate access policy that makes it an editor of the atespace, and its SPIFFE ID in
+ * atenet-router's allow-list (so its pod certificate opens tunnels to actors). The Job itself is `submit`'s. Idempotent; reports what it changed. */
+async function applyController(transport: Transport, profile: string) {
+  const rbac = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify({ apiVersion: "v1", kind: "List", items: controllerRbacManifests() }) });
+  if (!rbac.ok) throw new Error(`failed to apply the controller's RBAC: ${rbac.stderr.trim()}`);
+
+  const ap = ["ate", "get", "access-policy", "-a", substrateCfg.atespace, "-o", "json"];
+  const got = await runKubectl(transport, profile, ap, { timeoutMs: 30_000 });
+  let current: unknown = null;
+  // kubectl-ate prints "no access policy" on stdout with a success exit, and a warning line before any JSON: read the JSON object, if there is one.
+  const said = `${got.stdout}\n${got.stderr}`;
+  if (!got.ok && !/has no access policy/i.test(said)) throw new Error(`could not read the atespace's access policy: ${got.stderr.trim()}`);
+  const brace = got.stdout.indexOf("{");
+  if (got.ok && brace >= 0) {
+    try { current = JSON.parse(got.stdout.slice(brace)); } catch { throw new Error("the atespace's access policy is not JSON"); }
+  } else if (!/has no access policy/i.test(said)) {
+    throw new Error(`could not read the atespace's access policy: ${said.trim().slice(0, 300)}`);
+  }
+  const plan = accessPolicyPlan(current);
+  if (plan.action !== "keep") {
+    const verb = plan.action === "create" ? "create" : "update";
+    const put = await runKubectl(transport, profile, ["ate", verb, "access-policy", "-a", substrateCfg.atespace, "-f", "-"], { stdinText: JSON.stringify(plan.policy), timeoutMs: 30_000 });
+    if (!put.ok) throw new Error(`could not ${verb} the atespace's access policy: ${put.stderr.trim()}`);
+  }
+
+  const r = substrateCfg.controllerJob.router;
+  const depArgs = ["-n", r.namespace, "get", "deployment", r.deployment, "-o", "json"];
+  const dep = await runKubectl(transport, profile, depArgs);
+  if (!dep.ok) throw new Error(`failed to read Deployment ${r.deployment}: ${dep.stderr.trim()}`);
+  const allow = routerAllowPatch(JSON.parse(dep.stdout));
+  if (allow.changed) {
+    const patched = await runKubectl(transport, profile, ["-n", r.namespace, "patch", "deployment", r.deployment, "--type=json", "-p", JSON.stringify(allow.patch)]);
+    if (!patched.ok) throw new Error(`failed to patch Deployment ${r.deployment}: ${patched.stderr.trim()}`);
+    const wait = await runKubectl(transport, profile, ["-n", r.namespace, "rollout", "status", `deployment/${r.deployment}`, "--timeout=180s"]);
+    if (!wait.ok) throw new Error(`${r.deployment} rollout failed: ${wait.stderr.trim()}`);
+  }
+  return { rbac: "applied", accessPolicy: plan.action, routerAllow: allow.changed ? "added" : "present", image: controllerImagePending() ? "pending" : "pinned" };
 }
 
 /** Command: `up` */
@@ -1386,6 +1525,7 @@ async function cmdUp(): Promise<number> {
   }
   await ensureNamespaceAndAtespace(transport, profile);
   let meterApplied: "applied" | "pending" = "pending";
+  let controllerApplied: Awaited<ReturnType<typeof applyController>> | null = null;
   let poolStatus: Awaited<ReturnType<typeof checkWorkerPoolsReady>> | null = null;
   const steps: Record<string, () => Promise<void>> = {
     "namespace": () => Promise.resolve(), // applied above
@@ -1408,10 +1548,11 @@ async function cmdUp(): Promise<number> {
       }
     },
     "meter": async () => { meterApplied = await applyMeter(transport, profile); },
+    "controller": async () => { controllerApplied = await applyController(transport, profile); },
   };
   for (const step of upOrder(substrateCfg)) await steps[step]();
   await sweepLeftovers(transport, profile, (l) => console.error(l));
-  console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
+  console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied, controller: controllerApplied }, null, 2));
   return 0;
 }
 
@@ -1539,17 +1680,22 @@ async function cmdVerifyIsolation(): Promise<number> {
   const cleanup = (): Promise<string[]> => cleanupRun ??= cleanupOnce();
   const cleanupOnce = async (): Promise<string[]> => {
     const remaining: string[] = [];
+    // Actors first: a live actor is what spends, so a signal stops it before anything is waited on. An actor whose create lands during the wait below is deleted by the second pass.
+    for (const p of [...activeProxies]) await p.close().catch(() => {});
+    const deleteActors = async (final: boolean) => {
+      for (const a of [...createdActors]) {
+        const leaks = await teardownActor(transport, profile, a);
+        if (leaks.length === 0) createdActors.delete(a);
+        else if (final) for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
+      }
+    };
+    await deleteActors(false);
     if (!await settlePending(pending)) {
       const msg = "create still in flight at teardown";
       console.error(`LEAK: ${msg}`);
       remaining.push(msg);
     }
-    for (const p of [...activeProxies]) await p.close().catch(() => {});
-    for (const a of [...createdActors]) {
-      const leaks = await teardownActor(transport, profile, a);
-      if (leaks.length === 0) createdActors.delete(a);
-      else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
-    }
+    await deleteActors(true);
     for (const l of await deleteRunTemplates(transport, profile, createdTemplates)) { console.error(`LEAK: ${l}`); remaining.push(l); }
     await endMeterRun(transport, profile, mr);
     for (const t of [...tunnels]) await t.close().catch(() => {});
@@ -1629,6 +1775,69 @@ async function uploadTranscripts(state: StateClient, dir: string) {
   }
 }
 
+/** The issue's earlier attempts as the meter's ledger holds them (`GET /v1/attempts/<KEY>`): what the attempt limit counts and the publish lease reads (`kind`, `pushed_head`). */
+async function priorAttempts(transport: Transport, profile: string, key: string): Promise<{ kind?: string; pushed_head?: string | null }[]> {
+  const tunnels = new Set<ProxyHandle>();
+  const mr: MeterRun = { runId: "prior", runKey: "", secretCreated: false, registered: false, tunnel: null, tunnels, reopens: 0, token: null };
+  try {
+    const res = await meterCall(transport, profile, mr, "GET", `/v1/attempts/${key}`);
+    const list = (res.json as { attempts?: unknown } | null)?.attempts;
+    if (res.status !== 200 || !Array.isArray(list)) throw new Error(`the meter answered ${res.status}`);
+    return list;
+  } finally {
+    for (const t of [...tunnels]) await t.close().catch(() => {});
+  }
+}
+
+/** Opens and closes one attempt of kind `probe` (it counts toward no attempt limit) for `key` at the meter, with a run of its own: shows that this process reaches the state API and
+ * gets the run lock. Whatever fails after it opened, it is ended `failed` (`close` does that) so it never stays open. */
+async function dryLock(transport: Transport, profile: string, key: string, capUsd: number): Promise<{ n: number; state: string | null }> {
+  const tunnels = new Set<ProxyHandle>();
+  const mr = newMeterRun(crypto.randomUUID());
+  mr.tunnels = tunnels;
+  const st = new StateClient((method, path, body) => meterCall(transport, profile, mr, method, path, body), { log: (l) => console.error(l) });
+  try {
+    const opened = await st.open({ issue: key, kind: "probe", runId: mr.runId, capUsd });
+    if (!opened.ok) throw new Error(opened.why === "held" ? `the run lock is held: ${opened.message}` : opened.message);
+    // open > running > closed: the table has no open > closed.
+    const running = await st.move("running");
+    if (!running.ok) {
+      await st.close(6, `dry lock: could not move to running: ${running.message ?? running.state}`);
+      throw new Error(`the dry attempt could not move to running: ${running.message ?? running.state}`);
+    }
+    const closed = await st.close(0, null);
+    if (!closed.ok || closed.state !== "closed") throw new Error(`the dry attempt was not closed: ${closed.message ?? closed.state}`);
+    return { n: opened.n, state: closed.state };
+  } catch (e) {
+    // An open that threw after the meter took it (a lost answer) is ended too: close is a no-op when no attempt is held.
+    await st.close(6, `dry lock: ${(e as Error).message}`.slice(0, 300)).catch(() => {});
+    throw e;
+  } finally {
+    for (const t of [...tunnels]) await t.close().catch(() => {});
+  }
+}
+
+/** Clones `main` of `slug` into `dest` over https with the scoped token (read from the mounted file by `readScopedToken`; given to git through its askpass env only, never argv and
+ * never the remote's URL), hooks off, no tags: the controller's `--repo` in the cluster. Refuses a token the file does not hold. */
+async function cloneScopedRepo(slug: string, dest: string) {
+  const token = await readScopedToken({ ghRepo: slug });
+  if (!token) throw new Error("no scoped token (Secret not mounted or not a fine-grained token)");
+  // The same check publish makes (fine-grained, no admin reads, a push accepted): a token that fails it is refused before it is used for anything, the clone included.
+  const [owner, repo] = slug.split("/");
+  const caps = await checkTokenCapabilities({ owner, repo, token });
+  if (!caps.ok) throw new Error(`the scoped GitHub token is refused: ${caps.reason}`);
+  const tmp = Deno.makeTempDirSync({ prefix: "factory-clone-" });
+  try {
+    const askpass = join(tmp, "askpass.sh");
+    Deno.writeTextFileSync(askpass, '#!/bin/sh\necho "$PRONTO_FACTORY_ASKPASS_TOKEN"\n', { mode: 0o700 });
+    const env = gitEnvFrom({}, { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: askpass, PRONTO_FACTORY_ASKPASS_TOKEN: token });
+    const r = await runCmd("git", [...credentialArgs(), "clone", "--no-tags", "--single-branch", "-b", "main", "-c", "core.hooksPath=/dev/null", `https://x-access-token@github.com/${slug}.git`, dest], { env, timeoutMs: 600_000 });
+    if (!r.ok) throw new Error(`clone of ${slug} failed: ${redactSecrets(r.stderr.trim(), [token])}`);
+  } finally {
+    try { Deno.removeSync(tmp, { recursive: true }); } catch { /* best effort */ }
+  }
+}
+
 /** The one final outcome of a run, set after cleanup and the ledger record: the printed JSON, the process exit and the ledger agree. */
 type RunFinal = { code?: number; reason?: string | null; stdout?: string };
 
@@ -1644,17 +1853,31 @@ async function cmdRun(key: string, args: string[]): Promise<number> {
 
 async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<number> {
   const started = new Date().toISOString();
-  const dbPath = flag(args, "--ledger-db") ?? flag(args, "--db") ?? DEFAULT_DB;
-  const projectsDir = flag(args, "--projects-dir") ?? flag(args, "--projects") ?? DEFAULT_PROJECTS;
-  const repoDir = flag(args, "--repo") ?? Deno.cwd();
+  const inCluster = IN_CLUSTER;
+  // In the cluster there is no host ledger and no host repo: the meter keeps the attempts and transcripts (transcripts are staged under the work dir only to be uploaded),
+  // and the repo is cloned from GitHub with the scoped token. The Mac-only flags are not read.
+  const workDir = inCluster ? (Deno.env.get(CONTROLLER_ENV.workDir) ?? "/work") : "";
+  const dbPath = inCluster ? "" : flag(args, "--ledger-db") ?? flag(args, "--db") ?? DEFAULT_DB;
+  const projectsDir = inCluster ? join(workDir, "projects") : flag(args, "--projects-dir") ?? flag(args, "--projects") ?? DEFAULT_PROJECTS;
+  const repoDir = inCluster ? join(workDir, "repo-src") : flag(args, "--repo") ?? Deno.cwd();
+  const repoSlug = flag(args, "--repo-slug");
+  if (inCluster && (repoSlug === null || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug))) {
+    console.error("usage: the controller needs --repo-slug <owner/name>");
+    return 2;
+  }
   const cliCapStr = flag(args, "--cap");
   const cliCap = cliCapStr !== null ? Number(cliCapStr) : null;
   if (cliCapStr !== null && (!Number.isFinite(cliCap) || cliCap! <= 0)) {
     console.error(`invalid --cap value: ${cliCapStr}`);
     return 2;
   }
-  const cliTitle = flag(args, "--title");
-  const cliDesc = flag(args, "--description");
+  // In the cluster the issue's words are files of the issue ConfigMap `submit` made (never arguments); on a Mac they are flags or the board's.
+  const issueDir = IN_CLUSTER ? (Deno.env.get(CONTROLLER_ENV.issueDir) ?? "") : "";
+  const readIssueFile = (name: string): string | null => {
+    try { return Deno.readTextFileSync(join(issueDir, name)); } catch { return null; }
+  };
+  const cliTitle = IN_CLUSTER ? (issueDir ? readIssueFile(substrateCfg.controllerJob.issueFiles.titleKey) : null) : flag(args, "--title");
+  const cliDesc = IN_CLUSTER ? (issueDir ? readIssueFile(substrateCfg.controllerJob.issueFiles.descriptionKey) : null) : flag(args, "--description");
   let model: string;
   try {
     model = resolveImplementModel(flag(args, "--model"));
@@ -1663,6 +1886,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 2;
   }
   const dryAdmit = args.includes("--dry-admit");
+  if (args.includes("--dry-lock") && !dryAdmit) {
+    console.error("--dry-lock needs --dry-admit: alone it would start a real, paid run");
+    return 2;
+  }
   const fromHead = args.includes("--from-head");
   const requestedTargets = flags(args, "--target");
   const timeoutStr = flag(args, "--timeout-min");
@@ -1684,48 +1911,87 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   if (fromHead && !args.includes("--no-publish")) console.error("--from-head implies --no-publish: nothing is pushed and no PR is opened");
 
   // 1. Admission & host safety
-  const loaded = await loadUnifiedConfig();
-  if (!loaded.exists || !loaded.config) {
-    console.error(`admit refused: missing ${USER_CONFIG_CUE}`);
-    return 3;
+  const profile = substrateCfg.vm.profile;
+  // In the cluster the caps are the owner's config as `submit` put it in the factory-caps ConfigMap (mounted), and the transport is known at once.
+  const earlyTransport: Transport | null = inCluster ? await resolveKubeTransport(profile) : null;
+  let cfg: Awaited<ReturnType<typeof loadUnifiedConfig>>["config"];
+  if (inCluster) {
+    try {
+      cfg = parseCapsConfig(Deno.readTextFileSync(Deno.env.get(CONTROLLER_ENV.capsFile) ?? ""));
+    } catch (e) {
+      console.error(`admit refused: the caps ConfigMap cannot be read: ${(e as Error).message}`);
+      return 3;
+    }
+  } else {
+    const loaded = await loadUnifiedConfig();
+    if (!loaded.exists || !loaded.config) {
+      console.error(`admit refused: missing ${USER_CONFIG_CUE}`);
+      return 3;
+    }
+    cfg = loaded.config;
   }
-  const cfg = loaded.config;
 
-  await importAll(projectsDir, dbPath, null);
-  const db = open(dbPath);
-  const prior = attemptsForKey(db, key);
+  let prior: { kind?: string; pushed_head?: string | null }[];
+  let issueSpent = 0;
+  let weekSpent = 0;
+  if (inCluster) {
+    // The meter is the ledger: this issue's earlier attempts come from it. Spend by scope is the meter's to enforce (it admits every call against the attempt, issue and
+    // week caps it holds), so the cap given here is the attempt's.
+    try {
+      prior = await priorAttempts(earlyTransport!, profile, key);
+    } catch (e) {
+      console.error(`admit refused: the attempt ledger cannot be read: ${(e as Error).message}`);
+      return 3;
+    }
+  } else {
+    await importAll(projectsDir, dbPath, null);
+    const db = open(dbPath);
+    prior = attemptsForKey(db, key);
+    const today = dayOf(Date.now())!;
+    const weekAgo = dayOf(Date.now() - 6 * 86400_000)!;
+    ({ issueSpent, weekSpent } = spendForCaps(db, key, weekAgo, today));
+    db.close();
+  }
   const limitCheck = checkAttemptLimit(prior, "implement", cfg.job);
   if (!limitCheck.allowed) {
-    db.close();
     console.error(`admit refused: ${limitCheck.reason}`);
     return 3;
   }
-  const today = dayOf(Date.now())!;
-  const weekAgo = dayOf(Date.now() - 6 * 86400_000)!;
-  const { issueSpent, weekSpent } = spendForCaps(db, key, weekAgo, today);
-  db.close();
 
   const capDecision = effectiveCap(cfg.caps, issueSpent, weekSpent, cliCap);
-  const profile = substrateCfg.vm.profile;
-  // This controller runs on the Mac, so the Mac's free memory, swap and foreign Colima VMs still gate a run (the in-cluster controller of the design drops
-  // them). A release's hold (/tmp/pronto-stacks) is not read: slot.ts guards the release lane. The cluster's capacity is asked below.
-  const [mem, vms] = await Promise.all([
-    readMacMemory(),
-    listColimaVms([...Object.keys(cfg.vm), profile]),
-  ]);
-  const admit = checkAdmission({
-    configExists: true,
-    freeMemFrac: mem.freeMemFrac,
-    swapGB: mem.swapGB,
-    releaseHeld: false,
-    foreignVms: vms.foreignRunning,
-    cap: capDecision.cap,
-    capReason: capDecision.reason,
-    admit: cfg.admit,
-  }, cfg.admit);
+  // On a Mac the Mac's free memory, swap and foreign Colima VMs gate a run; in the cluster none of them exists. A release's hold (/tmp/pronto-stacks) is not read in
+  // either: slot.ts guards the release lane. The cluster's capacity is asked below.
+  let admit: { admitted: boolean; reasons: string[] };
+  if (inCluster) {
+    admit = checkAdmission({ configExists: true, cap: capDecision.cap, capReason: capDecision.reason }, cfg.admit, { inCluster: true });
+  } else {
+    const [mem, vms] = await Promise.all([
+      readMacMemory(),
+      listColimaVms([...Object.keys(cfg.vm), profile]),
+    ]);
+    admit = checkAdmission({
+      configExists: true,
+      freeMemFrac: mem.freeMemFrac,
+      swapGB: mem.swapGB,
+      releaseHeld: false,
+      foreignVms: vms.foreignRunning,
+      cap: capDecision.cap,
+      capReason: capDecision.reason,
+      admit: cfg.admit,
+    }, cfg.admit);
+  }
   if (!admit.admitted) {
     console.error(`admit refused: ${admit.reasons.join("; ")}`);
     return 3;
+  }
+
+  if (inCluster) {
+    try {
+      await cloneScopedRepo(repoSlug!, repoDir);
+    } catch (e) {
+      console.error(`admit refused: ${(e as Error).message}`);
+      return 3;
+    }
   }
 
   const repoKind = await detectRepoKind(repoDir);
@@ -1749,17 +2015,23 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     console.error(`admit refused: ${(err as Error).message}`);
     return 3;
   }
-  const transport = await resolveKubeTransport(profile);
-  const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
-  if (!nodesRes.ok) {
-    console.error(`admit refused: could not inspect nodes: ${nodesRes.stderr.trim()}`);
-    return 3;
-  }
-  const nodesStatus = parseNodeStatuses(nodesRes.stdout);
-  const placement = planMultiNodeActors(nodesStatus, substrateCfg.workerPools);
-  if (!placement.valid || !placement.implement || !placement.verify) {
-    console.error(`admit refused: ${placement.reason ?? "invalid multi-node placement"}`);
-    return 3;
+  const transport = earlyTransport ?? await resolveKubeTransport(profile);
+  // The node check (two Ready workers, the roles on different nodes) needs nodes read cluster-wide, which the controller's Roles do not hold: in the cluster the
+  // pools' readiness is checked below and each actor's placement after it resumes (`actorPlacementProblem`: the roles never share a node).
+  let nodesStatus: ReturnType<typeof parseNodeStatuses> | null = null;
+  let placement: ReturnType<typeof planMultiNodeActors> | null = null;
+  if (!inCluster) {
+    const nodesRes = await runKubectl(transport, profile, ["get", "nodes", "-o", "json"]);
+    if (!nodesRes.ok) {
+      console.error(`admit refused: could not inspect nodes: ${nodesRes.stderr.trim()}`);
+      return 3;
+    }
+    nodesStatus = parseNodeStatuses(nodesRes.stdout);
+    placement = planMultiNodeActors(nodesStatus, substrateCfg.workerPools);
+    if (!placement.valid || !placement.implement || !placement.verify) {
+      console.error(`admit refused: ${placement.reason ?? "invalid multi-node placement"}`);
+      return 3;
+    }
   }
   const drifted = await checkClusterConfig(transport, profile);
   if (drifted !== null) {
@@ -1800,6 +2072,17 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
 
   if (dryAdmit) {
+    // `--dry-lock`: also opens and closes an attempt at the meter (kind `review`: it is not an implement attempt, so the issue's attempt limit does not count it),
+    // which shows the controller reaches the state API and holds the run lock; nothing is started or spent.
+    let lock: { n: number; state: string | null } | null = null;
+    if (args.includes("--dry-lock")) {
+      try {
+        lock = await dryLock(transport, profile, key, capDecision.cap);
+      } catch (e) {
+        console.error(`admit refused: ${(e as Error).message}`);
+        return 3;
+      }
+    }
     console.log(JSON.stringify({
       key,
       repoKind,
@@ -1811,23 +2094,33 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       workerPools: poolReady,
       workflowCommands: wf.commands.length,
       meter: { ready: true, caps: meterCaps(capDecision.cap, cfg.caps) },
+      ...(lock ? { lock } : {}),
       admitted: true,
     }, null, 2));
     return 0;
   }
 
+  // In the cluster the board is not reachable: `submit` read the issue on the Mac and passed its title and description.
+  if (inCluster && !cliTitle) {
+    console.error("admit refused: the controller has no issue title (submit passes it as the issue ConfigMap's files)");
+    return 3;
+  }
   const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
   // The controller never reads the Claude token: the meter holds it. This run has its own key (the Secret atenet-egress reads it from) and its
   // registration at the meter.
   // The meter's own Claude token cannot be read from here (it holds it; the state API does not report it), so the early refusal stays on what
   // `provision-secret` copies into the cluster: the Keychain credential must not expire within the run. (The value is not kept.)
-  try {
-    await readClaudeToken(tokenMarginMs(timeoutMin));
-  } catch (err) {
-    console.error(`admit refused: ${(err as Error).message}`);
-    return 3;
+  // (In the cluster there is no Keychain: the meter, which holds the token, is the one that refuses a call it cannot make.)
+  if (!inCluster) {
+    try {
+      await readClaudeToken(tokenMarginMs(timeoutMin));
+    } catch (err) {
+      console.error(`admit refused: ${(err as Error).message}`);
+      return 3;
+    }
   }
-  const mr = newMeterRun();
+  // In the cluster the Job's own run id (`submit` made it) is the run's: the meter, the actor templates and the Job's annotation then name the same run.
+  const mr = newMeterRun(inCluster ? Deno.env.get(CONTROLLER_ENV.runId) || undefined : undefined);
   const meterTunnels = new Set<ProxyHandle>();
   mr.tunnels = meterTunnels;
 
@@ -1870,11 +2163,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
     if (opened.takenOver !== null) console.error(`meter: attempt ${opened.takenOver} of ${key} had no sign of life and was ended; this run took its lock`);
     state.startHeartbeat(substrateCfg.controller.heartbeatMs);
+    // `submit` moves the board when it reads this line: the lock is held, so the run is admitted.
+    if (inCluster) console.error(`${ADMITTED_MARKER} ${key} attempt ${opened.n}`);
     Deno.addSignalListener("SIGINT", earlySig);
     Deno.addSignalListener("SIGTERM", earlySig);
   }
 
-  if (!args.includes("--skip-devflow")) {
+  if (!args.includes("--skip-devflow") && !inCluster) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
     // Only the board's own variables beside the allow-listed PATH/HOME: no OAuth token reaches the devflow process.
     const planeEnv: Record<string, string> = {};
@@ -1899,7 +2194,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
   }
 
-  const attemptN = limitCheck.nextN;
+  // The meter numbers attempts (one past the issue's highest); a host ledger's count is the same number on a Mac that keeps one.
+  const attemptN = inCluster ? (state.n ?? limitCheck.nextN) : limitCheck.nextN;
   const slugBranch = branchName(key, issueInfo.title);
   const shortId = runShortId(mr.runId);
   const actorA = `fa-${key.toLowerCase()}-${shortId}`;
@@ -1907,7 +2203,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const createdActors = new Set<string>();
   const createdTemplates = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
-  const tmpDir = Deno.makeTempDirSync({ prefix: "factory-sub-" });
+  // Bundles and clones are big: in the cluster they go to the work volume, not the small /tmp.
+  const tmpDir = Deno.makeTempDirSync({ prefix: "factory-sub-", ...(inCluster ? { dir: workDir } : {}) });
 
   let exitCode = 6;
   let reason: string | null = null;
@@ -1950,9 +2247,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const runStarted = Date.now();
   const progress = (msg: string): void => console.error(`[run ${key}] +${Math.round((Date.now() - runStarted) / 1000)}s ${msg}`);
   const watcher = setInterval(async () => {
-    // Memory is sampled before the deadline is looked at: a run already past its deadline can still be evicted (sticky), never missed.
+    // Memory is sampled before the deadline is looked at: a run already past its deadline can still be evicted (sticky), never missed. (Only on a Mac: a pod has
+    // its own memory limit, which the cluster enforces.)
     try {
-      const m = await readMacMemory();
+      const m = inCluster ? { freeMemFrac: null, swapGB: null } : await readMacMemory();
       if (m.freeMemFrac !== null && m.swapGB !== null) {
         samples.push({ atMs: Date.now(), freeMemFrac: m.freeMemFrac, swapGB: m.swapGB });
         const ev = shouldEvict(samples, cfg.evict);
@@ -1980,17 +2278,22 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const cleanupOnce = async (): Promise<string[]> => {
     const remaining: string[] = [];
     clearInterval(watcher);
+    // Actors first: a live actor is what spends, so a signal stops it before anything is waited on. An actor whose create lands during the wait below is deleted by the second pass.
+    for (const p of [...activeProxies]) await p.close().catch(() => {});
+    const deleteActors = async (final: boolean) => {
+      for (const a of [...createdActors]) {
+        const leaks = await teardownActor(transport, profile, a);
+        if (leaks.length === 0) createdActors.delete(a);
+        else if (final) for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
+      }
+    };
+    await deleteActors(false);
     if (!await settlePending(pending)) {
       const msg = "create still in flight at teardown";
       console.error(`LEAK: ${msg}`);
       remaining.push(msg);
     }
-    for (const p of [...activeProxies]) await p.close().catch(() => {});
-    for (const a of [...createdActors]) {
-      const leaks = await teardownActor(transport, profile, a);
-      if (leaks.length === 0) createdActors.delete(a);
-      else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
-    }
+    await deleteActors(true);
     // After the actors: a template with a live actor cannot be deleted. Every exit path (finally or signal) comes through here.
     for (const l of await deleteRunTemplates(transport, profile, createdTemplates)) { console.error(`LEAK: ${l}`); remaining.push(l); }
     if (meterWatch !== null) clearInterval(meterWatch);
@@ -2032,16 +2335,18 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }).finally(async () => {
       await closeAttempt(sigExit, sigReason, attemptFields());
       await closeStateTunnels();
-      try {
-        const rdb = open(dbPath);
-        recordAttempt(rdb, {
-          key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
-          cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
-          reason: redactSecrets(sigReason, [mr.runKey]), pr: prNumber, head: headSha, pushed_head: pushedHead,
-          claude_started: claudeStarted ? 1 : 0,
-        });
-        rdb.close();
-      } catch { /* best effort */ }
+      if (!inCluster) {
+        try {
+          const rdb = open(dbPath);
+          recordAttempt(rdb, {
+            key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
+            cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
+            reason: redactSecrets(sigReason, [mr.runKey]), pr: prNumber, head: headSha, pushed_head: pushedHead,
+            claude_started: claudeStarted ? 1 : 0,
+          });
+          rdb.close();
+        } catch { /* best effort */ }
+      }
       try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort */ }
       Deno.exit(sigExit === LEAK_EXIT ? LEAK_EXIT : 130);
     });
@@ -2102,7 +2407,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     progress("Actor 1 proxy ready; copying the repo");
 
     const mainBundle = join(tmpDir, "main.bundle");
-    const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead);
+    const base = await prepareRepoBundle(repoDir, mainBundle, tmpDir, fromHead, !inCluster);
     const remoteBasePath = base.isShallowTar ? "/work/main.tar" : "/work/main.bundle";
     const baseCloneStep = base.isShallowTar
       ? "rm -rf /work/base.git /work/repo && mkdir -p /work/base.git && tar -xf /work/main.tar -C /work/base.git && rm -f /work/main.tar && git -c core.hooksPath=/dev/null clone -b main file:///work/base.git /work/repo && rm -rf /work/base.git"
@@ -2182,7 +2487,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (session === null) session = newestTranscriptSession(join(projectsDir, `factory-${key}-${attemptN}`));
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
     // and the run reports the ledger's list price beside Claude's own figure (they differ only if one of them is wrong).
-    try {
+    if (!inCluster) try {
       await importAll(projectsDir, dbPath, null);
       if (session) {
         const ldb = open(dbPath);
@@ -2536,7 +2841,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         fin.code = exitCode;
         fin.reason = reason;
         await closeAttempt(exitCode, reason, attemptFields());
-        try {
+        if (!inCluster) try {
           const rdb = open(dbPath);
           recordAttempt(rdb, {
             key,
@@ -2568,6 +2873,308 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   }
 }
 
+/** Runs `kubectl <args>` with its output shown on this terminal (a log stream), on the Mac's kubectl or the VM's; resolves with its exit code and whether it printed anything.
+ * `onChild` gets the process, so a signal can stop it; `onLine` sees each line of output (which is still printed) and may take its time (the stream waits for it). */
+async function streamKubectl(
+  transport: Transport,
+  profile: string,
+  args: string[],
+  onChild: (c: Deno.ChildProcess) => void,
+  onLine?: (line: string) => Promise<void> | void,
+): Promise<{ code: number; lines: number }> {
+  let child: Deno.ChildProcess;
+  if (transport === "colima") {
+    const cmdLine = [
+      `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
+      "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
+      `exec kubectl ${args.map(shellQuote).join(" ")}`,
+    ].join("; ");
+    child = new Deno.Command("colima", { args: ["ssh", "--profile", profile, "--", "sh", "-c", cmdLine], clearEnv: true, env: childEnv(), stdin: "null", stdout: "piped", stderr: "inherit" }).spawn();
+  } else {
+    child = new Deno.Command("kubectl", { args, clearEnv: true, env: childEnv(), stdin: "null", stdout: "piped", stderr: "inherit" }).spawn();
+  }
+  onChild(child);
+  let lines = 0;
+  const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  const feed = async (line: string) => {
+    lines++;
+    console.log(line);
+    if (onLine) await onLine(line);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    rest += value;
+    let nl: number;
+    while ((nl = rest.indexOf("\n")) >= 0) {
+      await feed(rest.slice(0, nl));
+      rest = rest.slice(nl + 1);
+    }
+  }
+  if (rest !== "") await feed(rest);
+  return { code: (await child.status).code, lines };
+}
+
+/** The Job and its pods as JSON, or null for a Job that is gone. */
+async function readJob(transport: Transport, profile: string, name: string): Promise<{ job: unknown; pods: unknown } | null> {
+  const ns = substrateCfg.namespace;
+  const job = await runKubectl(transport, profile, ["get", "job", name, "-n", ns, "--ignore-not-found", "-o", "json"], { timeoutMs: 30_000 });
+  if (!job.ok) throw new Error(`could not read Job ${name}: ${job.stderr.trim()}`);
+  if (job.stdout.trim() === "") return null;
+  const pods = await runKubectl(transport, profile, ["get", "pods", "-n", ns, "-l", `job-name=${name}`, "-o", "json"], { timeoutMs: 30_000 });
+  return { job: JSON.parse(job.stdout), pods: pods.ok ? JSON.parse(pods.stdout || "{}") : {} };
+}
+
+/** Command: `submit <KEY> [--repo <path>] [--repo-slug <owner/name>] [run's flags]`: renders and applies the controller Job (and the caps ConfigMap), follows its logs and exits
+ * with the Job's exit code. A second submit for an issue whose controller still runs is refused (the Job's name is the issue's; the meter's run lock is the second line);
+ * a finished Job of the same name is replaced. Ctrl-C detaches (the Job keeps running: `cancel <KEY>` ends it). */
+async function cmdSubmit(key: string, args: string[]): Promise<number> {
+  if (IN_CLUSTER) {
+    console.error("submit runs on the Mac: the controller is what it submits");
+    return 2;
+  }
+  const f = parseSubmitFlags(args);
+  if (f.errors.length > 0) {
+    for (const e of f.errors) console.error(`submit: ${e}`);
+    return 2;
+  }
+  if (controllerImagePending()) {
+    console.error("admit refused: the controller image is not built yet (factory/substrate.cue controllerJob.image); see factory/README.md, \"Controller image\"");
+    return 3;
+  }
+  // The pinned image must be the checkout's code: the baked files' hash is recorded next to the pin (and as the image's label) when it is built.
+  const here = sourceHash();
+  if (here !== substrateCfg.controllerJob.sourceHash) {
+    console.error(`admit refused: the controller image is stale: this checkout's baked files hash to ${here}, the pinned image was built from ${substrateCfg.controllerJob.sourceHash}; rebuild and re-pin it (factory/README.md, "Controller image")`);
+    return 3;
+  }
+  const budget = runBudgetProblem(f.pass);
+  if (budget !== null) {
+    console.error(`admit refused: ${budget}`);
+    return 3;
+  }
+  const repoDir = f.repo ?? Deno.cwd();
+  let slug = f.repoSlug;
+  if (slug === null) {
+    const r = await runCmd("git", ["-C", repoDir, "remote", "get-url", "origin"]);
+    slug = r.ok ? parseGithubRemote(r.stdout.trim()) : null;
+    if (slug === null) {
+      console.error(`submit: ${repoDir} has no GitHub origin; pass --repo-slug <owner/name>`);
+      return 2;
+    }
+  }
+  const [owner, repo] = slug.split("/");
+  const profile = substrateCfg.vm.profile;
+  const ns = substrateCfg.namespace;
+  const name = controllerJobName(key);
+  const loaded = await loadUnifiedConfig();
+  if (!loaded.exists || !loaded.config) {
+    console.error(`admit refused: missing ${USER_CONFIG_CUE}`);
+    return 3;
+  }
+  const transport = await resolveKubeTransport(profile);
+
+  // The board is read here (the controller cannot reach it): the issue's title and description reach the pod as the files of a ConfigMap, never as arguments.
+  let issue: { title: string; description: string } | null = null;
+  if (!f.dryAdmit) {
+    try {
+      issue = f.title !== null ? { title: f.title, description: f.description ?? "" } : await loadIssueDetails(key, repoDir, null, null);
+    } catch (e) {
+      console.error(`admit refused: ${(e as Error).message}`);
+      return 3;
+    }
+  }
+
+  const secretName = ghSecretManifest(owner, repo).metadata.name;
+  const sec = await runKubectl(transport, profile, ["get", "secret", secretName, "-n", ns, "-o", "name", "--ignore-not-found"], { timeoutMs: 30_000 });
+  if (!sec.ok || sec.stdout.trim() === "") {
+    console.error(`admit refused: Secret ${ns}/${secretName} (the scoped GitHub token) does not exist; run substrate provision-gh-secret --repo ${slug}`);
+    return 3;
+  }
+  const cm = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(capsConfigMap(loaded.config)), timeoutMs: 30_000 });
+  if (!cm.ok) {
+    console.error(`could not apply the caps ConfigMap: ${cm.stderr.trim()}`);
+    return 3;
+  }
+
+  const runId = crypto.randomUUID();
+  const manifest = JSON.stringify(controllerJobManifest(key, runId, { repoSlug: slug, args: f.pass, issueFiles: issue !== null }));
+  let created = await runKubectl(transport, profile, ["create", "-f", "-"], { stdinText: manifest, timeoutMs: 60_000 });
+  if (!created.ok && /AlreadyExists|already exists/i.test(created.stderr)) {
+    const step = submitStep((await readJob(transport, profile, name))?.job ?? null);
+    if (step.action === "refuse") {
+      console.error(`admit refused: ${step.reason}`);
+      return 3;
+    }
+    if (step.action === "replace") {
+      const del = await runKubectl(transport, profile, ["delete", "job", name, "-n", ns, "--ignore-not-found", "--wait=true", "--timeout=120s"], { timeoutMs: 150_000 });
+      if (!del.ok) {
+        console.error(`could not remove the finished Job ${name}: ${del.stderr.trim()}`);
+        return 3;
+      }
+    }
+    created = await runKubectl(transport, profile, ["create", "-f", "-"], { stdinText: manifest, timeoutMs: 60_000 });
+    if (!created.ok && /AlreadyExists|already exists/i.test(created.stderr)) {
+      console.error(`admit refused: ${name} was created by another submit meanwhile: one controller per issue`);
+      return 3;
+    }
+  }
+  if (!created.ok) {
+    console.error(`could not create the Job ${name}: ${created.stderr.trim()}`);
+    return 3;
+  }
+  const endJob = () => runKubectl(transport, profile, ["delete", "job", name, "-n", ns, "--ignore-not-found", "--wait=false"], { timeoutMs: 30_000 });
+  if (issue !== null) {
+    // Owned by the Job (so it goes with it); the pod's volume waits for it.
+    const uid = await runKubectl(transport, profile, ["get", "job", name, "-n", ns, "-o", "jsonpath={.metadata.uid}"], { timeoutMs: 30_000 });
+    const put = uid.ok && uid.stdout.trim() !== ""
+      ? await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: JSON.stringify(issueConfigMap(key, issue.title, issue.description, { name, uid: uid.stdout.trim() })), timeoutMs: 30_000 })
+      : uid;
+    if (!put.ok) {
+      console.error(`could not make the issue ConfigMap: ${put.stderr.trim()}`);
+      await endJob();
+      return 3;
+    }
+  }
+  console.error(`submit: Job ${ns}/${name} created (run ${runId})`);
+
+  // The board moves once the controller says it holds the issue's lock (as `run` moves it once it holds the lock), not when the Job is merely created: a pod that is refused
+  // admission (exit 3) never touched the board. A failure of the move ends the Job.
+  let boardMoved = f.dryAdmit;
+  const moveBoard = async () => {
+    if (boardMoved) return;
+    boardMoved = true;
+    const planeEnv: Record<string, string> = {};
+    for (const n of ["PLANE_API_KEY", "PLANE_TOKEN", "PLANE_BASE_URL", "PLANE_WORKSPACE_SLUG"]) {
+      const v = Deno.env.get(n);
+      if (v !== undefined) planeEnv[n] = v;
+    }
+    const st = await runCmd(join(REPO_ROOT, "bin", "pronto-devflow"), ["start", repoDir, key], { env: planeEnv }).catch((e) => ({ ok: false, stderr: String(e) }));
+    if (!st.ok) {
+      console.error(`devflow start ${key} failed: ${st.stderr.trim()}; ending the Job`);
+      await endJob();
+    }
+  };
+
+  // Follow it: its logs (the controller's own progress lines and final JSON), then the Job's verdict.
+  let detached = false;
+  let logs: Deno.ChildProcess | null = null;
+  const onSig = () => {
+    detached = true;
+    try { logs?.kill("SIGTERM"); } catch { /* already ended */ }
+  };
+  Deno.addSignalListener("SIGINT", onSig);
+  Deno.addSignalListener("SIGTERM", onSig);
+  const onLine = async (line: string) => {
+    if (line.startsWith(ADMITTED_MARKER)) await moveBoard();
+  };
+  try {
+    const startBy = Date.now() + substrateCfg.controllerJob.podStartTimeoutS * 1000;
+    let streamed = false;
+    let printed = 0;
+    for (;;) {
+      if (detached) break;
+      const seen = await readJob(transport, profile, name);
+      const out = jobOutcome(seen?.job, seen?.pods);
+      const pods = ((seen?.pods as { items?: unknown[] } | null)?.items ?? []).length;
+      if (out.done) {
+        // A stream that never ran or broke before the end: what the pod logged is read once, whole, if nothing was printed yet.
+        // (A busy VM can refuse a `kubectl logs` for want of inotify instances: it is tried a few times.)
+        for (let tries = 0; !streamed && printed === 0 && tries < 4 && !detached; tries++) {
+          const r = await streamKubectl(transport, profile, ["logs", `job/${name}`, "-n", ns], (c) => { logs = c; }, onLine);
+          printed += r.lines;
+          if (r.code === 0) break;
+          await new Promise((res) => setTimeout(res, 2000));
+        }
+        console.error(`submit: Job ${name} finished: exit ${out.code}${out.reason ? ` (${out.reason})` : ""}`);
+        return out.code ?? 6;
+      }
+      if (streamed) {
+        // The stream ended cleanly: the pod is gone or going; the Job's condition lands a moment later.
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      if (pods === 0) {
+        if (Date.now() > startBy) {
+          console.error(`submit: the Job ${name} has no pod after ${substrateCfg.controllerJob.podStartTimeoutS} s; deleting it`);
+          await endJob();
+          return 6;
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      const r = await streamKubectl(
+        transport, profile,
+        ["logs", "-f", `job/${name}`, "-n", ns, `--pod-running-timeout=${substrateCfg.controllerJob.podStartTimeoutS}s`, ...(printed > 0 ? ["--since=5s"] : [])],
+        (c) => { logs = c; },
+        onLine,
+      );
+      printed += r.lines;
+      if (detached) break;
+      if (r.code === 0) {
+        streamed = true;
+        continue;
+      }
+      // The pod never started (an image that cannot be pulled, a Secret that cannot be mounted): say why, and end the Job.
+      if (printed === 0 && Date.now() > startBy) {
+        const ev = await runKubectl(transport, profile, ["get", "events", "-n", ns, "--field-selector", `involvedObject.kind=Pod`, "--sort-by=.lastTimestamp", "-o", "custom-columns=REASON:.reason,MESSAGE:.message", "--no-headers"], { timeoutMs: 30_000 });
+        console.error(`submit: the controller pod did not start within ${substrateCfg.controllerJob.podStartTimeoutS} s; recent pod events:\n${ev.stdout.trim().split("\n").slice(-6).join("\n")}`);
+        await endJob();
+        return 6;
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    console.error(`submit: detached; Job ${name} keeps running (substrate cancel ${key} ends it)`);
+    return 130;
+  } finally {
+    Deno.removeSignalListener("SIGINT", onSig);
+    Deno.removeSignalListener("SIGTERM", onSig);
+  }
+}
+
+/** Command: `revoke-controller`: takes the controller's SPIFFE ID out of atenet-router's allow-list again (what `up` added; idempotent). The Job's RBAC and the atespace's access
+ * policy stay (they grant nothing without a Job); the router restarts when it changes. */
+async function cmdRevokeController(): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  const r = substrateCfg.controllerJob.router;
+  const dep = await runKubectl(transport, profile, ["-n", r.namespace, "get", "deployment", r.deployment, "-o", "json"]);
+  if (!dep.ok) {
+    console.error(`failed to read Deployment ${r.deployment}: ${dep.stderr.trim()}`);
+    return 1;
+  }
+  const allow = routerAllowPatch(JSON.parse(dep.stdout), substrateCfg, { remove: true });
+  if (allow.changed) {
+    const patched = await runKubectl(transport, profile, ["-n", r.namespace, "patch", "deployment", r.deployment, "--type=json", "-p", JSON.stringify(allow.patch)]);
+    if (!patched.ok) {
+      console.error(`failed to patch Deployment ${r.deployment}: ${patched.stderr.trim()}`);
+      return 1;
+    }
+    const wait = await runKubectl(transport, profile, ["-n", r.namespace, "rollout", "status", `deployment/${r.deployment}`, "--timeout=180s"]);
+    if (!wait.ok) {
+      console.error(`${r.deployment} rollout failed: ${wait.stderr.trim()}`);
+      return 1;
+    }
+  }
+  console.log(JSON.stringify({ ok: true, routerAllow: allow.changed ? "removed" : "absent" }));
+  return 0;
+}
+
+/** Command: `cancel <KEY>`: deletes the issue's controller Job; its pod is told to stop (SIGTERM: it tears down its actors and closes its attempt as interrupted). */
+async function cmdCancel(key: string): Promise<number> {
+  const profile = substrateCfg.vm.profile;
+  const transport = await resolveKubeTransport(profile);
+  const name = controllerJobName(key);
+  const del = await runKubectl(transport, profile, ["delete", "job", name, "-n", substrateCfg.namespace, "--ignore-not-found", "--wait=true", "--timeout=180s"], { timeoutMs: 200_000 });
+  if (!del.ok) {
+    console.error(`could not delete Job ${name}: ${del.stderr.trim()}`);
+    return 1;
+  }
+  console.log(JSON.stringify({ ok: true, job: name }));
+  return 0;
+}
+
 /** Whatever the work or the probe said, a teardown that left something behind is LEAK_EXIT. */
 function failOnLeaks(code: number): number {
   return leakedCount > 0 ? LEAK_EXIT : code;
@@ -2577,10 +3184,19 @@ export async function main(args: string[]): Promise<number> {
   const [verb, ...rest] = args;
   if (verb === "status") return await cmdStatus();
   if (verb === "up") return await cmdUp();
+  if (verb === "revoke-controller") return await cmdRevokeController();
   if (verb === "provision-secret") return await cmdProvisionSecret();
   if (verb === "provision-gh-secret") return await cmdProvisionGhSecret(rest);
   if (verb === "check-token") return await cmdCheckToken(rest);
   if (verb === "verify-isolation") return failOnLeaks(await cmdVerifyIsolation());
+  if (verb === "submit" || verb === "cancel") {
+    const [key, ...subRest] = rest;
+    if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
+      console.error(`usage: pronto-factory substrate ${verb} <KEY>${verb === "submit" ? " [--repo <path>] [--repo-slug <owner/name>] [--cap <usd>] [--title <t>] [--description <d>] [--dry-admit] [--dry-lock] [--timeout-min <n>] [--verify-timeout-min <n>] [--no-publish]" : ""}`);
+      return 2;
+    }
+    return verb === "submit" ? await cmdSubmit(key.toUpperCase(), subRest) : await cmdCancel(key.toUpperCase());
+  }
   if (verb === "run") {
     const [key, ...runRest] = rest;
     if (!key || !/^[A-Z]+-\d+$/i.test(key)) {
@@ -2589,7 +3205,7 @@ export async function main(args: string[]): Promise<number> {
     }
     return failOnLeaks(await cmdRun(key.toUpperCase(), runRest));
   }
-  console.error("usage: pronto-factory substrate status|up|provision-secret|provision-gh-secret|check-token|verify-isolation|run <KEY> [options]");
+  console.error("usage: pronto-factory substrate status|up|revoke-controller|provision-secret|provision-gh-secret|check-token|verify-isolation|run <KEY> [options]|submit <KEY> [options]|cancel <KEY>");
   return 2;
 }
 
