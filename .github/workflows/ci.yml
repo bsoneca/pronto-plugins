@@ -397,6 +397,8 @@ jobs:
           sayt --script tools.nu cue vet -c ./node/host/export
           sayt --script tools.nu nu node/host/host_test.nu
           sayt --script tools.nu nu node/host/kubelet_test.nu
+          # The Dapr control plane's fixtures; dapr.nu's cases, on a fake node, are the dapr suite.
+          sayt --script tools.nu cue vet -c ./node/host/dapr/fixtures
       # The node engine (node/README.md, "The node engine"): its CUE, and its tests against fakes of kubectl, docker, sops and crane. They render the fixture apps with
       # upstream's schema and run its helpers, so they need the pronto runtimes of the two shapes of upstream's release (node/engine/runtime.nu): 1.21.0 (module v1.21.1) and 1.28.2 (module v1.28.3), which the contract test holds
       # the engine's release data, objects and order against.
@@ -531,7 +533,7 @@ jobs:
           test -s "$cases"
           chmod a-w "$cases"
           export UNIT_CASES_FROM="$cases"
-          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries graph ads factory vault"
+          suites="stripe billing deploy release runner identity targets cron notes runners status fingerprint noise triage android probe devflow migrations machine harness native flags alerts daprheal registries dapr graph ads factory vault"
           # Every suite the cases name runs here or in its own step below (api): a suite added to the cases and not to this list fails the step, not passes unrun.
           want=$(echo "$suites api" | tr ' ' '\n' | LC_ALL=C sort -u)
           have=$(jq -r '.c[].suite' "$cases" | LC_ALL=C sort -u)

@@ -20,6 +20,8 @@ import (
 	critical?: #Critical
 	// Opt-in: a node says the registries its k3s pulls from; one that does not keeps the file it has (registries.nu).
 	registries?: #Registries
+	// Opt-in: the Dapr control plane's size (dapr.nu, a staged command of its own; host.nu apply never touches it).
+	dapr?: #Dapr
 	// The alarm rings before the kubelet evicts: the kubelet evicts at (100 - evictionHard) percent used.
 	if kubelet != _|_ {
 		diskWatch?: thresholdPercent: <(100 - kubelet.evictionHard.nodefs) & <(100 - kubelet.evictionHard.imagefs)
@@ -149,6 +151,33 @@ import (
 #Critical: {
 	kubectl: *"k3s kubectl" | "kubectl"
 	workloads!: list.MaxItems(8) & [#Workload, ...#Workload]
+}
+
+// The Dapr control plane in dapr-system (PRONTO-3569, dapr.nu): the chart's own objects (dapr/<version>.cue, a vendored rendering) with
+// the sizes said here. On a single node a second replica buys no availability (the node is the one point of failure) and costs a
+// leader election's lease writes, so HA is off by default: one replica of the operator, sentry, the injector and placement. The
+// scheduler stays at 3: the chart renders it at 3 whatever `global.ha.enabled` says (it has no HA setting of its own), and its etcd
+// keeps its members' data on their volumes, so a change is its own design, not a default.
+#Dapr: {
+	// The version the node runs: the engine's #Operators.dapr, and the vendored file dapr.nu renders (tests/unit/dapr.cue holds them equal).
+	version: "1.16.21"
+	ha:      *false | bool
+	// How dapr.nu runs kubectl as root on the node: one of the supported launchers, mapped to a fixed command (as #DaprHeal's).
+	kubectl: *"k3s kubectl" | "kubectl"
+	replicas: {
+		operator: *1 | (int & >=1 & <=3)
+		sentry:   *1 | (int & >=1 & <=3)
+		injector: *1 | (int & >=1 & <=3)
+		// A raft group: an odd count, or a lost member stops the quorum.
+		placement: *1 | 3
+		if ha {
+			operator:  3
+			sentry:    3
+			injector:  3
+			placement: 3
+		}
+	}
+	scheduler: 3
 }
 
 #Workload: {

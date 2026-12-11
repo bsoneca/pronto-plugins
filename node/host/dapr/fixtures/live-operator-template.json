@@ -1,0 +1,196 @@
+{
+  "metadata": {
+    "annotations": {
+      "dapr.io/control-plane": "operator",
+      "prometheus.io/path": "/",
+      "prometheus.io/port": "9090",
+      "prometheus.io/scrape": "true"
+    },
+    "labels": {
+      "app": "dapr-operator",
+      "app.kubernetes.io/component": "operator",
+      "app.kubernetes.io/managed-by": "Helm",
+      "app.kubernetes.io/name": "dapr",
+      "app.kubernetes.io/part-of": "dapr",
+      "app.kubernetes.io/version": "1.16.21"
+    }
+  },
+  "spec": {
+    "affinity": {
+      "nodeAffinity": {
+        "requiredDuringSchedulingIgnoredDuringExecution": {
+          "nodeSelectorTerms": [
+            {
+              "matchExpressions": [
+                {
+                  "key": "kubernetes.io/os",
+                  "operator": "In",
+                  "values": [
+                    "linux"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "podAntiAffinity": {
+        "preferredDuringSchedulingIgnoredDuringExecution": [
+          {
+            "podAffinityTerm": {
+              "labelSelector": {
+                "matchExpressions": [
+                  {
+                    "key": "app",
+                    "operator": "In",
+                    "values": [
+                      "dapr-operator"
+                    ]
+                  }
+                ]
+              },
+              "topologyKey": "topology.kubernetes.io/zone"
+            },
+            "weight": 100
+          }
+        ]
+      }
+    },
+    "containers": [
+      {
+        "args": [
+          "--watch-interval",
+          "0",
+          "--max-pod-restarts-per-minute",
+          "20",
+          "--log-level",
+          "info",
+          "--trust-anchors-file",
+          "/var/run/secrets/dapr.io/tls/ca.crt",
+          "--enable-metrics",
+          "--metrics-port",
+          "9090"
+        ],
+        "command": [
+          "/operator"
+        ],
+        "env": [
+          {
+            "name": "NAMESPACE",
+            "valueFrom": {
+              "fieldRef": {
+                "apiVersion": "v1",
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          }
+        ],
+        "image": "ghcr.io/dapr/operator:1.16.21",
+        "imagePullPolicy": "IfNotPresent",
+        "livenessProbe": {
+          "failureThreshold": 5,
+          "httpGet": {
+            "path": "/healthz",
+            "port": 8080,
+            "scheme": "HTTP"
+          },
+          "initialDelaySeconds": 3,
+          "periodSeconds": 3,
+          "successThreshold": 1,
+          "timeoutSeconds": 1
+        },
+        "name": "dapr-operator",
+        "ports": [
+          {
+            "containerPort": 6500,
+            "protocol": "TCP"
+          },
+          {
+            "containerPort": 9090,
+            "name": "metrics",
+            "protocol": "TCP"
+          }
+        ],
+        "readinessProbe": {
+          "failureThreshold": 5,
+          "httpGet": {
+            "path": "/healthz",
+            "port": 8080,
+            "scheme": "HTTP"
+          },
+          "initialDelaySeconds": 3,
+          "periodSeconds": 3,
+          "successThreshold": 1,
+          "timeoutSeconds": 1
+        },
+        "resources": {},
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "readOnlyRootFilesystem": true,
+          "runAsNonRoot": true
+        },
+        "terminationMessagePath": "/dev/termination-log",
+        "terminationMessagePolicy": "File",
+        "volumeMounts": [
+          {
+            "mountPath": "/var/run/secrets/dapr.io/tls",
+            "name": "dapr-trust-bundle",
+            "readOnly": true
+          },
+          {
+            "mountPath": "/var/run/secrets/dapr.io/sentrytoken",
+            "name": "dapr-identity-token",
+            "readOnly": true
+          },
+          {
+            "mountPath": "/tmp",
+            "name": "dapr-operator-tmp"
+          }
+        ]
+      }
+    ],
+    "dnsPolicy": "ClusterFirst",
+    "restartPolicy": "Always",
+    "schedulerName": "default-scheduler",
+    "securityContext": {},
+    "serviceAccount": "dapr-operator",
+    "serviceAccountName": "dapr-operator",
+    "terminationGracePeriodSeconds": 30,
+    "volumes": [
+      {
+        "emptyDir": {
+          "medium": "Memory",
+          "sizeLimit": "64Mi"
+        },
+        "name": "dapr-operator-tmp"
+      },
+      {
+        "configMap": {
+          "defaultMode": 420,
+          "name": "dapr-trust-bundle"
+        },
+        "name": "dapr-trust-bundle"
+      },
+      {
+        "name": "dapr-identity-token",
+        "projected": {
+          "defaultMode": 420,
+          "sources": [
+            {
+              "serviceAccountToken": {
+                "audience": "spiffe://cluster.local/ns/dapr-system/dapr-sentry",
+                "expirationSeconds": 600,
+                "path": "token"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

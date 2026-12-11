@@ -1,0 +1,55 @@
+{
+  "apiVersion": "v1",
+  "kind": "Service",
+  "metadata": {
+    "labels": {
+      "app": "dapr-scheduler-server",
+      "app.kubernetes.io/component": "scheduler",
+      "app.kubernetes.io/managed-by": "Helm",
+      "app.kubernetes.io/name": "dapr",
+      "app.kubernetes.io/part-of": "dapr",
+      "app.kubernetes.io/version": "1.16.21"
+    },
+    "name": "dapr-scheduler-server-a",
+    "namespace": "dapr-system"
+  },
+  "spec": {
+    "internalTrafficPolicy": "Cluster",
+    "ipFamilies": [
+      "IPv4"
+    ],
+    "ipFamilyPolicy": "SingleStack",
+    "ports": [
+      {
+        "name": "api",
+        "port": 443,
+        "protocol": "TCP",
+        "targetPort": 50006
+      },
+      {
+        "name": "etcd-client",
+        "port": 2379,
+        "protocol": "TCP",
+        "targetPort": 2379
+      },
+      {
+        "name": "etcd-peer",
+        "port": 2380,
+        "protocol": "TCP",
+        "targetPort": 2380
+      },
+      {
+        "name": "metrics",
+        "port": 9090,
+        "protocol": "TCP",
+        "targetPort": 9090
+      }
+    ],
+    "publishNotReadyAddresses": true,
+    "selector": {
+      "app": "dapr-scheduler-server"
+    },
+    "sessionAffinity": "None",
+    "type": "ClusterIP"
+  }
+}

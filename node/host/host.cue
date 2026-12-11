@@ -13,6 +13,9 @@ _kubelet:    _ @embed(file="kubelet.nu", type=text)
 _registries: _ @embed(file="registries.nu", type=text)
 _k3sApply:   _ @embed(file="k3s-apply.nu", type=text)
 _schema:     _ @embed(file="schema/host.cue", type=text)
+_dapr:       _ @embed(file="dapr.nu", type=text)
+_daprRender: _ @embed(file="dapr/dapr.cue", type=text)
+_daprChart:  _ @embed(file="dapr/1.16.21.cue", type=text)
 
 // The files, from the root of the directory they are written into.
 #Files: {
@@ -24,6 +27,10 @@ _schema:     _ @embed(file="schema/host.cue", type=text)
 	"node-host/registries.nu":   _registries
 	"node-host/k3s-apply.nu":    _k3sApply
 	"node-host/schema/host.cue": _schema
+	// The Dapr control plane's staged command and what it renders (dapr-vendor.nu, which writes the chart, runs on a dev machine only).
+	"node-host/dapr.nu":          _dapr
+	"node-host/dapr/dapr.cue":    _daprRender
+	"node-host/dapr/1.16.21.cue": _daprChart
 }
 
 #Host: {
