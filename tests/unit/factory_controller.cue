@@ -148,6 +148,7 @@ cases: {
 		{call: "factoryrun.jobOutcome", args: [{status: conditions: [{type: "Failed", status: "True", reason: "DeadlineExceeded"}]}, {items: []}], holds: {done: true, code: 7}},
 		{call: "factoryrun.jobOutcome", args: [{status: conditions: [{type: "Failed", status: "True", reason: "BackoffLimitExceeded"}]}, {items: [{metadata: creationTimestamp: "2026-12-10T10:00:00Z", status: {reason: "Evicted", message: "node pressure", containerStatuses: []}}]}], holds: {done: true, code: 6}, why: "an evicted pod has no exit code: still non-zero"},
 		{call: "factoryrun.jobOutcome", args: [{status: conditions: [{type: "Failed", status: "True"}]}, {items: []}], holds: {done: true, code: 6}, why: "a Job that failed with no pod at all"},
+		{call: "factoryrun.jobOutcome", args: [null, {items: []}], holds: {done: true, code: 6}, why: "a Job that is gone (submit ended it, cancel, ttl) never finishes: follow it no longer (PRONTO-3639, run f8dccd5c followed a deleted Job for 43 min)"},
 	]}
 	"factory controller: the router's CONNECT names the actor in its atespace, and refuses names that could split the header": {suite: "factory", steps: [
 		{call: "factoryrun.connectRequest", args: ["pronto-factory", "fa-abc-implement", 8080], expect: "CONNECT fa-abc-implement:8080 HTTP/1.1\r\nHost: fa-abc-implement:8080\r\nate-target-actor: pronto-factory/fa-abc-implement\r\n\r\n"},

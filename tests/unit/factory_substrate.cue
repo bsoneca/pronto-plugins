@@ -951,4 +951,21 @@ cases: {
 		{call: "factoryrun.tokenMarginMs", args: [25, 180], expect: 14160000, why: "the slot wait is added once, before admission"},
 		{call: "factoryrun.tokenMarginMs", args: [45], expect: 4560000},
 	]}
+	"factory substrate: submit's board move waits out Plane's breaker and asks again, a few times": {suite: "factory", steps: [
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000}], expect: {action: "retry", waitMs: 61000, reason: "Plane's breaker is open"}, why: "until the file's down-until, and a second past it"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1764999990000, now: 1765000000000}], expect: {action: "retry", waitMs: 1000, reason: "Plane refused the call"}, why: "the breaker expired meanwhile: ask again at once"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: null, now: 1765000000000}], holds: {action: "retry", waitMs: 1000}},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane PATCH /issues/1/: 429 slow down", downUntil: 1765000030000, now: 1765000000000}], holds: {action: "retry", waitMs: 31000}, why: "a 429 that devflow gave up on (its retry budget) is Plane's"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane GET /issues/: 503 down", downUntil: null, now: 1765000000000}], holds: {action: "retry", waitMs: 30000}, why: "no breaker file to read: the default wait"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane GET /issues/: timeout", downUntil: null, now: 1765000000000}], holds: {action: "retry"}},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane: no request slot free in 30 s (4 in flight on this machine)", downUntil: null, now: 1765000000000}], holds: {action: "retry"}},
+	]}
+	"factory substrate: submit's board move ends the Job at once for a refusal that is not Plane's, and when the waiting is spent": {suite: "factory", steps: [
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane PATCH /issues/1/: 404 not found", downUntil: 1765000060000, now: 1765000000000}], holds: {action: "end"}, why: "an open breaker of other sessions does not make this refusal transient"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "PRONTO-9 is not in a state that can start", downUntil: null, now: 1765000000000}], holds: {action: "end"}},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane PATCH /issues/1/: 400 bad", downUntil: null, now: 1765000000000}], holds: {action: "end"}},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000, tries: 4}], holds: {action: "end"}, why: "four runs are the most"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000, tries: 1, waitedMs: 150000}], holds: {action: "end"}, why: "61 s more would pass the 180 s submit waits"},
+		{call: "factoryrun.boardMoveVerdict", args: [{stderr: "plane unavailable until 16:44 BRT (GET /x)", downUntil: 1765000060000, now: 1765000000000, tries: 1, waitedMs: 119000}], holds: {action: "retry", waitMs: 61000}, why: "exactly the 180 s fits"},
+	]}
 }

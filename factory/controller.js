@@ -358,6 +358,8 @@ export function submitStep(job) {
  */
 export function jobOutcome(job, pods, cfg = substrate) {
   const x = cfg.controllerJob.exits;
+  // A Job that is gone (deleted by `cancel`, by submit's own end, or by its ttl) will never finish: `submit` made it, so a missing one is an end, not a Job still to start.
+  if (!job) return { done: true, code: x.other, reason: "the Job is gone (deleted)" };
   const conds = job?.status?.conditions ?? [];
   if ((job?.status?.succeeded ?? 0) >= 1 || conds.some((c) => c.type === "Complete" && c.status === "True")) return { done: true, code: 0, reason: null };
   const failed = conds.find((c) => c.type === "Failed" && c.status === "True");
