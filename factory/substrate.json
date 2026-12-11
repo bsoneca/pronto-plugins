@@ -109,8 +109,8 @@
         }
     },
     "controllerJob": {
-        "image": "localhost:30500/pronto-factory-controller@sha256:bdbb6bb1f6c6b7c1bedeada09ba7229c592996bcbc553cfeb5671af4874ef50e",
-        "sourceHash": "9d6e09b695ce44cd4acb1f3c3313fa779e363e344653f718064e90098deef4ec",
+        "image": "localhost:30500/pronto-factory-controller@sha256:16b559db40197f99b2b11151936bbce7d51c8217cd1dc427e491e6fff6a8195b",
+        "sourceHash": "c836e7e442148ec3f9b19b621607d997fb5f093ba2500d3f317edd8f31b037a6",
         "namePrefix": "factory",
         "serviceAccount": "factory-controller",
         "role": "controller",
