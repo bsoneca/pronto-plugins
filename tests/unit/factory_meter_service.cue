@@ -281,7 +281,7 @@ cases: {
 	]}
 	"factory meter service: the manifests are one non-root replica on a PVC with no hostPath": {suite: "factory", steps: [
 		{call: "factoryrun.meterManifestView", args: [], holds: {
-			kinds: ["ServiceAccount/factory-meter", "ClusterRoleBinding/factory-meter-auth-delegator", "PersistentVolumeClaim/factory-meter-state", "Deployment/factory-meter", "Service/factory-meter", "NetworkPolicy/factory-meter"]
+			kinds: ["ServiceAccount/factory-meter", "ServiceAccount/factory-controller", "ClusterRoleBinding/factory-meter-auth-delegator", "PersistentVolumeClaim/factory-meter-state", "Deployment/factory-meter", "Service/factory-meter", "NetworkPolicy/factory-meter"]
 			namespaces: ["pronto-factory"], hostPath: false, replicas: 1, strategy: "Recreate"
 			pvc: "factory-meter-state", pvcDeclared: true
 			pod: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000}

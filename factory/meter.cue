@@ -97,6 +97,8 @@ import "strings"
 			mountPath: =~"^/[a-z/]+$"
 		}
 		serviceAccount: =~"^[a-z0-9-]+$"
+		// The ServiceAccount the controller's token belongs to (the state API's caller); `substrate up` creates it beside the meter's.
+		controllerServiceAccount: =~"^[a-z0-9-]+$"
 		relayFrom: {namespace: =~"^[a-z0-9-]+$", podLabels: {[string]: string}}
 		stateFrom: {podLabels: {[string]: string}}
 		resources: {requests: {cpu: string, memory: string}, limits: {cpu: string, memory: string}}
@@ -142,7 +144,7 @@ meter: #Meter & {
 	}
 	state: {
 		audience: "factory-meter"
-		serviceAccounts: ["system:serviceaccount:pronto-factory:factory-controller"]
+		serviceAccounts: ["system:serviceaccount:\(deploy.namespace):\(deploy.controllerServiceAccount)"]
 		registration: {
 			runId:     "^[a-z0-9][a-z0-9-]{7,62}$"
 			issue:     "^[A-Z]+-[0-9]+$"
@@ -166,7 +168,8 @@ meter: #Meter & {
 			key:       substrate.secret.key
 			mountPath: "/run/secrets/claude"
 		}
-		serviceAccount: "factory-meter"
+		serviceAccount:           "factory-meter"
+		controllerServiceAccount: "factory-controller"
 		relayFrom: {namespace: "ate-system", podLabels: {app: "atenet-egress"}}
 		stateFrom: {podLabels: {"pronto.dev/factory-role": "controller"}}
 		resources: {requests: {cpu: "100m", memory: "128Mi"}, limits: {cpu: "1", memory: "512Mi"}}

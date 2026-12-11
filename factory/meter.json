@@ -79,6 +79,7 @@
             "mountPath": "/run/secrets/claude"
         },
         "serviceAccount": "factory-meter",
+        "controllerServiceAccount": "factory-controller",
         "relayFrom": {
             "namespace": "ate-system",
             "podLabels": {

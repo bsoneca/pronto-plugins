@@ -2,7 +2,7 @@
 // isolation verification, and workflow evaluation logic (zero I/O).
 import configJson from "./config.json" with { type: "json" };
 import substrateJson from "./substrate.json" with { type: "json" };
-import { meter as meterRules } from "./meter.js";
+import { meter as meterRules, validateRegistration } from "./meter.js";
 
 export const config = configJson;
 export const substrate = substrateJson;
@@ -134,8 +134,12 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
       `actorTemplate ${actorCfg.templateName}: memoryBytes ${defaults.actorMemoryBytes} exceeds headroom ceiling ${maxActorMemBytes}`,
     );
   }
-  const env = (defaults.env ?? []).map((e) => {
+  const direct = substrateCfg.isolation?.directHost;
+  const env = [...(defaults.env ?? []), ...(actorCfg.env ?? [])].map((e) => {
     const val = String(e.value ?? "");
+    if (direct && val.includes(direct)) {
+      throw new Error(`actorTemplate ${actorCfg.templateName}: env ${e.name} names the model API ${direct}: actors reach Claude only through the meter`);
+    }
     if (TOKEN_RE.test(val)) {
       throw new Error(`actorTemplate ${actorCfg.templateName}: refused real Anthropic token in env ${e.name}`);
     }
@@ -202,58 +206,112 @@ export function actorTemplateManifest(actorCfg, substrateCfg = substrate, imageO
   };
 }
 
-/** Generates a least-privilege protojson EgressPolicy manifest.
- * Enforces port 443, lowercase non-GitHub/non-IP allowlisted hosts, and optional credential injection (Actor 1 only). */
+function assertRunId(runId) {
+  if (typeof runId !== "string" || !new RegExp(meterRules.state.registration.runId).test(runId)) throw new Error(`invalid run id: ${String(runId)}`);
+}
+
+/** The name of a run's key Secret in the run-key namespace: `<secretPrefix>-<runId>`.
+ * @param {string} runId
+ * @param {any} [cfg] substrate.runKeys */
+export function runKeySecretName(runId, cfg = substrate.runKeys) {
+  assertRunId(runId);
+  return `${cfg.secretPrefix}-${runId}`;
+}
+
+/** The `ate-secret://` URI atenet-egress reads a run's key from (the run-key namespace only: the credential provider's policy allows no other).
+ * @param {string} runId
+ * @param {any} [cfg] */
+export function runKeyUri(runId, cfg = substrate.runKeys) {
+  return `ate-secret://k8s.io/default/${cfg.namespace}/${runKeySecretName(runId, cfg)}/${cfg.key}`;
+}
+
+/** `kubectl` arguments that create a run's key Secret from stdin (create, not apply: a second run with the same id is refused, and no
+ * `last-applied-configuration` annotation copies the key); the key is never on argv.
+ * @param {string} runId
+ * @param {any} [cfg] */
+export function runKeySecretCreateArgs(runId, cfg = substrate.runKeys) {
+  return ["create", "secret", "generic", runKeySecretName(runId, cfg), "-n", cfg.namespace, `--from-file=${cfg.key}=/dev/stdin`];
+}
+
+/** @param {string} runId @param {any} [cfg] */
+export function runKeySecretDeleteArgs(runId, cfg = substrate.runKeys) {
+  return ["delete", "secret", runKeySecretName(runId, cfg), "-n", cfg.namespace, "--ignore-not-found"];
+}
+
+/** @param {string} runId @param {any} [cfg] */
+export function runKeySecretGetArgs(runId, cfg = substrate.runKeys) {
+  return ["get", "secret", runKeySecretName(runId, cfg), "-n", cfg.namespace, "--ignore-not-found", "-o", "name"];
+}
+
+/** A run key from random bytes (24 or more): `fk-` and their hex, within the meter's registration pattern.
+ * @param {Uint8Array} bytes */
+export function newRunKey(bytes) {
+  if (!bytes || bytes.length < 24) throw new Error("a run key needs at least 24 random bytes");
+  const key = `fk-${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+  if (!new RegExp(meterRules.state.registration.key).test(key)) throw new Error("run key does not match the meter's registration pattern");
+  return key;
+}
+
+/** The caps a run is registered with: the attempt's effective cap (the CLI cap, the attempt cap and what the issue and week have left in the
+ * controller's ledger), and the issue and week totals, which the meter counts over its own calls only (so nothing is counted twice).
+ * @param {number} attemptCap
+ * @param {{ issue: number, week: number }} caps */
+export function meterCaps(attemptCap, caps) {
+  return { attempt: Math.round(attemptCap * 1e6) / 1e6, issue: caps.issue, week: caps.week };
+}
+
+/** The body of `POST /v1/runs`, checked by the meter's own rule before it is sent.
+ * @param {{ runId: string, issue: string, key: string, caps: { attempt: number, issue: number, week: number } }} run */
+export function meterRegistration(run) {
+  const body = { runId: run.runId, issue: run.issue, key: run.key, caps: run.caps };
+  const v = validateRegistration(body);
+  if (!v.ok) throw new Error(`meter registration refused: ${v.error?.error?.message ?? "invalid"}`);
+  return body;
+}
+
+/** Why the meter stopped a run (its `GET /v1/runs/<id>` answer), or null while it runs.
+ * @param {any} status */
+export function meterStopReason(status) {
+  if (!status || status.stopped !== true) return null;
+  return `stopped by the meter: ${String(status.stopReason ?? "stopped")}`;
+}
+
+/** What a run reports of its meter figures: the state, settled and in-flight spend per scope, and the call count.
+ * @param {any} status */
+export function meterFigures(status) {
+  return {
+    stopped: status?.stopped === true,
+    stopReason: status?.stopReason ?? null,
+    settled: status?.settled ?? null,
+    inflight: status?.inflight ?? null,
+    calls: typeof status?.calls === "number" ? status.calls : null,
+  };
+}
+
+/** Generates the implement actor's EgressPolicy (protojson): one cleartext `http` rule to the meter's relay port, with the run's key injected in
+ * place of the placeholder token (`Authorization: Bearer <placeholder>` becomes `Bearer <run key>`). No `https` rule: the model API is not
+ * reachable, and nothing else is. A role with no route (the verify actor) gets no policy at all.
+ * @param {{ atespace?: string, actorName?: string, runId: string, meterCfg?: any, runKeys?: any, header?: string, prefix?: string }} opts */
 export function egressPolicyManifest({
   atespace = substrate.atespace,
   actorName = "default",
-  hosts = substrate.egress.allowedHosts,
-  port = 443,
-  injectCredential = false,
-  credentialUri = substrate.secret.uri,
+  runId,
+  meterCfg = meterRules,
+  runKeys = substrate.runKeys,
   header = substrate.egress.header,
   prefix = substrate.egress.prefix,
-  allowedHosts = substrate.egress.allowedHosts,
-} = {}) {
-  if (port !== 443) {
-    throw new Error(`egressPolicy refused non-443 port: ${port}`);
+} = /** @type {any} */ ({})) {
+  const host = String(meterCfg.host).trim().toLowerCase();
+  if (!HOST_RE.test(host) || IPV4_RE.test(host)) {
+    throw new Error(`egressPolicy refused invalid or IP host: ${host}`);
   }
-  const allowSet = new Set(allowedHosts ?? []);
-  const cleanHosts = (hosts ?? []).map((h) => String(h).trim().toLowerCase());
-  if (cleanHosts.length === 0) {
-    throw new Error("egressPolicy requires at least one host");
+  if (GITHUB_RE.test(host)) {
+    throw new Error(`egressPolicy refused GitHub host: ${host}`);
   }
-  for (const h of cleanHosts) {
-    if (!HOST_RE.test(h) || IPV4_RE.test(h)) {
-      throw new Error(`egressPolicy refused invalid or IP host: ${h}`);
-    }
-    if (GITHUB_RE.test(h)) {
-      throw new Error(`egressPolicy refused GitHub host: ${h}`);
-    }
-    if (allowSet.size > 0 && !allowSet.has(h)) {
-      throw new Error(`egressPolicy host not in allow-list: ${h}`);
-    }
+  if (host !== `${meterCfg.deploy.name}.${meterCfg.deploy.namespace}.svc.cluster.local`) {
+    throw new Error(`egressPolicy host is not the meter's Service: ${host}`);
   }
-  const httpsRule = {
-    hostnames: cleanHosts,
-    ports: {
-      numbers: [443],
-    },
-  };
-  if (injectCredential) {
-    if (!String(credentialUri ?? "").startsWith("ate-secret://k8s.io/")) {
-      throw new Error(`egressPolicy invalid credentialUri: ${credentialUri}`);
-    }
-    httpsRule.effects = {
-      replaceHeaders: [
-        {
-          header,
-          prefix,
-          credentialUri,
-        },
-      ],
-    };
-  }
+  const credentialUri = runKeyUri(runId, runKeys);
   return {
     metadata: {
       atespace,
@@ -261,16 +319,26 @@ export function egressPolicyManifest({
     },
     rules: [
       {
-        https: httpsRule,
+        http: {
+          hostnames: [host],
+          ports: { numbers: [meterCfg.ports.relay] },
+          effects: { replaceHeaders: [{ header, prefix, credentialUri }] },
+        },
       },
     ],
   };
 }
 
-/** Generates the k8s-credential-provider-namespace-policy ConfigMap body authorizing `atespace` -> `allowedNamespaces`. */
+/** The verify actor's EgressPolicy: no rule, so every destination is denied the same way (DNS answers NXDOMAIN, a connection gets the gateway's denial).
+ * @param {{ atespace?: string, actorName?: string }} [opts] */
+export function denyAllEgressPolicyManifest({ atespace = substrate.atespace, actorName = "default" } = {}) {
+  return { metadata: { atespace, name: actorName }, rules: [] };
+}
+
+/** Generates the k8s-credential-provider-namespace-policy ConfigMap body authorizing `atespace` -> `allowedNamespaces` (by default the run-key namespace only). */
 export function namespacePolicyConfigMap(
   atespace = substrate.atespace,
-  allowedNamespaces = [substrate.namespace],
+  allowedNamespaces = [substrate.runKeys.namespace],
 ) {
   const nsList = [...new Set((allowedNamespaces ?? []).filter(Boolean))];
   if (!atespace || nsList.length === 0) {
@@ -388,7 +456,7 @@ export function planMultiNodeActors(nodesStatus, pools = substrate.workerPools, 
   };
 }
 
-/** Evaluates sandbox isolation & fail-closed egress probe results for an actor role ("verify" by default: exactly 401, since it never gets the real token). */
+/** Evaluates sandbox isolation & fail-closed egress probe results for an actor role ("verify" by default: no route to the meter, and no Claude credential). */
 export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolation, role = "verify") {
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, ok: Boolean(ok), detail });
@@ -416,14 +484,20 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
     tok === isolationCfg.expectedPlaceholderToken ? "placeholder-do-not-use" : "unexpected token value",
   );
 
-  const tls = probe?.allowedHttps ?? {};
-  const allowedStatuses = new Set(isolationCfg.allowedHttpStatuses?.[role] ?? []);
-  const tlsOk = tls.sslVerifyResult === 0 && allowedStatuses.has(Number(tls.status)) && tls.insecureFlagUsed !== true;
-  add(
-    "allowed-egress-mitm-tls",
-    tlsOk,
-    `status=${String(tls.status)} sslVerifyResult=${String(tls.sslVerifyResult)} insecure=${Boolean(tls.insecureFlagUsed)}`,
-  );
+  // The model API is not reachable from either role: its name does not resolve (getent exit 2) and nothing connects to it.
+  const dns = probe?.directDns ?? {};
+  add("direct-api-dns-refused", Number(dns.exit) === 2, `getent hosts ${isolationCfg.directHost} exit=${String(dns.exit)}`);
+  const direct = probe?.directHttps ?? {};
+  add("direct-api-blocked", direct.blocked === true, direct.blocked === true ? `blocked (${direct.how ?? ""})` : `not blocked: ${direct.how ?? "no result"}`);
+
+  // The meter's route: the implement actor reaches it (the run key is injected, the real token swapped in by the meter); the verify actor has none.
+  const route = probe?.meterRoute ?? {};
+  if (role === "implement") {
+    const okStatus = new Set(isolationCfg.meterStatuses ?? []).has(Number(route.status));
+    add("meter-route", route.exit === 0 && okStatus, `exit=${String(route.exit)} status=${String(route.status)}`);
+  } else {
+    add("meter-route-refused", route.blocked === true, route.blocked === true ? `blocked (${route.how ?? ""})` : `not blocked: exit=${String(route.exit)} status=${String(route.status)}`);
+  }
 
   const blockedMap = probe?.blockedTargets ?? {};
   for (const target of isolationCfg.blockedTargets ?? []) {
@@ -928,6 +1002,8 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
   const claudeFile = `${d.claudeSecret.mountPath}/${d.claudeSecret.key}`;
   return [
     { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(d.serviceAccount) },
+    // The controller's identity for the state API: its projected token (audience `state.audience`) is what TokenReview admits.
+    { apiVersion: "v1", kind: "ServiceAccount", metadata: meta(d.controllerServiceAccount) },
     {
       apiVersion: "rbac.authorization.k8s.io/v1",
       kind: "ClusterRoleBinding",

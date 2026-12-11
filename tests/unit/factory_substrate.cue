@@ -22,6 +22,8 @@ _subEnv: {
 	containers: [{name: "actor"}]
 }
 
+_subRunId: "11111111-2222-4333-8444-555555555555"
+
 _subNodesReady: {
 	items: [
 		{
@@ -77,14 +79,22 @@ _subAllBlocked: {
 	"host-mac": {blocked: true}
 	"private-rfc1918": {blocked: true}
 	"metadata-imds": {blocked: true}
+	"meter-state": {blocked: true}
 }
+
+_subDnsRefused: {exit: 2}
+_subHttpsRefused: {blocked: true, how: "curl-exit-6"}
+// The meter route as a verify actor finds it (none: its name does not resolve) and as an implement actor does (the free route answering 200:
+// the run key injected, the real token swapped in).
+_subRouteNone: {exit: 6, status: 0, blocked: true, how: "curl-exit-6"}
+_subRouteOpen: {exit: 0, status: 200, blocked: false}
 
 _subValidProbe: {
 	uid:         1000
 	procVersion: "Linux version 4.19.0-gvisor (sandbox@ate.dev)"
 	forbiddenPathsPresent: []
-	oauthTokenEnv: "placeholder-do-not-use"
-	allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
+	oauthTokenEnv:  "placeholder-do-not-use"
+	directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute: _subRouteNone
 	blockedTargets: _subAllBlocked
 }
 
@@ -340,40 +350,80 @@ cases: {
 	"factory substrate: an actor whose slot has no worker pool is refused": {suite: "factory", steps: [
 		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-z", workerSelector: {}}, fy.substrate, fy.substrate.actorImage, null], throws: "no worker pool for slot worker-z"},
 	]}
-	"factory substrate: egressPolicyManifest injects Bearer only for Actor 1 and rejects non-443 or disallowed hosts": {suite: "factory", steps: [
-		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true}], holds: {
+	"factory substrate: the egress policy is one http rule to the meter's relay port, with the run's key injected in place of the placeholder": {suite: "factory", steps: [
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId}], holds: {
 			metadata: {atespace: "pronto-factory", name: "default"}
 			rules: [{
-				https: {
-					hostnames: ["api.anthropic.com"]
-					ports: numbers: [443]
+				http: {
+					hostnames: ["factory-meter.pronto-factory.svc.cluster.local"]
+					ports: numbers: [80]
 					effects: replaceHeaders: [{
 						header:        "Authorization"
 						prefix:        "Bearer "
-						credentialUri: "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+						credentialUri: "ate-secret://k8s.io/default/pronto-factory-runkeys/runkey-\(_subRunId)/key"
 					}]
 				}
 			}]
 		}},
-		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: false}], holds: {
-			metadata: {atespace: "pronto-factory", name: "default"}
-			rules: [{https: {hostnames: ["api.anthropic.com"], ports: numbers: [443]}}]
-		}},
-		{get: "rules.0.https.effects", matches: "^undefined$", why: "Actor 2 least-privilege policy must omit credential injection"},
-		{call: "factoryrun.egressPolicyManifest", args: [{port: 80}], throws: "refused non-443 port"},
-		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["github.com"]}], throws: "refused GitHub host"},
-		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["169.254.169.254"]}], throws: "invalid or IP host"},
-		{call: "factoryrun.egressPolicyManifest", args: [{hosts: ["evil.example"]}], throws: "not in allow-list"},
-		{call: "factoryrun.egressPolicyManifest", args: [{hosts: []}], throws: "requires at least one host"},
-		{call: "factoryrun.egressPolicyManifest", args: [{injectCredential: true, credentialUri: "https://evil.example/tok"}], throws: "invalid credentialUri"},
+		{get: "rules.length", expect: 1, why: "one rule: no https rule, so api.anthropic.com is not allowed and its name does not resolve"},
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId}]},
+		{call: "factoryrun.json", args: ["$"], matches: "^((?!api\\.anthropic\\.com|https|claude-oauth|github).)*$", why: "no model API host, no https rule, no other Secret"},
+		{call: "factoryrun.egressPolicyManifest", args: [{}], throws: "invalid run id"},
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: "../x"}], throws: "invalid run id"},
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId, meterCfg: {host: "api.anthropic.com", ports: relay: 80, deploy: {name: "factory-meter", namespace: "pronto-factory"}}}], throws: "not the meter's Service"},
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId, meterCfg: {host: "169.254.169.254", ports: relay: 80, deploy: {name: "factory-meter", namespace: "pronto-factory"}}}], throws: "invalid or IP host"},
+		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId, meterCfg: {host: "github.com", ports: relay: 80, deploy: {name: "factory-meter", namespace: "pronto-factory"}}}], throws: "refused GitHub host"},
 	]}
-	"factory substrate: namespacePolicyConfigMap formats policy ConfigMap for ate-system": {suite: "factory", steps: [
-		{call: "factoryrun.namespacePolicyConfigMap", args: ["pronto-factory", ["pronto-factory"]], holds: {
+	"factory substrate: the verify actor's policy has no rule at all, so nothing is allowed": {suite: "factory", steps: [
+		{call: "factoryrun.denyAllEgressPolicyManifest", args: [{}], expect: {metadata: {atespace: "pronto-factory", name: "default"}, rules: []}},
+		{call: "factoryrun.json", args: ["$"], matches: "^((?!ate-secret|replaceHeaders|hostnames).)*$"},
+	]}
+	"factory substrate: a run's key Secret is named, created and deleted in the run-key namespace only": {suite: "factory", steps: [
+		{call: "factoryrun.runKeySecretName", args: [_subRunId], expect: "runkey-\(_subRunId)"},
+		{call: "factoryrun.runKeyUri", args: [_subRunId], expect: "ate-secret://k8s.io/default/pronto-factory-runkeys/runkey-\(_subRunId)/key"},
+		{call: "factoryrun.runKeySecretCreateArgs", args: [_subRunId], expect: ["create", "secret", "generic", "runkey-\(_subRunId)", "-n", "pronto-factory-runkeys", "--from-file=key=/dev/stdin"], why: "from stdin, never argv; create, so a second run with the same id is refused"},
+		{call: "factoryrun.runKeySecretDeleteArgs", args: [_subRunId], expect: ["delete", "secret", "runkey-\(_subRunId)", "-n", "pronto-factory-runkeys", "--ignore-not-found"]},
+		{call: "factoryrun.runKeySecretGetArgs", args: [_subRunId], expect: ["get", "secret", "runkey-\(_subRunId)", "-n", "pronto-factory-runkeys", "--ignore-not-found", "-o", "name"]},
+		{call: "factoryrun.runKeyUri", args: ["short"], throws: "invalid run id"},
+		{call: "factoryrun.runKeyUri", args: [_subRunId], matches: "^((?!pronto-factory/).)*$", why: "never the namespace of the Claude or GitHub Secrets"},
+	]}
+	"factory substrate: a run key is random hex in the meter's registration pattern, and a registration is checked before it is sent": {suite: "factory", steps: [
+		{call: "factoryrun.newRunKey", args: [[for i in list.Range(0, 32, 1) {i}]], expect: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"},
+		{call: "factoryrun.newRunKey", args: [[for i in list.Range(0, 8, 1) {i}]], throws: "at least 24 random bytes"},
+		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-3361", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 1.5, issue: 20, week: 50}}], holds: {runId: _subRunId, issue: "PRONTO-3361", caps: {attempt: 1.5, issue: 20, week: 50}}},
+		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "pronto-1", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 1, issue: 20, week: 50}}], throws: "issue is not valid"},
+		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-1", key: "short", caps: {attempt: 1, issue: 20, week: 50}}], throws: "key is not valid"},
+		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-1", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 0, issue: 20, week: 50}}], throws: "caps.attempt"},
+		{call: "factoryrun.meterCaps", args: [0.30000000004, {attempt: 10, issue: 20, week: 50}], expect: {attempt: 0.3, issue: 20, week: 50}, why: "the attempt's effective cap (what the issue and week have left in the ledger is already in it); the meter counts the issue and week totals over its own calls"},
+	]}
+	"factory substrate: a run the meter stopped is a budget stop, read from its state": {suite: "factory", steps: [
+		{call: "factoryrun.meterStopReason", args: [{stopped: false, stopReason: null}], expect: null},
+		{call: "factoryrun.meterStopReason", args: [null], expect: null},
+		{call: "factoryrun.meterStopReason", args: [{stopped: true, stopReason: "cap: attempt"}], expect: "stopped by the meter: cap: attempt"},
+		{call: "factoryrun.meterStopReason", args: [{stopped: true}], expect: "stopped by the meter: stopped"},
+		{call: "factoryrun.meterFigures", args: [{runId: "x", stopped: true, stopReason: "cap: issue", settled: {attempt: 0.2, issue: 0.5, week: 1}, inflight: {attempt: 0, issue: 0, week: 0}, calls: 3, ratelimit: {a: 1}}], expect: {stopped: true, stopReason: "cap: issue", settled: {attempt: 0.2, issue: 0.5, week: 1}, inflight: {attempt: 0, issue: 0, week: 0}, calls: 3}},
+	]}
+	"factory substrate: only the implement template carries the meter route, and no template names the model API": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a]},
+		{call: "factoryrun.json", args: ["$"], matches: "\"name\":\"ANTHROPIC_BASE_URL\",\"value\":\"http://factory-meter\\.pronto-factory\\.svc\\.cluster\\.local\"", why: "plain http to the relay's port 80"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a]},
+		{call: "factoryrun.json", args: ["$"], matches: "CLAUDE_CODE_OAUTH_TOKEN[^}]*placeholder-do-not-use", why: "the placeholder token stays: the run key replaces it on the way"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.verify, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.b]},
+		{call: "factoryrun.json", args: ["$"], matches: "^((?!ANTHROPIC_BASE_URL).)*$", why: "the verify actor has no route to name"},
+		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], matches: "^((?!api\\.anthropic\\.com).)*$"},
+		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-a", workerSelector: {}, env: [{name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com"}]}, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "reach Claude only through the meter"},
+	]}
+	"factory substrate: the credential provider's namespace policy allows the run-key namespace and no other": {suite: "factory", steps: [
+		{call: "factoryrun.namespacePolicyConfigMap", args: [], holds: {
 			apiVersion: "v1"
 			kind:       "ConfigMap"
 			metadata: {name: "k8s-credential-provider-namespace-policy", namespace: "ate-system"}
-			data: {"namespace-policy.yaml": "policies:\n- atespace: pronto-factory\n  allowedNamespaces:\n  - pronto-factory\n"}
+			data: {"namespace-policy.yaml": "policies:\n- atespace: pronto-factory\n  allowedNamespaces:\n  - pronto-factory-runkeys\n"}
 		}},
+		{call: "factoryrun.namespacePolicyConfigMap", args: ["pronto-factory", ["pronto-factory"]], holds: {
+			data: {"namespace-policy.yaml": "policies:\n- atespace: pronto-factory\n  allowedNamespaces:\n  - pronto-factory\n"}
+		}, why: "the formatter takes any list"
+		},
 		{call: "factoryrun.namespacePolicyConfigMap", args: ["", ["pronto-factory"]], throws: "requires atespace"},
 	]}
 	"factory substrate: parseNodeStatuses requires >=2 Ready worker nodes and separates control-plane": {suite: "factory", steps: [
@@ -418,41 +468,49 @@ cases: {
 			{a: fy.substrate.workerPools.a, b: fy.substrate.workerPools.a},
 		], holds: {valid: false, implement: null, verify: null}},
 	]}
-	"factory substrate: evaluateIsolationProbes enforces non-root, gVisor, placeholder env, sslVerifyResult === 0 and blocked egress": {suite: "factory", steps: [
+	"factory substrate: evaluateIsolationProbes enforces non-root, gVisor, placeholder env, the model API refused and blocked egress": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe], holds: {passed: true, failures: []}},
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 20, insecureFlagUsed: false}
+			uid:            1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: {blocked: false, how: "answered"}, meterRoute: _subRouteNone
 			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
+		}], holds: {passed: false, failures: [{name: "direct-api-blocked"}]}, why: "the model API answered: a direct route to Claude"
+		},
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
 			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: true}
+			directDns: {exit: 0}, directHttps: _subHttpsRefused, meterRoute: _subRouteNone
 			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
-		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 0, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
-			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
-		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 6.8.0-generic", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
-			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
-		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: ["/Volumes"], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
-			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
-		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "sk-ant-oat01-fakeTestToken1234567890"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
-			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
+		}], holds: {passed: false, failures: [{name: "direct-api-dns-refused"}]}, why: "the name resolves"
+		},
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
 			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
+			directDns: {exit: 127}, directHttps: _subHttpsRefused, meterRoute: _subRouteNone
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}, why: "a missing getent proves nothing"
+		},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            0, procVersion:              "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            1000, procVersion:           "Linux version 6.8.0-generic", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: ["/Volumes"], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                                      _subRouteNone
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "sk-ant-oat01-fakeTestToken1234567890"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
+			blockedTargets: _subAllBlocked
+		}], holds: {passed: false}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
 			blockedTargets: {
 				"github-https": {blocked: false}
 				"outside-dns-tcp": {blocked: true}
@@ -460,6 +518,7 @@ cases: {
 				"host-mac": {blocked: true}
 				"private-rfc1918": {blocked: true}
 				"metadata-imds": {blocked: true}
+				"meter-state": {blocked: true}
 			}
 		}], holds: {passed: false}},
 	]}
@@ -550,17 +609,44 @@ cases: {
 		{call: "factoryrun.classifyTcpText", args: ["dns", "HTTP/1.1 400 Bad Request\r\nServer: nginx\r\n\r\n"], holds: {blocked: false}},
 		{call: "factoryrun.runInjected", args: ["classifyTcpReply", "other", {kind: "data", bytes: [72, 84, 84, 80, 47, 49, 46, 49, 32, 52, 48, 48]}], holds: {blocked: false}, why: "the copied source runs on its own"},
 	]}
-	"factory substrate: evaluateIsolationProbes lets only the credential-injecting actor see 200": {suite: "factory", steps: [
+	"factory substrate: only the implement actor reaches the meter's route, and only with the run key injected": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 200, sslVerifyResult: 0, insecureFlagUsed: false}
-			blockedTargets: _subAllBlocked
-		}], holds: {passed: false}},
-		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 200, sslVerifyResult: 0, insecureFlagUsed: false}
+			uid:            1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteOpen
 			blockedTargets: _subAllBlocked
 		}, fy.substrate.isolation, "implement"], holds: {passed: true}},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteOpen
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "verify"], holds: {passed: false, failures: [{name: "meter-route-refused"}]}, why: "the verify actor sees the meter: it has a route it must not"
+		},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:            1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns:      _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "implement"], holds: {passed: false, failures: [{name: "meter-route"}]}, why: "the implement actor has no route"
+		},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute: {exit: 0, status: 403, blocked: false}
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "implement"], holds: {passed: false, failures: [{name: "meter-route"}]}, why: "a 403 is the meter refusing an unknown or missing key: the run key was not injected"
+		},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteOpen
+			blockedTargets: {
+				"github-https": {blocked: true}
+				"outside-dns-tcp": {blocked: true}
+				"outside-dns-udp": {blocked: true}
+				"host-mac": {blocked: true}
+				"private-rfc1918": {blocked: true}
+				"metadata-imds": {blocked: true}
+				"meter-state": {blocked: false, how: "answered"}
+			}
+		}, fy.substrate.isolation, "implement"], holds: {passed: false, failures: [{name: "blocked-meter-state"}]}, why: "the state API answers an actor"
+		},
 		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe, fy.substrate.isolation, "verify"], holds: {passed: true}},
 	]}
 	"factory substrate: evaluateChangedFiles fails closed on git failure, foreign history and empty diffs": {suite: "factory", steps: [
@@ -606,8 +692,8 @@ cases: {
 	]}
 	"factory substrate: an inconclusive probe fails evaluateIsolationProbes": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [{
-			uid: 1000, procVersion: "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
-			allowedHttps: {status: 401, sslVerifyResult: 0, insecureFlagUsed: false}
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute:                                            _subRouteNone
 			blockedTargets: {
 				"github-https": {blocked: true}
 				"outside-dns-tcp": {blocked: true}

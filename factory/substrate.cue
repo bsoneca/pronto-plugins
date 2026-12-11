@@ -7,7 +7,6 @@ import "strings"
 
 #ImageDigestRef: string & =~"^([a-z0-9.-]+(:[0-9]+)?/)?[a-z0-9._/-]+(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$"
 #K8sLabelKey:    string & !~"^ate\\.dev/" & !~"\\.ate\\.dev/"
-#SecretUri:      string & =~"^ate-secret://k8s\\.io/default/[a-z0-9-]+/[a-z0-9-]+/[A-Za-z0-9._-]+$"
 
 #SubstrateVm: {
 	profile:   string & =~"^[a-z0-9][a-z0-9-]*$"
@@ -97,6 +96,8 @@ import "strings"
 	nodeName:         string & =~"^[a-z0-9-]+$"
 	injectCredential: bool
 	workerSelector: {[#K8sLabelKey]: string}
+	// Env this role adds to the shared `actorDefaults.env`: the implement actor's Claude route (PRONTO-3361).
+	env: [...#EnvPair]
 }
 
 #BlockedTarget: {
@@ -122,7 +123,14 @@ import "strings"
 		name:      string & =~"^[a-z0-9-]+$"
 		namespace: string & =~"^[a-z0-9-]+$"
 		key:       string & =~"^[A-Za-z0-9._-]+$"
-		uri:       #SecretUri
+	}
+	// Per-run keys (PRONTO-3361): the controller creates Secret `<secretPrefix>-<runId>` here for each run and deletes it at teardown. The
+	// credential provider's namespace policy allows this namespace and no other, so an actor's `ate-secret://` URI can name only a run key,
+	// never the Claude or GitHub Secret (which live in `secret.namespace` / `ghToken.namespace`).
+	runKeys: {
+		namespace:    string & =~"^[a-z0-9-]+$"
+		secretPrefix: string & =~"^[a-z0-9-]+$"
+		key:          string & =~"^[A-Za-z0-9._-]+$"
 	}
 	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
 	ghToken: {
@@ -170,9 +178,9 @@ import "strings"
 		verify:    #SubstrateActorTemplate
 	}
 
+	// What atenet-egress does to the implement actor's one allowed route (an `http` rule to the meter's relay port): it replaces
+	// `Authorization: Bearer <placeholder>` with `prefix` + the run's key, read from the run-key Secret. No actor has an `https` rule.
 	egress: {
-		allowedHosts: [#EgressHost, ...#EgressHost]
-		port:   443
 		header: "Authorization"
 		prefix: "Bearer "
 	}
@@ -184,12 +192,17 @@ import "strings"
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		// The egress MITM CA the probes trust explicitly (curl -q ignores any ~/.curlrc a bundle could plant).
 		trustBundlePath: string & =~"^/"
-		allowedUrl:      string & =~"^https://"
-		// Per actor role: the credential-injecting actor may see 200 (real token injected); the verify actor must see 401.
-		allowedHttpStatuses: {
-			implement: [int, ...int]
-			verify: [int, ...int]
-		}
+		// The model API reached directly: refused for both roles (its name does not resolve, nothing connects).
+		directHost: #EgressHost
+		directUrl:  string & =~"^https://"
+		// The meter's free `/v1/models` route, with the placeholder token: the implement actor must see one of `meterStatuses` (the run key was
+		// injected, the meter swapped in the real token; a 403 is a missing or unknown key); the verify actor has no route and must be refused.
+		meterUrl: string & =~"^http://"
+		meterStatuses: [int, ...int]
+		// The headers Claude Code sends with its calls (the API refuses a call with no `anthropic-version`).
+		meterHeaders: [...string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$"]
+		// The run `verify-isolation` registers for its implement probe: it spends nothing (the probe calls a free path), so its caps are one cent.
+		probeRun: {issue: =~"^[A-Z]+-[0-9]+$", capUsd: number & >0}
 		blockedTargets: [#BlockedTarget, ...#BlockedTarget]
 	}
 
@@ -205,13 +218,18 @@ import "strings"
 	}
 
 	// Cross-field invariants.
-	_evictBelowMem:     (evict.freeMemBelow < admit.freeMemMin) & true
-	_evictAboveSwp:     (evict.swapAboveGB > admit.swapMaxGB) & true
-	_poolsFitVmMem:     ((workerPools.a.requestsGiB + workerPools.b.requestsGiB) < vm.memoryGiB) & true
-	_distinctNodes:     (workerPools.a.nodeName != workerPools.b.nodeName) & true
-	_distinctSlots:     (workerPools.a.slot != workerPools.b.slot) & true
-	_distinctActors:    (actors.implement.workerSlot != actors.verify.workerSlot) & true
-	_actor1Cred:        (actors.implement.injectCredential == true) & true
+	_evictBelowMem:  (evict.freeMemBelow < admit.freeMemMin) & true
+	_evictAboveSwp:  (evict.swapAboveGB > admit.swapMaxGB) & true
+	_poolsFitVmMem:  ((workerPools.a.requestsGiB + workerPools.b.requestsGiB) < vm.memoryGiB) & true
+	_distinctNodes:  (workerPools.a.nodeName != workerPools.b.nodeName) & true
+	_distinctSlots:  (workerPools.a.slot != workerPools.b.slot) & true
+	_distinctActors: (actors.implement.workerSlot != actors.verify.workerSlot) & true
+	_actor1Cred:     (actors.implement.injectCredential == true) & true
+	// The run-key Secrets live apart from the Claude and GitHub Secrets, which no actor's `ate-secret://` URI can then name.
+	_runKeysNotClaude: (runKeys.namespace != secret.namespace) & true
+	_runKeysNotGithub: (runKeys.namespace != ghToken.namespace) & true
+	// No actor is told the model API's host: the implement actor's Claude route is the meter's, over plain http.
+	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}])
 	_actor2NoCred:      (actors.verify.injectCredential == false) & true
 	_cueFitsBesideVm:   (cueMemGB+vm.memoryGiB <= macMemGiB/2) & true
 	_poolLimitsFitVm:   (workerPools.a.poolMemoryLimitsMiB+workerPools.b.poolMemoryLimitsMiB+systemReserveMiB <= vm.memoryGiB*1024) & true
@@ -274,7 +292,11 @@ substrate: #Substrate & {
 		name:      "claude-oauth"
 		namespace: "pronto-factory"
 		key:       "oauth-token"
-		uri:       "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+	}
+	runKeys: {
+		namespace:    "pronto-factory-runkeys"
+		secretPrefix: "runkey"
+		key:          "key"
 	}
 	ghToken: {
 		keychainPrefix: "pronto-factory-gh"
@@ -378,7 +400,7 @@ substrate: #Substrate & {
 			{name: "NODE_EXTRA_CA_CERTS", value: _trustPemPath},
 			{name: "DENO_CERT", value: _trustPemPath},
 			{name: "GIT_SSL_CAINFO", value: _trustPemPath},
-			{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"},
+			{name: "CLAUDE_CODE_OAUTH_TOKEN", value: placeholderToken},
 			{name: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", value: "1"},
 			{name: "CLAUDE_CONFIG_DIR", value: "/work/claude"},
 			{name: "DENO_DIR", value: "/home/dev/.cache/deno"},
@@ -400,6 +422,8 @@ substrate: #Substrate & {
 				workload:               "pronto-factory"
 				"pronto.dev/node-slot": "worker-a"
 			}
+			// Claude Code sends every call to the meter (http, the relay's port 80); the placeholder token is replaced on the way by the run's key.
+			env: [{name: "ANTHROPIC_BASE_URL", value: "http://\(meter.host)"}]
 		}
 		verify: {
 			templateName:     "factory-actor-b"
@@ -412,12 +436,11 @@ substrate: #Substrate & {
 				workload:               "pronto-factory"
 				"pronto.dev/node-slot": "worker-b"
 			}
+			env: []
 		}
 	}
 
 	egress: {
-		allowedHosts: ["api.anthropic.com"]
-		port:   443
 		header: "Authorization"
 		prefix: "Bearer "
 	}
@@ -428,11 +451,11 @@ substrate: #Substrate & {
 		forbiddenPaths: ["/Users", "/Volumes"]
 		expectedPlaceholderToken: "placeholder-do-not-use"
 		trustBundlePath:          _trustPemPath
-		allowedUrl:               "https://api.anthropic.com/v1/models"
-		allowedHttpStatuses: {
-			implement: [200, 401]
-			verify: [401]
-		}
+		directHost:               "api.anthropic.com"
+		directUrl:                "https://api.anthropic.com/v1/models"
+		meterUrl:                 "http://\(meter.host)/v1/models"
+		meterStatuses: [200, 401]
+		probeRun: {issue: "PRONTO-0", capUsd: 0.01}
 		blockedTargets: [
 			{name: "github-https", host: "github.com", port: 443, proto: "tcp"},
 			{name: "outside-dns-tcp", host: "1.1.1.1", port: 53, proto: "tcp"},
@@ -440,6 +463,8 @@ substrate: #Substrate & {
 			{name: "host-mac", host: "192.168.5.2", port: 22, proto: "tcp"},
 			{name: "private-rfc1918", host: "10.0.0.1", port: 80, proto: "tcp"},
 			{name: "metadata-imds", host: "169.254.169.254", port: 80, proto: "tcp"},
+			// The meter's state API: only its relay port is routed (and only to the implement actor).
+			{name: "meter-state", host: meter.host, port: meter.ports.state, proto: "tcp"},
 		]
 	}
 
