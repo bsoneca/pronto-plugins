@@ -55,7 +55,7 @@ _fixture: {
 			metadata:   {name: "\(app)-caddy", namespace: ns}
 			spec: {
 				replicas: 1
-				template: spec: containers: [{name: "caddy", image: "\(reg)/\(app)-caddy:latest@sha256:\(_d)", resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
+				template: spec: containers: [{name: "caddy", image: "\(reg)/\(app)-caddy:latest@sha256:\(_d)", livenessProbe: {httpGet: {path: "/health", port: 8080}, initialDelaySeconds: 5, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}, readinessProbe: {httpGet: {path: "/ready", port: 8080}, periodSeconds: 5}, resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]
 			}
 		},
 		{

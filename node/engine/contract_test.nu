@@ -328,6 +328,21 @@ def restore-dapr-probes [o: record]: nothing -> record {
 	if ($kept | columns | is-empty) { $o | reject spec.template.metadata.annotations } else { $o | update spec.template.metadata.annotations $kept }
 }
 
+# The startup probe the engine gives a container with a liveness or readiness probe (node.cue's Release.startupProbe, at its defaults: the fixtures set none), and Electric's Recreate strategy,
+# as declared additions: the same values, so a change to them is a change here. Undone only where the value is the engine's (a startup probe or strategy upstream set otherwise stays).
+const startup_timing = {periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 36}
+def restore-startup [o: record]: nothing -> record {
+	let containers = ($o.spec.template.spec.containers | each {|c|
+		let from = (if ($c | get -o livenessProbe) != null { $c.livenessProbe } else if ($c | get -o readinessProbe) != null { $c.readinessProbe } else { null })
+		if $from == null or ($c | get -o startupProbe) == null { $c } else {
+			let timing = ($from | reject -o initialDelaySeconds periodSeconds timeoutSeconds failureThreshold successThreshold terminationGracePeriodSeconds | merge $startup_timing)
+			if $c.startupProbe == $timing { $c | reject startupProbe } else { $c }
+		}
+	})
+	let o = ($o | update spec.template.spec.containers $containers)
+	if ($o.metadata.name | str ends-with "-electric") and ($o | get -o spec.strategy) == {type: "Recreate"} { $o | reject spec.strategy } else { $o }
+}
+
 # What a preview yields to production on the node they share (node.cue's Release.previewYield, at its defaults: the fixtures set none), as the declared patch: the same values, so a change to them is a change here.
 const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "1"}}}
 
@@ -413,9 +428,9 @@ def undeclared [own: list, rehomed: record = {}]: list -> list {
 				"Namespace" => ($o | update metadata.labels {|x| $x.metadata.labels | reject -o "pronto.dev/release" "pronto.dev/preview" } | if ($in.metadata.labels | is-empty) { $in | reject metadata.labels } else { $in })
 				"Cluster" => ($o | reject -o spec.plugins)
 				# the door's own Dapr configuration is the engine's (declared patch): upstream points it at the shared one
-				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr (restore-dapr-probes $o)) $own)
+				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr (restore-startup (restore-dapr-probes $o))) $own)
 				# every Deployment in the mesh carries the engine's looser Dapr sidecar probes (declared addition): upstream's leave Dapr's own
-				"Deployment" => (restore-dapr-probes $o)
+				"Deployment" => (restore-startup (restore-dapr-probes $o))
 				# the initdb Job waits for the database (declared patch): upstream's script runs at once
 				"Job" if ($o.metadata.name | str ends-with "-initdb") => (restore-initdb-wait $o)
 				# the migrate and airlock-upgrade Jobs wait for the database in an init container (declared patch): upstream's run their entrypoint at once
