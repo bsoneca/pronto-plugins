@@ -310,6 +310,57 @@ def restore-shared-dapr [o: record]: nothing -> record {
 	} else { $o }
 }
 
+# The probes of the Dapr sidecar the engine sets on a Deployment that joins the mesh (node.cue's Release.daprProbes, at its defaults: the fixtures set none), as the declared addition: the same values, so a change to them is a change here.
+const dapr_probe_annotations = {
+	"dapr.io/sidecar-liveness-probe-period-seconds": "20"
+	"dapr.io/sidecar-liveness-probe-timeout-seconds": "5"
+	"dapr.io/sidecar-liveness-probe-threshold": "5"
+	"dapr.io/sidecar-readiness-probe-period-seconds": "10"
+	"dapr.io/sidecar-readiness-probe-timeout-seconds": "5"
+	"dapr.io/sidecar-readiness-probe-threshold": "5"
+}
+
+# A Deployment as upstream renders it: the engine's Dapr sidecar probes taken out of its pod's annotations, each only where its value is the engine's (one upstream or the app set otherwise stays).
+def restore-dapr-probes [o: record]: nothing -> record {
+	let ann = ($o | get -o spec.template.metadata.annotations)
+	if $ann == null { return $o }
+	let kept = ($ann | transpose k v | where {|e| ($dapr_probe_annotations | get -o $e.k) != $e.v } | reduce -f {} {|e, acc| $acc | insert $e.k $e.v })
+	if ($kept | columns | is-empty) { $o | reject spec.template.metadata.annotations } else { $o | update spec.template.metadata.annotations $kept }
+}
+
+# What a preview yields to production on the node they share (node.cue's Release.previewYield, at its defaults: the fixtures set none), as the declared patch: the same values, so a change to them is a change here.
+const preview_yield = {priorityClass: "pronto-preview", memory: "64Mi", database: {requests: {cpu: "100m", memory: "256Mi"}, limits: {cpu: "1"}}}
+
+# A preview's objects without what the preview yields, taken out of both sides of a comparison: every Deployment's PriorityClass (the engine's replaces any of upstream's) and its
+# containers' CPU (the engine's replaces the app's), the memory request the engine gives a container with none (only where it is the engine's value), and the Cluster's class and
+# the resources the engine gives it (only where they are the engine's). Everything else of upstream's must come through as it is; production is compared whole.
+def without-preview-yield []: list -> list {
+	$in | each {|o|
+		match $o.kind {
+			"Deployment" => {
+				let d = (if ($o | get -o spec.template.spec.priorityClassName) in [null $preview_yield.priorityClass] { $o | reject -o spec.template.spec.priorityClassName } else { $o })
+				$d | update spec.template.spec.containers {|x| $x.spec.template.spec.containers | each {|c| $c | without-yielded-cpu } }
+			}
+			"Cluster" => {
+				let c = (if ($o | get -o spec.priorityClassName) == $preview_yield.priorityClass { $o | reject spec.priorityClassName } else { $o })
+				if ($c | get -o spec.resources) == $preview_yield.database { $c | reject spec.resources } else { $c }
+			}
+			_ => $o
+		}
+	}
+}
+
+# A container without its CPU request and limit and a memory request of the preview's value, and without `requests`, `limits` or `resources` where that leaves them empty.
+def without-yielded-cpu []: record -> record {
+	let c = $in
+	let r = ($c | get -o resources)
+	if $r == null { return $c }
+	let rq = ($r | get -o requests | default {} | reject -o cpu | if ($in | get -o memory) == $preview_yield.memory { $in | reject memory } else { $in })
+	let lm = ($r | get -o limits | default {} | reject -o cpu)
+	let r2 = ($r | reject -o requests limits | if ($rq | is-empty) { $in } else { $in | insert requests $rq } | if ($lm | is-empty) { $in } else { $in | insert limits $lm })
+	if ($r2 | is-empty) { $c | reject resources } else { $c | update resources $r2 }
+}
+
 # The door's Deployment as upstream renders it: the engine's `PRONTO_UPSTREAM_<NAME>=localhost:3500` for each service of the release
 # (node.cue's #AddUpstreams) and its `PRONTO_DOOR_BIND=0.0.0.0` (PRONTO-669) taken out of the caddy container's environment, only where the value is the engine's.
 def restore-door-upstreams [o: record, own: list]: nothing -> record {
@@ -362,7 +413,9 @@ def undeclared [own: list, rehomed: record = {}]: list -> list {
 				"Namespace" => ($o | update metadata.labels {|x| $x.metadata.labels | reject -o "pronto.dev/release" "pronto.dev/preview" } | if ($in.metadata.labels | is-empty) { $in | reject metadata.labels } else { $in })
 				"Cluster" => ($o | reject -o spec.plugins)
 				# the door's own Dapr configuration is the engine's (declared patch): upstream points it at the shared one
-				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr $o) $own)
+				"Deployment" if ($o.metadata.name | str ends-with "-caddy") => (restore-door-upstreams (restore-shared-dapr (restore-dapr-probes $o)) $own)
+				# every Deployment in the mesh carries the engine's looser Dapr sidecar probes (declared addition): upstream's leave Dapr's own
+				"Deployment" => (restore-dapr-probes $o)
 				# the initdb Job waits for the database (declared patch): upstream's script runs at once
 				"Job" if ($o.metadata.name | str ends-with "-initdb") => (restore-initdb-wait $o)
 				# the migrate and airlock-upgrade Jobs wait for the database in an init container (declared patch): upstream's run their entrypoint at once
@@ -438,6 +491,9 @@ def test_objects_change_only_as_declared [fx: record] {
 		let upstream = $both.upstream
 		let mine = (if $tuned != false { $engine | without-tunings $fx.name $tuned } else { $engine })
 		let theirs = (if $tuned != false { $upstream | without-tunings $fx.name $tuned } else { $upstream })
+		# a preview yields to production (declared patch): its PriorityClass and CPU are the engine's
+		let mine = (if ($rehomed | is-empty) { $mine } else { $mine | without-preview-yield })
+		let theirs = (if ($rehomed | is-empty) { $theirs } else { $theirs | without-preview-yield })
 		assert equal ($mine | canon | to json) ($theirs | canon | to json) $"variant ($variant | str trim): (differences $mine $theirs)"
 		if $tuned != false and ($tuned.scaled? | default false) {
 			# the tunings themselves: the numbers the fixture's release.cue names, in production and in the preview

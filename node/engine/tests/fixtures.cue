@@ -42,6 +42,7 @@ _fixture: {
 			metadata:   {name: "\(app)-crud", namespace: ns}
 			spec: {
 				replicas: 1
+				template: metadata: annotations: "dapr.io/enabled": "true"
 				template: spec: {
 					initContainers: [{name: "wait", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)"}]
 					containers:     [{name: "crud", image: "\(reg)/\(app)-crud:latest@sha256:\(_d)", env: [{name: "CRUD_SECRET", valueFrom: configMapKeyRef: {name: "crud-config", key: "secret"}}], resources: {requests: {cpu: "50m", memory: "64Mi"}, limits: {cpu: "500m", memory: "256Mi"}}}]

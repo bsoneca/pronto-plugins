@@ -139,6 +139,29 @@ cases: {
 		_got:  {prod: _prod, rc: _rc}
 		_want: {prod: {"app-crud": 3, "app-caddy": 3, "app-ticker": 2, "app-electric": 1}, rc: {"app-crud": 2, "app-caddy": 2, "app-ticker": 1, "app-electric": 1}}
 	}
+	"a Deployment that joins the mesh gets Dapr's looser sidecar probes unless it sets its own, and one that does not join gets none": {
+		_m: (_tuned & {release: {daprProbes: liveness: period: 30}}).objects
+		_ann: {for o in _m if o.kind == "Deployment" {(o.metadata.name): [if o.spec.template.metadata != _|_ for k, v in o.spec.template.metadata.annotations if strings.HasPrefix(k, "dapr.io/sidecar-") {k + "=" + v}]}}
+		_got:  list.SortStrings(_ann["app-crud"])
+		_want: ["dapr.io/sidecar-liveness-probe-period-seconds=30", "dapr.io/sidecar-liveness-probe-threshold=5", "dapr.io/sidecar-liveness-probe-timeout-seconds=5", "dapr.io/sidecar-readiness-probe-period-seconds=10", "dapr.io/sidecar-readiness-probe-threshold=5", "dapr.io/sidecar-readiness-probe-timeout-seconds=5"]
+	}
+	"a preview yields to production: its pods run under the preview class with the preview's CPU, production's keep the app's": {
+		_crud: {for n, d in {prod: (_tuned & {release: previewYield: {priorityClass: "yield", requests: {cpu: "40m", memory: "80Mi"}, limits: cpu: "200m", database: requests: cpu: "150m"}}), rc: (_tunedPreview & {release: previewYield: {priorityClass: "yield", requests: {cpu: "40m", memory: "80Mi"}, limits: cpu: "200m", database: requests: cpu: "150m"}})} {(n): [for o in d._m.objects if o.kind == "Deployment" && o.metadata.name == "app-crud" || o.kind == "Deployment" && o.metadata.name == "app-electric" {o}]}}
+		_got: {
+			rc: [for o in _crud.rc {{name: o.metadata.name, class: o.spec.template.spec.priorityClassName, cpu: o.spec.template.spec.containers[0].resources.requests.cpu, limit: o.spec.template.spec.containers[0].resources.limits.cpu, mem: o.spec.template.spec.containers[0].resources.requests.memory}}]
+			prod: [for o in _crud.prod {{class: o.spec.template.spec.priorityClassName != _|_, res: o.spec.template.spec.containers[0].resources != _|_}}]
+		}
+		_want: {
+			rc: [{name: "app-crud", class: "yield", cpu: "40m", limit: "200m", mem: "64Mi"}, {name: "app-electric", class: "yield", cpu: "40m", limit: "200m", mem: "80Mi"}]
+			prod: [{class: false, res: true}, {class: false, res: false}]
+		}
+	}
+	"a preview's database is as many instances as previewInstances says, under the preview class and its own CPU; production's stays as the release says": {
+		_rc:   (_tunedPreview & {release: {database: {instances: 3, previewInstances: 2}, previewYield: {priorityClass: "yield", requests: {cpu: "40m", memory: "80Mi"}, limits: cpu: "200m", database: requests: cpu: "150m"}}}).cluster.spec
+		_prod: (_tuned & {release: database: {instances: 3, previewInstances: 2}}).cluster.spec
+		_got: {rc: {n: _rc.instances, class: _rc.priorityClassName, cpu: _rc.resources.requests.cpu}, prod: {n: _prod.instances, class: _prod.priorityClassName != _|_, res: _prod.resources != _|_}}
+		_want: {rc: {n: 2, class: "yield", cpu: "150m"}, prod: {n: 3, class: false, res: false}}
+	}
 	"scale beats the default": {
 		_got:  (_tuned & {release: {replicas: 3, scale: "app-crud": replicas: 5}}).replicas
 		_want: {"app-crud": 5, "app-caddy": 3, "app-ticker": 1, "app-electric": 1}
