@@ -108,6 +108,144 @@
             }
         }
     },
+    "controllerJob": {
+        "image": "localhost:30500/pronto-factory-controller@sha256:070c84464da3eb8e2b72ce4fc74618ca56b7b3e5fd94fd18f4e686ed56458b25",
+        "sourceHash": "22af344e8386bee4b38f9775fb05987bc68e31ff34b70db0217ffad3582014e6",
+        "namePrefix": "factory",
+        "serviceAccount": "factory-controller",
+        "role": "controller",
+        "ttlSecondsAfterFinished": 3600,
+        "backoffLimit": 0,
+        "activeDeadlineSeconds": 14400,
+        "teardown": {
+            "pendingS": 30,
+            "kubectlS": 20,
+            "kubectlCalls": 12,
+            "marginS": 30
+        },
+        "terminationGracePeriodSeconds": 300,
+        "runBudget": {
+            "implementMin": 45,
+            "verifyMin": 90,
+            "overheadS": 3600
+        },
+        "uid": 1000,
+        "resources": {
+            "requests": {
+                "cpu": "250m",
+                "memory": "512Mi"
+            },
+            "limits": {
+                "cpu": "2",
+                "memory": "2Gi"
+            }
+        },
+        "podStartTimeoutS": 300,
+        "ate": {
+            "endpoint": "api.ate-system.svc:443",
+            "audience": "api.ate-system.svc"
+        },
+        "router": {
+            "namespace": "ate-system",
+            "deployment": "atenet-router",
+            "service": "atenet-router",
+            "port": 8444,
+            "allowedFlag": "--ingress-allowed-spiffe-ids",
+            "trustDomain": "cluster.local",
+            "clusterDomain": "svc.cluster.local",
+            "certDomain": "svc",
+            "keyType": "ECDSAP256",
+            "bundleFile": "credential-bundle.pem",
+            "caFile": "ca.crt",
+            "connectTimeoutS": 10,
+            "replyTimeoutS": 15,
+            "podSigner": "podidentity.podcert.ate.dev/identity",
+            "dnsSigner": "servicedns.podcert.ate.dev/identity",
+            "dnsLabel": {
+                "podcert.ate.dev/canarying": "live"
+            }
+        },
+        "namespaceLabels": {
+            "ate.dev/api-access": "true"
+        },
+        "caps": {
+            "configMap": "factory-caps",
+            "key": "config.json"
+        },
+        "issueFiles": {
+            "titleKey": "title",
+            "descriptionKey": "description"
+        },
+        "mounts": {
+            "githubToken": "/run/secrets/github",
+            "caps": "/run/factory/caps",
+            "issue": "/run/factory/issue",
+            "meterToken": "/run/factory/meter",
+            "ateToken": "/run/factory/ate",
+            "router": "/run/factory/router",
+            "work": "/work",
+            "tmp": "/tmp"
+        },
+        "workSizeLimit": "8Gi",
+        "tmpSizeLimit": "1Gi",
+        "exits": {
+            "oomKilled": 6,
+            "deadlineExceeded": 7,
+            "other": 6
+        },
+        "rbac": {
+            "run-keys": {
+                "namespace": "pronto-factory-runkeys",
+                "rules": [
+                    {
+                        "apiGroups": [
+                            ""
+                        ],
+                        "resources": [
+                            "secrets"
+                        ],
+                        "verbs": [
+                            "get",
+                            "list",
+                            "create",
+                            "delete"
+                        ]
+                    }
+                ]
+            },
+            "meter-and-pools": {
+                "namespace": "pronto-factory",
+                "rules": [
+                    {
+                        "apiGroups": [
+                            "apps"
+                        ],
+                        "resources": [
+                            "deployments"
+                        ],
+                        "resourceNames": [
+                            "factory-meter"
+                        ],
+                        "verbs": [
+                            "get"
+                        ]
+                    },
+                    {
+                        "apiGroups": [
+                            "ate.dev"
+                        ],
+                        "resources": [
+                            "workerpools"
+                        ],
+                        "verbs": [
+                            "get",
+                            "list"
+                        ]
+                    }
+                ]
+            }
+        }
+    },
     "workerImage": "localhost:30500/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182",
     "actorImage": "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0",
     "workerPools": {

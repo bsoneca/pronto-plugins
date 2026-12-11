@@ -73,7 +73,7 @@ export class StateClient {
   }
 
   /** The run lock: opens an attempt for the issue. Refused when the issue has one in progress, and when the meter cannot be asked (nothing starts without the lock). */
-  async open(a: { issue: string; kind: "implement" | "fix" | "review"; runId: string; capUsd: number }): Promise<AttemptOpened | AttemptRefused> {
+  async open(a: { issue: string; kind: "implement" | "fix" | "review" | "probe"; runId: string; capUsd: number }): Promise<AttemptOpened | AttemptRefused> {
     let r;
     try {
       r = await this.send("POST", "/v1/attempts", a);

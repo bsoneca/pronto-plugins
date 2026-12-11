@@ -68,6 +68,10 @@ import {
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
+export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
+export {
+  accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,
+} from '../../factory/controller.js';
 export { activeIndexRefuses, attemptMoves, attemptsRun, controllerReview, exitStates, imagePending, meterManifestView, meterRun, orphanRestart, retentionDeletes, stateClientRun, sweepRun, transcriptDistinct, transcriptName, transcriptVerdict } from './factory_meter.js';
 
 export {

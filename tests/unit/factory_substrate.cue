@@ -336,7 +336,7 @@ cases: {
 		{call: "factoryrun.ateletRegistryPatch", args: [{spec: template: spec: containers: [{name: "other"}]}, fy.substrate.registry], throws: "has no container atelet"},
 	]}
 	"factory substrate: up applies the registry before the pools that pull from it, and makes no actor template (a run makes its own)": {suite: "factory", steps: [
-		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "meter"]},
+		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "meter", "controller"]},
 		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "worker-pools", "meter"], why: "no registry block, none applied"},
 	]}
 	"factory substrate: two runs get distinct template names, one per role, that name the run and the role": {suite: "factory", steps: [

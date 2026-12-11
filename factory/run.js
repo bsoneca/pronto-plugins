@@ -32,8 +32,9 @@ export function effectiveCap(caps, issueSpent, weekSpent, overrideCap = null) {
   return { cap, allowed: true, limiting: best.name, reason: null };
 }
 
-/** Admission gate before starting a job (step 1 of `pronto-factory run`). */
-export function checkAdmission(state, admitCfg) {
+/** Admission gate before starting a job (step 1 of `pronto-factory run`). In the cluster (`inCluster`) the Mac's own conditions (free memory, swap, a release's hold,
+ * another Colima VM) do not exist and are not asked: the cluster's capacity is admitted by `admitByCapacity`, the caps by the meter. */
+export function checkAdmission(state, admitCfg, o = {}) {
   const reasons = [];
   if (!state.configExists) {
     reasons.push("missing ~/.config/pronto/factory.cue (public placeholders never run a job)");
@@ -41,6 +42,7 @@ export function checkAdmission(state, admitCfg) {
   if (!(state.cap > 0)) {
     reasons.push(state.capReason ?? "budget cap exhausted");
   }
+  if (o.inCluster) return { admitted: reasons.length === 0, reasons };
   if (state.releaseHeld) {
     reasons.push("a release holds or waits for the machine");
   }
