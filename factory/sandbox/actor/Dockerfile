@@ -13,7 +13,7 @@ ARG CUE_VERSION=0.16.1
 ARG CUE_018_VERSION=0.18.0
 # sayt's launcher pins its own mise (sayt.sh) and looks for it in the sayt cache; this is the one mise in the image.
 ARG MISE_VERSION=2026.12.0
-ARG SAYT_VERSION=v0.49.7
+ARG SAYT_VERSION=v0.51.1
 # Set to 0 to skip the offline proof of the warm gate (never for an image a run uses).
 ARG OFFLINE_CHECK=1
 ARG CLAUDE_CODE_VERSION=2.1.332
@@ -123,8 +123,8 @@ RUN case "${MISE_VERSION}/${TARGETARCH}" in \
 # The sayt binary at the path the apps' saytw launcher checks ($XDG_CACHE_HOME/sayt/<version>-github/sayt-linux-<arch>); the digests
 # are the ones committed in apps/brawl-chess/saytw, so it never downloads. Bump with the app's SAYT_VERSION.
 RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
-      v0.49.7/arm64) SAYT_ARCH=arm64; SAYT_SHA=42d5e6126cd3b0cf0c3ec8d4fc27d28ecf17dfa6d331aa03549a1db2508e4b5c ;; \
-      v0.49.7/amd64) SAYT_ARCH=x64; SAYT_SHA=53169a1691fe6603f0390d3dac37f8af336b195697c7d85100ccdd89180bc042 ;; \
+      v0.51.1/arm64) SAYT_ARCH=arm64; SAYT_SHA=b686d12c28592bdba12f702fcb1889f547ab2f948890618e4ae843b119ef2dbc ;; \
+      v0.51.1/amd64) SAYT_ARCH=x64; SAYT_SHA=468a82c768e03c816ba5f4ac1cc4856dcc13f7b3e8807e48a0cda6796305e47f ;; \
       *) echo "no committed sha256 for sayt ${SAYT_VERSION}/${TARGETARCH}" >&2; exit 1 ;; \
     esac \
   && curl -fsSL "https://github.com/bonisoft3/sayt/releases/download/${SAYT_VERSION}/sayt-linux-${SAYT_ARCH}" -o /tmp/sayt \
@@ -132,6 +132,12 @@ RUN case "${SAYT_VERSION}/${TARGETARCH}" in \
   && install -d -o 1000 -g 1000 "/home/dev/.cache/sayt/${SAYT_VERSION}-github" \
   && install -o 1000 -g 1000 -m 0755 /tmp/sayt "/home/dev/.cache/sayt/${SAYT_VERSION}-github/sayt-linux-${SAYT_ARCH}" \
   && rm -f /tmp/sayt
+
+# What the image carries, for the controller's check before Claude starts (substrate.ts, factory/substrate.js saytVersionRefusal): the sayt
+# version the checkout's saytw pins must be this one, or `./saytw generate` would download it in an actor that has no network (PRONTO-3562).
+# Root-owned like the runner. `actorSayt` in substrate.cue names the same version; a unit case holds the two together.
+LABEL pronto.factory.sayt-version="${SAYT_VERSION}"
+RUN printf '%s\n' "${SAYT_VERSION}" > /usr/local/lib/factory-actor/sayt-version && chmod 0644 /usr/local/lib/factory-actor/sayt-version
 
 # Root-owned: an actor's own user cannot rewrite its runner or the staleness check.
 COPY --chmod=0644 factory/sandbox/actor/runner.ts /usr/local/lib/factory-actor/runner.ts
@@ -206,11 +212,11 @@ RUN --mount=type=bind,source=.,target=/tmp/preload-repo deno cache --no-config \
   && cd /tmp/cue-warm \
   && cue-0.18 mod init local.dev/warm@v0 \
   && cue-0.18 mod get \
-    github.com/bonisoft3/pronto@v1.28.3 \
-    github.com/bonisoft3/bayt@v0.76.0 \
-    github.com/bonisoft3/mecha@v0.44.0 \
-    github.com/bonisoft3/omnishell@v0.45.0 \
-    github.com/bonisoft3/sayt@v0.49.7 \
+    github.com/bonisoft3/pronto@v1.37.1 \
+    github.com/bonisoft3/bayt@v0.81.0 \
+    github.com/bonisoft3/mecha@v0.53.0 \
+    github.com/bonisoft3/omnishell@v0.53.0 \
+    github.com/bonisoft3/sayt@${SAYT_VERSION} \
   && printf '%s\n' \
     'package warm' \
     'import (' \

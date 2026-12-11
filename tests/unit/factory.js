@@ -62,12 +62,14 @@ import {
   staleRunKeys,
   ateletRegistryPatch,
   resolveImplementModel,
+  saytVersionRefusal,
   substrate as substrateConfig,
   tokenMarginMs,
   upOrder,
   workerPoolManifest,
 } from '../../factory/substrate.js';
 
+export { saytVersionRefusal };
 export { bundleShape, connectAnswer, dockerfileView, graceView, issueView, jobWithIssue, sourceHashMoves, sourceHashPinned, inClusterObject, controllerJobError, controllerJobView, rbacView, submitFlagsView } from './factory_controller.js';
 export {
   accessPolicyPlan, capsConfigMap, runBudgetProblem, controllerImagePending, controllerJobName, controllerRbacManifests, inclusterArgs, inclusterMeterUrl, jobOutcome, parseCapsConfig, routerAllowPatch, selectTransport, splitCredentialBundle, submitStep, connectRequest,
@@ -636,4 +638,18 @@ export async function publishWithEmptyEnvTokenFile(files) {
 /** A value as JSON text, so a case can match a regular expression over what a function built. */
 export function json(value) {
   return JSON.stringify(value);
+}
+
+/** The sayt the actor image's Dockerfile installs (its ARG and every committed digest case) against `actorSayt` in substrate.cue, and the record the controller reads. */
+export function actorSaytView() {
+  const text = Deno.readTextFileSync(new URL('../../factory/sandbox/actor/Dockerfile', import.meta.url).pathname);
+  const arg = /^ARG SAYT_VERSION=(\S+)$/m.exec(text)?.[1] ?? null;
+  const digestCases = [...text.matchAll(/^\s+(v[0-9.]+)\/(arm64|amd64)\) SAYT_ARCH=/gm)].map((m) => `${m[1]}/${m[2]}`).sort();
+  return {
+    arg,
+    pinned: substrateConfig.actorSayt,
+    digestCases,
+    writesRecord: text.includes('> /usr/local/lib/factory-actor/sayt-version'),
+    labelled: text.includes('LABEL pronto.factory.sayt-version="${SAYT_VERSION}"'),
+  };
 }
