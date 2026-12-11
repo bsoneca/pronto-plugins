@@ -1328,3 +1328,12 @@ export function saytVersionRefusal({ image, saytw }) {
   if (have !== want) return `the actor image carries sayt ${have} but the target's saytw pins sayt ${want}; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
   return null;
 }
+
+/** Why the actor's PID 1 cannot reap, or null when it can (PRONTO-3627): the actor image's init is tini (its Dockerfile ENTRYPOINT); an image built before it runs Deno as PID 1, which
+ * never reaps orphans, so a killed process stays a zombie that a liveness probe still sees and brawl-chess's slot suite fails `left: 1`. `comm` is the actor's `/proc/1/comm`
+ * (null when unreadable). The controller refuses a run with it first, with exit 3 and this one line, before any spend. */
+export function initRefusal(comm) {
+  const have = String(comm ?? "").trim();
+  if (have === "tini") return null;
+  return `the actor's PID 1 is ${have === "" ? "unreadable" : `\`${have}\``}, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
+}

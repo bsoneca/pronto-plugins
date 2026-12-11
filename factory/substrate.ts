@@ -88,6 +88,7 @@ import {
   staleRunKeys,
   resolveImplementModel,
   saytVersionRefusal,
+  initRefusal,
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
@@ -552,6 +553,17 @@ async function saytVersionFailure(proxyUrl: string, signal?: AbortSignal): Promi
   if (r.code !== 0) return `sayt version check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
   const [image, saytw] = r.stdout.split("---saytw---\n");
   return saytVersionRefusal({ image: image.trim() || null, saytw: saytw === undefined || saytw === "" ? null : saytw });
+}
+
+/** The actor's PID 1 is tini (substrate.js initRefusal): null when it is, else why not. */
+async function initFailure(proxyUrl: string, signal?: AbortSignal): Promise<string | null> {
+  const r = await actorRunProcess(proxyUrl, {
+    command: "cat /proc/1/comm",
+    cwd: "/work",
+    timeoutMs: 60_000,
+  }, { abortSignal: signal });
+  if (r.code !== 0) return `init check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
+  return initRefusal(r.stdout);
 }
 
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
@@ -2449,6 +2461,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     progress("Actor 1 repo ready; checking the image's sayt version and toolchain pins");
     // Before any spend, the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
     // It runs first: saytw is also a hashed pin file, so a stale image after a sayt bump would otherwise fail below with the generic message instead of naming both versions.
+    const initA = await initFailure(proxyA.url, phase.signal);
+    if (initA !== null) {
+      exitCode = 3;
+      throw new Error(initA);
+    }
     const saytA = await saytVersionFailure(proxyA.url, phase.signal);
     if (saytA !== null) {
       exitCode = 3;
