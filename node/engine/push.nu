@@ -11,7 +11,7 @@
 #
 # `build.builder: "local"` (schema/node.cue) builds on the Mac instead: `build-local` bakes each service as an OCI archive on a
 # persistent buildx docker-container builder, before any tunnel is open, and `push-built` pushes the archives with crane through
-# the tunnel's registry port, the same tags and digests, the same lost-image check and retry. The node builds nothing.
+# the tunnel's registry port, the same tags, the same lost-image check and retry (a digest of an app's first local build differs from its node-built one: another BuildKit, so its Deployments roll once). The node builds nothing.
 
 use scratch.nu
 use layout.nu
@@ -57,15 +57,18 @@ def buildx-hint [output: string]: nothing -> string {
 # Each service's OCI archive (`<out>/<svc>.tar`, what a bake with `output=type=oci` wrote) extracted and pushed with crane to
 # `<registry>/<repo>:<tag>`. Answers [{svc, repo, digest}], the digest being the one crane reports for what it pushed.
 def push-archives [out: string, registry: string, items: list, tag: string]: nothing -> list {
-	$items | each {|i|
+	# a loop, not `each`: an error raised in a closure reaches the caller as "Eval block failed", without its message
+	mut pushed = []
+	for i in $items {
 		let layout = ($out | path join $i.svc)
 		mkdir $layout
 		^tar -xf ($out | path join $"($i.svc).tar") -C $layout
 		let r = (^crane push --insecure $layout $"($registry)/($i.repo):($tag)" | complete)
 		if $r.exit_code != 0 { error make {msg: $"crane push of ($i.repo) to the node's registry failed: ($r.stderr | str trim)"} }
 		let digest = ($"($r.stdout)($r.stderr)" | lines | each {|l| $l | parse --regex '@(?<d>sha256:[0-9a-f]{64})' | get -o d.0 } | compact | last)
-		{svc: $i.svc, repo: $i.repo, digest: $digest}
+		$pushed = ($pushed | append {svc: $i.svc, repo: $i.repo, digest: $digest})
 	}
+	$pushed
 }
 
 # What a build answers: {<svc>: {tag, digest}} from [{svc, repo, digest}], the database's tag being its Postgres major (CloudNativePG reads
@@ -85,6 +88,9 @@ def local-home []: nothing -> string {
 # The name of the persistent local builder.
 const local_builder = "pronto-node-build"
 
+# The BuildKit the builder runs, pinned (the node's own is v0.29): a moving tag would move every digest.
+const local_buildkit = "moby/buildkit:v0.29.0@sha256:0039c1d47e8748b5afea56f4e85f14febaf34452bd99d9552d2daa82262b5cc5"
+
 # `body` run with the local buildx builder (a `docker-container` builder on the current docker context, created when missing, and kept):
 # `{|builder| ... }`. The docker config is the engine's own (the pinned buildx plugin), with the registry credentials helper of the
 # user's own config and the current context's daemon, so nothing of it is left in ~/.docker.
@@ -93,7 +99,13 @@ export def with-local-builder [platform: string, body: closure]: nothing -> any 
 	let home = (local-home)
 	let config = ($home | path join docker)
 	mkdir ($config | path join cli-plugins)
-	^ln -sf $plugin ($config | path join cli-plugins docker-buildx)
+	# Two releases on one Mac share this folder: the link is made only when it differs, through a temp name and an atomic `mv`.
+	let link = ($config | path join cli-plugins docker-buildx)
+	if (try { ^readlink $link | str trim } catch { "" }) != $plugin {
+		let tmp = $"($link).(random chars --length 8)"
+		^ln -s $plugin $tmp
+		^mv -f $tmp $link
+	}
 	# the daemon the current context names, read before DOCKER_CONFIG moves; a DOCKER_HOST already set wins
 	let ctx = if ($env.DOCKER_HOST? | is-not-empty) { {} } else {
 		let h = (^docker context inspect --format '{{.Endpoints.docker.Host}}' | complete)
@@ -103,7 +115,11 @@ export def with-local-builder [platform: string, body: closure]: nothing -> any 
 	let mine = ($env.DOCKER_CONFIG? | default ($env.HOME | path join ".docker") | path join config.json)
 	if not ($config | path join config.json | path exists) and ($mine | path exists) {
 		let c = (try { open $mine } catch { {} })
-		$c | select -o credsStore credHelpers | save -f ($config | path join config.json)
+		let tmp = ($config | path join $"config.json.(random chars --length 8)")
+		mut keep = {}
+		for k in [credsStore credHelpers] { if ($c | get -o $k) != null { $keep = ($keep | insert $k ($c | get $k)) } }
+		$keep | to json | save -f $tmp
+		^mv -f $tmp ($config | path join config.json)
 	}
 	with-env ({DOCKER_CONFIG: $config} | merge $ctx) {
 		let v = (^docker buildx version | complete)
@@ -111,8 +127,11 @@ export def with-local-builder [platform: string, body: closure]: nothing -> any 
 		print -e $"node: (stamp) buildx ($v.stdout | str trim) at ($plugin), building here"
 		let up = (^docker buildx inspect $local_builder --bootstrap | complete)
 		let up = if $up.exit_code == 0 { $up } else {
-			let c = (^docker buildx create --name $local_builder --driver docker-container | complete)
-			if $c.exit_code != 0 { error make {msg: $"docker buildx create of the local builder ($local_builder) failed: ($c.stderr | str trim); the Mac needs a running Docker daemon \(colima, Docker Desktop\)"} }
+			# a builder whose daemon is gone is dropped before it is made again (its failure is no matter); another release may make it
+			# at the same moment: an existing instance is there, which is what is wanted
+			do { ^docker buildx rm $local_builder } | complete | ignore
+			let c = (^docker buildx create --name $local_builder --driver docker-container --driver-opt $"image=($local_buildkit)" | complete)
+			if $c.exit_code != 0 and not ($c.stderr | str contains "existing instance") { error make {msg: $"docker buildx create of the local builder ($local_builder) failed: ($c.stderr | str trim); the Mac needs a running Docker daemon \(colima, Docker Desktop\)"} }
 			let again = (^docker buildx inspect $local_builder --bootstrap | complete)
 			if $again.exit_code != 0 { error make {msg: $"the local builder ($local_builder) does not start: ($again.stderr | str trim)"} }
 			$again

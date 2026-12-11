@@ -113,7 +113,7 @@ case "$*" in
       printf 'services:\n  database:\n    build:\n      context: %s\n      dockerfile: Dockerfile.database\n      target: database\n      additional_contexts:\n        base: docker-image://%s\n' "$PWD" "$ref"
     else echo "services: {}"; fi ;;
   "buildx version") echo "github.com/docker/buildx v0 fake" ;;
-  "buildx create "*) echo "$DOCKER_CONFIG" > "$d/docker_config"; touch "$d/builder_made" ;;
+  "buildx create "*) if [ -f "$d/create_exists" ]; then touch "$d/builder_made"; echo "ERROR: existing instance for pronto-node-build but no append mode" >&2; exit 1; fi; echo "$DOCKER_CONFIG" > "$d/docker_config"; touch "$d/builder_made" ;;
   "buildx inspect "*) if [ -f "$d/builder_absent" ] && [ ! -f "$d/builder_made" ]; then echo "ERROR: no builder" >&2; exit 1; fi; if [ -f "$d/platform_arm" ]; then echo "Platforms:        linux/arm64"; else echo "Platforms:        linux/amd64, linux/amd64/v2, linux/386"; fi ;;
   "buildx rm "*) ;;
   "buildx bake "*)
@@ -156,7 +156,7 @@ d="$(dirname "$0")/.."
 echo "$*" >> "$d/crane.log"
 # `crane push <layout> <ref>`: the pinned reference it answers, the digest the hash of the reference
 case "$1" in
-  push) grep -c "registry-lease-" "$d/state/calls.jsonl" >> "$d/crane_lease_calls" 2>/dev/null; for a; do ref="$a"; done; printf '%s@sha256:%s\n' "${ref%:*}" "$(printf %s "$ref" | shasum -a 256 | cut -d' ' -f1)"; exit 0 ;;
+  push) if [ -f "$d/crane_push_fail" ]; then echo "UNAUTHORIZED: fake" >&2; exit 1; fi; grep -c "registry-lease-" "$d/state/calls.jsonl" >> "$d/crane_lease_calls" 2>/dev/null; for a; do ref="$a"; done; printf '%s@sha256:%s\n' "${ref%:*}" "$(printf %s "$ref" | shasum -a 256 | cut -d' ' -f1)"; exit 0 ;;
   copy) exit 0 ;;
   digest) cat "$d/crane_digest" 2>/dev/null || echo "sha256:5d6f9f38a065c1c001656b4e667f875145a3179c92af0bd07f6f414c75788598"; exit 0 ;;
 esac
@@ -391,6 +391,7 @@ def main [] {
 	test_the_build_context_is_the_tree_git_sees
 	test_a_local_build_bakes_before_the_tunnel_and_the_lease_and_pushes_with_crane
 	test_a_local_build_creates_its_builder_when_it_is_missing
+	test_a_failed_crane_push_releases_the_lease_and_removes_the_scratch_folder
 	test_a_local_builder_for_another_platform_fails_before_the_tunnel
 	test_a_failed_local_bake_opens_no_tunnel_and_leaves_no_scratch_folder
 	test_a_local_check_build_pushes_under_the_tag_check
@@ -3055,8 +3056,34 @@ def test_a_local_build_creates_its_builder_when_it_is_missing [] {
 	let r = (in-world $w $release_nu --app $w.app --check --build)
 	assert equal $r.exit_code 0 $"($r.stdout)\n($r.stderr)"
 	let docker = (docker-calls $w)
-	assert equal ($docker | where {|l| $l == "buildx create --name pronto-node-build --driver docker-container" } | length) 1 ($docker | str join "\n")
+	assert equal ($docker | where {|l| $l =~ "^buildx create --name pronto-node-build --driver docker-container --driver-opt image=moby/buildkit:v0.29.0@sha256:[0-9a-f]{64}$" } | length) 1 ($docker | str join "\n")
 	assert equal (bakes $w) 1
+	# a stale builder is removed before it is made again
+	let rm = ($docker | enumerate | where {|e| $e.item == "buildx rm pronto-node-build" } | get index)
+	let mk = ($docker | enumerate | where {|e| $e.item | str starts-with "buildx create --name pronto-node-build" } | get index)
+	assert (($rm | is-not-empty) and $rm.0 < $mk.0) "the stale builder was removed first"
+	# a concurrent release made it first: an existing instance is no failure
+	let v = (sandbox)
+	local-builder $v
+	"" | save -f ($v.dir | path join builder_absent)
+	"" | save -f ($v.dir | path join create_exists)
+	let rv = (in-world $v $release_nu --app $v.app --check --build)
+	assert equal $rv.exit_code 0 $"($rv.stdout)\n($rv.stderr)"
+	rm -rf $w.dir $v.dir
+}
+
+def test_a_failed_crane_push_releases_the_lease_and_removes_the_scratch_folder [] {
+	print "test a crane push that fails ends the release with the lease deleted and no scratch folder..."
+	let w = (sandbox)
+	local-builder $w
+	"" | save -f ($w.dir | path join crane_push_fail)
+	let r = (in-world $w $release_nu --app $w.app)
+	assert ($r.exit_code != 0)
+	assert (has $r.stderr "crane push of aprende-") $"($r.stdout)|($r.stderr)"
+	assert (calls $w | any {|c| $c =~ "^delete lease registry-lease-" }) (calls $w | str join "\n")
+	assert (not (writes $w | any {|c| $c | str contains "deployment" })) "no deployment was written"
+	let work = (open --raw ($w.dir | path join bake_pwd) | str trim | path dirname)
+	assert (not ($work | path exists)) "the scratch folder is gone"
 	rm -rf $w.dir
 }
 
