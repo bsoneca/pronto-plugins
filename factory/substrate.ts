@@ -71,6 +71,9 @@ import {
   classifyUdpResult,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
+  shapeStepOutput,
+  shapeKeptWork,
+  capReason,
   blockedProbeSpecs,
   exitWithMeter,
   meterCaps,
@@ -2150,7 +2153,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const closeAttempt = async (exit: number, why: string | null, fields: MoveFields = {}) => {
     if (attemptEnded) return;
     attemptEnded = true;
-    await state.close(exit, why === null ? null : redactSecrets(why, [mr.runKey]).slice(0, meterRules.attempts.fields.reason), fields).catch((e) => console.error(`attempt not closed: ${(e as Error).message}`));
+    await state.close(exit, why === null ? null : capReason(redactSecrets(why, [mr.runKey]), meterRules.attempts.fields.reason), fields).catch((e) => console.error(`attempt not closed: ${(e as Error).message}`));
   };
   const closeStateTunnels = async () => {
     if (mr.tunnel) await mr.tunnel.close().catch(() => {});
@@ -2749,7 +2752,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    const stepResults: { name: string; ok: boolean; code: number; stderr: string; durationMs: number }[] = [];
+    const stepResults: { name: string; ok: boolean; code: number; stderr: string; output: string; brief: string; durationMs: number }[] = [];
     for (const step of wf.steps) {
       const envPrefix = Object.entries(step.env as Record<string, string>).map(([k, v]) => `export ${k}=${shellQuote(v)}; `).join("");
       const t0 = Date.now();
@@ -2758,8 +2761,12 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         cwd: "/work/repo",
         timeoutMs: step.timeoutMs,
       }, { abortSignal: phase.signal });
-      stepResults.push({ name: step.cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr, durationMs: Date.now() - t0 });
+      // The test runner writes its failures to stdout: a failed step keeps the tail of both streams, redacted, not stderr alone.
+      const output = r.code === 0 ? "" : shapeStepOutput({ stdout: r.stdout, stderr: r.stderr }, 4096, (t) => redactSecrets(t, [mr.runKey]));
+      const brief = r.code === 0 ? "" : shapeStepOutput({ stdout: r.stdout, stderr: r.stderr }, 600, (t) => redactSecrets(t, [mr.runKey]));
+      stepResults.push({ name: step.cmd, ok: r.code === 0, code: r.code ?? 1, stderr: r.stderr, output, brief, durationMs: Date.now() - t0 });
       progress(`gate step "${step.cmd.slice(0, 60)}" exit ${r.code} in ${Math.round((Date.now() - t0) / 1000)}s`);
+      if (r.code !== 0) progress(`gate step "${step.cmd.slice(0, 60)}" failed; its output:\n${output}`);
       if (r.code !== 0) break;
     }
     // The head Actor 2 verified is the head the controller publishes: one more step, checked against the controller's own rev-parse.
@@ -2769,7 +2776,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       const hr = await actorRunProcess(proxyB.url, { command: "git rev-parse HEAD", cwd: "/work/repo", timeoutMs: 60_000 }, { abortSignal: phase.signal });
       actor2Head = hr.code === 0 ? hr.stdout.trim() : null;
       const same = actor2Head === headSha;
-      stepResults.push({ name: "git rev-parse HEAD (= verified head)", ok: same, code: same ? 0 : 1, stderr: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, durationMs: Date.now() - t0 });
+      stepResults.push({ name: "git rev-parse HEAD (= verified head)", ok: same, code: same ? 0 : 1, stderr: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, output: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, brief: same ? "" : `Actor 2 HEAD ${actor2Head} != verified ${headSha}`, durationMs: Date.now() - t0 });
     }
     const wfSummary = evaluateWorkflowRun(stepResults);
     progress(`gate ${wfSummary.ok ? "passed" : "failed"}; running the isolation probes`);
@@ -2779,16 +2786,27 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (!wfSummary.ok || !isoSummary.passed) {
       exitCode = 6;
       const failParts: string[] = [];
-      if (!wfSummary.ok) failParts.push(`workflow failed: ${wfSummary.failedSteps.map((s) => `${s.name}(${s.code})`).join(", ")}`);
+      // The record cuts the reason at 2000 characters: the isolation verdict and the failed steps come first, the step output last, so the cut drops output.
       if (!isoSummary.passed) failParts.push(`isolation failed: ${isoSummary.failures.map((f) => f.name).join(", ")}`);
+      if (!wfSummary.ok) failParts.push(`workflow failed: ${wfSummary.failedSteps.map((s) => `${s.name}(${s.code})`).join(", ")}`);
+      const firstFailed = stepResults.find((x) => !x.ok);
+      if (firstFailed) failParts.push(`last output of ${firstFailed.name.slice(0, 60)}:\n${firstFailed.brief}`);
       reason = failParts.join("; ");
       console.error(redactSecrets(JSON.stringify({
         key,
         exit: exitCode,
         reason,
-        failedSteps: wfSummary.failedSteps,
+        failedSteps: wfSummary.failedSteps.map((f) => ({ name: f.name, code: f.code })), // the output is in the progress line above, once
         isolationFailures: isoSummary.failures,
       }), [mr.runKey]));
+      // Both actors go with this run, Claude's commits with them: keep them in the log (never pushed), diffstat then a bounded patch.
+      if (verifyClone && headSha) {
+        const range = `${base.baseSha}..refs/heads/${slugBranch}`;
+        const gitIn = (...a: string[]) => runCmd("git", ["-C", verifyClone!, "-c", "core.hooksPath=/dev/null", ...a], { timeoutMs: GIT_TIMEOUT_MS });
+        const st = await gitIn("diff", "--no-renames", "--stat=200", range).catch(() => null);
+        const pa = await gitIn("log", "--diff-merges=first-parent", "-p", "--text", "--no-color", "--reverse", range).catch(() => null);
+        progress(`verify failed; Claude's commits (${headSha}) kept here, not pushed:\n${shapeKeptWork({ stat: st?.stdout ?? "(diffstat unavailable)", patch: pa?.stdout ?? "(patch unavailable)" }, 65536, (t) => redactSecrets(t, [mr.runKey]))}`);
+      }
       return exitCode;
     }
 
