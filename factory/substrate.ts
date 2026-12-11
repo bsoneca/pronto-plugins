@@ -548,7 +548,7 @@ async function saytVersionFailure(proxyUrl: string, signal?: AbortSignal): Promi
   }, { abortSignal: signal });
   if (r.code !== 0) return `sayt version check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
   const [image, saytw] = r.stdout.split("---saytw---\n");
-  return saytVersionRefusal({ image: image.replace(/\n---saytw---$/, "").trim() || null, saytw: saytw === undefined || saytw === "" ? null : saytw });
+  return saytVersionRefusal({ image: image.trim() || null, saytw: saytw === undefined || saytw === "" ? null : saytw });
 }
 
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
@@ -2526,6 +2526,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     progress("transcript read; checking what Claude left");
     // The same check on what Claude left: a change to hatch-src's dependencies fails here, before Actor 2 is created.
+    // Claude may have moved saytw: name the sayt mismatch, not a download failure later (PRONTO-3562).
+    const saytA2 = await saytVersionFailure(proxyA.url, phase.signal);
+    if (saytA2 !== null) {
+      exitCode = 6;
+      reason = saytA2;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
+      return exitCode;
+    }
     const depsA2 = await hatchDepsFailure(proxyA.url, phase.signal);
     if (depsA2 !== null) {
       exitCode = 6;
@@ -2725,6 +2733,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     progress("Actor 2 repo ready; checking the image's hatch-src cache");
     // The image's npm cache was warmed for one hatch-src lockfile; a checkout with another fails here by name.
+    const saytB = await saytVersionFailure(proxyB.url, phase.signal);
+    if (saytB !== null) {
+      exitCode = 6;
+      reason = saytB;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
+      return exitCode;
+    }
     const depsB = await hatchDepsFailure(proxyB.url, phase.signal);
     if (depsB !== null) {
       exitCode = 6;
