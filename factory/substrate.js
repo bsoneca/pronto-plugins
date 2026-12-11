@@ -661,9 +661,13 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
  * newline and tab (BEL, BS, NUL, lone or paired CR), plus DEL, so output Claude controls cannot redraw or forge a log line. */
 export function stripAnsi(text) {
   return String(text ?? "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
     .replace(/\u001b[PX^_\]][^\u001b\u0007]*(?:\u0007|\u001b\\|$)/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
     .replace(/\u001b\[[0-?]*[ -\/]*[@-~]/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
     .replace(/\u001b[ -\/]*[0-~]?/g, "")
+    // deno-lint-ignore no-control-regex -- the control characters are what this strips
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
