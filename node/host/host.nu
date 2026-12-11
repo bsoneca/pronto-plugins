@@ -29,6 +29,9 @@ const heal_service_unit = "pronto-dapr-heal.service"
 
 export const critical_note = "not set by apply"
 
+# Where a retired image cron file is kept (apply never deletes it): the same path under this folder.
+const retired_dir = "/var/lib/pronto/retired"
+
 const watch_script = "/usr/local/lib/pronto/disk-watch.sh"
 const watch_env = "/etc/pronto/disk-watch.env"
 const watch_service = "/etc/systemd/system/pronto-disk-watch.service"
@@ -69,6 +72,10 @@ def vet-section [value: any, def: string]: nothing -> string {
 export def vet [host: record] {
 	let r = (vet-section $host.dockerGC '#DockerGC')
 	if $r != "" { error make {msg: $"node-host: the host's dockerGC is not what #Host allows: ($r)"} }
+	if ($host.imageCron? != null) {
+		let c = (vet-section $host.imageCron '#ImageCron')
+		if $c != "" { error make {msg: $"node-host: the host's imageCron is not what #Host allows: ($c)"} }
+	}
 	if ($host.daprHeal? != null) {
 		let v = (vet-section $host.daprHeal '#DaprHeal')
 		if $v != "" { error make {msg: $"node-host: the host's daprHeal is not what #Host allows: ($v)"} }
@@ -209,6 +216,37 @@ export def apply [host: record, --check, --node: string = "", --root: string = "
 			must (sh $node $"mkdir -p '($dir)' && rm -f '($tmp)' && \(umask 077 && cat > '($tmp)'\) && chmod ($f.mode) '($tmp)' && mv -f '($tmp)' '($path)' || { rm -f '($tmp)'; exit 1; }" $f.text) $"writing ($path)" | ignore
 			print $"wrote ($path)"
 			$changed = true
+		}
+	}
+	# The image's cron files the host retires: moved, never deleted, to the same path under the retired folder (mode kept), so that
+	# a path no longer listed is moved back. A listed path already retired is as declared; one that is in neither place is too (the
+	# image never had it).
+	let listed = ($host.imageCron?.remove? | default [])
+	for p in $listed {
+		let path = $root + $p
+		let there = ((must (sh $node $"if [ -e '($path)' ]; then echo yes; fi") $"looking for ($path)" | str trim) == "yes")
+		if not $there { continue }
+		let to = $root + $retired_dir + $p
+		$drift = ($drift | append $"($path) is an image cron file the host retires")
+		print $"drift: ($path) is an image cron file the host retires"
+		if not $check {
+			must (sh $node $"mkdir -p '($to | path dirname)' && mv -f '($path)' '($to)'") $"retiring ($path)" | ignore
+			print $"retired ($path) to ($to)"
+		}
+	}
+	let kept = (must (sh $node $"if [ -d '($root + $retired_dir)/etc' ]; then find '($root + $retired_dir)/etc' -mindepth 2 -maxdepth 2 -type f; fi") "listing the retired cron files" | split row "\n" | where {|l| $l != ""})
+	for k in $kept {
+		let p = ($k | str replace ($root + $retired_dir) "")
+		if ($p =~ '^/etc/cron\.(hourly|daily|weekly)/[A-Za-z0-9._-]+$') and ($p not-in $listed) {
+			let back = $root + $p
+			$drift = ($drift | append $"($back) is retired but the host no longer lists it")
+			print $"drift: ($back) is retired but the host no longer lists it"
+			if not $check {
+				let taken = ((must (sh $node $"if [ -e '($back)' ]; then echo yes; fi") $"looking for ($back)" | str trim) == "yes")
+				if $taken { error make {msg: $"node-host: ($back) exists again: the retired copy is kept at ($k)"} }
+				must (sh $node $"mkdir -p '($back | path dirname)' && mv '($k)' '($back)'") $"restoring ($back)" | ignore
+				print $"restored ($back)"
+			}
 		}
 	}
 	# A host that no longer says daprHeal (or never did) holds none of its files: a repair timer left from when it did would go on rolling

@@ -478,7 +478,7 @@ build reuses); one buildkitd per tenant would isolate it too, at a pod's cost pe
 What any pronto node's host needs, whatever it runs (`node/host/`): this node is a lab for hundreds of apps per VPS,
 so a bound every node needs is written here once, with defaults, and each repository keeps only its own values.
 
-- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical`, `registries` and `dapr`.
+- `schema/host.cue`: `#Host`, with `dockerGC` (the Docker cleanup's age, tag pattern, build-cache and total caps, schedule) `imageCron` (cron files the node's image ships that this node retires; none by default) and, opt-in, `kubelet`, `daprHeal`, `diskWatch`, `critical`, `registries` and `dapr`.
   A repository unifies `#Host` with its values; CUE refuses a cap at or under the cache, an age under one hour, a pattern with a quote.
 - `docker-gc.sh`: a static script. Each release@k8s bakes its images with the node's dockerd, tags them `localhost:<port>/...` and
   pushes them to the node's registry; nothing removed them until Docker held 200G and the node went down. The timer's job removes tags
@@ -514,6 +514,16 @@ so a bound every node needs is written here once, with defaults, and each reposi
   (also `--check`) reads each with `kubectl get ... -o jsonpath` and reports one that is gone or has another class as drift ending `not set by apply`:
   the class is set by the workload's own manifest, in the repository that deploys it, so `apply` exits 1 and says so. A cluster that cannot answer
   is an error, never a clean check. Keep the list short: a node whose every pod is critical has none to evict first.
+- `#Host.imageCron.remove` (PRONTO-3643): files the node's image put in `/etc/cron.hourly`, `/etc/cron.daily` or `/etc/cron.weekly` that this node does not
+  want (a VPS image may ship an hourly `free`, which drops the page cache, and an hourly `fstrim`; either runs at the same minute every hour, whatever the node is
+  doing, and a database on it feels the burst). Each path is a file directly under one of the three folders, named with letters, digits, `.`, `_` or `-` (CUE
+  refuses `..`, a subfolder or another folder); the default is none, so a host that does not say it changes nothing. `host.nu apply` moves each listed file that
+  exists to `/var/lib/pronto/retired/<same path>` (mode kept, nothing deleted); `--check` names each one it would move and says the host is as declared once none remain.
+  A path already retired, or never there, is fine. The rollback is the value removed: `apply` moves any file under `/var/lib/pronto/retired/etc/cron.*` whose path is
+  no longer listed back to where it was, and stops with the retired copy kept if the image has put a file there again. Runbook: set
+  `imageCron: remove: ["/etc/cron.hourly/free", "/etc/cron.hourly/fstrim"]` in the node's values, run `host.nu apply --check --node user@host` (it lists the two files),
+  then `apply` (no restart and no systemd reload needed), and read `/etc/cron.hourly` on the node afterwards. The weekly `fstrim.timer` (a systemd timer, not a cron file)
+  stays, so the disk is still trimmed once a week.
 - `host.nu`: `render <host.json>` gives the files (each job's script, env file from the values, service and timer: the cleanup's, the
   Dapr repair's when the host says `daprHeal`, and the disk alarm's when it says `diskWatch`); `apply <host.json>
   [--node user@host] [--check]` writes what drifted (each file whole beside itself, then renamed), reloads systemd and enables the timer, or with

@@ -48,11 +48,15 @@ def main [] {
 	test_the_disk_watch_lows_mounts_the_unit_hides_a_quote_and_a_threshold_past_the_kubelet
 	test_mounts_are_written_plainly_and_a_refused_url_is_never_echoed
 	test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone
+	test_the_imageCron_schema_refuses_a_path_outside_the_cron_folders
+	test_check_lists_the_image_cron_files_to_retire
+	test_apply_retires_the_image_cron_files_and_a_second_run_finds_none
+	test_a_path_no_longer_listed_is_moved_back
 	print "\nAll node host tests passed."
 }
 
 def defaults []: nothing -> record {
-	{dockerGC: {minAgeHours: 6, refPattern: "^localhost:[0-9]+/", buildCacheGB: 40, capGB: 120, onCalendar: "hourly"}}
+	{dockerGC: {minAgeHours: 6, refPattern: "^localhost:[0-9]+/", buildCacheGB: 40, capGB: 120, onCalendar: "hourly"}, imageCron: {remove: []}}
 }
 
 def tmp []: nothing -> string { mktemp --directory --tmpdir node-host-XXXXXX }
@@ -949,4 +953,100 @@ def test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone [] {
 	assert $with.ok
 	assert equal $with.host.dapr {version: "1.16.21", ha: false, kubectl: "k3s kubectl", replicas: {operator: 1, sentry: 1, injector: 1, placement: 1}, scheduler: 3}
 	assert equal (render $with.host) (render (defaults)) "a staged command of its own: host.nu writes nothing for dapr"
+}
+
+def with-cron [files: list<string>]: nothing -> record {
+	(defaults) | merge {imageCron: {remove: $files}}
+}
+
+def cron-root [dir: string]: nothing -> string {
+	let root = ($dir | path join root)
+	mkdir ($root + "/etc/cron.hourly")
+	"#!/bin/sh\nsync\n" | save --raw ($root + "/etc/cron.hourly/free")
+	"#!/bin/sh\nfstrim -a\n" | save --raw ($root + "/etc/cron.hourly/fstrim")
+	chmod 755 ($root + "/etc/cron.hourly/free") ($root + "/etc/cron.hourly/fstrim")
+	$root
+}
+
+def test_the_imageCron_schema_refuses_a_path_outside_the_cron_folders [] {
+	print "test imageCron.remove defaults to none and takes only a file straight under /etc/cron.{hourly,daily,weekly}..."
+	assert equal (host-with "{}").host.imageCron {remove: []}
+	assert equal (host-with "{imageCron: {remove: [\"/etc/cron.hourly/free\", \"/etc/cron.daily/fstrim.sh\", \"/etc/cron.weekly/a_b-c\"]}}").host.imageCron.remove ["/etc/cron.hourly/free" "/etc/cron.daily/fstrim.sh" "/etc/cron.weekly/a_b-c"]
+	for bad in ["/etc/cron.hourly/../passwd" "/etc/cron.hourly/.." "/etc/cron.hourly/sub/free" "/etc/cron.monthly/free" "/etc/cron.d/free" "/etc/cron.hourly/" "etc/cron.hourly/free" "/etc/cron.hourly/a b" "/etc/cron.hourly/a'b" "/var/lib/x"] {
+		assert (not (host-with $"{imageCron: {remove: [\"($bad)\"]}}").ok) $"($bad) is refused"
+	}
+	let r = (try { render (with-cron ["/etc/cron.hourly/../x"]); "rendered" } catch {|e| $e.msg })
+	assert str contains $r "imageCron is not what #Host allows"
+}
+
+def test_check_lists_the_image_cron_files_to_retire [] {
+	print "test --check names each cron file it would retire, moves nothing, and says nothing once they are retired or absent..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = (cron-root $dir)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (defaults) --root $root | ignore
+		let host = (with-cron ["/etc/cron.hourly/free" "/etc/cron.hourly/fstrim" "/etc/cron.hourly/never-there"])
+		let d = (apply $host --root $root --check)
+		assert equal ($d | length) 2
+		assert str contains ($d | first) "free is an image cron file the host retires"
+		assert str contains ($d | last) "fstrim is an image cron file the host retires"
+		assert ($root + "/etc/cron.hourly/free" | path exists) "--check moved nothing"
+		assert (not ($root + "/var/lib/pronto/retired" | path exists)) "--check made nothing"
+		assert equal (apply (defaults) --root $root --check) [] "a host that lists none is as declared"
+	}
+	rm -rf $dir
+}
+
+def test_apply_retires_the_image_cron_files_and_a_second_run_finds_none [] {
+	print "test apply moves each file to /var/lib/pronto/retired/<same path> with its mode, deletes nothing, and is idempotent..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = (cron-root $dir)
+	let host = (with-cron ["/etc/cron.hourly/free" "/etc/cron.hourly/fstrim"])
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (defaults) --root $root | ignore
+		apply $host --root $root | ignore
+		for f in ["free" "fstrim"] {
+			assert (not ($root + $"/etc/cron.hourly/($f)" | path exists)) $"($f) gone from cron.hourly"
+			let kept = ($root + $"/var/lib/pronto/retired/etc/cron.hourly/($f)")
+			assert ($kept | path exists) $"($f) kept"
+			assert equal (ls -l $kept | first | get mode | into string) "rwxr-xr-x"
+		}
+		assert equal (open --raw ($root + "/var/lib/pronto/retired/etc/cron.hourly/fstrim")) "#!/bin/sh\nfstrim -a\n"
+		assert equal (apply $host --root $root) [] "a second apply finds nothing"
+		assert equal (apply $host --root $root --check) [] "and so does --check"
+	}
+	rm -rf $dir
+}
+
+def test_a_path_no_longer_listed_is_moved_back [] {
+	print "test a retired file whose path is no longer listed is moved back, one still listed stays, and one that exists again is never overwritten..."
+	let dir = (tmp)
+	fake-systemctl $dir
+	let root = (cron-root $dir)
+	with-env {PATH: $"($dir | path join bin):($env.PATH | str join ':')"} {
+		apply (defaults) --root $root | ignore
+		apply (with-cron ["/etc/cron.hourly/free" "/etc/cron.hourly/fstrim"]) --root $root | ignore
+		let one = (with-cron ["/etc/cron.hourly/free"])
+		let d = (apply $one --root $root --check)
+		assert equal ($d | length) 1
+		assert str contains ($d | first) "fstrim is retired but the host no longer lists it"
+		assert (not ($root + "/etc/cron.hourly/fstrim" | path exists)) "--check moved nothing back"
+		apply $one --root $root | ignore
+		assert equal (open --raw ($root + "/etc/cron.hourly/fstrim")) "#!/bin/sh\nfstrim -a\n"
+		assert equal (ls -l ($root + "/etc/cron.hourly/fstrim") | first | get mode | into string) "rwxr-xr-x"
+		assert (not ($root + "/var/lib/pronto/retired/etc/cron.hourly/fstrim" | path exists)) "no copy left retired"
+		assert ($root + "/var/lib/pronto/retired/etc/cron.hourly/free" | path exists) "the listed one stays retired"
+		assert equal (apply $one --root $root) []
+		apply (defaults) --root $root | ignore
+		assert ($root + "/etc/cron.hourly/free" | path exists) "an empty list restores all"
+		# The image put one back (a package upgrade): the retired copy is kept, nothing is overwritten.
+		apply (with-cron ["/etc/cron.hourly/free"]) --root $root | ignore
+		"#!/bin/sh\nnew\n" | save --raw ($root + "/etc/cron.hourly/free")
+		let e = (try { apply (defaults) --root $root; "applied" } catch {|e| $e.msg })
+		assert str contains $e "exists again"
+		assert equal (open --raw ($root + "/etc/cron.hourly/free")) "#!/bin/sh\nnew\n"
+	}
+	rm -rf $dir
 }
