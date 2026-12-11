@@ -2443,18 +2443,19 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
-    progress("Actor 1 repo ready; checking the image's hatch-src cache");
-    // Before any spend: main's hatch-src lockfile must be the one the image's npm cache was warmed with (sandbox/actor/hatch-deps.sh).
-    const depsA = await hatchDepsFailure(proxyA.url, phase.signal);
-    if (depsA !== null) {
-      throw new Error(depsA);
-    }
-
-    // Also before any spend: the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
+    progress("Actor 1 repo ready; checking the image's sayt version and toolchain pins");
+    // Before any spend, the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
+    // It runs first: saytw is also a hashed pin file, so a stale image after a sayt bump would otherwise fail below with the generic message instead of naming both versions.
     const saytA = await saytVersionFailure(proxyA.url, phase.signal);
     if (saytA !== null) {
       exitCode = 3;
       throw new Error(saytA);
+    }
+    // Also before any spend: main's hatch-src lockfile and the app's mise.lock, cue module and saytw must be what the image was built with (sandbox/actor/hatch-deps.sh). A refusal, not a failed run: exit 3.
+    const depsA = await hatchDepsFailure(proxyA.url, phase.signal);
+    if (depsA !== null) {
+      exitCode = 3;
+      throw new Error(depsA);
     }
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);
@@ -2530,14 +2531,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     const saytA2 = await saytVersionFailure(proxyA.url, phase.signal);
     if (saytA2 !== null) {
       exitCode = 6;
-      reason = saytA2;
+      reason = `${saytA2} (the branch is not published)`;
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
     const depsA2 = await hatchDepsFailure(proxyA.url, phase.signal);
     if (depsA2 !== null) {
       exitCode = 6;
-      reason = depsA2;
+      reason = `${depsA2} (the branch is not published)`;
       console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
@@ -2731,8 +2732,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    progress("Actor 2 repo ready; checking the image's hatch-src cache");
-    // The image's npm cache was warmed for one hatch-src lockfile; a checkout with another fails here by name.
+    progress("Actor 2 repo ready; checking the image's sayt version and toolchain pins");
+    // The image holds one sayt, one hatch-src lockfile and one set of toolchain pins; a checkout with others fails here by name.
     const saytB = await saytVersionFailure(proxyB.url, phase.signal);
     if (saytB !== null) {
       exitCode = 6;

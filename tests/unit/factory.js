@@ -545,7 +545,7 @@ export function publishArgsAudit(branch, lease) {
 
 /** Runs factory/sandbox/actor/hatch-deps.sh `check` on a temporary checkout and reports its exit and which message it gave.
  * `spec`: `main` and `files` (each `null` or `{ lock, pkg, pkgLock }`: main's committed copy, the working tree's), and `baked`
- * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). `pins` (optional) is the same for the toolchain pins:
+ * (`'main'`: the image was warmed with main's files, `'other'`: with something else, `'none'`: no record). `pinsBaked` (optional, after the image record is written: `'other'`: the pins record holds another hash, `'none'`: no pins record). `pins` (optional) is the same for the toolchain pins:
  * `{ main, files }`, each `{ lock, mod, saytw }` (`apps/brawl-chess/{mise.lock,cue.mod/module.cue,saytw}`). */
 export function hatchDepsCheck(spec) {
   const dir = Deno.makeTempDirSync({ prefix: 'factory-hatchdeps-' });
@@ -584,6 +584,8 @@ export function hatchDepsCheck(spec) {
       Deno.mkdirSync(`${dir}/cache/factory-actor`, { recursive: true });
       Deno.writeTextFileSync(`${dir}/cache/factory-actor/hatch-deps.sha256`, 'not-the-hash\n');
     }
+    if (spec.pinsBaked === 'other') Deno.writeTextFileSync(`${dir}/cache/factory-actor/pins.sha256`, 'not-the-pins-hash\n');
+    else if (spec.pinsBaked === 'none') { try { Deno.removeSync(`${dir}/cache/factory-actor/pins.sha256`); } catch { /* absent */ } }
     if (spec.files) put(spec.files);
     else if (spec.main) Deno.removeSync(hs, { recursive: true });
     if (spec.pins?.files) putPins(spec.pins.files);

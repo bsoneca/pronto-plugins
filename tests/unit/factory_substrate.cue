@@ -902,6 +902,9 @@ cases: {
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {mod: "C2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a CUE module version the image's cue cache lacks"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {saytw: "S2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "Claude bumped saytw"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: {lock: "M1", mod: "C1"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a deleted pin file differs from a present one"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "other", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsstale"}, why: "the pins record is neither the checkout's nor main's: the image is stale, rebuild"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "none", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "an image with a hatch-deps record but no pins.sha256"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none", pins: {files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "no hatch-src and no record, but the app is there: the image has no toolchain-pins record"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
 	]}
 	"factory substrate: the actor image carries the sayt the target's saytw pins, or the run is refused before Claude starts": {suite: "factory", steps: [
