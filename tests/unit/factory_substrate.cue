@@ -15,6 +15,8 @@ _saytw: {
 	text: "#!/bin/sh\nset -e\n\nSAYT_VERSION=\"${SAYT_VERSION:-\(v)}\"\n"
 }
 
+_pinsSame: {lock: *"M1" | string, mod: *"C1" | string, saytw: *"S1" | string}
+
 _hatchSame: {lock: "L1", pkg: "P1", pkgLock: "K1"}
 
 _subTpl: {
@@ -737,6 +739,25 @@ cases: {
 			{name: "deno lint", ok: false, code: 1, stderr: "lint error"},
 		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
 	]}
+	"factory substrate: a failed gate step keeps the bounded tail of stdout and stderr, ANSI stripped, and Claude's work is bounded": {suite: "factory", steps: [
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "\u001b[31mFAIL\u001b[0m case x\n", stderr: "task: Failed to run task\n"}], expect: "stdout:\n| FAIL case x\nstderr:\n| task: Failed to run task", why: "the test runner writes its failures to stdout; the old reason kept stderr alone; every line is quoted"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "", stderr: ""}], expect: "(no output)"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: " \n\t\n", stderr: "\n"}], expect: "(no output)", why: "a stream of blanks is no output"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "abcdefghij", stderr: ""}, 4], expect: "stdout:\n| ...[cut 6 bytes]\n| ghij", why: "a long output keeps its tail and says what was cut"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "ééééé", stderr: ""}, 5], expect: "stdout:\n| ...[cut 6 bytes]\n| éé", why: "the cut never splits a character"},
+		{call: "factoryrun.tailRedacted", args: ["xxSECRETyy", 5], expect: "...[cut 9 bytes]\nED]yy", why: "redacted before the cut: no fragment of the secret survives"},
+		{call: "factoryrun.headBytes", args: ["aéb", 2], expect: "a\n[cut 3 bytes]", why: "the cut backs off a multi-byte character"},
+		{call: "factoryrun.headBytes", args: ["aéb", 3], expect: "aé\n[cut 1 bytes]"},
+		{call: "factoryrun.stripAnsi", args: ["a\u001b]0;title\u0007b\u001b]8;;http://x\u001b\\c"], expect: "abc", why: "OSC, ended by BEL or ST"},
+		{call: "factoryrun.stripAnsi", args: ["a\u001bPq data\u001b\\b\u001b(Bc"], expect: "abc", why: "DCS and a charset select"},
+		{call: "factoryrun.stripAnsi", args: ["real\rforged\u0007\u0008\u0000x\ty\nz"], expect: "realforgedx\ty\nz", why: "a lone CR, BEL, BS and NUL go; tab and newline stay"},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[{name: "test", ok: false, code: 201, stderr: "e", output: "stdout:\nFAIL x"}]], holds: {failedSteps: [{name: "test", code: 201, reason: "stdout:\nFAIL x"}]}},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[{name: "test", ok: false, code: 1, reason: "why", stderr: "e", output: "o"}]], holds: {failedSteps: [{name: "test", code: 1, reason: "why"}]}, why: "an explicit reason wins over the output"},
+		{call: "factoryrun.shapeKeptWork", args: [{stat: " a.js | 2 +-\n", patch: "abcdefghij"}, 4], expect: "diffstat:\n|  a.js | 2 +-\npatch:\n| abcd\n| [cut 6 bytes]"},
+		{call: "factoryrun.keptWithStatBound", args: ["abcdefgh", "p", 3], expect: "diffstat:\n| abc\n| [cut 5 bytes]\npatch:\n| p", why: "the diffstat is bounded in bytes, not only in width"},
+		{call: "factoryrun.capReason", args: ["ab\ud83d\ude00", 3], expect: "ab", why: "the cap never splits a surrogate pair"},
+		{call: "factoryrun.capReason", args: ["abcd", 3], expect: "abc"},
+	]}
 	"factory substrate: classifyTcpReply never counts EOF or a timeout alone as blocked for a DNS target, and only a DNS response as reachable-by-DNS": {suite: "factory", steps: [
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "connect-error", name: "ConnectionRefused"}], holds: {blocked: true, how: "ConnectionRefused"}},
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "eof"}], holds: {blocked: false}, why: "the egress proxy also answers denied traffic with EOF, so EOF alone proves nothing about 1.1.1.1:53"},
@@ -895,15 +916,24 @@ cases: {
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "none"}], holds: {code: 1, kind: "norecord"}},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: {lock: "L1", pkg: "P1"}, baked: "main"}], holds: {code: 1, kind: "missing"}, why: "a missing lockfile is named, not hashed as empty"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: null, baked: "main"}], holds: {code: 1, kind: "nosrc"}, why: "no hatch-src but the image has a record"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 0, kind: "pass"}, why: "the app's mise.lock, cue.mod and saytw are what the image was built with"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "the branch moved mise.lock (a tool the offline gate would download): named, not an opaque failure"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {mod: "C2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a CUE module version the image's cue cache lacks"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: _pinsSame & {saytw: "S2"}}}], holds: {code: 1, kind: "pinsedit"}, why: "Claude bumped saytw"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pins: {main: _pinsSame, files: {lock: "M1", mod: "C1"}}}], holds: {code: 1, kind: "pinsedit"}, why: "a deleted pin file differs from a present one"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "other", pins: {main: _pinsSame, files: _pinsSame & {lock: "M2"}}}], holds: {code: 1, kind: "pinsstale"}, why: "the pins record is neither the checkout's nor main's: the image is stale, rebuild"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: _hatchSame, baked: "main", pinsBaked: "none", pins: {main: _pinsSame, files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "an image with a hatch-deps record but no pins.sha256"},
+		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none", pins: {files: _pinsSame}}], holds: {code: 1, kind: "nopins"}, why: "no hatch-src and no record, but the app is there: the image has no toolchain-pins record"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
 	]}
 	"factory substrate: the actor image carries the sayt the target's saytw pins, or the run is refused before Claude starts": {suite: "factory", steps: [
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: null, why: "the same version passes"},
-		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.49.7\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.49.7 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "PRONTO-1135: the offline verify actor's generate tried to download v0.51.1 after Claude had spent"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.49.7\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.49.7 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "PRONTO-3562 (seen in the PRONTO-1135 trial): the offline verify actor's generate tried to download v0.51.1 after Claude had spent"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.52.0", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.52.0 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "a newer image is as stale as an older one: the check is equality"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "0.51.1", saytw: (_saytw & {v: "0.51.1"}).text}], expect: null, why: "saytw adds the v itself, so a pin written without it is the same release"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: null, saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before the record existed"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: (_saytw & {v: "latest"}).text}], expect: "the target's saytw pins sayt `latest`, which is no pin: a run gates with whatever release is current, which the actor image cannot hold; pin a release in saytw", why: "a moving release is refused as unpinned, not compared"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: null}], expect: null, why: "a target with no saytw has nothing to compare"},
 		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: "#!/bin/sh\nset -e\n"}], expect: "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)", why: "a launcher this rule cannot read fails closed, not open"},
 	]}

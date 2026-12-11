@@ -1,7 +1,7 @@
 # tunnel.nu: the way to the node's API. The node's k3s answers on its own 127.0.0.1; the Mac reaches
 # it through an ssh tunnel of the release's own: a free local port, to the node's 127.0.0.1:<api.remotePort>,
 # and two more forwards on the same ssh process, to the node's operator buildkitd and its registry (the build's,
-# `build` in schema/node.cue), never to local port 5000, which macOS's AirPlay receiver holds. Any process on the Mac
+# `build` in schema/node.cue; no buildkitd with `build.builder: "local"`, which builds on the Mac), never to local port 5000, which macOS's AirPlay receiver holds. Any process on the Mac
 # can connect to a local TCP port while a release runs, so what each forward lets it do decides its kind (a socket keeps out
 # the other users of the Mac and whatever speaks only TCP; a process of the release's own user, another runner's job, can still
 # dial it, which only a separate account would stop):
@@ -43,13 +43,13 @@ export def free-ports [count: int]: nothing -> list<int> {
 export def alive [pid: int]: nothing -> bool { (^kill -0 $pid | complete).exit_code == 0 }
 
 # Opens the tunnel and answers its pid and the file ssh's messages go to. `ports` is the local side of
-# each forward: {api, buildkit, registry}, the buildkit one being a socket path and the others ports.
+# each forward: {api, buildkit, registry}, the buildkit one being a socket path and the others ports (a local build has no buildkit one).
 def open-tunnel [api: record, build: record, ports: record]: nothing -> record {
 	if not ($api.ssh =~ '^[A-Za-z_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*$') { error make {msg: $"api.ssh is ($api.ssh): it must be user@host"} }
 	let log = (mktemp --tmpdir-path (scratch temp-dir) node-tunnel.XXXXXX | str trim)
 	let forwards = [
 		$"($ports.api):127.0.0.1:($api.remotePort)"
-		$"($ports.buildkit):127.0.0.1:($build.buildkit.port)"
+		...(if ($ports | get -o buildkit) == null { [] } else { [$"($ports.buildkit):127.0.0.1:($build.buildkit.port)"] })
 		$"($ports.registry):127.0.0.1:($build.registry.port)"
 	] | each {|f| $"-L '($f)'" } | str join " "
 	let r = (^sh -c $"ssh -N -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o StreamLocalBindMask=0177 -o StreamLocalBindUnlink=yes ($forwards) '($api.ssh)' >'($log)' 2>&1 & echo $!" | complete)
@@ -79,7 +79,7 @@ export def ssh-said [log: string]: nothing -> string {
 def close-tunnel [t: record, dir: string] {
 	^kill $t.pid | complete | ignore
 	rm -f $t.log
-	rm -rf $dir
+	if ($dir | is-not-empty) { rm -rf $dir }
 }
 
 # `body` run with its own tunnel, given the local ends: `{|fwd| ... }`, `fwd` being {api, buildkit, registry, pid}: the API's and the
@@ -90,6 +90,12 @@ def close-tunnel [t: record, dir: string] {
 # said, and the body's own error after it.
 export def with-tunnel [api: record, build: record, body: closure]: nothing -> any {
 	let p = (free-ports 2)
+	# A local build has no buildkitd to forward: the tunnel carries the API and the registry alone, and no socket's folder is made.
+	let local = (($build | get -o builder | default "node") == "local")
+	if $local {
+		let t = (open-tunnel $api $build {api: $p.0, registry: $p.1})
+		return (with-opened $api $t {api: $p.0, registry: $p.1} "" $body)
+	}
 	# A unix socket's path holds 103 bytes on macOS (so the folder and the socket have short names): a longer one is refused here, not by an ssh that cannot bind it.
 	let base = (scratch temp-dir)
 	if ($base =~ '[:%]') { error make {msg: $"the temp folder ($base) has a ':' or a '%' in it: ssh splits a forward on the one and expands the other, so the buildkitd's socket cannot be put there; RUNNER_TEMP must be another folder"} }
@@ -101,6 +107,11 @@ export def with-tunnel [api: record, build: record, body: closure]: nothing -> a
 		error make {msg: $"the buildkitd's socket path is too long for a unix socket \(($ports.buildkit | str length) bytes, 103 at most\): ($ports.buildkit); RUNNER_TEMP must be a shorter folder"}
 	}
 	let t = try { open-tunnel $api $build $ports } catch {|e| rm -rf $dir; error make $e.raw }
+	with-opened $api $t $ports $dir $body
+}
+
+# The body of `with-tunnel` once ssh is started: waits for every forward, runs `body` and closes the tunnel (and `dir`, the socket's folder, when there is one).
+def with-opened [api: record, t: record, ports: record, dir: string, body: closure]: nothing -> any {
 	try {
 		wait-open $api $ports $t
 		try { do $body ($ports | insert pid $t.pid) } catch {|e|

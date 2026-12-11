@@ -2,6 +2,8 @@
 
 An app's sensitive columns are stored as ciphertext that only a private key can open. The code that writes them holds public keys alone, so a leaked writer or a database dump yields nothing readable, and a value copied to another row, column or owner refuses to open.
 
+The design, its alternatives and its open questions are in [DESIGN.md](DESIGN.md).
+
 ## What it protects against
 
 - A database dump or backup: values are ciphertext.
