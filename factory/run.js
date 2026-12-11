@@ -362,15 +362,25 @@ export function branchName(key, title = "work") {
   return `${k}/${slug}`;
 }
 
-/** Builds the implementation brief handed to `claude -p` inside the job container. */
+/** One verifier step as the text of a command: its env as `export` prefixes, then its command. */
+function stepText(st, { plain = false } = {}) {
+  const env = Object.entries(st?.env ?? {}).filter(([k]) => !(plain && k === "UNIT_ALL")).map(([k, v]) => `export ${k}=${v}; `).join("");
+  const cmd = plain ? String(st?.cmd).replace(/\bUNIT_ALL=\S+\s+/g, "") : String(st?.cmd);
+  return `\`${env}${cmd}\``;
+}
+
+/** Builds the implementation brief handed to `claude -p` inside the job container.
+ * Claude runs the verifier's steps with the full-suite switch (`UNIT_ALL`) taken off: a plain `./saytw test` reports a suite whose
+ * inputs are unchanged since its last green run as cached, while `UNIT_ALL=1` runs every suite (about 16 minutes in an actor, PRONTO-3628);
+ * the verifier runs the full gate afterwards, offline. The steps are listed as the bar, not as commands to copy. */
 export function buildBrief(issue, rulesText = "", gateSteps = []) {
-  const gate = (gateSteps ?? []).map((st) => {
-    const env = Object.entries(st?.env ?? {}).map(([k, v]) => `export ${k}=${v}; `).join("");
-    return `\`${env}${st?.cmd}\``;
-  });
-  const verify = gate.length > 0
-    ? `Before you commit, run what the verifier runs, in this order, from the repository root, and fix what fails (the verifier fails on a generated file you did not stage, so \`git add\` what generate wrote):\n${gate.map((g) => `- ${g}`).join("\n")}`
-    : "Before you commit, in the app's folder you changed: run `./saytw generate`, `git add` everything it wrote, then run `./saytw lint` and `./saytw test`, and fix what they report. The verifier runs the same steps and fails on a generated file you did not stage.";
+  const steps = (gateSteps ?? []).filter((st) => st?.cmd);
+  const mine = [...new Set(steps.map((st) => stepText(st, { plain: true })))];
+  const bar = steps.map((st) => stepText(st));
+  const fullGate = "Do not run `UNIT_ALL=1 ./saytw test` yourself: it runs every suite and takes about 16 minutes, which would eat your time budget. The verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
+  const verify = steps.length > 0
+    ? `Before you commit, run these, in this order, from the repository root, and fix what fails (the verifier fails on a generated file you did not stage, so \`git add\` what generate wrote). \`test\` is the plain run: a suite whose inputs are unchanged since its last green run is reported cached.\n${mine.map((g) => `- ${g}`).join("\n")}\n\n${fullGate} For the bar only, it runs:\n${bar.map((g) => `- ${g}`).join("\n")}`
+    : `Before you commit, in the app's folder you changed: run \`./saytw generate\`, \`git add\` everything it wrote, then run \`./saytw lint\` and the plain \`./saytw test\` (suites unchanged since their last green run are reported cached), and fix what they report. ${fullGate} It fails on a generated file you did not stage.`;
   const lines = [
     `Implement ${issue.key}: ${issue.title}`,
     "",

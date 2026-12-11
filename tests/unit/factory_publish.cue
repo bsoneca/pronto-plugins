@@ -243,8 +243,17 @@ cases: {
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [
 			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {GOMEMLIMIT: "3000MiB"}},
 			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {GOMEMLIMIT: "3000MiB"}},
-		]], matches: "- `export GOMEMLIMIT=3000MiB; \\(cd apps/brawl-chess && UNIT_ALL=1 \\./saytw test\\)`"},
+		]], matches: "- `export GOMEMLIMIT=3000MiB; \\(cd apps/brawl-chess && \\./saytw test\\)`", why: "Claude's list runs the plain test"},
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [{cmd: "(cd tools/machine && cue vet -c .)", env: {}}]], matches: "- `\\(cd tools/machine && cue vet -c \\.\\)`"},
 		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "Add the thing"}, "", [{cmd: "x", env: {}}]], matches: "^(?![\\s\\S]*\\./saytw lint)[\\s\\S]*$", why: "with the real verbs the hand-written ones are gone"},
+	]}
+	"factory run: buildBrief has Claude run the plain test and says the verifier runs UNIT_ALL offline (PRONTO-3628)": {suite: "factory", steps: [
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [
+			{cmd: "(cd apps/brawl-chess && ./saytw generate)", env: {GOMEMLIMIT: "3000MiB"}},
+			{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {GOMEMLIMIT: "3000MiB"}},
+		]], matches: "run these, in this order[\\s\\S]*- `export GOMEMLIMIT=3000MiB; \\(cd apps/brawl-chess && \\./saytw generate\\)`\\n- `export GOMEMLIMIT=3000MiB; \\(cd apps/brawl-chess && \\./saytw test\\)`\\n\\nDo not run `UNIT_ALL=1 \\./saytw test` yourself", why: "Claude's commands carry no UNIT_ALL"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [{cmd: "(cd apps/brawl-chess && UNIT_ALL=1 ./saytw test)", env: {}}]], matches: "verifier runs the full gate afterwards, offline[\\s\\S]*For the bar only, it runs:\\n- `\\(cd apps/brawl-chess && UNIT_ALL=1 \\./saytw test\\)`", why: "the verifier's steps stay listed so Claude knows the bar"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}, "", [{cmd: "(cd apps/brawl-chess && ./saytw test)", env: {UNIT_ALL: "1"}}]], matches: "^(?![\\s\\S]*run these[^\\n]*\\n[\\s\\S]*- `export UNIT_ALL=1; \\(cd[^\\n]*\\n\\nDo not)[\\s\\S]*$", why: "a UNIT_ALL env on a step is dropped from Claude's list too"},
+		{call: "factoryjob.buildBrief", args: [{key: "PP-12", title: "t"}], matches: "plain `\\./saytw test`[\\s\\S]*Do not run `UNIT_ALL=1 \\./saytw test` yourself[\\s\\S]*offline", why: "the fallback text says the same"},
 	]}
 }
