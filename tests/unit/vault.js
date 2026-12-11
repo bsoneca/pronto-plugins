@@ -2,7 +2,7 @@
 // below, named a, b and c in the cases. TEST-ONLY keys, generated once for these cases: they
 // protect nothing and appear nowhere else.
 import { kidsOf, MAX_PLAINTEXT, open, rewrap, seal } from "../../vault/vault.ts";
-import { emitChecked, emitJs } from "../../vault/emit.ts";
+import { emitChecked, emitJs, redact } from "../../vault/emit.ts";
 
 const TEST_ONLY_KEYS = {
   a: { kid: "test-a@1", publicKey: "pk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw", privateKey: "sk1.Pv4iC0tB6uyJqkbj2b72SY0T7CL01rjlaIKDMyVUU74" },
@@ -58,3 +58,23 @@ export const oversize = (n) => "pv1.1." + "a".repeat(n);
 export const oversizePlaintext = (name, context) => seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT + 1) });
 export const maxPlaintextWorks = async (name, context) => (await open({ key: priv(name), context, sealed: await seal({ recipients: [pub(name)], context, plaintext: new Uint8Array(MAX_PLAINTEXT) }) })).length;
 export const sealLoneSurrogate = (name, context) => seal({ recipients: [pub(name)], context: { ...context, row: "r\ud800" }, plaintext: "x" });
+
+// Redaction, and the emitter's own stderr: a misplaced private key never reaches a terminal or a log.
+export const redacts = (text) => redact(text);
+export const emitMainStderr = async () => {
+  const dir = await Deno.makeTempDir();
+  const out = await Deno.makeTempFile({ suffix: ".js" });
+  try {
+    // cue's own error quotes the value that broke its constraint: a private key where a public one belongs.
+    await Deno.writeTextFile(`${dir}/spec.cue`, 'package spec\nvault: keys: "k@1": publicKey: "sk1.TESTONLYmisplacedKeyAAAAAAAAAAAAAAAAAAAAAAAA" & =~"^pk1\\\\."\n');
+    const r = await new Deno.Command(Deno.execPath(), {
+      args: ["run", "-A", "--no-config", decodeURIComponent(new URL("../../vault/emit.ts", import.meta.url).pathname), dir, out],
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    return (r.success ? "SUCCEEDED" : "FAILED") + ": " + new TextDecoder().decode(r.stderr);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+    await Deno.remove(out);
+  }
+};

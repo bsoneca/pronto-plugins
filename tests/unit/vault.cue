@@ -1,6 +1,9 @@
 package unit
 
-import "github.com/bsoneca/pronto-plugins/vault"
+import (
+	"list"
+	"github.com/bsoneca/pronto-plugins/vault"
+)
 
 // pronto-vault (vault/README.md): envelope encryption on three fixed TEST-ONLY keys a, b and c
 // (tests/unit/vault.js). Every failure to open is the same "cannot open".
@@ -245,5 +248,46 @@ cases: "vault: rewrap judges the new recipients before it opens anything": {
 		{call: "vault.rewrapBadRecipients", args: ["c", _vctx, "$s", []], throws: "invalid recipients", why: "the same with a key that cannot open: no oracle"},
 		{call: "vault.rewrapBadRecipients", args: ["c", _vctx, "bad", [{kid: "x", publicKey: "pk1.AA"}]], throws: "invalid kid"},
 		{call: "vault.rewrapBadRecipients", args: ["a", _vctx, "$s", [{kid: "k@1", publicKey: "sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw"}]], throws: "invalid public key"},
+	]
+}
+
+// Hardening (PRONTO-3594): a private key is found wherever it hides, and the spec's shape is bounded.
+_vk65: {for i in list.Range(0, 65, 1) {"test-n@\(i)": publicKey: _vraw.keys["test-a@1"].publicKey}}
+_vfield: {table: "profiles", column: "email", owner: "user_id", writers: [], readers: []}
+
+cases: "vault: a private key hidden in a longer string, a key name or a label is refused": {
+	suite: "vault"
+	steps: [
+		{call: "vault.emitRefuses", args: [{note: "the key is sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw, keep it"}], expect: true, why: "inside a longer string"},
+		{call: "vault.emitRefuses", args: [{"sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw": "x"}], expect: true, why: "as an object key"},
+		{call: "vault.emitRefuses", args: [{sealed: {"__proto__": {x: 1}}}], expect: true, why: "a __proto__ label"},
+		{call: "vault.emitRefuses", args: [{note: "risk1.x is not a key, nor is task2.y"}], expect: false, why: "the word boundary"},
+	]
+}
+
+cases: "vault: a spec with repeated recipients, too many, or an odd field name is refused": {
+	suite: "vault"
+	steps: [
+		{call: "vault.emitRefusesChecked", args: [{keys: _vraw.keys, sealed: email: _vfield & {recipients: ["test-a@1", "test-a@1"]}}], expect: true, why: "the same recipient twice"},
+		{call: "vault.emitRefusesChecked", args: [{keys: _vk65, sealed: email: _vfield & {recipients: [for k, _ in _vk65 {k}]}}], expect: true, why: "65 recipients"},
+		{call: "vault.emitRefusesChecked", args: [{keys: _vk65, sealed: email: _vfield & {recipients: list.Slice([for k, _ in _vk65 {k}], 0, 64)}}], expect: false, why: "64 recipients are fine"},
+		{call: "vault.emitRefusesChecked", args: [{keys: _vraw.keys, sealed: Email: _vfield & {recipients: ["test-a@1"]}}], expect: true, why: "a label that is not lowercase"},
+	]
+}
+
+cases: "vault: redact hides every private key in a text": {
+	suite: "vault"
+	steps: [
+		{call: "vault.redacts", args: ["bad value \"sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw\" and sk12.AAAA_-b"], expect: "bad value \"sk?.<redacted>\" and sk?.<redacted>"},
+		{call: "vault.redacts", args: ["risk1.abc stays, so does pk1.abc"], expect: "risk1.abc stays, so does pk1.abc"},
+	]
+}
+
+cases: "vault: emit.ts reports a misplaced private key without printing it": {
+	suite: "vault"
+	steps: [
+		{call: "vault.emitMainStderr", args: [], matches: "^FAILED: [\\s\\S]*sk\\?\\.<redacted>"},
+		{keep: "err"},
+		{use: "err", matches: "^(?![\\s\\S]*sk1\\.)", why: "no key in what it printed"},
 	]
 }

@@ -3,12 +3,29 @@
 // app's `generate` runs it. Public keys and the sealed fields only. The spec is held to #Vault
 // whether or not the app wrote `#Vault &` (its definitions are closed, so an extra field such as a
 // private key is an error), and a private key (`sk1.`) anywhere in a value is refused.
+// A private key is `sk<n>.<base64url>`, matched anywhere in a string and in object keys; the word
+// boundary keeps a word that merely ends in "sk" (`risk1.x`) from matching.
+const PRIVATE = /(?<![A-Za-z0-9_-])sk\d+\.[A-Za-z0-9_-]+/;
+
+/** `text` with every private key in it replaced, for anything that reaches a log or a terminal. */
+export function redact(text: string): string {
+  return text.replace(new RegExp(PRIVATE.source, "g"), "sk?.<redacted>");
+}
+
 const hasPrivate = (v: unknown): boolean =>
-  typeof v === "string" ? /^sk1\./.test(v) : v !== null && typeof v === "object" && Object.values(v).some(hasPrivate);
+  typeof v === "string"
+    ? PRIVATE.test(v)
+    : v !== null && typeof v === "object" && Object.entries(v).some(([k, x]) => PRIVATE.test(k) || hasPrivate(x));
+
+// An own `__proto__` key, at any depth, is refused: JSON.parse makes one, and a reader that copies it onto an object changes its prototype.
+const hasProto = (v: unknown): boolean =>
+  v !== null && typeof v === "object" &&
+  (Object.prototype.hasOwnProperty.call(v, "__proto__") || Object.values(v).some(hasProto));
 
 /** The JS text of a spec: refuses one that holds a private key. */
 export function emitJs(spec: unknown): string {
   if (hasPrivate(spec)) throw new Error("the vault spec holds a private key: only public keys are emitted");
+  if (hasProto(spec)) throw new Error("the vault spec has a __proto__ key");
   return `// Generated from the app's CUE (vault/vault.cue): do not edit.\nexport const vault = ${JSON.stringify(spec, null, 2)};\n`;
 }
 
@@ -26,21 +43,26 @@ export async function emitChecked(spec: unknown): Promise<string> {
       stdout: "piped",
       stderr: "piped",
     }).output();
-    if (!r.success) throw new Error("the vault spec does not meet #Vault:\n" + new TextDecoder().decode(r.stderr));
+    if (!r.success) throw new Error("the vault spec does not meet #Vault:\n" + redact(new TextDecoder().decode(r.stderr)));
   } finally {
     await Deno.remove(file);
   }
   return js;
 }
 
-if (import.meta.main) {
-  const [dir, out] = Deno.args;
-  if (!dir || !out) throw new Error("usage: emit.ts <cue dir> <out.js>");
+/** The `vault` of the CUE in `dir`, as JSON. cue's stderr can quote a value, so it is redacted, never inherited. */
+export async function exportSpec(dir: string): Promise<unknown> {
   const r = await new Deno.Command(cueBin(), {
     args: ["export", dir, "-e", "vault", "--out", "json"],
     stdout: "piped",
-    stderr: "inherit",
+    stderr: "piped",
   }).output();
-  if (!r.success) Deno.exit(r.code);
-  Deno.writeTextFileSync(out, await emitChecked(JSON.parse(new TextDecoder().decode(r.stdout))));
+  if (!r.success) throw new Error("cue export failed:\n" + redact(new TextDecoder().decode(r.stderr)));
+  return JSON.parse(new TextDecoder().decode(r.stdout));
+}
+
+if (import.meta.main) {
+  const [dir, out] = Deno.args;
+  if (!dir || !out) throw new Error("usage: emit.ts <cue dir> <out.js>");
+  Deno.writeTextFileSync(out, await emitChecked(await exportSpec(dir)));
 }
