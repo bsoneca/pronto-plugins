@@ -6,12 +6,25 @@
 #   bin/pronto-factory spike [--runtime runsc|runc|both] [--check <name>] [--runs <n>] [--report <results.json>]
 #   bin/pronto-factory run <KEY> [--on <docker-context>] [--cap <usd>] [--dry-admit]
 #   bin/pronto-factory fix <KEY> [--feedback <text>] [--on <docker-context>] [--cap <usd>]
-#   bin/pronto-factory substrate status|up|provision-secret|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]
+#   bin/pronto-factory substrate status|up|provision-secret|provision-gh-secret --repo <owner/name>|verify-isolation|run <KEY> [--repo <path>] [--cap <usd>] [--dry-admit]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pronto/factory"
 mkdir -p -m 700 "$cache"
+
+# The mise sayt downloaded, for the one command that must keep the terminal (saytw's nu script does not hand deno a TTY on stdin).
+find_mise() {
+  if command -v mise >/dev/null 2>&1; then command -v mise; return; fi
+  for d in "${XDG_CACHE_HOME:-$HOME/.cache}/sayt" "$HOME/Library/Caches/sayt"; do
+    m=$(ls -d "$d"/mise-v*/mise 2>/dev/null | sort -V -r | while IFS= read -r m; do
+      if [ -x "$m" ] && [ -O "$m" ] && [ -z "$(find "$m" -perm -022 2>/dev/null)" ]; then printf '%s\n' "$m"; break; fi
+    done)
+    [ -n "$m" ] && { printf '%s\n' "$m"; return; }
+  done
+  echo "pronto-factory: mise not found (run ./saytw once)" >&2
+  return 1
+}
 
 cmd="${1:-}"
 case "$cmd" in
@@ -45,6 +58,12 @@ case "$cmd" in
         ;;
       provision-secret)
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,security factory/substrate.ts "$@"
+        ;;
+      provision-gh-secret)
+        # Needs a terminal (stdin is a TTY, the repo name typed back), so no saytw/nu in between. Least privilege: api.github.com for
+        # the capability probes (git is a subprocess, so its push to github.com needs no deno net), temp dirs for the probe repo and askpass.
+        mise=$(find_mise)
+        exec "$mise" exec deno@2.5.0 -- deno run --no-config --no-prompt --allow-read --allow-env --allow-net=api.github.com --allow-write=/tmp,/private/tmp,/var/folders,/private/var/folders --allow-run=colima,kubectl,security,git factory/substrate.ts "$@"
         ;;
       run)
         if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
