@@ -9,6 +9,12 @@ import (
 
 _ateletDs: {spec: template: spec: containers: [{name: "atelet", ...}]}
 
+// The head of a target's saytw, as pronto writes it.
+_saytw: {
+	v:    string
+	text: "#!/bin/sh\nset -e\n\nSAYT_VERSION=\"${SAYT_VERSION:-\(v)}\"\n"
+}
+
 _hatchSame: {lock: "L1", pkg: "P1", pkgLock: "K1"}
 
 _subTpl: {
@@ -890,6 +896,19 @@ cases: {
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: {lock: "L1", pkg: "P1"}, baked: "main"}], holds: {code: 1, kind: "missing"}, why: "a missing lockfile is named, not hashed as empty"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: _hatchSame, files: null, baked: "main"}], holds: {code: 1, kind: "nosrc"}, why: "no hatch-src but the image has a record"},
 		{call: "factoryrun.hatchDepsCheck", args: [{main: null, files: null, baked: "none"}], holds: {code: 0, kind: "pass"}, why: "a checkout of another target passes only against an image with no record"},
+	]}
+	"factory substrate: the actor image carries the sayt the target's saytw pins, or the run is refused before Claude starts": {suite: "factory", steps: [
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: null, why: "the same version passes"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.49.7\n", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.49.7 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "PRONTO-1135: the offline verify actor's generate tried to download v0.51.1 after Claude had spent"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.52.0", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image carries sayt v0.52.0 but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "a newer image is as stale as an older one: the check is equality"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "0.51.1", saytw: (_saytw & {v: "0.51.1"}).text}], expect: null, why: "saytw adds the v itself, so a pin written without it is the same release"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: null, saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before the record existed"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "", saytw: (_saytw & {v: "v0.51.1"}).text}], expect: "the actor image has no sayt version record, but the target's saytw pins sayt v0.51.1; rebuild the actor image and pin its digest (factory/README.md, Actor image build)"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: null}], expect: null, why: "a target with no saytw has nothing to compare"},
+		{call: "factoryrun.saytVersionRefusal", args: [{image: "v0.51.1", saytw: "#!/bin/sh\nset -e\n"}], expect: "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)", why: "a launcher this rule cannot read fails closed, not open"},
+	]}
+	"factory substrate: the actor Dockerfile installs the sayt substrate.cue names, with a committed digest, and records it": {suite: "factory", steps: [
+		{call: "factoryrun.actorSaytView", args: [], expect: {arg: fy.substrate.actorSayt, pinned: fy.substrate.actorSayt, digestCases: ["\(fy.substrate.actorSayt)/amd64", "\(fy.substrate.actorSayt)/arm64"], writesRecord: true, labelled: true}, why: "the version is written once in CUE; the Dockerfile's ARG and its digest cases must be that version, so a bump in one place and not the other fails here"},
 	]}
 	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
 		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},

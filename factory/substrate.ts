@@ -84,6 +84,7 @@ import {
   runShortId,
   staleRunKeys,
   resolveImplementModel,
+  saytVersionRefusal,
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
@@ -536,6 +537,18 @@ async function hatchDepsFailure(proxyUrl: string, signal?: AbortSignal): Promise
   }, { abortSignal: signal });
   if (r.code === 0) return null;
   return r.stderr.trim() || `hatch-deps check failed (status ${r.status}, code ${r.code})`;
+}
+
+/** The actor image carries the sayt the checkout's saytw pins (substrate.js saytVersionRefusal): null when it does, else why not. A target with no saytw passes. */
+async function saytVersionFailure(proxyUrl: string, signal?: AbortSignal): Promise<string | null> {
+  const r = await actorRunProcess(proxyUrl, {
+    command: "cat /usr/local/lib/factory-actor/sayt-version 2>/dev/null; echo '---saytw---'; cat /work/repo/apps/brawl-chess/saytw 2>/dev/null; true",
+    cwd: "/work",
+    timeoutMs: 60_000,
+  }, { abortSignal: signal });
+  if (r.code !== 0) return `sayt version check failed (status ${r.status}, code ${r.code}): ${r.stderr.trim()}`;
+  const [image, saytw] = r.stdout.split("---saytw---\n");
+  return saytVersionRefusal({ image: image.replace(/\n---saytw---$/, "").trim() || null, saytw: saytw === undefined || saytw === "" ? null : saytw });
 }
 
 async function actorUploadFile(proxyUrl: string, localPath: string, remotePath: string, signal?: AbortSignal) {
@@ -2435,6 +2448,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     const depsA = await hatchDepsFailure(proxyA.url, phase.signal);
     if (depsA !== null) {
       throw new Error(depsA);
+    }
+
+    // Also before any spend: the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
+    const saytA = await saytVersionFailure(proxyA.url, phase.signal);
+    if (saytA !== null) {
+      exitCode = 3;
+      throw new Error(saytA);
     }
 
     const brief = buildBrief({ key, title: issueInfo.title, description: issueInfo.description }, "", wf.steps);

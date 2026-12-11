@@ -1247,3 +1247,18 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
     },
   ];
 }
+
+/** Why the actor image cannot gate a checkout, or null when it can (PRONTO-3562): the sayt version the image baked (`/usr/local/lib/factory-actor/sayt-version`, null when the
+ * file is absent) against the one the checkout's `saytw` pins (`SAYT_VERSION="${SAYT_VERSION:-vX.Y.Z}"`, null when the target has no saytw). A mismatch would make the offline
+ * verify actor's `./saytw generate` download sayt after Claude had spent; the controller refuses it first, with exit 3 and this one line. */
+export function saytVersionRefusal({ image, saytw }) {
+  if (saytw === null || saytw === undefined) return null;
+  const m = /^SAYT_VERSION="\$\{SAYT_VERSION:-([^}"]+)\}"/m.exec(saytw);
+  if (!m) return "the target's saytw has no SAYT_VERSION default to compare with the actor image's sayt; fix the launcher or this check (factory/substrate.js saytVersionRefusal)";
+  const want = m[1].startsWith("v") ? m[1] : `v${m[1]}`;
+  const have0 = String(image ?? "").trim();
+  const have = have0 === "" || have0.startsWith("v") ? have0 : `v${have0}`;
+  if (have === "") return `the actor image has no sayt version record, but the target's saytw pins sayt ${want}; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
+  if (have !== want) return `the actor image carries sayt ${have} but the target's saytw pins sayt ${want}; rebuild the actor image and pin its digest (factory/README.md, Actor image build)`;
+  return null;
+}
