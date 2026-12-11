@@ -279,7 +279,8 @@ cases: "vault: redact hides every private key in a text": {
 	suite: "vault"
 	steps: [
 		{call: "vault.redacts", args: ["bad value \"sk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw\" and sk12.AAAA_-b"], expect: "bad value \"sk?.<redacted>\" and sk?.<redacted>"},
-		{call: "vault.redacts", args: ["risk1.abc stays, so does pk1.abc"], expect: "risk1.abc stays, so does pk1.abc"},
+		{call: "vault.redacts", args: ["risk1.abc is over-redacted, pk1.abc stays"], expect: "risk?.<redacted> is over-redacted, pk1.abc stays", why: "no word boundary: cue prints an escape literally, so the key can follow a letter"},
+		{call: "vault.redacts", args: ["bad \\nsk1.p7o7E2M5LPZ38MsLkHdJ2x7BcWhK4SpJiSx6FBJZASw and \\tsk1.AAAA"], expect: "bad \\nsk?.<redacted> and \\tsk?.<redacted>"},
 	]
 }
 
@@ -289,5 +290,11 @@ cases: "vault: emit.ts reports a misplaced private key without printing it": {
 		{call: "vault.emitMainStderr", args: [], matches: "^FAILED: [\\s\\S]*sk\\?\\.<redacted>"},
 		{keep: "err"},
 		{use: "err", matches: "^(?![\\s\\S]*sk1\\.)", why: "no key in what it printed"},
+		{call: "vault.emitMainStderr", args: ["\\n"], matches: "^FAILED: [\\s\\S]*sk\\?\\.<redacted>", why: "cue prints an escape literally: the key follows a letter"},
+		{keep: "errNl"},
+		{use: "errNl", matches: "^(?![\\s\\S]*sk1\\.)"},
+		{call: "vault.emitMainStderr", args: ["\\t"], matches: "^FAILED: [\\s\\S]*sk\\?\\.<redacted>"},
+		{keep: "errTab"},
+		{use: "errTab", matches: "^(?![\\s\\S]*sk1\\.)"},
 	]
 }

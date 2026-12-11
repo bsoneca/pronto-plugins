@@ -9,7 +9,9 @@ const PRIVATE = /(?<![A-Za-z0-9_-])sk\d+\.[A-Za-z0-9_-]+/;
 
 /** `text` with every private key in it replaced, for anything that reaches a log or a terminal. */
 export function redact(text: string): string {
-  return text.replace(new RegExp(PRIVATE.source, "g"), "sk?.<redacted>");
+  // No word boundary here, unlike hasPrivate: cue prints an escape literally (`\nsk1.…`), so the
+  // key follows a letter. Over-redacting a word that ends in "sk1." is fine.
+  return text.replace(/sk\d+\.[A-Za-z0-9_-]+/g, "sk?.<redacted>");
 }
 
 const hasPrivate = (v: unknown): boolean =>
