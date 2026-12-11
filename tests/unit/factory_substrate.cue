@@ -944,7 +944,7 @@ cases: {
 		{call: "factoryrun.initRefusal", args: ["tini\n"], expect: null, why: "the image's init is tini"},
 		{call: "factoryrun.initRefusal", args: ["deno\n"], expect: "the actor's PID 1 is `deno`, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an image built before tini: Deno never reaps, brawl-chess's slot suite fails 6 of 46 with `left: 1`"},
 		{call: "factoryrun.initRefusal", args: [null], expect: "the actor's PID 1 is unreadable, not tini, so killed processes stay zombies and the target's slot suite fails; rebuild the actor image and pin its digest (factory/README.md, Actor image build)", why: "an unreadable /proc/1/comm fails closed"},
-		{call: "factoryrun.actorInitView", args: [], expect: {first: "/usr/bin/tini", subreaper: true, runner: "/usr/local/lib/factory-actor/runner.ts", installsTini: true}, why: "the Dockerfile's ENTRYPOINT starts with tini, still runs the runner, and the image installs tini"},
+		{call: "factoryrun.actorInitView", args: [], expect: {argv: ["/usr/bin/tini", "-s", "--", "deno", "run", "--no-config", "--allow-all", "/usr/local/lib/factory-actor/runner.ts"], installsTini: true}, why: "the Dockerfile's whole ENTRYPOINT: tini as a subreaper, then the Deno runner's command unchanged; and the image installs tini"},
 	]}
 	"factory substrate: the credential margin covers setup, Claude's timeout plus the watcher's minute, the post budget and the slot wait": {suite: "factory", steps: [
 		{call: "factoryrun.tokenMarginMs", args: [25], expect: 3360000, why: "15 setup + 25 + 1 + 15 post, in ms"},

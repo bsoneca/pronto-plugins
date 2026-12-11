@@ -2458,9 +2458,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       throw new Error(`Actor 1 git setup failed: ${initGit.stderr}`);
     }
 
-    progress("Actor 1 repo ready; checking the image's sayt version and toolchain pins");
-    // Before any spend, the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
-    // It runs first: saytw is also a hashed pin file, so a stale image after a sayt bump would otherwise fail below with the generic message instead of naming both versions.
+    progress("Actor 1 repo ready; checking the image's init, sayt version and toolchain pins");
+    // Before any spend, the actor's PID 1 must be tini (PRONTO-3627): a Deno PID 1 never reaps, so the target's slot suite would fail on zombies; it is the image's own property, so it runs first of all.
+    // Then the sayt the image carries must be the one the checkout's saytw pins, or Actor 2's offline `./saytw generate` would try to download it (PRONTO-3562).
+    // The sayt check runs before the pins check: saytw is also a hashed pin file, so a stale image after a sayt bump would otherwise fail below with the generic message instead of naming both versions.
     const initA = await initFailure(proxyA.url, phase.signal);
     if (initA !== null) {
       exitCode = 3;
@@ -2752,8 +2753,15 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       return exitCode;
     }
 
-    progress("Actor 2 repo ready; checking the image's sayt version and toolchain pins");
-    // The image holds one sayt, one hatch-src lockfile and one set of toolchain pins; a checkout with others fails here by name.
+    progress("Actor 2 repo ready; checking the image's init, sayt version and toolchain pins");
+    // The image holds one init, one sayt, one hatch-src lockfile and one set of toolchain pins; a stale image or a checkout with others fails here by name.
+    const initB = await initFailure(proxyB.url, phase.signal);
+    if (initB !== null) {
+      exitCode = 6;
+      reason = initB;
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
+      return exitCode;
+    }
     const saytB = await saytVersionFailure(proxyB.url, phase.signal);
     if (saytB !== null) {
       exitCode = 6;

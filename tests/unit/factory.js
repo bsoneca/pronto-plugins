@@ -691,15 +691,12 @@ export function keptWithStatBound(stat, patch, maxStatBytes) {
   return shapeKeptWork({ stat, patch }, 65536, (t) => t, maxStatBytes);
 }
 
-/** Whether the actor Dockerfile's ENTRYPOINT starts with tini as PID 1 and still runs the Deno runner (PRONTO-3627), and installs tini. */
+/** The actor Dockerfile's whole ENTRYPOINT argv (PRONTO-3627: tini as PID 1, then the unchanged Deno runner command) and whether the image installs tini. */
 export function actorInitView() {
   const text = Deno.readTextFileSync(new URL('../../factory/sandbox/actor/Dockerfile', import.meta.url).pathname);
   const entry = /^ENTRYPOINT (\[.*\])$/m.exec(text)?.[1] ?? null;
-  const argv = entry === null ? [] : JSON.parse(entry);
   return {
-    first: argv[0] ?? null,
-    subreaper: argv[1] === '-s',
-    runner: argv.slice(-1)[0] ?? null,
+    argv: entry === null ? null : JSON.parse(entry),
     installsTini: /^\s+tini \\$/m.test(text),
   };
 }
