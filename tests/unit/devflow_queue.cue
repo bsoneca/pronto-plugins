@@ -458,4 +458,15 @@ cases: {
 			{seq: 2, state: "Ready", module: "aprende", ready: "2026-11-10T10:00:00Z"},
 		]}, "engineer", 1]}, {pick: ["started"], expect: [["waits"]], why: "the label frees a flip issue's slot only"},
 	]}
+	"a pull reads a bounded number of requests whatever the queue's size: in filed order the list's own fields order it, and no activity is read": {suite: "devflow", steps: [
+		{call: "queue.pulls", args: [{order: "filed", childrenAtUmbrella: true, issues: list.Concat([
+			[for n in list.Range(1, 501, 1) {seq: n, state: "Ready", module: "aprende", created: "2026-11-10T10:00:00Z", ready: "2026-11-10T10:00:00Z"}],
+			[{seq: 600, name: "oldest", state: "Ready", module: "aprende", created: "2026-11-01T10:00:00Z", ready: "2026-11-12T10:00:00Z"}],
+			[{seq: 601, name: "fix crash", state: "Ready", module: "aprende", priority: "high", bug: true, created: "2026-11-15T10:00:00Z", ready: "2026-11-15T10:00:00Z"}],
+		])}, "engineer", 1]}, {pick: ["started", "requests", "activity"], expect: [["ACME-601"], 9, 0], why: "501 Ready issues and a P1 bug: the bug jumps and is the one pulled; the 9 requests are the context (states, modules, labels), the issue list, the claim (issue, issue list, move, comment, comments) and no activity read at all; before, 511 with 502 activity reads"},
+		{call: "queue.pulls", args: [{order: "filed", childrenAtUmbrella: true, issues: list.Concat([
+			[for n in list.Range(1, 501, 1) {seq: n, state: "Ready", module: "aprende", created: "2026-11-10T10:00:00Z", ready: "2026-11-10T10:00:00Z"}],
+			[{seq: 600, name: "oldest", state: "Ready", module: "aprende", created: "2026-11-01T10:00:00Z", ready: "2026-11-12T10:00:00Z"}],
+		])}, "engineer", 1]}, {pick: ["started", "requests", "activity"], expect: [["ACME-600"], 9, 0], why: "without a bug the oldest filed is pulled, and the cost is the same"},
+	]}
 }

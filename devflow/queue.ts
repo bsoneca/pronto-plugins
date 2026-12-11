@@ -121,8 +121,11 @@ export const inLane = (ctx: Ctx, i: Issue, lane: string) => (lane === "feature" 
 
 /** The Ready issues in the order they are pulled (`queue.order`): a jumping bug (P0's first), then the oldest in Ready, or the oldest filed.
  * `lane` keeps one lane's alone, before any activity is read. A Ready issue the board cannot date (no
- * move into Ready and no creation time) is an error, never a silent place in the queue. */
-export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache): Promise<Queued[]> {
+ * move into Ready and no creation time) is an error, never a silent place in the queue.
+ * `dates: false` (a pull, which only needs the order) reads no activity when the order is "filed": that order comes from the
+ * list read's own fields (created_at, parent, priority, labels, state), so a queue of any size costs no call, and `readyAt` is
+ * only what `cache` already holds (else null). In the "ready" order the date is the order, and is always read. */
+export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date, lane?: string, cache?: ReadCache, opts: { dates?: boolean } = {}): Promise<Queued[]> {
   if (!ctx.lanes) throw new Error("readyQueue needs a context read with its lanes (contextOf(..., true))");
   // The lane "feature" is the engineer lane's feature issues alone (the session of a slot reserved for them).
   // An on-hold issue is skipped (the owner, 2026-12-04); it keeps its place for when the label is lifted.
@@ -135,19 +138,20 @@ export async function readyQueue(board: Board, ctx: Ctx, all: Issue[], now: Date
     // One activity read an issue, kept while the issue is unchanged (`updated_at`): a warm status reads none.
     const k = i.updated_at ? `ready:${i.id}@${i.updated_at}` : null;
     let readyAt = k ? cache?.get(k) ?? null : null;
-    if (!readyAt) {
+    const needDates = (opts.dates ?? true) || q.order !== "filed";
+    if (!readyAt && needDates) {
       const moves = board.stateMoves ? await board.stateMoves(ctx.project, i.id) : [];
       readyAt = readySince(moves, readyId, i.created_at ?? null);
       if (readyAt && k) cache?.set(k, readyAt);
     }
-    if (!readyAt) throw new Error(`${ctx.key(i)} is Ready but the board gives neither a move into Ready nor a creation time`);
+    if (!readyAt && needDates) throw new Error(`${ctx.key(i)} is Ready but the board gives neither a move into Ready nor a creation time`);
     const bug = !!ctx.bugLabel && (i.labels ?? []).includes(ctx.bugLabel);
     const jump = jumps(i.priority, bug, urgent);
     const place = filedPlace(i, all, q.order === "filed" && !!q.childrenAtUmbrella);
     if (q.order === "filed" && !place.filedAt) throw new Error(`${ctx.key(i)} is Ready but the board gives no creation time to file it by`);
     return {
       ...place,
-      key: ctx.key(i), name: i.name, sequence: i.sequence_id, lane: ctx.laneOf(i), feature: featureOf(i.labels, ctx.featureLabel), readyAt, age: ageOf(readyAt, now), jump, urgent: i.priority === ctx.priorities.P0,
+      key: ctx.key(i), name: i.name, sequence: i.sequence_id, lane: ctx.laneOf(i), feature: featureOf(i.labels, ctx.featureLabel), readyAt, age: readyAt ? ageOf(readyAt, now) : "", jump, urgent: i.priority === ctx.priorities.P0,
       priority: jump ? pName(i.priority) : null, starving: readyAt ? staleOf(readyAt, now, ctx.flow.queue.starvingDays) : false,
     };
   });
@@ -223,7 +227,8 @@ export async function start(board: Board, ctx: Ctx, k: string, opts: { claim?: b
  * over for the next. A lane with no free slot stops there: its next issue would wait the same. */
 export async function pull(board: Board, ctx: Ctx, lane: string, opts: { now: () => Date; nonce?: string; session?: string }): Promise<{ outcome: "started" | "waits" | "empty"; lines: string[] }> {
   if (!(lane in ctx.slots) && lane !== "feature") throw new Error(`a lane is engineer, SRE, architect or feature, not ${lane}`);
-  const queue = await readyQueue(board, ctx, await board.issues(ctx.project, true), opts.now(), lane);
+  // A pull needs the order alone: in "filed" order no activity is read, whatever the queue's size (readyQueue `dates: false`).
+  const queue = await readyQueue(board, ctx, await board.issues(ctx.project, true), opts.now(), lane, undefined, { dates: false });
   const lines: string[] = [];
   let full = false;
   let kept = false;
