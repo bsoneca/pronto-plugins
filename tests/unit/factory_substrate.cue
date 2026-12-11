@@ -22,7 +22,69 @@ _subEnv: {
 	containers: [{name: "actor"}]
 }
 
-_subRunId: "11111111-2222-4333-8444-555555555555"
+_subRunId:  "11111111-2222-4333-8444-555555555555"
+_subRunId2: "66666666-2222-4333-8444-555555555555"
+
+// What actorTemplateManifest reads of the substrate besides the role's `actors` entry and `actorDefaults` (a case sets those itself).
+_subTplBase: {
+	atespace:       fy.substrate.atespace
+	trustBundle:    fy.substrate.trustBundle
+	registry:       fy.substrate.registry
+	actorTemplates: fy.substrate.actorTemplates
+	workerPools:    fy.substrate.workerPools
+}
+_subOkDefaults: {
+	containerName:        "actor"
+	port:                 8080
+	wakeupPath:           "/readyz"
+	wakeupTimeoutSeconds: 30
+	cpuMillicores:        2000
+	actorMemoryBytes:     *3758096384 | int
+	preferredFidelity:    "SNAPSHOT_FIDELITY_MEMORY"
+	goldenSnapshotMode:   *"GOLDEN_SNAPSHOT_MODE_DISABLED" | string
+	placeholderToken:     "placeholder-do-not-use"
+	env: *[{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}] | [...{name: string, value: string}]
+}
+_subOkActors: {
+	implement: {role: "implement", injectCredential: true, env: []}
+	verify: {role: "verify", injectCredential: false, env: []}
+}
+
+// A pool's actors as `ate get actors -o json` prints them: the template a run's actor was made from.
+_subActor: {
+	_run:  string
+	_role: string
+	_nm:   string
+	actorTemplate: {atespace: "pronto-factory", name: "fa-\(_run)-\(_role)"}
+	metadata: {atespace: "pronto-factory", name: _nm}
+	status: state: "ACTOR_STATE_RUNNING"
+}
+_subImplLive:   _subActor & {_run: _subRunId, _role: "implement", _nm: "fa-pronto-1-11111111"}
+_subVerifyLive: _subActor & {_run: _subRunId, _role: "verify", _nm: "fb-pronto-1-11111111"}
+_subImplLive2:  _subActor & {_run: _subRunId2, _role: "implement", _nm: "fa-pronto-2-66666666"}
+// Pools a case changes (a second implement worker, both roles on one node) are spelled out: a committed value cannot be overridden.
+// The WorkerPools as `kubectl get workerpools -o json` prints them when the cluster is as configured.
+_subLivePool: {
+	_p: _
+	metadata: name: _p.name
+	spec: {replicas: _p.replicas, template: {labels: _p.labels, nodeSelector: {"kubernetes.io/hostname": _p.nodeName}}}
+}
+_subLivePools: {items: [
+	_subLivePool & {_p: fy.substrate.workerPools.implement},
+	_subLivePool & {_p: fy.substrate.workerPools.verify},
+]}
+// A resumed actor as `ate get actors -o json` prints it (live, 2026-12-10).
+_subResumed: {
+	_nm: string
+	_node: string
+	_pool: string
+	metadata: name: _nm
+	status: {assignedNode: _node, state: "ACTOR_STATE_RUNNING", workerAssignment: {nodeName: _node, workerPool: _pool}}
+}
+_subTwoImpl: {
+	implement: {name: "factory-worker-a", role: "implement", replicas: 2, nodeName: "kind-worker"}
+	verify:    fy.substrate.workerPools.verify
+}
 
 _subNodesReady: {
 	items: [
@@ -101,7 +163,7 @@ _subValidProbe: {
 _subBadPoolA: {
 	name:           "factory-worker-a"
 	namespace:      "pronto-factory"
-	slot:           "worker-a"
+	role:           "implement"
 	nodeName:       "kind-worker"
 	replicas:       1
 	sandboxClass:   "gvisor"
@@ -128,21 +190,21 @@ cases: {
 		{matches: "maxParallelImagePulls: 4"},
 		{matches: "nodes:\\n  - role: control-plane\\n  - role: worker\\n  - role: worker\\n"},
 	]}
-	"factory substrate: workerPoolManifest sets metadata.labels, pronto.dev/node-slot, nested spec.template, and rejects reserved ate.dev labels or unpinned images": {suite: "factory", steps: [
-		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, fy.substrate.workerImage], holds: {
+	"factory substrate: workerPoolManifest sets metadata.labels, the role label, nested spec.template, and rejects reserved ate.dev labels, a wrong role label or unpinned images": {suite: "factory", steps: [
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.implement, fy.substrate.workerImage], holds: {
 			apiVersion: "ate.dev/v1"
 			kind:       "WorkerPool"
 			metadata: {
 				name:      "factory-worker-a"
 				namespace: "pronto-factory"
-				labels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+				labels: {workload: "pronto-factory", "pronto.dev/factory-role": "implement"}
 			}
 			spec: {
 				replicas: 1
 				sandboxClasses: [{name: "gvisor"}]
 				workerImage: fy.substrate.workerImage
 				template: {
-					labels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+					labels: {workload: "pronto-factory", "pronto.dev/factory-role": "implement"}
 					nodeSelector: {"kubernetes.io/hostname": "kind-worker"}
 					resources: {
 						requests: {cpu: "250m", memory: "2Gi"}
@@ -151,25 +213,27 @@ cases: {
 				}
 			}
 		}},
-		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.b, fy.substrate.workerImage], holds: {
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.verify, fy.substrate.workerImage], holds: {
 			metadata: {
 				name: "factory-worker-b"
-				labels: {"pronto.dev/node-slot": "worker-b"}
+				labels: {"pronto.dev/factory-role": "verify"}
 			}
 			spec: template: {
-				labels: {"pronto.dev/node-slot": "worker-b"}
+				labels: {"pronto.dev/factory-role": "verify"}
 				nodeSelector: {"kubernetes.io/hostname": "kind-worker2"}
 			}
 		}},
-		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, "localhost:5001/ateworker-gvisor:latest"], throws: "pinned by @sha256 digest"},
-		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, ""], throws: "spec\\.workerImage is required"},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.implement, "localhost:5001/ateworker-gvisor:latest"], throws: "pinned by @sha256 digest"},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.implement, ""], throws: "spec\\.workerImage is required"},
 		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {"ate.dev/bad": "x"}}, fy.substrate.workerImage], throws: "reserved label key"},
 		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {"foo.ate.dev/bad": "x"}}, fy.substrate.workerImage], throws: "reserved label key"},
+		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {workload: "pronto-factory"}}, fy.substrate.workerImage], throws: "label pronto.dev/factory-role must be the pool's role implement"},
+		{call: "factoryrun.workerPoolManifest", args: [_subBadPoolA & {labels: {"pronto.dev/factory-role": "verify"}}, fy.substrate.workerImage], throws: "label pronto.dev/factory-role must be the pool's role implement"},
 	]}
-	"factory substrate: actorTemplateManifest enforces digest pinning, GOLDEN_SNAPSHOT_MODE_DISABLED, trustBundle, headroom and zero real tokens": {suite: "factory", steps: [
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], holds: {
-			metadata: {atespace: "pronto-factory", name: "factory-actor-a"}
-			workerSelector: matchLabels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}
+	"factory substrate: actorTemplateManifest makes a run's template for a role, selected by the role label, with digest pinning, GOLDEN_SNAPSHOT_MODE_DISABLED, trustBundle, headroom and zero real tokens": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage], holds: {
+			metadata: {atespace: "pronto-factory", name: "fa-\(_subRunId)-implement"}
+			workerSelector: matchLabels: {workload: "pronto-factory", "pronto.dev/factory-role": "implement"}
 			snapshotConfig: {
 				preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
 				goldenSnapshotConfig: {mode: "GOLDEN_SNAPSHOT_MODE_DISABLED"}
@@ -190,84 +254,30 @@ cases: {
 				wakeupProbe: {httpGet: {path: "/readyz", port: 8080}, timeoutSeconds: 30}
 			}]
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.verify, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.b], holds: {
-			metadata: {name: "factory-actor-b"}
-			workerSelector: matchLabels: {"pronto.dev/node-slot": "worker-b"}
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "verify", fy.substrate, fy.substrate.actorImage], holds: {
+			metadata: {name: "fa-\(_subRunId)-verify"}
+			workerSelector: matchLabels: {"pronto.dev/factory-role": "verify"}
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace:    "pronto-factory"
-			trustBundle: fy.substrate.trustBundle
-			actorDefaults: {
-				containerName:      "actor", port:                                     8080, wakeupPath:              "/readyz", wakeupTimeoutSeconds: 30
-				cpuMillicores:      2000, actorMemoryBytes:                            9059696640, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
-				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use"
-				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}]
-			}
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], holds: {
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 9059696640}}, fy.substrate.actorImage], holds: {
 			resources: limits: {cpuMillicores: 2000, memoryBytes: 9059696640}
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, null], holds: {
-			metadata: {name: "factory-actor-a"}
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, null], holds: {
+			metadata: {name: "fa-\(_subRunId)-implement"}
 		}},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor:local", fy.substrate.workerPools.a], throws: "pinned by @sha256 digest"},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace:    "pronto-factory"
-			trustBundle: fy.substrate.trustBundle
-			actorDefaults: {
-				containerName:      "actor", port:                                    8080, wakeupPath:              "/readyz", wakeupTimeoutSeconds: 30
-				cpuMillicores:      2000, actorMemoryBytes:                           3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
-				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED", placeholderToken: "placeholder-do-not-use"
-				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}]
-			}
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "GOLDEN_SNAPSHOT_MODE_DISABLED"
-		},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace: "pronto-factory"
-			trustBundle: {volumeName: "system-info", mountPath: "/run/ate", path: "tb.pem", names: ["system-roots.ate.dev"]}
-											actorDefaults: fy.substrate.actorDefaults
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "egress-mitm.ate.dev"
-		},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace:    "pronto-factory"
-			trustBundle: fy.substrate.trustBundle
-			actorDefaults: {
-				containerName:      "actor", port:                                     8080, wakeupPath:              "/readyz", wakeupTimeoutSeconds: 30
-				cpuMillicores:      2000, actorMemoryBytes:                            9059696641, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
-				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use"
-				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "placeholder-do-not-use"}]
-			}
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "exceeds headroom ceiling"
-		},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace:    "pronto-factory"
-			trustBundle: fy.substrate.trustBundle
-			actorDefaults: {
-				containerName:      "actor", port:                                     8080, wakeupPath:              "/readyz", wakeupTimeoutSeconds: 30
-				cpuMillicores:      2000, actorMemoryBytes:                            3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
-				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use"
-				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "sk-ant-oat01-fakeTestToken1234567890"}]
-			}
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "refused real Anthropic token"
-		},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, {
-			atespace:    "pronto-factory"
-			trustBundle: fy.substrate.trustBundle
-			actorDefaults: {
-				containerName:      "actor", port:                                     8080, wakeupPath:              "/readyz", wakeupTimeoutSeconds: 30
-				cpuMillicores:      2000, actorMemoryBytes:                            3758096384, preferredFidelity: "SNAPSHOT_FIDELITY_MEMORY"
-				goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_DISABLED", placeholderToken: "placeholder-do-not-use"
-				env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}]
-			}
-		}, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "must be placeholder-do-not-use"
-		},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, "localhost:5001/pronto-factory-actor:local"], throws: "pinned by @sha256 digest"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {goldenSnapshotMode: "GOLDEN_SNAPSHOT_MODE_ENABLED"}}, fy.substrate.actorImage], throws: "GOLDEN_SNAPSHOT_MODE_DISABLED"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", {atespace: "pronto-factory", actorTemplates: fy.substrate.actorTemplates, workerPools: fy.substrate.workerPools, actors: _subOkActors, actorDefaults: fy.substrate.actorDefaults, trustBundle: {volumeName: "system-info", mountPath: "/run/ate", path: "tb.pem", names: ["system-roots.ate.dev"]}}, fy.substrate.actorImage], throws: "egress-mitm.ate.dev"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {actorMemoryBytes: 9059696641}}, fy.substrate.actorImage], throws: "exceeds headroom ceiling"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "sk-ant-oat01-fakeTestToken1234567890"}]}}, fy.substrate.actorImage], throws: "refused real Anthropic token"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {actors: _subOkActors, actorDefaults: _subOkDefaults & {env: [{name: "CLAUDE_CODE_OAUTH_TOKEN", value: "wrong-placeholder"}]}}, fy.substrate.actorImage], throws: "must be placeholder-do-not-use"},
 	]}
 	"factory substrate: an image ref must be on the in-cluster registry host and carry a digest": {suite: "factory", steps: [
 		{call: "factoryrun.assertRegistryRef", args: [fy.substrate.actorImage, fy.substrate.registry], expect: fy.substrate.actorImage, why: "the committed ref"},
 		{call: "factoryrun.assertRegistryRef", args: ["localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.registry], throws: "must start with localhost:30500/"},
 		{call: "factoryrun.assertRegistryRef", args: ["localhost:30500/pronto-factory-actor:local", fy.substrate.registry], throws: "must carry @sha256"},
 		{call: "factoryrun.assertRegistryRef", args: ["ghcr.io/x/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.registry], throws: "must start with localhost:30500/"},
-		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.a, "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"], throws: "in-cluster registry"},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0", fy.substrate.workerPools.a], throws: "in-cluster registry"},
+		{call: "factoryrun.workerPoolManifest", args: [fy.substrate.workerPools.implement, "localhost:5001/ateworker-gvisor@sha256:66e39b83242e0de5e884ff2e908409359fb21e83bcb3085fff0b10d1e3a68182"], throws: "in-cluster registry"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, "localhost:5001/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"], throws: "in-cluster registry"},
 	]}
 	"factory substrate: the registry is one replica on a PVC behind a NodePort, non-root, with no hostPath": {suite: "factory", steps: [
 		{call: "factoryrun.registryManifests", args: [fy.substrate.registry]},
@@ -325,30 +335,119 @@ cases: {
 		{call: "factoryrun.ateletRegistryPatch", args: [_ateletDs & {spec: template: spec: containers: [{args: ["--localhost-registry-replacement=factory-registry.pronto-factory-registry.svc:5000"]}]}, fy.substrate.registry], expect: {changed: false, patch: []}, why: "idempotent"},
 		{call: "factoryrun.ateletRegistryPatch", args: [{spec: template: spec: containers: [{name: "other"}]}, fy.substrate.registry], throws: "has no container atelet"},
 	]}
-	"factory substrate: up applies the registry before the pools and actor templates that pull from it": {suite: "factory", steps: [
-		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "actor-templates", "meter"]},
-		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "worker-pools", "actor-templates", "meter"], why: "no registry block, none applied"},
+	"factory substrate: up applies the registry before the pools that pull from it, and makes no actor template (a run makes its own)": {suite: "factory", steps: [
+		{call: "factoryrun.upOrder", args: [fy.substrate], expect: ["namespace", "registry", "atelet-registry", "worker-pools", "meter"]},
+		{call: "factoryrun.upOrder", args: [{}], expect: ["namespace", "worker-pools", "meter"], why: "no registry block, none applied"},
 	]}
-	"factory substrate: an existing actor template is kept only when every field the manifest sets is unchanged": {suite: "factory", steps: [
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl], expect: null, why: "same"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {containers: [{image: "x@sha256:2"}]}, _subTpl], expect: "containers[0].image", why: "image differs"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {resources: limits: memoryBytes: 8589934592}, _subTpl], expect: "resources.limits.memoryBytes", why: "memoryBytes differs"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {metadata: {uid: "u1", resourceVersion: "9"}, status: {phase: "Ready"}}], expect: null, why: "server-only fields differ"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl, _subTpl & {resources: limits: memoryBytes: "4294967296"}], expect: null, why: "int64 printed as a string"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "B", value: "2"}, {name: "A", value: "1"}]}]}], expect: "containers[0].env[0].name", why: "a reordered env"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "2"}]}]}, _subEnv & {containers: [{env: [{name: "A", value: "1"}, {name: "B", value: "3"}]}]}], expect: "containers[0].env[1].value", why: "a nested array element differs"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1", b: "2"}}], expect: "workerSelector.matchLabels.b", why: "an extra key in an owned map"},
-		{call: "factoryrun.actorTemplateDiff", args: [_subTpl & {workerSelector: matchLabels: {a: "1"}}, _subTpl & {workerSelector: matchLabels: {a: "1"}, extra: {k: "v"}}], expect: null, why: "a server-added top-level field"},
+	"factory substrate: two runs get distinct template names, one per role, that name the run and the role": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateName", args: [_subRunId, "implement"], expect: "fa-\(_subRunId)-implement"},
+		{call: "factoryrun.actorTemplateName", args: [_subRunId, "verify"], expect: "fa-\(_subRunId)-verify"},
+		{call: "factoryrun.actorTemplateName", args: [_subRunId2, "implement"], expect: "fa-\(_subRunId2)-implement", why: "another run, another name: never reused"},
+		{call: "factoryrun.actorTemplateName", args: [_subRunId2, "verify"], expect: "fa-\(_subRunId2)-verify"},
+		{call: "factoryrun.actorTemplateName", args: ["short", "implement"], throws: "invalid run id"},
+		{call: "factoryrun.actorTemplateName", args: [_subRunId, "ghost"], throws: "unknown role ghost"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId2, "implement", fy.substrate, null], holds: {metadata: {name: "fa-\(_subRunId2)-implement"}}, why: "the manifest carries the run's name"},
+		{call: "factoryrun.parseActorTemplateName", args: ["fa-\(_subRunId)-verify"], expect: {runId: _subRunId, role: "verify"}},
+		{call: "factoryrun.parseActorTemplateName", args: ["fa-\(_subRunId)-implement"], expect: {runId: _subRunId, role: "implement"}},
+		{call: "factoryrun.parseActorTemplateName", args: ["factory-actor-a"], expect: null, why: "the old global template is no run's"},
+		{call: "factoryrun.parseActorTemplateName", args: ["fa-\(_subRunId)-ghost"], expect: null},
+		{call: "factoryrun.parseActorTemplateName", args: ["fa--verify"], expect: null},
 	]}
-	"factory substrate: a template with live actors is never recreated": {suite: "factory", steps: [
-		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", []], expect: null, why: "no actors"},
-		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", [{metadata: name: "fb-1"}]], throws: "factory-actor-a differs at resources.limits.memoryBytes but actors are live \\(fb-1\\)"},
-		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {}], expect: null, why: "what `ate get actors -o json` prints for none"},
-		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {actors: [{metadata: name: "fa-2"}]}], throws: "actors are live \\(fa-2\\)"},
-		{call: "factoryrun.assertNoLiveActors", args: ["factory-actor-a", "resources.limits.memoryBytes", {list: []}], throws: "unknown shape", why: "an unknown shape fails closed"},
+	"factory substrate: admitByCapacity admits a run only with a free worker in each role's pool, counted from the live actors": {suite: "factory", steps: [
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {}], expect: {action: "admit", admitted: true, roles: {implement: {replicas: 1, used: 0, free: 1}, verify: {replicas: 1, used: 0, free: 1}}, reasons: []}, why: "`ate get actors` prints {} for none"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, []], holds: {action: "admit"}, why: "a bare empty list"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive]}], holds: {action: "refuse", admitted: false, roles: {implement: {used: 1, free: 0}, verify: {used: 0, free: 1}}, reasons: ["no free implement worker (1 of 1 in use)"]}, why: "no wait budget: refused"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive]}, {maxWaitMin: 180}], holds: {action: "wait", admitted: false, reasons: ["no free implement worker (1 of 1 in use)"]}},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive]}, {maxWaitMin: 180, waitedMs: 10799000}], holds: {action: "wait"}, why: "one second of the budget left"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive]}, {maxWaitMin: 180, waitedMs: 10800000}], holds: {action: "refuse"}, why: "the budget is spent: refused"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subVerifyLive]}, {maxWaitMin: 1}], holds: {action: "wait", reasons: ["no free verify worker (1 of 1 in use)"]}, why: "the verify pool alone is full"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive, _subVerifyLive]}, {maxWaitMin: 1}], holds: {action: "wait", reasons: ["no free implement worker (1 of 1 in use)", "no free verify worker (1 of 1 in use)"]}, why: "another run holds both"},
+		{call: "factoryrun.admitByCapacity", args: [_subTwoImpl, {actors: [_subImplLive]}], holds: {action: "admit", roles: {implement: {replicas: 2, used: 1, free: 1}}}, why: "replicas come from the pool: a second worker takes a second run"},
+		{call: "factoryrun.admitByCapacity", args: [_subTwoImpl, {actors: [_subImplLive, _subImplLive2]}], holds: {action: "refuse", roles: {implement: {used: 2, free: 0}}}},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [{actorTemplate: {name: "factory-actor-a"}, metadata: {name: "old"}}]}, {maxWaitMin: 1}], holds: {action: "wait", roles: {implement: {used: 1}, verify: {used: 1}}}, why: "an actor of no run's template could be either role: it takes a worker of each (fails closed)"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {list: []}], throws: "unknown shape", why: "an unreadable list is never read as no actors"},
+		{call: "factoryrun.admitByCapacity", args: [{verify: fy.substrate.workerPools.verify}, {}, {maxWaitMin: 180}], holds: {action: "refuse", reasons: ["no implement worker pool with a replica"]}, why: "no pool for a role will never have a worker: refused at once, not waited for"},
+		{call: "factoryrun.admitByCapacity", args: [{implement: {name: "factory-worker-a", role: "implement", replicas: 0}, verify: fy.substrate.workerPools.verify}, {}, {maxWaitMin: 180}], holds: {action: "refuse"}},
+		{call: "factoryrun.actorRole", args: [_subImplLive], expect: "implement"},
+		{call: "factoryrun.actorRole", args: [_subVerifyLive], expect: "verify"},
+		{call: "factoryrun.actorRole", args: [{actorTemplate: {name: "factory-actor-a"}}], expect: null},
+		{call: "factoryrun.actorRole", args: [{}], expect: null},
 	]}
-	"factory substrate: an actor whose slot has no worker pool is refused": {suite: "factory", steps: [
-		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-z", workerSelector: {}}, fy.substrate, fy.substrate.actorImage, null], throws: "no worker pool for slot worker-z"},
+	"factory substrate: the sweep deletes only old per-run templates of runs with no active attempt at the meter": {suite: "factory", steps: [
+		{call: "factoryrun.staleRunTemplates", args: [[
+			{name: "fa-\(_subRunId)-implement", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "fa-\(_subRunId)-verify", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "fa-22222222-2222-4333-8444-555555555555-implement", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "fa-22222222-2222-4333-8444-555555555555-verify", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "fa-33333333-2222-4333-8444-555555555555-implement", createdAt: "2026-12-10T11:55:00Z"},
+			{name: "factory-actor-a", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "fa-44444444-2222-4333-8444-555555555555-verify", createdAt: "not a date"},
+		], [_subRunId], 1796900400000], expect: ["22222222-2222-4333-8444-555555555555"], why: "now is 2026-12-10T12:00:00Z: the first run's attempt is active, the third is under the 10 min grace, the old global template is not a run's, the last has no readable age; a run with two templates is listed once"},
+		{call: "factoryrun.staleRunTemplates", args: [[{name: "fa-\(_subRunId)-verify", createdAt: "2026-12-10T10:00:00Z"}], [], 1796900400000], expect: [_subRunId], why: "no active attempt, past the grace: stale"},
+		{call: "factoryrun.staleRunTemplates", args: [[{name: "fa-\(_subRunId)-verify", createdAt: "2026-12-10T10:00:00Z"}, {name: "fa-\(_subRunId)-implement", createdAt: "2026-12-10T10:00:00Z"}], [_subRunId], 1796900400000], expect: [], why: "a run between its two actors has no actor at all, but its attempt is active: its templates are never swept"},
+		{call: "factoryrun.staleRunKeys", args: [[{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"}], [_subRunId], 1796900400000], expect: [], why: "the same for its run key"},
+	]}
+	"factory substrate: the meter's active attempts say which runs are live, and an answer that is not a list says nothing": {suite: "factory", steps: [
+		{call: "factoryrun.activeRunIdsOf", args: [{attempts: [{runId: "run-a", active: true}, {runId: "run-b", active: false}, {runId: "run-c", active: true}]}], expect: ["run-a", "run-c"]},
+		{call: "factoryrun.activeRunIdsOf", args: [{attempts: []}], expect: []},
+		{call: "factoryrun.activeRunIdsOf", args: [{}], throws: "unknown shape", why: "no answer is never 'no run is live': the sweep does not run"},
+		{call: "factoryrun.activeRunIdsOf", args: [null], throws: "unknown shape"},
+	]}
+	"factory substrate: a template already gone at teardown is not a leak, in the delete's form and the get's, for that name only": {suite: "factory", steps: [
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: true}, "fa-x-verify"], expect: true},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "Warning: no --token-file given\nError: failed to delete actor template: rpc error: code = NotFound desc = ActorTemplate pronto-factory/fa-x-verify not found\ntime=\"2026-12-10T23:27:27-03:00\" level=fatal msg=\"exit status 1\"\n"}, "fa-x-verify"], expect: true, why: "live delete form"},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "Error: failed to get actor template \"fa-x-verify\": rpc error: code = NotFound desc = ActorTemplate pronto-factory/fa-x-verify not found\n"}, "fa-x-verify"], expect: true, why: "live get form"},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "Error: failed to delete actor template: rpc error: code = NotFound desc = ActorTemplate pronto-factory/fa-y-verify not found\n"}, "fa-x-verify"], expect: false, why: "another template's NotFound says nothing of this one"},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "Error: failed to delete actor template: rpc error: code = FailedPrecondition desc = ActorTemplate pronto-factory/fa-x-verify has live actors\n"}, "fa-x-verify"], expect: false, why: "any other error is a leak"},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "Error: rpc error: code = NotFound desc = Actor pronto-factory/fa-x-verify not found\n"}, "fa-x-verify"], expect: false, why: "an Actor's NotFound is not a template's"},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: ""}, "fa-x-verify"], expect: false},
+		{call: "factoryrun.templateDeleteSucceeded", args: [{ok: false, stderr: "NotFound"}, ""], expect: false},
+	]}
+	"factory substrate: two runs let through for one free worker meet at the resume: one is given it, the other waits and then fails when the wait is spent": {suite: "factory", steps: [
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {}], holds: {action: "admit"}, why: "run A looks: one free implement worker"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {}], holds: {action: "admit"}, why: "run B looks at the same moment: the count alone admits both (it is a look, not a reservation)"},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 0], holds: {action: "wait"}, why: "run B's resume is refused by ate, which gave the worker to A: B waits"},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 3599000], holds: {action: "wait"}},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = ResourceExhausted desc = no worker has room for the actor\n", 3600000], holds: {action: "fail"}, why: "resumeWaitMin spent"},
+		{call: "factoryrun.resumeStep", args: ["Error: failed to resume actor: rpc error: code = NotFound desc = Actor pronto-factory/x not found\n", 0], holds: {action: "fail"}, why: "any other refusal fails at once"},
+		{call: "factoryrun.resumeStep", args: ["", 0], holds: {action: "fail"}},
+		{call: "factoryrun.noWorkerRoom", args: ["code = ResourceExhausted desc = no worker has room for the actor"], expect: true},
+		{call: "factoryrun.noWorkerRoom", args: ["code = ResourceExhausted desc = quota"], expect: false},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subVerifyLive]}, {roles: ["verify"], maxWaitMin: 60}], holds: {action: "wait", reasons: ["no free verify worker (1 of 1 in use)"]}, why: "before Actor 2 is made the verify pool is waited for, with the verify role alone"},
+		{call: "factoryrun.admitByCapacity", args: [fy.substrate.workerPools, {actors: [_subImplLive]}, {roles: ["verify"], maxWaitMin: 60}], holds: {action: "admit"}, why: "an implement actor does not hold a verify worker"},
+	]}
+	"factory substrate: a cluster configured by another version is found by its pools and templates": {suite: "factory", steps: [
+		{call: "factoryrun.clusterConfigDrift", args: [_subLivePools, []], expect: []},
+		{call: "factoryrun.clusterConfigDrift", args: [_subLivePools, ["fa-\(_subRunId)-verify"]], expect: [], why: "a per-run template is not a leftover"},
+		{call: "factoryrun.clusterConfigDrift", args: [_subLivePools, ["factory-actor-a", "other"]], expect: ["global ActorTemplate factory-actor-a left by an earlier version"]},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [
+			_subLivePool & {_p: {name: "factory-worker-a", replicas: 1, nodeName: "kind-worker", labels: {workload: "pronto-factory", "pronto.dev/node-slot": "worker-a"}}},
+			_subLivePool & {_p: fy.substrate.workerPools.verify},
+		]}, []], expect: ["WorkerPool factory-worker-a: template labels differ (want {\"pronto.dev/factory-role\":\"implement\",\"workload\":\"pronto-factory\"})"], why: "the old node-slot label"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [
+			_subLivePool & {_p: fy.substrate.workerPools.implement},
+			_subLivePool & {_p: {name: "factory-worker-b", replicas: 1, nodeName: "kind-worker", labels: fy.substrate.workerPools.verify.labels}},
+		]}, []], expect: ["WorkerPool factory-worker-b: nodeSelector differs (want {\"kubernetes.io/hostname\":\"kind-worker2\"})"], why: "both roles on one node"},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [
+			_subLivePool & {_p: {name: "factory-worker-a", replicas: 3, nodeName: "kind-worker", labels: fy.substrate.workerPools.implement.labels}},
+			_subLivePool & {_p: fy.substrate.workerPools.verify},
+		]}, []], expect: ["WorkerPool factory-worker-a: replicas 3, want 1"]},
+		{call: "factoryrun.clusterConfigDrift", args: [{items: [_subLivePool & {_p: fy.substrate.workerPools.verify}]}, []], expect: ["WorkerPool factory-worker-a does not exist"]},
+		{call: "factoryrun.clusterConfigDrift", args: [{}, []], expect: ["WorkerPool factory-worker-a does not exist", "WorkerPool factory-worker-b does not exist"], why: "nothing readable is drift, never ok"},
+	]}
+	"factory substrate: a resumed actor must be on its role's pool and node, and a missing answer fails closed": {suite: "factory", steps: [
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: [_subResumed & {_nm: "fa-1", _node: "kind-worker", _pool: "factory-worker-a"}]}, "fa-1", "implement"], expect: null},
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: [_subResumed & {_nm: "fb-1", _node: "kind-worker2", _pool: "factory-worker-b"}]}, "fb-1", "verify"], expect: null},
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: [_subResumed & {_nm: "fb-1", _node: "kind-worker", _pool: "factory-worker-b"}]}, "fb-1", "verify"], expect: "actor fb-1 (verify) runs on node kind-worker, not kind-worker2", why: "the verify actor on the implement node"},
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: [_subResumed & {_nm: "fb-1", _node: "kind-worker2", _pool: "factory-worker-a"}]}, "fb-1", "verify"], expect: "actor fb-1 (verify) runs in pool factory-worker-a, not factory-worker-b"},
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: [{metadata: name: "fb-1", status: state: "ACTOR_STATE_SUSPENDED"}]}, "fb-1", "verify"], expect: "actor fb-1 reports no worker assignment"},
+		{call: "factoryrun.actorPlacementProblem", args: [{}, "fb-1", "verify"], expect: "actor fb-1 is not listed"},
+		{call: "factoryrun.actorPlacementProblem", args: [{actors: []}, "fb-1", "ghost"], expect: "no worker pool for role ghost"},
+	]}
+	"factory substrate: a role with no worker pool, or one that is not a role, gets no template": {suite: "factory", steps: [
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", {atespace: fy.substrate.atespace, trustBundle: fy.substrate.trustBundle, registry: fy.substrate.registry, actorTemplates: fy.substrate.actorTemplates, workerPools: {}, actors: _subOkActors, actorDefaults: _subOkDefaults}, fy.substrate.actorImage], throws: "no worker pool for role implement"},
+		{call: "factoryrun.poolOfRole", args: ["verify"], holds: {name: "factory-worker-b", role: "verify"}},
+		{call: "factoryrun.poolOfRole", args: ["ghost"], expect: null},
 	]}
 	"factory substrate: the egress policy is one http rule to the meter's relay port, with the run's key injected in place of the placeholder": {suite: "factory", steps: [
 		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId}], holds: {
@@ -429,18 +528,18 @@ cases: {
 		{call: "factoryrun.meterPoll", args: [5, null], expect: {failures: 6, stop: "stopped by the controller: the meter did not answer 6 polls in a row"}, why: "pollFailLimit 6: fail closed"},
 		{call: "factoryrun.meterPoll", args: [5, {stopped: true, stopReason: "cap: attempt"}], expect: {failures: 0, stop: "stopped by the meter: cap: attempt"}},
 	]}
-	"factory substrate: the sweep deletes only old run-key Secrets with no live actor": {suite: "factory", steps: [
+	"factory substrate: the sweep deletes only old run-key Secrets of runs with no active attempt": {suite: "factory", steps: [
 		{call: "factoryrun.runShortId", args: [_subRunId], expect: "11111111"},
 		{call: "factoryrun.staleRunKeys", args: [[
-																		{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"},
-																		{name: "runkey-22222222-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
-																		{name: "runkey-33333333-2222-4333-8444-555555555555", createdAt: "2026-12-10T11:55:00Z"},
-																		{name: "other-44444444-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
-																		{name: "runkey-bad", createdAt: "2026-12-10T10:00:00Z"},
-																		{name: "runkey-55555555-2222-4333-8444-555555555555", createdAt: "not a date"},
-		], ["fa-pronto-1-11111111", "fb-pronto-1-11111111"], 1796900400000], expect: ["22222222-2222-4333-8444-555555555555"], why: "now is 2026-12-10T12:00:00Z: the first has its actors, the third is under the 10 min grace, the rest are not run keys or have no readable age"
+			{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "runkey-22222222-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "runkey-33333333-2222-4333-8444-555555555555", createdAt: "2026-12-10T11:55:00Z"},
+			{name: "other-44444444-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "runkey-bad", createdAt: "2026-12-10T10:00:00Z"},
+			{name: "runkey-55555555-2222-4333-8444-555555555555", createdAt: "not a date"},
+		], [_subRunId], 1796900400000], expect: ["22222222-2222-4333-8444-555555555555"], why: "now is 2026-12-10T12:00:00Z: the first run's attempt is active, the third is under the 10 min grace, the rest are not run keys or have no readable age"
 		},
-		{call: "factoryrun.staleRunKeys", args: [[{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"}], [], 1796900400000], expect: [_subRunId], why: "no actor left: stale"},
+		{call: "factoryrun.staleRunKeys", args: [[{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"}], [], 1796900400000], expect: [_subRunId], why: "no active attempt: stale"},
 	]}
 	"factory substrate: a run the meter stopped is a budget stop, read from its state": {suite: "factory", steps: [
 		{call: "factoryrun.meterStopReason", args: [{stopped: false, stopReason: null}], expect: null},
@@ -450,14 +549,15 @@ cases: {
 		{call: "factoryrun.meterFigures", args: [{runId: "x", stopped: true, stopReason: "cap: issue", settled: {attempt: 0.2, issue: 0.5, week: 1}, inflight: {attempt: 0, issue: 0, week: 0}, calls: 3, ratelimit: {a: 1}}], expect: {stopped: true, stopReason: "cap: issue", settled: {attempt: 0.2, issue: 0.5, week: 1}, inflight: {attempt: 0, issue: 0, week: 0}, calls: 3}},
 	]}
 	"factory substrate: only the implement template carries the meter route, and no template names the model API": {suite: "factory", steps: [
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a]},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage]},
 		{call: "factoryrun.json", args: ["$"], matches: "\"name\":\"ANTHROPIC_BASE_URL\",\"value\":\"http://factory-meter\\.pronto-factory\\.svc\\.cluster\\.local\"", why: "plain http to the relay's port 80"},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a]},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage]},
 		{call: "factoryrun.json", args: ["$"], matches: "CLAUDE_CODE_OAUTH_TOKEN[^}]*placeholder-do-not-use", why: "the placeholder token stays: the run key replaces it on the way"},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.verify, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.b]},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "verify", fy.substrate, fy.substrate.actorImage]},
 		{call: "factoryrun.json", args: ["$"], matches: "^((?!ANTHROPIC_BASE_URL).)*$", why: "the verify actor has no route to name"},
-		{call: "factoryrun.actorTemplateManifest", args: [fy.substrate.actors.implement, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], matches: "^((?!api\\.anthropic\\.com).)*$"},
-		{call: "factoryrun.actorTemplateManifest", args: [{templateName: "t", workerSlot: "worker-a", workerSelector: {}, env: [{name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com"}]}, fy.substrate, fy.substrate.actorImage, fy.substrate.workerPools.a], throws: "reach Claude only through the meter"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate, fy.substrate.actorImage], matches: "^((?!api\\.anthropic\\.com).)*$"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", fy.substrate & {isolation: fy.substrate.isolation}, fy.substrate.actorImage], matches: "^((?!api\\.anthropic\\.com).)*$"},
+		{call: "factoryrun.actorTemplateManifest", args: [_subRunId, "implement", _subTplBase & {isolation: fy.substrate.isolation, actors: {implement: {role: "implement", injectCredential: true, env: [{name: "ANTHROPIC_BASE_URL", value: "https://api.anthropic.com"}]}, verify: _subOkActors.verify}, actorDefaults: _subOkDefaults}, fy.substrate.actorImage], throws: "reach Claude only through the meter"},
 	]}
 	"factory substrate: the credential provider's namespace policy allows the run-key namespace and no other": {suite: "factory", steps: [
 		{call: "factoryrun.namespacePolicyConfigMap", args: [], holds: {
@@ -488,22 +588,22 @@ cases: {
 			meetsMinWorkers: false
 		}},
 	]}
-	"factory substrate: planMultiNodeActors places Actor 1 and Actor 2 on distinct Ready worker nodes": {suite: "factory", steps: [
+	"factory substrate: planMultiNodeActors puts the implement and verify pools on distinct Ready worker nodes, never the same one": {suite: "factory", steps: [
 		{call: "factoryrun.planMultiNodeActors", args: [{readyWorkerNames: ["kind-worker", "kind-worker2"]}], holds: {
 			valid:  true
 			reason: null
 			implement: {
-				templateName:     "factory-actor-a"
 				poolName:         "factory-worker-a"
 				nodeName:         "kind-worker"
-				slot:             "worker-a"
+				role:             "implement"
+				replicas:         1
 				injectCredential: true
 			}
 			verify: {
-				templateName:     "factory-actor-b"
 				poolName:         "factory-worker-b"
 				nodeName:         "kind-worker2"
-				slot:             "worker-b"
+				role:             "verify"
+				replicas:         1
 				injectCredential: false
 			}
 		}},
@@ -511,8 +611,16 @@ cases: {
 		{call: "factoryrun.planMultiNodeActors", args: [{readyWorkerNames: ["kind-worker", "kind-worker3"]}], holds: {valid: false, implement: null, verify: null}},
 		{call: "factoryrun.planMultiNodeActors", args: [
 			{readyWorkerNames: ["kind-worker", "kind-worker2"]},
-			{a: fy.substrate.workerPools.a, b: fy.substrate.workerPools.a},
-		], holds: {valid: false, implement: null, verify: null}},
+			{implement: fy.substrate.workerPools.implement, verify: {name: "factory-worker-b", role: "verify", replicas: 1, nodeName: "kind-worker"}},
+		], holds: {valid: false, reason: "implement and verify actors must resolve to distinct worker pools/nodes", implement: null, verify: null}, why: "both roles on one node"},
+		{call: "factoryrun.planMultiNodeActors", args: [
+			{readyWorkerNames: ["kind-worker", "kind-worker2"]},
+			{implement: fy.substrate.workerPools.implement, verify: fy.substrate.workerPools.implement},
+		], holds: {valid: false, implement: null, verify: null}, why: "one pool for both roles"},
+		{call: "factoryrun.planMultiNodeActors", args: [
+			{readyWorkerNames: ["kind-worker", "kind-worker2"]},
+			{implement: fy.substrate.workerPools.implement},
+		], holds: {valid: false, implement: null, verify: null}, why: "a role with no pool"},
 	]}
 	"factory substrate: evaluateIsolationProbes enforces non-root, gVisor, placeholder env, the model API refused and blocked egress": {suite: "factory", steps: [
 		{call: "factoryrun.evaluateIsolationProbes", args: [_subValidProbe], holds: {passed: true, failures: []}},

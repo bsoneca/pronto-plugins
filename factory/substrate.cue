@@ -67,14 +67,17 @@ import "strings"
 	minReadyWorkers:          int & >=2
 }
 
+// A WorkerPool: one per role, selected by the role label (`pronto.dev/factory-role`), never by a node name. `nodeName` only pins the pool's pods
+// so the two roles never share a node (the ate WorkerPool template has no pod anti-affinity); `replicas` is how many actors of the role can run at once.
 #SubstratePool: {
 	name:         string & =~"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" & strings.MaxRunes(63)
 	namespace:    string & =~"^[a-z0-9-]+$"
-	slot:         string & =~"^[a-z0-9-]+$"
+	role:         "implement" | "verify"
 	nodeName:     string & =~"^[a-z0-9-]+$"
 	replicas:     #PositiveInt
 	sandboxClass: "gvisor"
 	labels: {[#K8sLabelKey]: string}
+	labels: "pronto.dev/factory-role": role
 	requestsCpu:         string
 	requestsMemory:      string
 	requestsGiB:         #PositiveInt
@@ -88,14 +91,10 @@ import "strings"
 	value: string & !~"sk-ant-(oat|api)"
 }
 
+// What a role's actors are. Its ActorTemplate is made per run (`actorTemplates`) and selects the role's pool by that pool's labels.
 #SubstrateActorTemplate: {
-	templateName:     string & =~"^[a-z0-9-]+$"
-	namePrefix:       string & =~"^[a-z0-9-]+$"
 	role:             "implement" | "verify"
-	workerSlot:       string & =~"^[a-z0-9-]+$"
-	nodeName:         string & =~"^[a-z0-9-]+$"
 	injectCredential: bool
-	workerSelector: {[#K8sLabelKey]: string}
 	// Env this role adds to the shared `actorDefaults.env`: the implement actor's Claude route (PRONTO-3361).
 	env: [...#EnvPair]
 }
@@ -111,11 +110,6 @@ import "strings"
 
 #Substrate: {
 	vm:               #SubstrateVm
-	admit:            #AdmitConfig
-	evict:            #EvictConfig
-	cueMemGB:         #PositiveInt
-	slotWeight:       #PositiveInt
-	macMemGiB:        #PositiveInt
 	systemReserveMiB: #PositiveInt
 	kind:             #SubstrateKind
 
@@ -173,8 +167,30 @@ import "strings"
 	actorImage:  #ImageDigestRef & strings.HasPrefix(registry.pull+"/")
 
 	workerPools: {
-		a: #SubstratePool
-		b: #SubstratePool
+		implement: #SubstratePool & {role: "implement"}
+		verify:    #SubstratePool & {role: "verify"}
+	}
+
+	// Per-run ActorTemplates (PRONTO-3374): a run's are named `<prefix>-<runId>-<role>` (run ids are UUIDs, so a name is never reused: atenet caches
+	// policies for 10 s), created with the run and deleted at its teardown on every exit path; a sweep removes the ones a dead controller left.
+	actorTemplates: {
+		prefix: string & =~"^[a-z0-9-]+$"
+		// The global templates earlier versions kept: a cluster that still has one was set up by another version, and a run is refused until it is gone.
+		legacy: [...string & =~"^[a-z0-9-]+$"]
+	}
+
+	// Admission by the cluster's own capacity (PRONTO-3374): a run starts when its role pools have a free worker for each actor, counted from the live actors
+	// against `workerPools.<role>.replicas`. With none free it waits (`pollMs` between looks, `maxWaitMin` in all, the slot-wait budget) and then refuses.
+	// The count is a look, not a reservation: the reservation is ate's own `resume` (a worker with room is taken atomically, or it answers
+	// ResourceExhausted), so a run that lost the race waits to resume for up to `resumeWaitMin`, looking every `resumePollMs`. The same wait guards
+	// Actor 2 (created after Claude's paid work). A failed list is tried `listRetries` times, `listRetryMs` apart.
+	admission: {
+		pollMs:        int & >=1000
+		maxWaitMin:    int & >=0
+		resumeWaitMin: int & >=0
+		resumePollMs:  int & >=1000
+		listRetries:   int & >=1
+		listRetryMs:   int & >=100
 	}
 
 	actorDefaults: {
@@ -244,12 +260,9 @@ import "strings"
 	}
 
 	// Cross-field invariants.
-	_evictBelowMem:  (evict.freeMemBelow < admit.freeMemMin) & true
-	_evictAboveSwp:  (evict.swapAboveGB > admit.swapMaxGB) & true
-	_poolsFitVmMem:  ((workerPools.a.requestsGiB + workerPools.b.requestsGiB) < vm.memoryGiB) & true
-	_distinctNodes:  (workerPools.a.nodeName != workerPools.b.nodeName) & true
-	_distinctSlots:  (workerPools.a.slot != workerPools.b.slot) & true
-	_distinctActors: (actors.implement.workerSlot != actors.verify.workerSlot) & true
+	_poolsFitVmMem:  ((workerPools.implement.requestsGiB*workerPools.implement.replicas + workerPools.verify.requestsGiB*workerPools.verify.replicas) < vm.memoryGiB) & true
+	_distinctNodes:  (workerPools.implement.nodeName != workerPools.verify.nodeName) & true
+	_distinctPools:  (workerPools.implement.name != workerPools.verify.name) & true
 	_actor1Cred:     (actors.implement.injectCredential == true) & true
 	// The run-key Secrets live apart from the Claude and GitHub Secrets, which no actor's `ate-secret://` URI can then name.
 	_runKeysNotClaude: (runKeys.namespace != secret.namespace) & true
@@ -257,10 +270,9 @@ import "strings"
 	// No actor is told the model API's host: the implement actor's Claude route is the meter's, over plain http.
 	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.directHost)}])
 	_actor2NoCred:      (actors.verify.injectCredential == false) & true
-	_cueFitsBesideVm:   (cueMemGB+vm.memoryGiB <= macMemGiB/2) & true
-	_poolLimitsFitVm:   (workerPools.a.poolMemoryLimitsMiB+workerPools.b.poolMemoryLimitsMiB+systemReserveMiB <= vm.memoryGiB*1024) & true
-	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.a.poolMemoryLimitsMiB-64)*1024*1024) & true
-	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.b.poolMemoryLimitsMiB-64)*1024*1024) & true
+	_poolLimitsFitVm:   (workerPools.implement.poolMemoryLimitsMiB*workerPools.implement.replicas+workerPools.verify.poolMemoryLimitsMiB*workerPools.verify.replicas+systemReserveMiB <= vm.memoryGiB*1024) & true
+	_actorMemHeadroomA: (actorDefaults.actorMemoryBytes <= (workerPools.implement.poolMemoryLimitsMiB-64)*1024*1024) & true
+	_actorMemHeadroomB: (actorDefaults.actorMemoryBytes <= (workerPools.verify.poolMemoryLimitsMiB-64)*1024*1024) & true
 }
 
 _trustPemPath: "/run/ate/egress-trust-bundle/trust-bundle.pem"
@@ -276,18 +288,6 @@ substrate: #Substrate & {
 		runtime:   "docker"
 		mountDir:  "empty-ro"
 	}
-	admit: {
-		freeMemMin: 0.35
-		swapMaxGB:  4
-	}
-	evict: {
-		freeMemBelow: 0.15
-		swapAboveGB:  8
-		forSeconds:   60
-	}
-	cueMemGB:         40
-	slotWeight:       2
-	macMemGiB:        128
 	systemReserveMiB: 4096
 
 	kind: {
@@ -380,16 +380,14 @@ substrate: #Substrate & {
 	actorImage:  "localhost:30500/pronto-factory-actor@sha256:670f1b2d6f6629027ab2989752cf01e8a92e77ae9ce4d74152c0a33ea1b5baf0"
 
 	workerPools: {
-		a: {
+		implement: {
 			name:         "factory-worker-a"
 			namespace:    "pronto-factory"
-			slot:         "worker-a"
 			nodeName:     "kind-worker"
 			replicas:     1
 			sandboxClass: "gvisor"
 			labels: {
-				workload:               "pronto-factory"
-				"pronto.dev/node-slot": "worker-a"
+				workload: "pronto-factory"
 			}
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
@@ -398,16 +396,14 @@ substrate: #Substrate & {
 			limitsMemory:        "8704Mi"
 			poolMemoryLimitsMiB: 8704
 		}
-		b: {
+		verify: {
 			name:         "factory-worker-b"
 			namespace:    "pronto-factory"
-			slot:         "worker-b"
 			nodeName:     "kind-worker2"
 			replicas:     1
 			sandboxClass: "gvisor"
 			labels: {
-				workload:               "pronto-factory"
-				"pronto.dev/node-slot": "worker-b"
+				workload: "pronto-factory"
 			}
 			requestsCpu:         "250m"
 			requestsMemory:      "2Gi"
@@ -416,6 +412,20 @@ substrate: #Substrate & {
 			limitsMemory:        "8704Mi"
 			poolMemoryLimitsMiB: 8704
 		}
+	}
+
+	actorTemplates: {
+		prefix: "fa"
+		legacy: ["factory-actor-a", "factory-actor-b"]
+	}
+
+	admission: {
+		pollMs:        15000
+		maxWaitMin:    180
+		resumeWaitMin: 60
+		resumePollMs:  5000
+		listRetries:   3
+		listRetryMs:   2000
 	}
 
 	actorDefaults: {
@@ -449,30 +459,14 @@ substrate: #Substrate & {
 
 	actors: {
 		implement: {
-			templateName:     "factory-actor-a"
-			namePrefix:       "factory-actor-a"
 			role:             "implement"
-			workerSlot:       "worker-a"
-			nodeName:         "kind-worker"
 			injectCredential: true
-			workerSelector: {
-				workload:               "pronto-factory"
-				"pronto.dev/node-slot": "worker-a"
-			}
 			// Claude Code sends every call to the meter (http, the relay's port 80); the placeholder token is replaced on the way by the run's key.
 			env: [{name: "ANTHROPIC_BASE_URL", value: "http://\(meter.host)"}]
 		}
 		verify: {
-			templateName:     "factory-actor-b"
-			namePrefix:       "factory-actor-b"
 			role:             "verify"
-			workerSlot:       "worker-b"
-			nodeName:         "kind-worker2"
 			injectCredential: false
-			workerSelector: {
-				workload:               "pronto-factory"
-				"pronto.dev/node-slot": "worker-b"
-			}
 			env: []
 		}
 	}

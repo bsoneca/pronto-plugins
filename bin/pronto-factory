@@ -54,7 +54,7 @@ case "$cmd" in
     sub="${1:-}"
     case "$sub" in
       status)
-        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,sysctl,kill factory/substrate.ts "$@"
+        exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,sysctl factory/substrate.ts "$@"
         ;;
       provision-secret)
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=colima,kubectl,security factory/substrate.ts "$@"
@@ -67,12 +67,12 @@ case "$cmd" in
         ;;
       run)
         if printf '%s\n' "$@" | grep -qx -- '--dry-admit'; then
-          exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=cue,colima,kubectl,sysctl,git,kill factory/substrate.ts "$@"
+          exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-write="$cache,/tmp,/var/folders,/private/var/folders" --allow-env --allow-run=cue,colima,kubectl,sysctl,git factory/substrate.ts "$@"
         fi
         key="${2:-job}"
         # Before the slot wait: a Claude credential with an expiry (the CLI's own, not a setup-token) that is expired, or would expire
         # within the run's length plus up to 180 min of waiting, fails here in seconds. A wait longer than that is rechecked once admitted.
-        ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=security factory/substrate.ts check-token "$@" --max-wait-min 180
+        ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config --allow-read --allow-env --allow-run=security factory/substrate.ts check-token "$@"
         exec ./saytw --script tools.nu mise exec deno@2.5.0 -- deno run --no-config -A machine/slot.ts --weight 2 --what "factory substrate run $key" -- deno run --no-config -A factory/substrate.ts "$@"
         ;;
       up|verify-isolation)

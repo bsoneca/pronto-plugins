@@ -87,6 +87,18 @@ cases: {
 			files: []
 		}},
 	]}
+	"factory attempts: GET /v1/attempts lists the active attempts of every issue and none that ended": {suite: "factory", steps: [
+		{call: "factoryrun.attemptsRun", args: [{steps: [
+			_aOpen,
+			_aOther,
+			{method: "GET", path: "/v1/attempts"},
+			{_aTo, body: {to: "running"}},
+			{_aTo, body: {to: "stopped", exit: 5, reason: "stopped by the meter: cap: attempt"}},
+			{method: "GET", path: "/v1/attempts"},
+		]}], holds: {
+			steps: [{status: 201}, {status: 201}, {status: 200, json: {attempts: [{runId: "run-aaaaaaaa-0001", active: true}, {runId: "run-bbbbbbbb-0001", active: true}]}}, {status: 200}, {status: 200}, {status: 200, json: {attempts: [{runId: "run-bbbbbbbb-0001", active: true}]}}]
+		}},
+	]}
 	"factory attempts: an attempt cannot skip a state, and failed or stopped must say why": {suite: "factory", steps: [
 		{call: "factoryrun.attemptsRun", args: [{steps: [
 			_aOpen,
@@ -315,7 +327,7 @@ cases: {
 			{method: "GET", path: "/v1/attempts"},
 			{method: "POST", path: "/v1/attempts/PRONTO-1/x/transition", body: {to: "running"}},
 		]}], holds: {
-			steps: [{status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 404}, {status: 404}, {status: 200, json: {attempts: []}}, {status: 404}, {status: 404}, {status: 404}]
+			steps: [{status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 400}, {status: 404}, {status: 404}, {status: 200, json: {attempts: []}}, {status: 404}, {status: 200, json: {attempts: []}}, {status: 404}]
 			attempts: []
 		}},
 	]}

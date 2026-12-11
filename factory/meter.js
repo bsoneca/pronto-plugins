@@ -401,13 +401,13 @@ export function reviewAllowed(review, rules = meter) {
 }
 
 /** The state API route of a request: `{ name, runId? }` for `POST /v1/runs` (register), `GET|DELETE /v1/runs/<id>`; and the attempt routes
- * (PRONTO-3374): `POST /v1/attempts` (open), `GET /v1/attempts/<ISSUE>` (list), `GET /v1/attempts/<ISSUE>/<n>`, `POST /v1/attempts/<ISSUE>/<n>/transition`
+ * (PRONTO-3374): `POST /v1/attempts` (open), `GET /v1/attempts` (every active attempt), `GET /v1/attempts/<ISSUE>` (list), `GET /v1/attempts/<ISSUE>/<n>`, `POST /v1/attempts/<ISSUE>/<n>/transition`
  * and `/heartbeat`, `PUT|GET /v1/attempts/<ISSUE>/<n>/transcripts/<name>`; each with `{ issue, n, name? }`. Anything else is null.
  * @returns {{ name: string, runId?: string, issue?: string, n?: number, file?: string } | null} */
 export function stateRoute(method, pathname, rules = meter) {
   const m = String(method).toUpperCase();
   if (pathname === "/v1/runs") return m === "POST" ? { name: "register" } : null;
-  if (pathname === "/v1/attempts") return m === "POST" ? { name: "attemptOpen" } : null;
+  if (pathname === "/v1/attempts") return m === "POST" ? { name: "attemptOpen" } : m === "GET" ? { name: "attemptsActive" } : null;
   const a = /^\/v1\/attempts\/([^/]+)(?:\/([0-9]{1,9})(?:\/(transition|heartbeat|transcripts\/([^/]+)))?)?$/.exec(pathname);
   if (a) {
     if (!new RegExp(rules.state.registration.issue).test(a[1])) return null;
