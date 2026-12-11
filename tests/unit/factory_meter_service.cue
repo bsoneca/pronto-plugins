@@ -310,6 +310,7 @@ cases: {
 	"factory meter service: the image is pinned by digest, and `up` applies the meter once it is pinned": {suite: "factory", steps: [
 		{call: "factoryrun.imagePending", args: [], expect: false, why: "the image is pushed to the in-cluster registry and pinned, so up applies the meter"},
 		{call: "factoryrun.meterManifestView", args: ["registry.example.com/pronto-factory-meter:latest"], throws: "pinned by @sha256"},
-		{call: "factoryrun.meterManifestView", args: ["registry.example.com/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"], holds: {image: "registry.example.com/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"}},
+		{call: "factoryrun.meterManifestView", args: ["localhost:5001/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"], throws: "in-cluster registry", why: "an image on another host is refused"},
+		{call: "factoryrun.meterManifestView", args: ["localhost:30500/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"], holds: {image: "localhost:30500/pronto-factory-meter@sha256:1111111111111111111111111111111111111111111111111111111111111111"}},
 	]}
 }

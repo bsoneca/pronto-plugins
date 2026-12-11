@@ -922,6 +922,7 @@ export function meterManifests(rules = meterRules, imageOverride = null) {
   const d = rules.deploy;
   const image = String(imageOverride ?? d.image);
   if (!DIGEST_RE.test(image)) throw new Error(`meter image must be pinned by @sha256 digest: ${image}`);
+  assertRegistryRef(image, substrate.registry, "meter image");
   const labels = { app: d.name };
   const meta = (name = d.name) => ({ name, namespace: d.namespace, labels });
   const claudeFile = `${d.claudeSecret.mountPath}/${d.claudeSecret.key}`;

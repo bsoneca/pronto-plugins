@@ -5,6 +5,8 @@
 // reads them from prices.json, and every model named below must have an entry in `prices`.
 package factory
 
+import "strings"
+
 #MeterPath: =~"^/[a-z0-9_/.-]*$" & !~"//" & !~"\\.\\." & !~"/$"
 
 #Meter: {
@@ -151,7 +153,7 @@ meter: #Meter & {
 	deploy: {
 		name:      "factory-meter"
 		namespace: substrate.namespace
-		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts or what it imports changes.
+		// Pushed to the in-cluster registry (factory/README.md, "In-cluster registry"; PRONTO-3374); rebuild and re-pin when meter.ts, meter.js, ledger.ts, ledger.js, prices.json or meter.json's fields other than this `image` line change (the check is the contents, not byte-identical digests: COPY keeps timestamps).
 		image:     "localhost:30500/pronto-factory-meter@sha256:022f63cce010039b9af50f823e582e78c689cbcd3e5002197da6cd1fa7b5b133"
 		replicas:  1
 		uid:       1000
@@ -177,6 +179,9 @@ meter: #Meter & {
 		"claude-fable-5-2":  200000
 		"claude-opus-4-8":   200000
 	}
+
+	// The image comes from the in-cluster registry only, as substrate.cue's workerImage and actorImage do.
+	deploy: image: strings.HasPrefix(substrate.registry.pull + "/")
 }
 
 // A model the meter admits is a model the ledger can price.
