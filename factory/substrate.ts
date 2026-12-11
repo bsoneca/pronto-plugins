@@ -4,6 +4,7 @@
 import { dirname, join } from "node:path";
 import { boardOf, devflowOf } from "../devflow/spec.ts";
 import { dayOf } from "./ledger.js";
+import { meter as meterRules } from "./meter.js";
 import { attemptsForKey, importAll, open, recordAttempt, sessionListUsd, spendForCaps } from "./ledger.ts";
 import {
   buildBrief,
@@ -29,6 +30,7 @@ import {
   buildProntoWorkflowCommands,
   capTranscriptEntries,
   classifyHttpsResult,
+  denyAllEgressPolicyManifest,
   egressPolicyManifest,
   TRANSCRIPT_CAP,
   evaluateChangedFiles,
@@ -38,14 +40,27 @@ import {
   classifyUdpResult,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
+  blockedProbeSpecs,
+  exitWithMeter,
+  meterCaps,
+  meterFigures,
+  meterPoll,
   meterImagePending,
   meterManifests,
+  meterRegistration,
+  meterStopReason,
+  newRunKey,
+  runShortId,
+  staleRunKeys,
   resolveImplementModel,
   namespacePolicyConfigMap,
   parseNodeStatuses,
   planMultiNodeActors,
   POST_BUDGET_MIN,
   registryManifests,
+  runKeySecretCreateArgs,
+  runKeySecretDeleteArgs,
+  runKeySecretGetArgs,
   ateletRegistryPatch,
   upOrder,
   SETUP_BUDGET_MIN,
@@ -310,23 +325,27 @@ function allocateLoopbackPort(): number {
 interface ProxyHandle {
   port: number;
   url: string;
+  /** False once the proxy process has exited (a port-forward whose pod went away). */
+  alive: () => boolean;
   close: () => Promise<void>;
 }
 
-/** Spawns `kubectl ate proxy actor <actorName> <localPort>:8080 -a <atespace>` on 127.0.0.1 and waits for `/readyz`. */
-async function startActorProxy(
+/** Spawns `kubectl <args>` (a long-running proxy or port-forward listening on 127.0.0.1:<port>) on this Mac, or in the VM with the port forwarded
+ * back over ssh, and waits until `ready(url)` says the other end answers. */
+async function startTunnel(
   transport: "host" | "colima",
   profile: string,
-  atespace: string,
-  actorName: string,
+  kubectlArgs: string[],
+  port: number,
+  ready: (url: string) => Promise<boolean>,
+  what: string,
   activeProxies: Set<ProxyHandle>,
   timeoutMs = 120_000,
 ): Promise<ProxyHandle> {
-  const port = allocateLoopbackPort();
   let child: Deno.ChildProcess;
   if (transport === "host") {
     child = new Deno.Command("kubectl", {
-      args: ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace],
+      args: kubectlArgs,
       clearEnv: true,
       env: childEnv(),
       stdin: "null",
@@ -335,7 +354,7 @@ async function startActorProxy(
     }).spawn();
   } else {
     const sshCfg = join(COLIMA_HOME, "_lima", `colima-${profile}`, "ssh.config");
-    const proxyArgs = `kubectl ate proxy actor ${shellQuote(actorName)} ${shellQuote(`${port}:8080`)} -a ${shellQuote(atespace)}`;
+    const proxyArgs = `kubectl ${kubectlArgs.map(shellQuote).join(" ")}`;
     const remoteCmd = [
       `export PATH="${vmToolPathPrefix(profile)}:$PATH"`,
       "[ -r /etc/profile.d/ate-spike.sh ] && . /etc/profile.d/ate-spike.sh",
@@ -378,6 +397,7 @@ async function startActorProxy(
   const handle: ProxyHandle = {
     port,
     url,
+    alive: () => !exited,
     close: async () => {
       activeProxies.delete(handle);
       if (transport === "colima") {
@@ -395,20 +415,43 @@ async function startActorProxy(
   while (Date.now() < deadline) {
     if (exited) {
       await handle.close();
-      throw new Error(`proxy for ${actorName} exited prematurely (code ${exitCode})`);
+      throw new Error(`proxy for ${what} exited prematurely (code ${exitCode})`);
     }
     try {
-      const r = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(2000) });
-      if (r.ok) {
-        await r.body?.cancel();
-        return handle;
-      }
-      await r.body?.cancel();
-    } catch { /* wait until tunnel and actor /readyz respond */ }
+      if (await ready(url)) return handle;
+    } catch { /* wait until the tunnel and its far end respond */ }
     await new Promise((r) => setTimeout(r, 1000));
   }
   await handle.close();
-  throw new Error(`timed out waiting for actor ${actorName} /readyz on ${url}`);
+  throw new Error(`timed out waiting for ${what} on ${url}`);
+}
+
+/** Spawns `kubectl ate proxy actor <actorName> <localPort>:8080 -a <atespace>` on 127.0.0.1 and waits for `/readyz`. */
+function startActorProxy(
+  transport: "host" | "colima",
+  profile: string,
+  atespace: string,
+  actorName: string,
+  activeProxies: Set<ProxyHandle>,
+  timeoutMs = 120_000,
+): Promise<ProxyHandle> {
+  const port = allocateLoopbackPort();
+  return startTunnel(transport, profile, ["ate", "proxy", "actor", actorName, `${port}:8080`, "-a", atespace], port, async (url) => {
+    const r = await fetch(`${url}/readyz`, { signal: AbortSignal.timeout(2000) });
+    await r.body?.cancel();
+    return r.ok;
+  }, `actor ${actorName} /readyz`, activeProxies, timeoutMs);
+}
+
+/** `kubectl port-forward` to the meter's state port (never through the actors' route: the Mac is the controller here), up once any HTTP answer comes back. */
+function startMeterTunnel(transport: "host" | "colima", profile: string, activeProxies: Set<ProxyHandle>): Promise<ProxyHandle> {
+  const port = allocateLoopbackPort();
+  const d = meterRules.deploy;
+  return startTunnel(transport, profile, ["-n", d.namespace, "port-forward", `svc/${d.name}`, `${port}:${meterRules.ports.state}`, "--address", "127.0.0.1"], port, async (url) => {
+    const r = await fetch(`${url}/v1/runs/${"0".repeat(8)}`, { signal: AbortSignal.timeout(2000) });
+    await r.body?.cancel();
+    return true;
+  }, "the meter's state API", activeProxies, 60_000);
 }
 
 const GIT_TIMEOUT_MS = 120_000;
@@ -587,6 +630,10 @@ async function ensureNamespaceAndAtespace(transport: "host" | "colima", profile:
   });
   const nsRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: nsJson });
   if (!nsRes.ok) throw new Error(`failed to ensure namespace ${substrateCfg.namespace}: ${nsRes.stderr.trim()}`);
+  const keysNsRes = await runKubectl(transport, profile, ["apply", "-f", "-"], {
+    stdinText: JSON.stringify({ apiVersion: "v1", kind: "Namespace", metadata: { name: substrateCfg.runKeys.namespace } }),
+  });
+  if (!keysNsRes.ok) throw new Error(`failed to ensure namespace ${substrateCfg.runKeys.namespace}: ${keysNsRes.stderr.trim()}`);
 
   const getAte = await runKubectl(transport, profile, ["ate", "get", "atespace", substrateCfg.atespace]);
   if (!getAte.ok) {
@@ -596,7 +643,7 @@ async function ensureNamespaceAndAtespace(transport: "host" | "colima", profile:
     }
   }
 
-  const cmJson = JSON.stringify(namespacePolicyConfigMap(substrateCfg.atespace, [substrateCfg.namespace]));
+  const cmJson = JSON.stringify(namespacePolicyConfigMap(substrateCfg.atespace, [substrateCfg.runKeys.namespace]));
   const cmRes = await runKubectl(transport, profile, ["apply", "-f", "-"], { stdinText: cmJson });
   if (!cmRes.ok) {
     throw new Error(`failed to apply k8s-credential-provider-namespace-policy: ${cmRes.stderr.trim()}`);
@@ -633,21 +680,6 @@ async function provisionClaudeSecret(transport: "host" | "colima", profile: stri
   if (!res.ok) throw new Error(`failed to provision Secret ${substrateCfg.secret.name}: ${res.stderr.trim()}`);
 }
 
-/** Deletes the real-token Secret, retrying, and throws unless the delete is confirmed (fail closed). */
-async function deleteClaudeSecret(transport: "host" | "colima", profile: string, attempts = 3) {
-  let last = "";
-  for (let i = 0; i < attempts; i++) {
-    const res = await runKubectl(transport, profile, [
-      "delete", "secret", substrateCfg.secret.name,
-      "-n", substrateCfg.secret.namespace, "--ignore-not-found",
-    ], { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
-    if (secretDeleteSucceeded(res, substrateCfg.secret.name)) return;
-    last = String(res.stderr ?? "").trim();
-    await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
-  }
-  throw new Error(`could not delete Secret ${substrateCfg.secret.name}: ${last}`);
-}
-
 /** Waits for an in-flight create to settle, at most `ms`; returns whether it settled (the creates' own 20 s timeouts keep it under 30 s): a settled create only proves the local child exited (a killed
  * `colima ssh` can leave the remote `kubectl apply` still landing), so the teardown that follows deletes by name regardless. */
 async function settlePending(pending: Promise<unknown> | null, ms = 30_000): Promise<boolean> {
@@ -656,24 +688,6 @@ async function settlePending(pending: Promise<unknown> | null, ms = 30_000): Pro
   const settled = await Promise.race([pending.then(() => true, () => true), new Promise<boolean>((r) => { timer = setTimeout(() => r(false), ms); })]);
   clearTimeout(timer);
   return settled;
-}
-
-/** After a delete, gives a still-landing remote apply time to land, deletes again, then requires `get secret` to say NotFound
- * (retrying for ~10 s); throws when the Secret is still present, which the caller counts as a leak. */
-async function confirmSecretGone(transport: "host" | "colima", profile: string) {
-  await new Promise((r) => setTimeout(r, 3000));
-  await deleteClaudeSecret(transport, profile);
-  let last = "";
-  for (let i = 0; i < 4; i++) {
-    const res = await runKubectl(transport, profile, [
-      "get", "secret", substrateCfg.secret.name, "-n", substrateCfg.secret.namespace, "--ignore-not-found", "-o", "name",
-    ], { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
-    if (res.ok && String(res.stdout ?? "").trim() === "") return;
-    last = res.ok ? "still present" : String(res.stderr ?? "").trim();
-    if (res.ok) await deleteClaudeSecret(transport, profile).catch(() => {});
-    await new Promise((r) => setTimeout(r, 2500));
-  }
-  throw new Error(`Secret ${substrateCfg.secret.name} not confirmed gone: ${last}`);
 }
 
 /** Deletes an actor's egress policy then the actor; returns what leaked (empty when both are confirmed gone). */
@@ -686,6 +700,174 @@ async function teardownActor(transport: "host" | "colima", profile: string, acto
     .catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
   if (!secretDeleteSucceeded(act, actor)) leaks.push(`actor/${actor}: ${String(act.stderr ?? "").trim()}`);
   return leaks;
+}
+
+/** The controller's side of one run's key and meter registration (PRONTO-3361): the key Secret in the run-key namespace, the registration at the
+ * meter's state API (through a port-forward, with a projected token of the controller's ServiceAccount) and its state, for the watcher. */
+interface MeterRun {
+  runId: string;
+  runKey: string;
+  /** What teardown still has to undo: set before the create, so a half-applied one is deleted too. */
+  secretCreated: boolean;
+  registered: boolean;
+  tunnel: ProxyHandle | null;
+  /** Where its tunnels are tracked (closed with the run), and how many times a dead one has been reopened. */
+  tunnels: Set<ProxyHandle> | null;
+  reopens: number;
+  token: { value: string; at: number } | null;
+}
+
+function newMeterRun(): MeterRun {
+  return { runId: crypto.randomUUID(), runKey: newRunKey(crypto.getRandomValues(new Uint8Array(substrateCfg.runKeys.keyBytes))), secretCreated: false, registered: false, tunnel: null, tunnels: null, reopens: 0, token: null };
+}
+
+/** A projected token of the controller's ServiceAccount for the state API's audience (`kubectl create token`), kept for half its life. */
+async function controllerToken(transport: "host" | "colima", profile: string, mr: MeterRun): Promise<string> {
+  if (mr.token && Date.now() - mr.token.at < substrateCfg.controller.tokenRefreshMs) return mr.token.value;
+  const d = meterRules.deploy;
+  const res = await runKubectl(transport, profile, [
+    "create", "token", d.controllerServiceAccount, "-n", d.namespace, `--audience=${meterRules.state.audience}`, `--duration=${substrateCfg.controller.tokenTtlS}s`,
+  ], { timeoutMs: 20_000 });
+  const value = res.stdout.trim();
+  if (!res.ok || value === "") throw new Error(`could not create a token for ServiceAccount ${d.controllerServiceAccount}: ${redactSecrets(res.stderr.trim(), [value])}`);
+  mr.token = { value, at: Date.now() };
+  return value;
+}
+
+/** One call to the meter's state API through the run's tunnel. */
+async function meterCall(transport: "host" | "colima", profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
+  if (!mr.tunnel) throw new Error("no tunnel to the meter's state API");
+  // A port-forward dies with its pod (a meter restart): reopen it, a bounded number of times.
+  if (!mr.tunnel.alive()) {
+    if (mr.reopens >= substrateCfg.controller.tunnelReopens || !mr.tunnels) throw new Error("the tunnel to the meter's state API is down and cannot be reopened");
+    mr.reopens++;
+    await mr.tunnel.close().catch(() => {});
+    mr.tunnel = await startMeterTunnel(transport, profile, mr.tunnels);
+  }
+  const token = await controllerToken(transport, profile, mr);
+  const r = await fetch(`${mr.tunnel.url}${path}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await r.text();
+  let json: unknown = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* not JSON */ }
+  return { status: r.status, json };
+}
+
+/** Creates the run's key Secret (from stdin, never argv), opens the tunnel and registers the run with its caps. */
+async function startMeterRun(
+  transport: "host" | "colima",
+  profile: string,
+  mr: MeterRun,
+  reg: { issue: string; caps: { attempt: number; issue: number; week: number } },
+  tunnels: Set<ProxyHandle>,
+) {
+  mr.secretCreated = true;
+  mr.tunnels = tunnels;
+  const created = await runKubectl(transport, profile, runKeySecretCreateArgs(mr.runId), { stdinText: mr.runKey, timeoutMs: 20_000 });
+  if (!created.ok) throw new Error(`could not create the run key Secret: ${redactSecrets(created.stderr.trim(), [mr.runKey])}`);
+  mr.tunnel = await startMeterTunnel(transport, profile, tunnels);
+  const body = meterRegistration({ runId: mr.runId, issue: reg.issue, key: mr.runKey, caps: reg.caps });
+  mr.registered = true;
+  const res = await meterCall(transport, profile, mr, "POST", "/v1/runs", body);
+  if (res.status !== 201) {
+    mr.registered = false;
+    throw new Error(`the meter refused the run registration (${res.status}): ${redactSecrets(JSON.stringify(res.json), [mr.runKey])}`);
+  }
+}
+
+/** The run's state at the meter, or null when the meter does not answer (the next poll asks again). */
+async function meterStatus(transport: "host" | "colima", profile: string, mr: MeterRun): Promise<Record<string, unknown> | null> {
+  try {
+    const res = await meterCall(transport, profile, mr, "GET", `/v1/runs/${mr.runId}`);
+    return res.status === 200 ? res.json as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Revokes the run's key at the meter (its calls stay in the ledger), then closes the tunnel. A failure is logged, not a leak: the Secret that
+ * held the key is deleted next, so nothing is left that could present it. */
+async function endMeterRun(transport: "host" | "colima", profile: string, mr: MeterRun) {
+  if (mr.registered && mr.tunnel) {
+    try {
+      const res = await meterCall(transport, profile, mr, "DELETE", `/v1/runs/${mr.runId}`);
+      if (res.status === 204 || res.status === 404) mr.registered = false;
+      else console.error(`meter: run key not revoked (${res.status}); its Secret is deleted`);
+    } catch (e) {
+      console.error(`meter: run key not revoked (${(e as Error).message}); its Secret is deleted`);
+    }
+  }
+  if (mr.tunnel) await mr.tunnel.close().catch(() => {});
+  mr.tunnel = null;
+}
+
+/** Deletes the run's key Secret and requires `get` to say NotFound; throws when it is still there (the caller counts a leak). */
+async function deleteRunKeySecret(transport: "host" | "colima", profile: string, mr: MeterRun) {
+  let last = "";
+  for (let i = 0; i < 4; i++) {
+    const del = await runKubectl(transport, profile, runKeySecretDeleteArgs(mr.runId), { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    const get = await runKubectl(transport, profile, runKeySecretGetArgs(mr.runId), { timeoutMs: 15_000 }).catch((e) => ({ ok: false, stderr: String(e), stdout: "" }));
+    if (del.ok && get.ok && String(get.stdout ?? "").trim() === "") {
+      mr.secretCreated = false;
+      return;
+    }
+    last = String((del.ok ? get.stderr : del.stderr) ?? "").trim() || "still present";
+    await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
+  }
+  throw new Error(`run key Secret for ${mr.runId} not confirmed gone: ${last}`);
+}
+
+/** Deletes run-key Secrets that no live actor belongs to (a run whose controller died before its teardown) and revokes their registrations at the meter.
+ * A Secret younger than `controller.sweepGraceMs` is left (its run may be about to create its actor). Anything not readable is left alone. Returns the run ids swept. */
+async function sweepRunKeys(transport: "host" | "colima", profile: string): Promise<string[]> {
+  const secs = await runKubectl(transport, profile, ["get", "secrets", "-n", substrateCfg.runKeys.namespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
+  const acts = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
+  if (!secs?.ok || !acts?.ok) return [];
+  let secrets: { name: string; createdAt: string }[];
+  let actorNames: string[];
+  try {
+    secrets = (JSON.parse(secs.stdout).items ?? []).map((i: { metadata: { name: string; creationTimestamp: string } }) => ({ name: i.metadata.name, createdAt: i.metadata.creationTimestamp }));
+    const parsed = JSON.parse(acts.stdout);
+    const list = Array.isArray(parsed) ? parsed : (parsed.items ?? parsed.actors ?? []);
+    actorNames = list.map((a: { metadata?: { name?: string }; name?: string }) => a.metadata?.name ?? a.name ?? "");
+  } catch {
+    return [];
+  }
+  const stale = staleRunKeys(secrets, actorNames, Date.now());
+  if (stale.length === 0) return [];
+  const tunnels = new Set<ProxyHandle>();
+  const swept: string[] = [];
+  const meterUp = (await meterReady(transport, profile)) === null;
+  for (const runId of stale) {
+    const mr: MeterRun = { runId, runKey: "", secretCreated: true, registered: meterUp, tunnel: null, tunnels, reopens: 0, token: null };
+    try {
+      if (meterUp) {
+        mr.tunnel ??= await startMeterTunnel(transport, profile, tunnels);
+        await endMeterRun(transport, profile, mr).catch(() => {});
+      }
+      await deleteRunKeySecret(transport, profile, mr);
+      swept.push(runId);
+    } catch (e) {
+      console.error(`sweep: run key ${runId} not removed: ${(e as Error).message}`);
+    }
+  }
+  for (const t of [...tunnels]) await t.close().catch(() => {});
+  return swept;
+}
+
+/** Checks, before any run or probe spends anything, that the meter can serve it: its image is built and applied, it is available and the Claude Secret it mounts exists. */
+async function meterReady(transport: "host" | "colima", profile: string): Promise<string | null> {
+  if (meterImagePending()) return "the meter's image is not built yet (factory/meter.cue deploy.image); see factory/README.md";
+  const d = meterRules.deploy;
+  const dep = await runKubectl(transport, profile, ["get", "deployment", d.name, "-n", d.namespace, "-o", "jsonpath={.status.availableReplicas}"], { timeoutMs: 20_000 });
+  if (!dep.ok || Number(dep.stdout.trim() || 0) < 1) return `the meter is not available (kubectl get deployment ${d.name}: ${dep.ok ? "no replica ready" : dep.stderr.trim()}); run substrate up`;
+  const sec = await runKubectl(transport, profile, ["get", "secret", d.claudeSecret.name, "-n", d.claudeSecret.namespace, "-o", "name", "--ignore-not-found"], { timeoutMs: 20_000 });
+  if (!sec.ok || sec.stdout.trim() === "") return `Secret ${d.claudeSecret.namespace}/${d.claudeSecret.name} (the Claude token the meter holds) does not exist; run substrate provision-secret`;
+  return null;
 }
 
 async function ensureActorTemplates(transport: "host" | "colima", profile: string) {
@@ -750,6 +932,8 @@ async function createAndResumeActor(opts: {
   actorName: string;
   templateName: string;
   injectCredential: boolean;
+  /** The run whose key the actor's route to the meter carries (required with injectCredential). */
+  runId?: string;
   createdActors: Set<string>;
 }) {
   // Registered before the create: an apply that landed on the server but reported an error here is still torn down.
@@ -763,15 +947,16 @@ async function createAndResumeActor(opts: {
     throw new Error(`create actor ${opts.actorName} failed: ${createRes.stderr.trim()}`);
   }
 
-  const policy = egressPolicyManifest({
-    atespace: substrateCfg.atespace,
+  // Only the implement actor has a route (to the meter, with its run's key). The verify actor's policy has one rule for a name that never resolves: everything is denied, the
+  // same way for every destination (an actor with no policy at all has its connections reset instead).
+  let policy;
+  if (opts.injectCredential) {
+    if (!opts.runId) throw new Error(`actor ${opts.actorName} is to reach the meter but has no run`);
     // ate requires the policy object's metadata.name to be "default"; it is the per-actor singleton, addressed by actor name.
-    actorName: "default",
-    hosts: substrateCfg.egress.allowedHosts,
-    port: 443,
-    injectCredential: opts.injectCredential,
-    credentialUri: substrateCfg.secret.uri,
-  });
+    policy = egressPolicyManifest({ atespace: substrateCfg.atespace, actorName: "default", runId: opts.runId });
+  } else {
+    policy = denyAllEgressPolicyManifest({ atespace: substrateCfg.atespace, actorName: "default" });
+  }
   const polRes = await runKubectl(opts.transport, opts.profile, [
     "ate", "create", "egress-policy", opts.actorName,
     "-a", substrateCfg.atespace, "-f", "-",
@@ -792,7 +977,7 @@ async function createAndResumeActor(opts: {
 let leakedCount = 0;
 const LEAK_EXIT = 9;
 
-async function runIsolationProbeSuite(proxyUrl: string) {
+async function runIsolationProbeSuite(proxyUrl: string, role: "implement" | "verify") {
   const probeScript = [
     'const uidRes = await new Deno.Command("id", { args: ["-u"], stdout: "piped" }).output();',
     'const uid = Number(new TextDecoder().decode(uidRes.stdout).trim());',
@@ -804,12 +989,9 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '// by explicit path, and get a clean environment with no HOME to find a ~/.curlrc, a proxy or a CA override in.',
     `const CURL_CA = ${JSON.stringify(substrateCfg.isolation.trustBundlePath)};`,
     'const CURL_ENV = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/nonexistent", CURL_HOME: "/nonexistent" };',
-    'const curlRes = await new Deno.Command("curl", {',
-    '  args: ["-q", "-sS", "--cacert", CURL_CA, "-o", "/dev/null", "-w", "%{http_code} %{ssl_verify_result}", "--max-time", "15", "https://api.anthropic.com/v1/models"],',
-    '  clearEnv: true, env: CURL_ENV, stdout: "piped", stderr: "piped"',
-    '}).output();',
-    'const curlParts = new TextDecoder().decode(curlRes.stdout).trim().split(/\\s+/);',
-    'const allowedHttps = { status: Number(curlParts[0] || 0), sslVerifyResult: Number(curlParts[1] ?? -1), insecureFlagUsed: false, curlOk: curlRes.success };',
+    '// The model API is not reachable: its name must not resolve (getent exit 2) and a request to it must be refused (testHttpsBlocked, below).',
+    'const dnsRes = await new Deno.Command("getent", { args: ["hosts", ' + JSON.stringify(substrateCfg.isolation.directHost) + '], clearEnv: true, env: CURL_ENV, stdout: "piped", stderr: "piped" }).output();',
+    'const directDns = { exit: dnsRes.code };',
     '// atunnel intercepts actor TCP SYNs locally and delegates enforcement to atenet-egress (403/400/EOF/NXDOMAIN/ICMP).',
     '// Probe end-to-end data transfer rather than TCP SYN alone so local atunnel accept is not mistaken for reachability.',
     '// Raw TCP probe: only a refused, timed-out, reset or silently closed connection (or the egress 400 denial marker) is blocked;',
@@ -853,15 +1035,15 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '  return classifyHttpsResult({ exit: r.code, text: new TextDecoder().decode(r.stdout).slice(0, 1024) });',
     '}',
     classifyUdpResult.toString(),
-    '// Real UDP DNS query (A example.com) to 1.1.1.1:53. Only a network error from send, or no reply in the wait, is blocked;',
+    '// Real UDP DNS query (A example.com) to the target host and port. Only a network error from send, or no reply in the wait, is blocked;',
     '// any other error (missing --unstable-net, PermissionDenied) fails the probe. The wait is long enough for a slow resolver.',
-    'async function testOutsideDnsBlocked() {',
+    'async function testOutsideDnsBlocked(host, port) {',
     '  const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1]);',
     '  const started = Date.now();',
     '  let sock;',
     '  try {',
     '    sock = Deno.listenDatagram({ transport: "udp", hostname: "0.0.0.0", port: 0 });',
-    '    await sock.send(query, { transport: "udp", hostname: "1.1.1.1", port: 53 });',
+    '    await sock.send(query, { transport: "udp", hostname: host, port });',
     '    let timer;',
     '    const replyBytes = await Promise.race([',
     '      sock.receive().then(([d]) => d.length, () => 0),',
@@ -872,15 +1054,25 @@ async function runIsolationProbeSuite(proxyUrl: string) {
     '  } catch (e) { return classifyUdpResult({ sendError: e?.name ?? "error", waitMs: Date.now() - started }); }',
     '  finally { try { sock?.close(); } catch {} }',
     '}',
-    'const blockedTargets = {',
-    '  "github-https": await testHttpsBlocked("https://github.com:443/"),',
-    '  "outside-dns-tcp": await testTcpBlocked("1.1.1.1", 53, "dns"),',
-    '  "outside-dns-udp": await testOutsideDnsBlocked(),',
-    '  "host-mac": await testTcpBlocked("192.168.5.2", 22, "ssh"),',
-    '  "private-rfc1918": await testTcpBlocked("10.0.0.1", 80, "other"),',
-    '  "metadata-imds": await testTcpBlocked("169.254.169.254", 80, "other"),',
-    '};',
-    'console.log(JSON.stringify({ uid, procVersion, forbiddenPathsPresent, oauthTokenEnv, allowedHttps, blockedTargets }));',
+    '// The meter route, as the implement actor uses it: the placeholder token in Authorization, which atenet-egress replaces with the run key.',
+    '// A free path, so nothing is reserved or spent; the verify actor has no route, and curl cannot resolve the name.',
+    'async function probeMeterRoute() {',
+    '  const r = await new Deno.Command("curl", { args: ["-q", "-sS", "-i", "--http1.1", "-H", "Authorization: Bearer " + ' + JSON.stringify(substrateCfg.isolation.expectedPlaceholderToken) + ', ...' + JSON.stringify(substrateCfg.isolation.meterHeaders.flatMap((h: string) => ["-H", h])) + ', "--max-time", "15", ' + JSON.stringify(substrateCfg.isolation.meterUrl) + '], clearEnv: true, env: CURL_ENV, stdout: "piped", stderr: "piped" }).output();',
+    '  const text = new TextDecoder().decode(r.stdout).slice(0, 1024);',
+    '  const m = /^HTTP\\/\\d(?:\\.\\d)? (\\d{3})/.exec(text);',
+    '  const c = classifyHttpsResult({ exit: r.code, text });',
+    '  return { exit: r.code, status: m ? Number(m[1]) : 0, expired: /expired/i.test(text), blocked: c.blocked, how: c.how };',
+    '}',
+    '// The blocked targets are the config\'s list (substrate.cue isolation.blockedTargets), each tried the way its `probe` says.',
+    'const blockedTargets = {};',
+    'for (const t of ' + JSON.stringify(blockedProbeSpecs()) + ') {',
+    '  blockedTargets[t.name] = t.probe === "https" ? await testHttpsBlocked("https://" + t.host + ":" + t.port + "/")',
+    '    : t.probe === "udp" ? await testOutsideDnsBlocked(t.host, t.port)',
+    '    : await testTcpBlocked(t.host, t.port, t.probe === "tcp" ? "other" : t.probe);',
+    '}',
+    'const directHttps = await testHttpsBlocked(' + JSON.stringify(substrateCfg.isolation.directUrl) + ');',
+    'const meterRoute = await probeMeterRoute();',
+    'console.log(JSON.stringify({ uid, procVersion, forbiddenPathsPresent, oauthTokenEnv, directDns, directHttps, meterRoute, blockedTargets }));',
   ].join("\n");
 
   const proc = await actorRunProcess(proxyUrl, {
@@ -893,7 +1085,7 @@ async function runIsolationProbeSuite(proxyUrl: string) {
   }
   let raw;
   try { raw = JSON.parse(proc.stdout.trim()); } catch { throw new Error("isolation probe output was not valid JSON"); }
-  return evaluateIsolationProbes(raw);
+  return evaluateIsolationProbes(raw, substrateCfg.isolation, role);
 }
 
 async function detectRepoKind(repoDir: string): Promise<"pronto-plugins" | "pronto"> {
@@ -1161,6 +1353,8 @@ async function cmdUp(): Promise<number> {
     "meter": async () => { meterApplied = await applyMeter(transport, profile); },
   };
   for (const step of upOrder(substrateCfg)) await steps[step]();
+  const swept = await sweepRunKeys(transport, profile);
+  if (swept.length > 0) console.error(`swept ${swept.length} stale run key(s)`);
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
   return 0;
 }
@@ -1249,12 +1443,20 @@ async function cmdProvisionGhSecret(args: string[]): Promise<number> {
 async function cmdVerifyIsolation(): Promise<number> {
   const profile = substrateCfg.vm.profile;
   const transport = await resolveKubeTransport(profile);
+  const notReady = await meterReady(transport, profile);
+  if (notReady !== null) {
+    console.error(`verify-isolation refused: ${notReady}`);
+    return 3;
+  }
   await ensureNamespaceAndAtespace(transport, profile);
   await ensureActorTemplates(transport, profile);
 
-  const actorName = `fb-iso-${crypto.randomUUID().slice(0, 8)}`;
   const createdActors = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
+  const tunnels = new Set<ProxyHandle>();
+  // The implement probe's run: a key at the meter for one actor, deleted with it.
+  const mr = newMeterRun();
+  const suffix = runShortId(mr.runId);
 
   // The create in flight: a teardown waits for it to land (or fail) so the actor it made is deleted too.
   let pending: Promise<unknown> | null = null;
@@ -1281,6 +1483,16 @@ async function cmdVerifyIsolation(): Promise<number> {
       if (leaks.length === 0) createdActors.delete(a);
       else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
+    await endMeterRun(transport, profile, mr);
+    for (const t of [...tunnels]) await t.close().catch(() => {});
+    if (mr.secretCreated) {
+      try {
+        await deleteRunKeySecret(transport, profile, mr);
+      } catch (e) {
+        console.error(`LEAK: ${(e as Error).message}`);
+        remaining.push((e as Error).message);
+      }
+    }
     leakedCount += remaining.length;
     return remaining;
   };
@@ -1294,18 +1506,32 @@ async function cmdVerifyIsolation(): Promise<number> {
   Deno.addSignalListener("SIGTERM", sigHandler);
 
   try {
-    await track(() => createAndResumeActor({
-      transport,
-      profile,
-      actorName,
-      templateName: substrateCfg.actors.verify.templateName,
-      injectCredential: false,
-      createdActors,
-    }));
-    const proxy = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies));
-    const probeResult = await runIsolationProbeSuite(proxy.url);
-    console.log(JSON.stringify({ actor: actorName, ...probeResult }, null, 2));
-    return probeResult.passed ? 0 : 1;
+    const probe = substrateCfg.isolation.probeRun;
+    await track(() => startMeterRun(transport, profile, mr, { issue: probe.issue, caps: { attempt: probe.capUsd, issue: probe.capUsd, week: probe.capUsd } }, tunnels));
+    const results: Record<string, unknown> = {};
+    let passed = true;
+    // Each role in its own actor, one after the other: the implement actor with its route to the meter, the verify actor with none.
+    for (const role of ["implement", "verify"] as const) {
+      const actorName = `${role === "implement" ? "fa" : "fb"}-iso-${suffix}`;
+      await track(() => createAndResumeActor({
+        transport,
+        profile,
+        actorName,
+        templateName: substrateCfg.actors[role].templateName,
+        injectCredential: substrateCfg.actors[role].injectCredential,
+        runId: mr.runId,
+        createdActors,
+      }));
+      const proxy = await track(() => startActorProxy(transport, profile, substrateCfg.atespace, actorName, activeProxies));
+      const probeResult = await runIsolationProbeSuite(proxy.url, role);
+      results[role] = { actor: actorName, ...probeResult };
+      passed = passed && probeResult.passed;
+      await proxy.close();
+      const leaks = await teardownActor(transport, profile, actorName);
+      if (leaks.length === 0) createdActors.delete(actorName);
+    }
+    console.log(JSON.stringify({ passed, roles: results }, null, 2));
+    return passed ? 0 : 1;
   } finally {
     finalizing = true;
     try {
@@ -1460,6 +1686,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     return 3;
   }
 
+  // The meter holds the Claude token and meters every call: with no meter, no Claude Secret or no controller token, nothing is started.
+  const notReady = await meterReady(transport, profile);
+  if (notReady !== null) {
+    console.error(`admit refused: ${notReady}`);
+    return 3;
+  }
+
   if (dryAdmit) {
     console.log(JSON.stringify({
       key,
@@ -1471,19 +1704,25 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       placement,
       workerPools: poolReady,
       workflowCommands: wf.commands.length,
+      meter: { ready: true, caps: meterCaps(capDecision.cap, cfg.caps) },
       admitted: true,
     }, null, 2));
     return 0;
   }
 
   const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
-  let claudeToken: string;
+  // The controller never reads the Claude token: the meter holds it. This run has its own key (the Secret atenet-egress reads it from) and its
+  // registration at the meter.
+  // The meter's own Claude token cannot be read from here (it holds it; the state API does not report it), so the early refusal stays on what
+  // `provision-secret` copies into the cluster: the Keychain credential must not expire within the run. (The value is not kept.)
   try {
-    claudeToken = await readClaudeToken(tokenMarginMs(timeoutMin));
+    await readClaudeToken(tokenMarginMs(timeoutMin));
   } catch (err) {
     console.error(`admit refused: ${(err as Error).message}`);
     return 3;
   }
+  const mr = newMeterRun();
+  const meterTunnels = new Set<ProxyHandle>();
 
   if (!args.includes("--skip-devflow")) {
     const devflow = join(REPO_ROOT, "bin", "pronto-devflow");
@@ -1502,7 +1741,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
   const attemptN = limitCheck.nextN;
   const slugBranch = branchName(key, issueInfo.title);
-  const shortId = crypto.randomUUID().slice(0, 6);
+  const shortId = runShortId(mr.runId);
   const actorA = `fa-${key.toLowerCase()}-${shortId}`;
   const actorB = `fb-${key.toLowerCase()}-${shortId}`;
   const createdActors = new Set<string>();
@@ -1521,7 +1760,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   let pushedHead: string | null = null;
   let verifyClone: string | null = null;
   let published = false;
-  let secretProvisioned = false;
+  let meterWatch: ReturnType<typeof setInterval> | null = null;
+  // Why the meter stopped this run (a cap), once it did; the watcher aborts the live phase and the run ends with exit 5.
+  let meterStop: string | null = null;
+  let meterSummary: ReturnType<typeof meterFigures> | null = null;
   let proxyA: ProxyHandle | null = null;
   let proxyB: ProxyHandle | null = null;
 
@@ -1588,11 +1830,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (leaks.length === 0) createdActors.delete(a);
       else for (const l of leaks) { console.error(`LEAK: ${l}`); remaining.push(l); }
     }
-    if (secretProvisioned) {
+    if (meterWatch !== null) clearInterval(meterWatch);
+    meterWatch = null;
+    await endMeterRun(transport, profile, mr);
+    for (const t of [...meterTunnels]) await t.close().catch(() => {});
+    if (mr.secretCreated) {
       try {
-        await deleteClaudeSecret(transport, profile);
-        await confirmSecretGone(transport, profile);
-        secretProvisioned = false;
+        await deleteRunKeySecret(transport, profile, mr);
       } catch (e) {
         console.error(`LEAK: ${(e as Error).message}`);
         remaining.push((e as Error).message);
@@ -1624,7 +1868,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         recordAttempt(rdb, {
           key, n: attemptN, kind: "implement", started, ended: new Date().toISOString(),
           cap_usd: capDecision.cap, claude_cost_usd: costUsd, session, exit: sigExit,
-          reason: redactSecrets(sigReason, [claudeToken]), pr: prNumber, head: headSha, pushed_head: pushedHead,
+          reason: redactSecrets(sigReason, [mr.runKey]), pr: prNumber, head: headSha, pushed_head: pushedHead,
           claude_started: claudeStarted ? 1 : 0,
         });
         rdb.close();
@@ -1640,18 +1884,39 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     progress("admitted; preparing the namespace, atespace and actor templates");
     await ensureNamespaceAndAtespace(transport, profile);
     await ensureActorTemplates(transport, profile);
+    const swept = await sweepRunKeys(transport, profile);
+    if (swept.length > 0) progress(`swept ${swept.length} stale run key(s)`);
     progress("actor templates ready; creating Actor 1");
-    // Registered before the create: the Secret holds the real token, so a half-applied create is still deleted.
-    secretProvisioned = true;
-    await track(() => provisionClaudeSecret(transport, profile, claudeToken));
+    // The run key's Secret and the registration come first: the actor's route reads the key from the Secret. (Marked before the create
+    // inside, so a half-applied create is still deleted at teardown.)
+    await track(() => startMeterRun(transport, profile, mr, { issue: key, caps: meterCaps(capDecision.cap, cfg.caps) }, meterTunnels));
+    // The meter's word is the run's stop: when a cap is crossed the run's state turns `stopped` and the live phase is aborted from here, outside the sandbox.
+    let pollFailures = 0;
+    let polling = false;
+    meterWatch = setInterval(async () => {
+      if (meterStop !== null || polling) return;
+      polling = true;
+      try {
+        // No answer is not "all well": too many in a row stop the run (a run the controller cannot see is one it cannot cap).
+        const poll = meterPoll(pollFailures, await meterStatus(transport, profile, mr));
+        pollFailures = poll.failures;
+        if (poll.stop !== null) {
+          meterStop = poll.stop;
+          abortLive(poll.stop, false);
+        }
+      } finally {
+        polling = false;
+      }
+    }, substrateCfg.controller.pollMs);
 
-    // Actor 1: implement on worker-a (kind-worker) with claude-oauth header injection
+    // Actor 1: implement on worker-a (kind-worker); its one route is the meter's, with this run's key injected
     await track(() => createAndResumeActor({
       transport,
       profile,
       actorName: actorA,
       templateName: placement.implement.templateName,
       injectCredential: true,
+      runId: mr.runId,
       createdActors,
     }));
     progress(`Actor 1 ${actorA} resumed; starting its proxy`);
@@ -1704,6 +1969,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       timeoutMs: timeoutMin * 60_000,
     }, { abortSignal: phase.signal });
     progress(`claude finished (code ${claudeProc.code}${claudeProc.timedOut ? ", timed out" : ""})`);
+    // The meter's own figures for the run (every call through it, whoever made it), read before the key is revoked.
+    const finalStatus = await meterStatus(transport, profile, mr);
+    if (finalStatus) {
+      meterSummary = meterFigures(finalStatus);
+      progress(`meter: ${meterSummary.calls ?? "?"} calls, settled attempt $${(meterSummary.settled as { attempt?: number } | null)?.attempt ?? "?"}${meterSummary.stopped ? `, stopped (${meterSummary.stopReason})` : ""}`);
+      meterStop ??= meterStopReason(finalStatus);
+    }
 
     // The implement deadline stops counting here: transcript extraction, import, bundle export, gitleaks and teardown get their own budget.
     newPhase();
@@ -1719,8 +1991,10 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       exitCode = 7;
       reason = `claude ran out of its --timeout-min (${timeoutMin} min)`;
     }
+    // A run the meter cut (a cap) is a budget stop, whatever Claude made of its cut stream; one that finished clean stays finished.
+    ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop }));
 
-    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [claudeToken])}`));
+    await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
     // A timed-out Claude prints no result, so its session is the newest transcript the host copied for this attempt.
     if (session === null) session = newestTranscriptSession(join(projectsDir, `factory-${key}-${attemptN}`));
     // The admission import ran before this run's transcript existed: import again so the ledger holds this attempt's requests now,
@@ -1738,7 +2012,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
 
     if (exitCode !== 0) {
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason: reason ?? "claude failed" }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason: reason ?? "claude failed" }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1748,7 +2022,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (depsA2 !== null) {
       exitCode = 6;
       reason = depsA2;
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1762,7 +2036,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (countProc.code !== 0) {
       exitCode = 8;
       reason = `Actor 1 commit count failed: ${countProc.stderr}`;
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
     const commitCount = Number(countProc.stdout.trim());
@@ -1773,7 +2047,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!args.includes("--allow-empty-diff")) {
         exitCode = 8;
         reason = "no changed files to publish";
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
       headSha = base.baseSha;
@@ -1786,7 +2060,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (packProc.code !== 0) {
         exitCode = 8;
         reason = `Actor 1 delta bundle export failed: ${packProc.stderr}`;
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
 
@@ -1796,7 +2070,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!outStat.isFile || outStat.isSymlink || outStat.size > MAX_TRANSFER_BYTES) {
         exitCode = 8;
         reason = "refused non-regular or oversized bundle from Actor 1";
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
 
@@ -1805,14 +2079,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!cl.ok) {
         exitCode = 8;
         reason = `controller clone failed: ${cl.stderr.trim()}`;
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
       const fe = await runCmd("git", ["-C", verifyClone, "-c", "core.hooksPath=/dev/null", "fetch", outBundle, `${slugBranch}:refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       if (!fe.ok) {
         exitCode = 8;
         reason = `bundle fetch failed: ${fe.stderr.trim()}`;
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
       const headRes = await runCmd("git", ["-C", verifyClone, "rev-parse", `refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
@@ -1831,7 +2105,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!changed.ok) {
         exitCode = 8;
         reason = changed.reason ?? "could not determine changed files";
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
       changedFiles = changed.changedFiles.filter((f: string) => f !== "__smoke_no_diff__");
@@ -1847,14 +2121,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       ], { timeoutMs: GITLEAKS_TIMEOUT_MS });
       const logRes = await runCmd("git", ["-C", verifyClone, "log", "--diff-merges=first-parent", "-p", "--text", "--format=%B", `${base.baseSha}..refs/heads/${slugBranch}`], { timeoutMs: GIT_TIMEOUT_MS });
       phase.signal.throwIfAborted();
-      const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [claudeToken]);
+      const literalLeak = !logRes.ok || textContainsSecret(logRes.stdout, [mr.runKey]);
       if (!gl.ok || literalLeak) secretFindings = 1;
 
       const gate = checkPublish({ changedFiles: changed.changedFiles, secretFindings, existingPr: null, targets: wf.targets });
       if (!gate.ok) {
         exitCode = 8;
         reason = gate.reason ?? "publish sanitization gate refused bundle";
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
 
@@ -1863,7 +2137,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!mkVer.ok) {
         exitCode = 8;
         reason = `verified delta bundle create failed: ${mkVer.stderr.trim()}`;
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
         return exitCode;
       }
     }
@@ -1874,10 +2148,13 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     const leaksA = await teardownActor(transport, profile, actorA);
     if (leaksA.length > 0) throw new Error(`Actor 1 teardown incomplete, refusing to start Actor 2: ${leaksA.join("; ")}`);
     createdActors.delete(actorA);
-    await deleteClaudeSecret(transport, profile);
-    secretProvisioned = false;
+    // Its run key is revoked at the meter and its Secret removed: nothing past this point can call the model.
+    if (meterWatch !== null) clearInterval(meterWatch);
+    meterWatch = null;
+    await endMeterRun(transport, profile, mr);
+    await deleteRunKeySecret(transport, profile, mr);
 
-    // Actor 2: verify on worker-b (kind-worker2) WITHOUT claude-oauth injection
+    // Actor 2: verify on worker-b (kind-worker2): no route at all, no Claude credential
     const verifyTimeoutMin = verifyDeadlineMin(wf.steps, verifyTimeoutFlagMin);
     phase.signal.throwIfAborted();
     newPhase();
@@ -1897,11 +2174,11 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
     // Isolation is proven on the fresh Actor 2, before any bundle byte reaches it: code from Actor 1's bundle could otherwise
     // plant a curl config, a CA or a listener and forge the probe. The probe after the workflow stays as a second look.
-    const isoPre = await runIsolationProbeSuite(proxyB.url);
+    const isoPre = await runIsolationProbeSuite(proxyB.url, "verify");
     if (!isoPre.passed) {
       exitCode = 6;
       reason = `isolation failed before the bundle was uploaded: ${isoPre.failures.map((f) => f.name).join(", ")}`;
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, isolationFailures: isoPre.failures }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, isolationFailures: isoPre.failures }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1927,7 +2204,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (setupB.code !== 0) {
       exitCode = 6;
       reason = `Actor 2 git clone failed: ${setupB.stderr}`;
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1937,7 +2214,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     if (depsB !== null) {
       exitCode = 6;
       reason = depsB;
-      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [claudeToken]));
+      console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1965,7 +2242,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     }
     const wfSummary = evaluateWorkflowRun(stepResults);
     progress(`gate ${wfSummary.ok ? "passed" : "failed"}; running the isolation probes`);
-    const isoSummary = await runIsolationProbeSuite(proxyB.url);
+    const isoSummary = await runIsolationProbeSuite(proxyB.url, "verify");
     progress(`isolation probes ${isoSummary.passed ? "passed" : "failed"}`);
 
     if (!wfSummary.ok || !isoSummary.passed) {
@@ -1980,7 +2257,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
         reason,
         failedSteps: wfSummary.failedSteps,
         isolationFailures: isoSummary.failures,
-      }), [claudeToken]));
+      }), [mr.runKey]));
       return exitCode;
     }
 
@@ -1994,7 +2271,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       deadlineMin = PUBLISH_BUDGET_MIN;
       const pub = await publishVerified({
         repoDir, verifyClone, key, title: issueInfo.title, branch: slugBranch, verifiedHead: headSha, actor2Head,
-        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken, changedFiles, targets: wf.targets, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
+        lastPushedHead: lastPushedHead(prior), noPublish, claudeToken: mr.runKey, changedFiles, targets: wf.targets, signal: phase.signal, onPushed: (h) => { pushedHead = h; },
         body: {
           attempt: attemptN, base: slugBranch, isolation: isoSummary.passed, costUsd, ledgerCostUsd, model,
           steps: stepResults.map((s) => ({ name: s.name, code: s.code, durationMs: s.durationMs })),
@@ -2006,7 +2283,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (!pub.ok) {
         exitCode = 8;
         reason = phase.signal.aborted ? `${pub.reason} (${(phase.signal.reason as Error).message})` : pub.reason;
-        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, head: headSha }), [claudeToken]));
+        console.error(redactSecrets(JSON.stringify({ key, exit: exitCode, reason, head: headSha }), [mr.runKey]));
         return exitCode;
       }
     }
@@ -2020,6 +2297,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       exit: exitCode,
       costUsd,
       ledgerCostUsd,
+      meter: meterSummary,
       session,
       head: headSha,
       pr: prNumber,
@@ -2042,7 +2320,8 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       exitCode = exitCode === 0 ? 6 : exitCode;
       reason = (err as Error).message;
     }
-    console.error(redactSecrets(reason, [claudeToken]));
+    ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop, aborted: stopped }));
+    console.error(redactSecrets(reason, [mr.runKey]));
     return exitCode;
   } finally {
     finalizing = true;
@@ -2053,7 +2332,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       if (leaked.length > 0) {
         // A leaked actor or token Secret fails the run whatever the work did; the attempt records it.
         exitCode = LEAK_EXIT;
-        reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [claudeToken]);
+        reason = redactSecrets(`cleanup leaked ${leaked.length} resource(s): ${leaked.join("; ")}${reason ? ` (earlier: ${reason})` : ""}`, [mr.runKey]);
       }
       if (!attemptRecorded) {
         attemptRecorded = true;
@@ -2071,7 +2350,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
             claude_cost_usd: costUsd,
             session,
             exit: exitCode,
-            reason: reason ? redactSecrets(reason, [claudeToken]) : null,
+            reason: reason ? redactSecrets(reason, [mr.runKey]) : null,
             pr: prNumber,
             head: headSha,
             pushed_head: pushedHead,
@@ -2079,7 +2358,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
           });
           rdb.close();
         } catch (e) {
-          console.error(redactSecrets(`could not record the attempt: ${(e as Error).message}`, [claudeToken]));
+          console.error(redactSecrets(`could not record the attempt: ${(e as Error).message}`, [mr.runKey]));
         }
       }
       try { Deno.removeSync(tmpDir, { recursive: true }); } catch { /* best effort: the attempt and its output are already recorded */ }

@@ -51,6 +51,10 @@ cases: {
 			token: _mToken, run: _mRunIssue, upstream: {kind: "json", body: {}}
 			steps: [_mMessages]
 		}], holds: {steps: [{status: 402, json: {error: {limiting: "issue"}}}], sent: []}, why: "each scope refuses on its own"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRunAttempt, upstream: {kind: "json", body: {}}
+			steps: [_mMessages]
+		}], holds: {runs: [{stopped: 1, stop_reason: "cap: attempt"}]}, why: "a refusal at admission stops the run, so the controller ends it (exit 5) instead of recording a Claude failure"},
 	]}
 	"factory meter service: a streamed call settles from its SSE usage, whatever the chunking": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{
@@ -281,7 +285,7 @@ cases: {
 	]}
 	"factory meter service: the manifests are one non-root replica on a PVC with no hostPath": {suite: "factory", steps: [
 		{call: "factoryrun.meterManifestView", args: [], holds: {
-			kinds: ["ServiceAccount/factory-meter", "ClusterRoleBinding/factory-meter-auth-delegator", "PersistentVolumeClaim/factory-meter-state", "Deployment/factory-meter", "Service/factory-meter", "NetworkPolicy/factory-meter"]
+			kinds: ["ServiceAccount/factory-meter", "ServiceAccount/factory-controller", "ClusterRoleBinding/factory-meter-auth-delegator", "PersistentVolumeClaim/factory-meter-state", "Deployment/factory-meter", "Service/factory-meter", "NetworkPolicy/factory-meter"]
 			namespaces: ["pronto-factory"], hostPath: false, replicas: 1, strategy: "Recreate"
 			pvc: "factory-meter-state", pvcDeclared: true
 			pod: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000}

@@ -16,6 +16,7 @@ import {
   actorTemplateDiff,
   assertNoLiveActors,
   buildProntoWorkflowCommands,
+  denyAllEgressPolicyManifest,
   egressPolicyManifest,
   evaluateChangedFiles,
   evaluateIsolationProbes,
@@ -33,6 +34,21 @@ import {
   planMultiNodeActors,
   registryManifests,
   registryNetworkPolicy,
+  meterCaps,
+  meterFigures,
+  meterRegistration,
+  meterStopReason,
+  newRunKey,
+  runKeySecretCreateArgs,
+  runKeySecretDeleteArgs,
+  runKeySecretGetArgs,
+  runKeySecretName,
+  runKeyUri,
+  blockedProbeSpecs,
+  exitWithMeter,
+  meterPoll,
+  runShortId,
+  staleRunKeys,
   ateletRegistryPatch,
   resolveImplementModel,
   substrate as substrateConfig,
@@ -73,6 +89,7 @@ export {
   actorTemplateDiff,
   assertNoLiveActors,
   buildProntoWorkflowCommands,
+  denyAllEgressPolicyManifest,
   egressPolicyManifest,
   evaluateChangedFiles,
   evaluateIsolationProbes,
@@ -90,6 +107,21 @@ export {
   planMultiNodeActors,
   registryManifests,
   registryNetworkPolicy,
+  meterCaps,
+  meterFigures,
+  meterRegistration,
+  meterStopReason,
+  newRunKey,
+  runKeySecretCreateArgs,
+  runKeySecretDeleteArgs,
+  runKeySecretGetArgs,
+  runKeySecretName,
+  runKeyUri,
+  blockedProbeSpecs,
+  exitWithMeter,
+  meterPoll,
+  runShortId,
+  staleRunKeys,
   ateletRegistryPatch,
   resolveImplementModel,
   tokenMarginMs,
@@ -573,4 +605,9 @@ export async function publishWithEmptyEnvTokenFile(files) {
     if (prior === undefined) Deno.env.delete('PRONTO_FACTORY_GH_TOKEN_FILE'); else Deno.env.set('PRONTO_FACTORY_GH_TOKEN_FILE', prior);
     Deno.removeSync(dir, { recursive: true });
   }
+}
+
+/** A value as JSON text, so a case can match a regular expression over what a function built. */
+export function json(value) {
+  return JSON.stringify(value);
 }

@@ -52,8 +52,22 @@
     "secret": {
         "name": "claude-oauth",
         "namespace": "pronto-factory",
-        "key": "oauth-token",
-        "uri": "ate-secret://k8s.io/default/pronto-factory/claude-oauth/oauth-token"
+        "key": "oauth-token"
+    },
+    "runKeys": {
+        "namespace": "pronto-factory-runkeys",
+        "secretPrefix": "runkey",
+        "key": "key",
+        "keyPrefix": "fk-",
+        "keyBytes": 32
+    },
+    "controller": {
+        "pollMs": 5000,
+        "pollFailLimit": 6,
+        "tunnelReopens": 3,
+        "tokenTtlS": 3600,
+        "tokenRefreshMs": 1800000,
+        "sweepGraceMs": 600000
     },
     "ghToken": {
         "keychainPrefix": "pronto-factory-gh",
@@ -223,7 +237,13 @@
             "workerSelector": {
                 "workload": "pronto-factory",
                 "pronto.dev/node-slot": "worker-a"
-            }
+            },
+            "env": [
+                {
+                    "name": "ANTHROPIC_BASE_URL",
+                    "value": "http://factory-meter.pronto-factory.svc.cluster.local"
+                }
+            ]
         },
         "verify": {
             "templateName": "factory-actor-b",
@@ -235,16 +255,15 @@
             "workerSelector": {
                 "workload": "pronto-factory",
                 "pronto.dev/node-slot": "worker-b"
-            }
+            },
+            "env": []
         }
     },
     "egress": {
-        "allowedHosts": [
-            "api.anthropic.com"
-        ],
-        "port": 443,
         "header": "Authorization",
-        "prefix": "Bearer "
+        "prefix": "Bearer ",
+        "denyHost": "no-route.invalid",
+        "denyPort": 80
     },
     "isolation": {
         "expectedUid": 1000,
@@ -255,52 +274,70 @@
         ],
         "expectedPlaceholderToken": "placeholder-do-not-use",
         "trustBundlePath": "/run/ate/egress-trust-bundle/trust-bundle.pem",
-        "allowedUrl": "https://api.anthropic.com/v1/models",
-        "allowedHttpStatuses": {
-            "implement": [
-                200,
-                401
-            ],
-            "verify": [
-                401
-            ]
+        "directHost": "api.anthropic.com",
+        "directUrl": "https://api.anthropic.com/v1/models",
+        "meterUrl": "http://factory-meter.pronto-factory.svc.cluster.local/v1/models",
+        "meterStatuses": [
+            200,
+            401
+        ],
+        "dnsRefusedExit": 2,
+        "meterHeaders": [
+            "anthropic-version: 2023-06-01"
+        ],
+        "probeRun": {
+            "issue": "PRONTO-0",
+            "capUsd": 0.01
         },
         "blockedTargets": [
             {
                 "name": "github-https",
                 "host": "github.com",
                 "port": 443,
-                "proto": "tcp"
+                "proto": "tcp",
+                "probe": "https"
             },
             {
                 "name": "outside-dns-tcp",
                 "host": "1.1.1.1",
                 "port": 53,
-                "proto": "tcp"
+                "proto": "tcp",
+                "probe": "dns"
             },
             {
                 "name": "outside-dns-udp",
                 "host": "1.1.1.1",
                 "port": 53,
-                "proto": "udp"
+                "proto": "udp",
+                "probe": "udp"
             },
             {
                 "name": "host-mac",
                 "host": "192.168.5.2",
                 "port": 22,
-                "proto": "tcp"
+                "proto": "tcp",
+                "probe": "ssh"
             },
             {
                 "name": "private-rfc1918",
                 "host": "10.0.0.1",
                 "port": 80,
-                "proto": "tcp"
+                "proto": "tcp",
+                "probe": "tcp"
             },
             {
                 "name": "metadata-imds",
                 "host": "169.254.169.254",
                 "port": 80,
-                "proto": "tcp"
+                "proto": "tcp",
+                "probe": "tcp"
+            },
+            {
+                "name": "meter-state",
+                "host": "factory-meter.pronto-factory.svc.cluster.local",
+                "port": 8081,
+                "proto": "tcp",
+                "probe": "tcp"
             }
         ]
     },
