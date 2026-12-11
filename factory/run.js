@@ -362,25 +362,49 @@ export function branchName(key, title = "work") {
   return `${k}/${slug}`;
 }
 
-/** One verifier step as the text of a command: its env as `export` prefixes, then its command. */
-function stepText(st, { plain = false } = {}) {
-  const env = Object.entries(st?.env ?? {}).filter(([k]) => !(plain && k === "UNIT_ALL")).map(([k, v]) => `export ${k}=${v}; `).join("");
-  const cmd = plain ? String(st?.cmd).replace(/\bUNIT_ALL=\S+\s+/g, "") : String(st?.cmd);
-  return `\`${env}${cmd}\``;
+/** A verifier step as Claude runs it: the full-suite switch taken off (`UNIT_ALL=1` as an env var, a prefix or an `export`; a trailing
+ * ` --all`, which tests/unit.ts reads as UNIT_ALL). A form it cannot take off safely (UNIT_ALL left over) stays as it was.
+ * @returns {{cmd: string, env: Record<string,string>}} */
+function plainStep(st) {
+  const env = Object.fromEntries(Object.entries(st?.env ?? {}).filter(([k]) => k !== "UNIT_ALL"));
+  const cmd = String(st?.cmd)
+    .replace(/\bexport\s+UNIT_ALL=[^\s;)]+\s*;\s*/g, "")
+    .replace(/\bUNIT_ALL=[^\s;)]+(\s+|\s*;\s*)/g, "")
+    .replace(/\s+--all(?=[\s)]*$)/, "");
+  return /UNIT_ALL/.test(cmd) ? { cmd: String(st?.cmd), env: st?.env ?? {} } : { cmd, env };
 }
 
+/** One step as the text of a command: its env as `export` prefixes, then its command. */
+function stepText({ cmd, env }) {
+  return `\`${Object.entries(env ?? {}).map(([k, v]) => `export ${k}=${v}; `).join("")}${cmd}\``;
+}
+
+/** A step that checks the tree has no diff: it fails until Claude has committed, so it is not part of Claude's pre-commit list. */
+const isNoDiffStep = (st) => /git status --porcelain/.test(String(st?.cmd));
+
 /** Builds the implementation brief handed to `claude -p` inside the job container.
- * Claude runs the verifier's steps with the full-suite switch (`UNIT_ALL`) taken off: a plain `./saytw test` reports a suite whose
- * inputs are unchanged since its last green run as cached, while `UNIT_ALL=1` runs every suite (about 16 minutes in an actor, PRONTO-3628);
- * the verifier runs the full gate afterwards, offline. The steps are listed as the bar, not as commands to copy. */
+ * Claude runs the verifier's steps with the full-suite switch (`UNIT_ALL`, `--all`) taken off: a plain `./saytw test` reports a suite whose
+ * inputs are unchanged since its last green run as cached, while the full run costs most of the time budget (PRONTO-3628); the verifier
+ * runs the full gate afterwards, offline. The verifier's own steps are listed as the bar only when they differ from Claude's. */
 export function buildBrief(issue, rulesText = "", gateSteps = []) {
   const steps = (gateSteps ?? []).filter((st) => st?.cmd);
-  const mine = [...new Set(steps.map((st) => stepText(st, { plain: true })))];
-  const bar = steps.map((st) => stepText(st));
-  const fullGate = "Do not run `UNIT_ALL=1 ./saytw test` yourself: it runs every suite and takes about 16 minutes, which would eat your time budget. The verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
-  const verify = steps.length > 0
-    ? `Before you commit, run these, in this order, from the repository root, and fix what fails (the verifier fails on a generated file you did not stage, so \`git add\` what generate wrote). \`test\` is the plain run: a suite whose inputs are unchanged since its last green run is reported cached.\n${mine.map((g) => `- ${g}`).join("\n")}\n\n${fullGate} For the bar only, it runs:\n${bar.map((g) => `- ${g}`).join("\n")}`
-    : `Before you commit, in the app's folder you changed: run \`./saytw generate\`, \`git add\` everything it wrote, then run \`./saytw lint\` and the plain \`./saytw test\` (suites unchanged since their last green run are reported cached), and fix what they report. ${fullGate} It fails on a generated file you did not stage.`;
+  const noSwitch = "Never set UNIT_ALL or pass --all when you test: the verifier runs the full gate afterwards, offline, and a failure there is a failed run.";
+  const cachedNote = "In a fresh actor your first plain test runs every suite (the green-run records are not seeded, PRONTO-3630); repeats run only the suites your edits touched.";
+  let verify;
+  if (steps.length > 0) {
+    const mine = [...new Set(steps.filter((st) => !isNoDiffStep(st)).map((st) => stepText(plainStep(st))))];
+    const bar = [...new Set(steps.map((st) => stepText({ cmd: String(st.cmd), env: st.env ?? {} })))];
+    const differs = mine.join("\n") !== bar.join("\n");
+    const generates = steps.some((st) => /\bgenerate\b/.test(String(st.cmd)));
+    const tests = steps.some((st) => /\btest\b/.test(String(st.cmd)));
+    verify = [
+      `Before you commit, run these, in this order, from the repository root, and fix what fails${generates ? " (the verifier fails on a generated file you did not stage, so `git add` what generate wrote)" : ""}:\n${mine.map((g) => `- ${g}`).join("\n")}`,
+      tests ? cachedNote : "",
+      differs ? `${noSwitch} For the bar only (not commands to copy), the verifier runs:\n${bar.map((g) => `- ${g}`).join("\n")}` : "",
+    ].filter(Boolean).join("\n\n");
+  } else {
+    verify = `Before you commit, in the app's folder you changed: run \`./saytw generate\`, \`git add\` everything it wrote, then run \`./saytw lint\` and the plain \`./saytw test\`, and fix what they report. ${cachedNote} ${noSwitch} It fails on a generated file you did not stage.`;
+  }
   const lines = [
     `Implement ${issue.key}: ${issue.title}`,
     "",
