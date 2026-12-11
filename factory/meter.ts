@@ -126,6 +126,8 @@ export function createRelay(deps: RelayDeps): (req: Request) => Promise<Response
     const before = figures(db, run, wf);
     const verdict = admitCall({ settled: before.settled, inflight: before.inflight, worst, caps: run.caps });
     if (!verdict.admitted) {
+      // A call that cannot fit under a cap is a run that cannot go on: mark it stopped so the controller's watcher ends it (exit 5), not as a Claude failure.
+      markStopped(db, run.runId, `cap: ${verdict.limiting}`, iso());
       log(`meter: run=${run.runId} refused 402 ${verdict.limiting}`);
       return json(402, errorBody("cap_exceeded", verdict.reason, { limiting: verdict.limiting }));
     }

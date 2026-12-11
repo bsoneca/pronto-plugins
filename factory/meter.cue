@@ -97,7 +97,7 @@ import "strings"
 			mountPath: =~"^/[a-z/]+$"
 		}
 		serviceAccount: =~"^[a-z0-9-]+$"
-		// The ServiceAccount the controller's token belongs to (the state API's caller); `substrate up` creates it beside the meter's.
+		// The ServiceAccount the controller's token belongs to (the state API's caller); `substrate up` creates it beside the meter's. Not part of the image: meter.ts does not read it, so a change to it is not a re-pin (#911's rule should exclude `deploy.controllerServiceAccount`).
 		controllerServiceAccount: =~"^[a-z0-9-]+$"
 		relayFrom: {namespace: =~"^[a-z0-9-]+$", podLabels: {[string]: string}}
 		stateFrom: {podLabels: {[string]: string}}

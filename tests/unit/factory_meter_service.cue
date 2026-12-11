@@ -51,6 +51,10 @@ cases: {
 			token: _mToken, run: _mRunIssue, upstream: {kind: "json", body: {}}
 			steps: [_mMessages]
 		}], holds: {steps: [{status: 402, json: {error: {limiting: "issue"}}}], sent: []}, why: "each scope refuses on its own"},
+		{call: "factoryrun.meterRun", args: [{
+			token: _mToken, run: _mRunAttempt, upstream: {kind: "json", body: {}}
+			steps: [_mMessages]
+		}], holds: {runs: [{stopped: 1, stop_reason: "cap: attempt"}]}, why: "a refusal at admission stops the run, so the controller ends it (exit 5) instead of recording a Claude failure"},
 	]}
 	"factory meter service: a streamed call settles from its SSE usage, whatever the chunking": {suite: "factory", steps: [
 		{call: "factoryrun.meterRun", args: [{

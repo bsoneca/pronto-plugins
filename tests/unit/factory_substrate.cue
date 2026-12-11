@@ -374,9 +374,9 @@ cases: {
 		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId, meterCfg: {host: "169.254.169.254", ports: relay: 80, deploy: {name: "factory-meter", namespace: "pronto-factory"}}}], throws: "invalid or IP host"},
 		{call: "factoryrun.egressPolicyManifest", args: [{runId: _subRunId, meterCfg: {host: "github.com", ports: relay: 80, deploy: {name: "factory-meter", namespace: "pronto-factory"}}}], throws: "refused GitHub host"},
 	]}
-	"factory substrate: the verify actor's policy has no rule at all, so nothing is allowed": {suite: "factory", steps: [
-		{call: "factoryrun.denyAllEgressPolicyManifest", args: [{}], expect: {metadata: {atespace: "pronto-factory", name: "default"}, rules: []}},
-		{call: "factoryrun.json", args: ["$"], matches: "^((?!ate-secret|replaceHeaders|hostnames).)*$"},
+	"factory substrate: the verify actor's policy allows nothing: one rule for a name that never resolves, with no credential or effect": {suite: "factory", steps: [
+		{call: "factoryrun.denyAllEgressPolicyManifest", args: [{}], expect: {metadata: {atespace: "pronto-factory", name: "default"}, rules: [{http: {hostnames: ["no-route.invalid"], ports: {numbers: [80]}}}]}, why: "ate takes an empty rules list as no policy (connections reset, denials inconclusive): one rule for a name that never resolves, with no effect, makes the gateway intercept and answer its denial"},
+		{call: "factoryrun.json", args: ["$"], matches: "^((?!ate-secret|replaceHeaders|effects).)*$"},
 	]}
 	"factory substrate: a run's key Secret is named, created and deleted in the run-key namespace only": {suite: "factory", steps: [
 		{call: "factoryrun.runKeySecretName", args: [_subRunId], expect: "runkey-\(_subRunId)"},
@@ -389,12 +389,58 @@ cases: {
 	]}
 	"factory substrate: a run key is random hex in the meter's registration pattern, and a registration is checked before it is sent": {suite: "factory", steps: [
 		{call: "factoryrun.newRunKey", args: [[for i in list.Range(0, 32, 1) {i}]], expect: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"},
-		{call: "factoryrun.newRunKey", args: [[for i in list.Range(0, 8, 1) {i}]], throws: "at least 24 random bytes"},
+		{call: "factoryrun.newRunKey", args: [[for i in list.Range(0, 8, 1) {i}]], throws: "at least 32 random bytes"},
 		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-3361", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 1.5, issue: 20, week: 50}}], holds: {runId: _subRunId, issue: "PRONTO-3361", caps: {attempt: 1.5, issue: 20, week: 50}}},
 		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "pronto-1", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 1, issue: 20, week: 50}}], throws: "issue is not valid"},
 		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-1", key: "short", caps: {attempt: 1, issue: 20, week: 50}}], throws: "key is not valid"},
 		{call: "factoryrun.meterRegistration", args: [{runId: _subRunId, issue: "PRONTO-1", key: "fk-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", caps: {attempt: 0, issue: 20, week: 50}}], throws: "caps.attempt"},
 		{call: "factoryrun.meterCaps", args: [0.30000000004, {attempt: 10, issue: 20, week: 50}], expect: {attempt: 0.3, issue: 20, week: 50}, why: "the attempt's effective cap (what the issue and week have left in the ledger is already in it); the meter counts the issue and week totals over its own calls"},
+	]}
+	"factory substrate: the probe sends the headers the API requires, the dns refusal is the config's, and the targets come from the config": {suite: "factory", steps: [
+		{value: fy.substrate.isolation.meterHeaders, expect: ["anthropic-version: 2023-06-01"], why: "the API refuses a call with no anthropic-version"},
+		{value: fy.substrate.isolation.dnsRefusedExit, expect: 2},
+		{call: "factoryrun.blockedProbeSpecs", args: [], holds: [{name: "github-https", probe: "https"}, {name: "outside-dns-tcp", probe: "dns"}, {name: "outside-dns-udp", probe: "udp"}, {name: "host-mac", probe: "ssh"}, {name: "private-rfc1918", probe: "tcp"}, {name: "metadata-imds", probe: "tcp"}, {name: "meter-state", port: 8081, probe: "tcp"}]},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute: {exit: 0, status: 401, expired: true, blocked: false}
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "implement"], holds: {passed: false, failures: [{name: "meter-route", detail: "status=401: the meter's Claude token is expired (re-provision it)"}]}, why: "an expired upstream token is told apart from a failed route"
+		},
+		{call: "factoryrun.evaluateIsolationProbes", args: [{
+			uid:       1000, procVersion:           "Linux version 4.19.0-gvisor", forbiddenPathsPresent: [], oauthTokenEnv: "placeholder-do-not-use"
+			directDns: _subDnsRefused, directHttps: _subHttpsRefused, meterRoute: {exit: 0, status: 401, expired: false, blocked: false}
+			blockedTargets: _subAllBlocked
+		}, fy.substrate.isolation, "implement"], holds: {passed: true}, why: "any other 401 still shows the route and the swapped token reached the API"
+		},
+	]}
+	"factory substrate: a run ends with the meter's stop only when it failed or was aborted: a clean exit 0 stays 0": {suite: "factory", steps: [
+		{call: "factoryrun.exitWithMeter", args: [{exit: 0, reason: null, meterStop: "stopped by the meter: cap: attempt"}], expect: {exit: 0, reason: null}, why: "exit 0 stays 0"},
+		{call: "factoryrun.exitWithMeter", args: [{exit: 6, reason: "claude error", meterStop: "stopped by the meter: cap: attempt"}], expect: {exit: 5, reason: "stopped by the meter: cap: attempt"}},
+		{call: "factoryrun.exitWithMeter", args: [{exit: 7, reason: "aborted", meterStop: "stopped by the meter: cap: issue", aborted: true}], expect: {exit: 5, reason: "stopped by the meter: cap: issue"}, why: "the watcher's abort"},
+		{call: "factoryrun.exitWithMeter", args: [{exit: 0, reason: null, meterStop: "stopped by the meter: cap: week", aborted: true}], expect: {exit: 5, reason: "stopped by the meter: cap: week"}, why: "an abort mid-way is not a finished run"},
+		{call: "factoryrun.exitWithMeter", args: [{exit: 7, reason: "timeout", meterStop: null, aborted: true}], expect: {exit: 7, reason: "timeout"}},
+		{call: "factoryrun.exitWithMeter", args: [{exit: 6, reason: "x", meterStop: null}], expect: {exit: 6, reason: "x"}},
+	]}
+	"factory substrate: polls that get no answer stop the run once they pass the limit": {suite: "factory", steps: [
+		{call: "factoryrun.meterPoll", args: [0, {stopped: false}], expect: {failures: 0, stop: null}},
+		{call: "factoryrun.meterPoll", args: [3, {stopped: false}], expect: {failures: 0, stop: null}, why: "an answer resets the count"},
+		{call: "factoryrun.meterPoll", args: [3, null], expect: {failures: 4, stop: null}},
+		{call: "factoryrun.meterPoll", args: [4, null], expect: {failures: 5, stop: null}},
+		{call: "factoryrun.meterPoll", args: [5, null], expect: {failures: 6, stop: "stopped by the controller: the meter did not answer 6 polls in a row"}, why: "pollFailLimit 6: fail closed"},
+		{call: "factoryrun.meterPoll", args: [5, {stopped: true, stopReason: "cap: attempt"}], expect: {failures: 0, stop: "stopped by the meter: cap: attempt"}},
+	]}
+	"factory substrate: the sweep deletes only old run-key Secrets with no live actor": {suite: "factory", steps: [
+		{call: "factoryrun.runShortId", args: [_subRunId], expect: "11111111"},
+		{call: "factoryrun.staleRunKeys", args: [[
+																		{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"},
+																		{name: "runkey-22222222-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
+																		{name: "runkey-33333333-2222-4333-8444-555555555555", createdAt: "2026-12-10T11:55:00Z"},
+																		{name: "other-44444444-2222-4333-8444-555555555555", createdAt: "2026-12-10T10:00:00Z"},
+																		{name: "runkey-bad", createdAt: "2026-12-10T10:00:00Z"},
+																		{name: "runkey-55555555-2222-4333-8444-555555555555", createdAt: "not a date"},
+		], ["fa-pronto-1-11111111", "fb-pronto-1-11111111"], 1796900400000], expect: ["22222222-2222-4333-8444-555555555555"], why: "now is 2026-12-10T12:00:00Z: the first has its actors, the third is under the 10 min grace, the rest are not run keys or have no readable age"
+		},
+		{call: "factoryrun.staleRunKeys", args: [[{name: "runkey-\(_subRunId)", createdAt: "2026-12-10T10:00:00Z"}], [], 1796900400000], expect: [_subRunId], why: "no actor left: stale"},
 	]}
 	"factory substrate: a run the meter stopped is a budget stop, read from its state": {suite: "factory", steps: [
 		{call: "factoryrun.meterStopReason", args: [{stopped: false, stopReason: null}], expect: null},

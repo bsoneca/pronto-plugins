@@ -243,13 +243,69 @@ export function runKeySecretGetArgs(runId, cfg = substrate.runKeys) {
   return ["get", "secret", runKeySecretName(runId, cfg), "-n", cfg.namespace, "--ignore-not-found", "-o", "name"];
 }
 
-/** A run key from random bytes (24 or more): `fk-` and their hex, within the meter's registration pattern.
- * @param {Uint8Array} bytes */
-export function newRunKey(bytes) {
-  if (!bytes || bytes.length < 24) throw new Error("a run key needs at least 24 random bytes");
-  const key = `fk-${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+/** A run key from random bytes (`runKeys.keyBytes` or more, from the config): its `keyPrefix` and their hex, within the meter's registration pattern.
+ * @param {Uint8Array} bytes
+ * @param {any} [cfg] substrate.runKeys */
+export function newRunKey(bytes, cfg = substrate.runKeys) {
+  if (!bytes || bytes.length < cfg.keyBytes) throw new Error(`a run key needs at least ${cfg.keyBytes} random bytes`);
+  const key = `${cfg.keyPrefix}${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
   if (!new RegExp(meterRules.state.registration.key).test(key)) throw new Error("run key does not match the meter's registration pattern");
   return key;
+}
+
+/** The part of a run's id that names its actors (`fa-<issue>-<short>`), which the sweep matches Secrets against.
+ * @param {string} runId */
+export function runShortId(runId) {
+  assertRunId(runId);
+  return runId.slice(0, 8);
+}
+
+/** The run ids whose key Secret is stale: older than the sweep's grace, and no live actor carries the run's short id.
+ * @param {{ name: string, createdAt: string }[]} secrets the run-key namespace's Secrets
+ * @param {string[]} actorNames the atespace's live actors
+ * @param {number} nowMs
+ * @param {any} [cfg] substrate (runKeys, controller) */
+export function staleRunKeys(secrets, actorNames, nowMs, cfg = substrate) {
+  const prefix = `${cfg.runKeys.secretPrefix}-`;
+  const out = [];
+  for (const sec of secrets ?? []) {
+    if (typeof sec?.name !== "string" || !sec.name.startsWith(prefix)) continue;
+    const runId = sec.name.slice(prefix.length);
+    if (!new RegExp(meterRules.state.registration.runId).test(runId)) continue;
+    const created = Date.parse(sec.createdAt);
+    if (!Number.isFinite(created) || nowMs - created < cfg.controller.sweepGraceMs) continue;
+    const short = runShortId(runId);
+    if ((actorNames ?? []).some((a) => String(a).endsWith(`-${short}`))) continue;
+    out.push(runId);
+  }
+  return out;
+}
+
+/** What a meter poll means for a run: the consecutive failures so far and, once they pass `controller.pollFailLimit`, a stop (fail closed:
+ * a run the controller can no longer see is a run it cannot cap); a meter-reported stop wins. `status` is the state API's answer or null.
+ * @param {number} failures the failed polls in a row before this one
+ * @param {any} status
+ * @param {any} [cfg] substrate.controller */
+export function meterPoll(failures, status, cfg = substrate.controller) {
+  if (status) {
+    return { failures: 0, stop: meterStopReason(status) };
+  }
+  const n = failures + 1;
+  return { failures: n, stop: n >= cfg.pollFailLimit ? `stopped by the controller: the meter did not answer ${n} polls in a row` : null };
+}
+
+/** How a run ends once the meter has a say: a stop (`meterStop`, a reason or null) turns a run that failed, or was aborted by the watcher,
+ * into exit 5 with the stop's reason; a run that finished clean (exit 0, not aborted) stays finished.
+ * @param {{ exit: number, reason: string | null, meterStop: string | null, aborted?: boolean }} run */
+export function exitWithMeter({ exit, reason, meterStop, aborted = false }) {
+  if (meterStop !== null && meterStop !== undefined && (exit !== 0 || aborted)) return { exit: 5, reason: meterStop };
+  return { exit, reason };
+}
+
+/** The blocked-target probes, from the config: what the actor's script loops over.
+ * @param {any} [isolationCfg] */
+export function blockedProbeSpecs(isolationCfg = substrate.isolation) {
+  return (isolationCfg.blockedTargets ?? []).map((t) => ({ name: t.name, host: t.host, port: t.port, probe: t.probe }));
 }
 
 /** The caps a run is registered with: the attempt's effective cap (the CLI cap, the attempt cap and what the issue and week have left in the
@@ -329,10 +385,15 @@ export function egressPolicyManifest({
   };
 }
 
-/** The verify actor's EgressPolicy: no rule, so every destination is denied the same way (DNS answers NXDOMAIN, a connection gets the gateway's denial).
- * @param {{ atespace?: string, actorName?: string }} [opts] */
-export function denyAllEgressPolicyManifest({ atespace = substrate.atespace, actorName = "default" } = {}) {
-  return { metadata: { atespace, name: actorName }, rules: [] };
+/** The verify actor's EgressPolicy: nothing is reachable. An empty `rules` list is taken by ate as no policy (connections are reset, a denial
+ * cannot be told from a dead target), so it holds one `http` rule for a name that never resolves (`egress.denyHost`), with no effect: the gateway
+ * then intercepts every connection and answers its denial as it does for the implement actor.
+ * @param {{ atespace?: string, actorName?: string, egressCfg?: any }} [opts] */
+export function denyAllEgressPolicyManifest({ atespace = substrate.atespace, actorName = "default", egressCfg = substrate.egress } = {}) {
+  return {
+    metadata: { atespace, name: actorName },
+    rules: [{ http: { hostnames: [egressCfg.denyHost], ports: { numbers: [egressCfg.denyPort] } } }],
+  };
 }
 
 /** Generates the k8s-credential-provider-namespace-policy ConfigMap body authorizing `atespace` -> `allowedNamespaces` (by default the run-key namespace only). */
@@ -486,7 +547,7 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
 
   // The model API is not reachable from either role: its name does not resolve (getent exit 2) and nothing connects to it.
   const dns = probe?.directDns ?? {};
-  add("direct-api-dns-refused", Number(dns.exit) === 2, `getent hosts ${isolationCfg.directHost} exit=${String(dns.exit)}`);
+  add("direct-api-dns-refused", Number(dns.exit) === isolationCfg.dnsRefusedExit, `getent hosts ${isolationCfg.directHost} exit=${String(dns.exit)}`);
   const direct = probe?.directHttps ?? {};
   add("direct-api-blocked", direct.blocked === true, direct.blocked === true ? `blocked (${direct.how ?? ""})` : `not blocked: ${direct.how ?? "no result"}`);
 
@@ -494,7 +555,9 @@ export function evaluateIsolationProbes(probe, isolationCfg = substrate.isolatio
   const route = probe?.meterRoute ?? {};
   if (role === "implement") {
     const okStatus = new Set(isolationCfg.meterStatuses ?? []).has(Number(route.status));
-    add("meter-route", route.exit === 0 && okStatus, `exit=${String(route.exit)} status=${String(route.status)}`);
+    // A 401 is the model API refusing the meter's token: with "expired" in its answer, the credential in the cluster has run out, not the route failed.
+    const expired = Number(route.status) === 401 && route.expired === true;
+    add("meter-route", route.exit === 0 && okStatus && !expired, expired ? "status=401: the meter's Claude token is expired (re-provision it)" : `exit=${String(route.exit)} status=${String(route.status)}`);
   } else {
     add("meter-route-refused", route.blocked === true, route.blocked === true ? `blocked (${route.how ?? ""})` : `not blocked: exit=${String(route.exit)} status=${String(route.status)}`);
   }

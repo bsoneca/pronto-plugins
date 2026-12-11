@@ -105,6 +105,8 @@ import "strings"
 	host:  string
 	port:  int & >=1 & <=65535
 	proto: "tcp" | "udp"
+	// How the probe tries it: `https` (a request), `udp` (a DNS query), `dns` / `ssh` (raw TCP with that protocol's first bytes), `tcp` (an HTTP GET).
+	probe: "https" | "udp" | "dns" | "ssh" | "tcp"
 }
 
 #Substrate: {
@@ -131,6 +133,20 @@ import "strings"
 		namespace:    string & =~"^[a-z0-9-]+$"
 		secretPrefix: string & =~"^[a-z0-9-]+$"
 		key:          string & =~"^[A-Za-z0-9._-]+$"
+		// A run's key: `keyPrefix` and the hex of `keyBytes` random bytes (the meter's registration pattern needs 32 or more characters).
+		keyPrefix: string & =~"^[a-z]+-$"
+		keyBytes:  int & >=24
+	}
+	// The controller's loop around a run (PRONTO-3361): it asks the meter for the run's state every `pollMs`; `pollFailLimit` polls in a row with no
+	// answer stop the run (fail closed); the port-forward to the state API is reopened at most `tunnelReopens` times; its token lives `tokenTtlS`
+	// and is replaced after `tokenRefreshMs`. A run-key Secret older than `sweepGraceMs` with no live actor is deleted by the sweep (at `up` and at each run's start).
+	controller: {
+		pollMs:         int & >=1000
+		pollFailLimit:  int & >=2
+		tunnelReopens:  int & >=1
+		tokenTtlS:      int & >=600
+		tokenRefreshMs: int & >=60000
+		sweepGraceMs:   int & >=60000
 	}
 	// The scoped GitHub token (PRONTO-3369): Keychain item and Secret are named `<prefix>-<owner>-<repo>`; only a fine-grained token qualifies.
 	ghToken: {
@@ -183,6 +199,11 @@ import "strings"
 	egress: {
 		header: "Authorization"
 		prefix: "Bearer "
+		// The verify actor's policy has one `http` rule for this never-resolving name and no effect. A policy with no rule at all is taken
+		// by ate as no policy (a connection is reset and the denial cannot be told from a dead target); with a rule the gateway intercepts
+		// every connection and answers the same denial as for the implement actor.
+		denyHost: "no-route.invalid"
+		denyPort: 80
 	}
 
 	isolation: {
@@ -199,8 +220,10 @@ import "strings"
 		// injected, the meter swapped in the real token; a 403 is a missing or unknown key); the verify actor has no route and must be refused.
 		meterUrl: string & =~"^http://"
 		meterStatuses: [int, ...int]
+		// The exit code `getent hosts` gives for a name that does not resolve.
+		dnsRefusedExit: int
 		// The headers Claude Code sends with its calls (the API refuses a call with no `anthropic-version`).
-		meterHeaders: [...string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$"]
+		meterHeaders: [string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$", ...string & =~"^[a-z-]+: [A-Za-z0-9.,_-]+$"]
 		// The run `verify-isolation` registers for its implement probe: it spends nothing (the probe calls a free path), so its caps are one cent.
 		probeRun: {issue: =~"^[A-Z]+-[0-9]+$", capUsd: number & >0}
 		blockedTargets: [#BlockedTarget, ...#BlockedTarget]
@@ -229,7 +252,7 @@ import "strings"
 	_runKeysNotClaude: (runKeys.namespace != secret.namespace) & true
 	_runKeysNotGithub: (runKeys.namespace != ghToken.namespace) & true
 	// No actor is told the model API's host: the implement actor's Claude route is the meter's, over plain http.
-	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}])
+	_noDirectApiInEnv: true & and([for r, a in actors for e in a.env {!strings.Contains(e.value, isolation.directHost)}, for e in actorDefaults.env {!strings.Contains(e.value, isolation.directHost)}])
 	_actor2NoCred:      (actors.verify.injectCredential == false) & true
 	_cueFitsBesideVm:   (cueMemGB+vm.memoryGiB <= macMemGiB/2) & true
 	_poolLimitsFitVm:   (workerPools.a.poolMemoryLimitsMiB+workerPools.b.poolMemoryLimitsMiB+systemReserveMiB <= vm.memoryGiB*1024) & true
@@ -297,6 +320,16 @@ substrate: #Substrate & {
 		namespace:    "pronto-factory-runkeys"
 		secretPrefix: "runkey"
 		key:          "key"
+		keyPrefix:    "fk-"
+		keyBytes:     32
+	}
+	controller: {
+		pollMs:         5000
+		pollFailLimit:  6
+		tunnelReopens:  3
+		tokenTtlS:      3600
+		tokenRefreshMs: 1800000
+		sweepGraceMs:   600000
 	}
 	ghToken: {
 		keychainPrefix: "pronto-factory-gh"
@@ -443,6 +476,11 @@ substrate: #Substrate & {
 	egress: {
 		header: "Authorization"
 		prefix: "Bearer "
+		// The verify actor's policy has one `http` rule for this never-resolving name and no effect. A policy with no rule at all is taken
+		// by ate as no policy (a connection is reset and the denial cannot be told from a dead target); with a rule the gateway intercepts
+		// every connection and answers the same denial as for the implement actor.
+		denyHost: "no-route.invalid"
+		denyPort: 80
 	}
 
 	isolation: {
@@ -455,16 +493,18 @@ substrate: #Substrate & {
 		directUrl:                "https://api.anthropic.com/v1/models"
 		meterUrl:                 "http://\(meter.host)/v1/models"
 		meterStatuses: [200, 401]
+		dnsRefusedExit: 2
+		meterHeaders: ["anthropic-version: 2023-06-01"]
 		probeRun: {issue: "PRONTO-0", capUsd: 0.01}
 		blockedTargets: [
-			{name: "github-https", host: "github.com", port: 443, proto: "tcp"},
-			{name: "outside-dns-tcp", host: "1.1.1.1", port: 53, proto: "tcp"},
-			{name: "outside-dns-udp", host: "1.1.1.1", port: 53, proto: "udp"},
-			{name: "host-mac", host: "192.168.5.2", port: 22, proto: "tcp"},
-			{name: "private-rfc1918", host: "10.0.0.1", port: 80, proto: "tcp"},
-			{name: "metadata-imds", host: "169.254.169.254", port: 80, proto: "tcp"},
+			{name: "github-https", host: "github.com", port: 443, proto: "tcp", probe: "https"},
+			{name: "outside-dns-tcp", host: "1.1.1.1", port: 53, proto: "tcp", probe: "dns"},
+			{name: "outside-dns-udp", host: "1.1.1.1", port: 53, proto: "udp", probe: "udp"},
+			{name: "host-mac", host: "192.168.5.2", port: 22, proto: "tcp", probe: "ssh"},
+			{name: "private-rfc1918", host: "10.0.0.1", port: 80, proto: "tcp", probe: "tcp"},
+			{name: "metadata-imds", host: "169.254.169.254", port: 80, proto: "tcp", probe: "tcp"},
 			// The meter's state API: only its relay port is routed (and only to the implement actor).
-			{name: "meter-state", host: meter.host, port: meter.ports.state, proto: "tcp"},
+			{name: "meter-state", host: meter.host, port: meter.ports.state, proto: "tcp", probe: "tcp"},
 		]
 	}
 

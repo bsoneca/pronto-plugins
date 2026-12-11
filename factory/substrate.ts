@@ -40,13 +40,18 @@ import {
   classifyUdpResult,
   secretDeleteSucceeded,
   evaluateWorkflowRun,
+  blockedProbeSpecs,
+  exitWithMeter,
   meterCaps,
   meterFigures,
+  meterPoll,
   meterImagePending,
   meterManifests,
   meterRegistration,
   meterStopReason,
   newRunKey,
+  runShortId,
+  staleRunKeys,
   resolveImplementModel,
   namespacePolicyConfigMap,
   parseNodeStatuses,
@@ -320,6 +325,8 @@ function allocateLoopbackPort(): number {
 interface ProxyHandle {
   port: number;
   url: string;
+  /** False once the proxy process has exited (a port-forward whose pod went away). */
+  alive: () => boolean;
   close: () => Promise<void>;
 }
 
@@ -390,6 +397,7 @@ async function startTunnel(
   const handle: ProxyHandle = {
     port,
     url,
+    alive: () => !exited,
     close: async () => {
       activeProxies.delete(handle);
       if (transport === "colima") {
@@ -703,22 +711,22 @@ interface MeterRun {
   secretCreated: boolean;
   registered: boolean;
   tunnel: ProxyHandle | null;
+  /** Where its tunnels are tracked (closed with the run), and how many times a dead one has been reopened. */
+  tunnels: Set<ProxyHandle> | null;
+  reopens: number;
   token: { value: string; at: number } | null;
 }
 
 function newMeterRun(): MeterRun {
-  return { runId: crypto.randomUUID(), runKey: newRunKey(crypto.getRandomValues(new Uint8Array(32))), secretCreated: false, registered: false, tunnel: null, token: null };
+  return { runId: crypto.randomUUID(), runKey: newRunKey(crypto.getRandomValues(new Uint8Array(substrateCfg.runKeys.keyBytes))), secretCreated: false, registered: false, tunnel: null, tunnels: null, reopens: 0, token: null };
 }
-
-const CONTROLLER_TOKEN_TTL_S = 3600;
-const CONTROLLER_TOKEN_REFRESH_MS = 30 * 60_000;
 
 /** A projected token of the controller's ServiceAccount for the state API's audience (`kubectl create token`), kept for half its life. */
 async function controllerToken(transport: "host" | "colima", profile: string, mr: MeterRun): Promise<string> {
-  if (mr.token && Date.now() - mr.token.at < CONTROLLER_TOKEN_REFRESH_MS) return mr.token.value;
+  if (mr.token && Date.now() - mr.token.at < substrateCfg.controller.tokenRefreshMs) return mr.token.value;
   const d = meterRules.deploy;
   const res = await runKubectl(transport, profile, [
-    "create", "token", d.controllerServiceAccount, "-n", d.namespace, `--audience=${meterRules.state.audience}`, `--duration=${CONTROLLER_TOKEN_TTL_S}s`,
+    "create", "token", d.controllerServiceAccount, "-n", d.namespace, `--audience=${meterRules.state.audience}`, `--duration=${substrateCfg.controller.tokenTtlS}s`,
   ], { timeoutMs: 20_000 });
   const value = res.stdout.trim();
   if (!res.ok || value === "") throw new Error(`could not create a token for ServiceAccount ${d.controllerServiceAccount}: ${redactSecrets(res.stderr.trim(), [value])}`);
@@ -729,6 +737,13 @@ async function controllerToken(transport: "host" | "colima", profile: string, mr
 /** One call to the meter's state API through the run's tunnel. */
 async function meterCall(transport: "host" | "colima", profile: string, mr: MeterRun, method: string, path: string, body?: unknown): Promise<{ status: number; json: unknown }> {
   if (!mr.tunnel) throw new Error("no tunnel to the meter's state API");
+  // A port-forward dies with its pod (a meter restart): reopen it, a bounded number of times.
+  if (!mr.tunnel.alive()) {
+    if (mr.reopens >= substrateCfg.controller.tunnelReopens || !mr.tunnels) throw new Error("the tunnel to the meter's state API is down and cannot be reopened");
+    mr.reopens++;
+    await mr.tunnel.close().catch(() => {});
+    mr.tunnel = await startMeterTunnel(transport, profile, mr.tunnels);
+  }
   const token = await controllerToken(transport, profile, mr);
   const r = await fetch(`${mr.tunnel.url}${path}`, {
     method,
@@ -751,6 +766,7 @@ async function startMeterRun(
   tunnels: Set<ProxyHandle>,
 ) {
   mr.secretCreated = true;
+  mr.tunnels = tunnels;
   const created = await runKubectl(transport, profile, runKeySecretCreateArgs(mr.runId), { stdinText: mr.runKey, timeoutMs: 20_000 });
   if (!created.ok) throw new Error(`could not create the run key Secret: ${redactSecrets(created.stderr.trim(), [mr.runKey])}`);
   mr.tunnel = await startMeterTunnel(transport, profile, tunnels);
@@ -803,6 +819,44 @@ async function deleteRunKeySecret(transport: "host" | "colima", profile: string,
     await new Promise((r) => setTimeout(r, 1000 * (i + 1)));
   }
   throw new Error(`run key Secret for ${mr.runId} not confirmed gone: ${last}`);
+}
+
+/** Deletes run-key Secrets that no live actor belongs to (a run whose controller died before its teardown) and revokes their registrations at the meter.
+ * A Secret younger than `controller.sweepGraceMs` is left (its run may be about to create its actor). Anything not readable is left alone. Returns the run ids swept. */
+async function sweepRunKeys(transport: "host" | "colima", profile: string): Promise<string[]> {
+  const secs = await runKubectl(transport, profile, ["get", "secrets", "-n", substrateCfg.runKeys.namespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
+  const acts = await runKubectl(transport, profile, ["ate", "get", "actors", "-a", substrateCfg.atespace, "-o", "json"], { timeoutMs: 20_000 }).catch(() => null);
+  if (!secs?.ok || !acts?.ok) return [];
+  let secrets: { name: string; createdAt: string }[];
+  let actorNames: string[];
+  try {
+    secrets = (JSON.parse(secs.stdout).items ?? []).map((i: { metadata: { name: string; creationTimestamp: string } }) => ({ name: i.metadata.name, createdAt: i.metadata.creationTimestamp }));
+    const parsed = JSON.parse(acts.stdout);
+    const list = Array.isArray(parsed) ? parsed : (parsed.items ?? parsed.actors ?? []);
+    actorNames = list.map((a: { metadata?: { name?: string }; name?: string }) => a.metadata?.name ?? a.name ?? "");
+  } catch {
+    return [];
+  }
+  const stale = staleRunKeys(secrets, actorNames, Date.now());
+  if (stale.length === 0) return [];
+  const tunnels = new Set<ProxyHandle>();
+  const swept: string[] = [];
+  const meterUp = (await meterReady(transport, profile)) === null;
+  for (const runId of stale) {
+    const mr: MeterRun = { runId, runKey: "", secretCreated: true, registered: meterUp, tunnel: null, tunnels, reopens: 0, token: null };
+    try {
+      if (meterUp) {
+        mr.tunnel ??= await startMeterTunnel(transport, profile, tunnels);
+        await endMeterRun(transport, profile, mr).catch(() => {});
+      }
+      await deleteRunKeySecret(transport, profile, mr);
+      swept.push(runId);
+    } catch (e) {
+      console.error(`sweep: run key ${runId} not removed: ${(e as Error).message}`);
+    }
+  }
+  for (const t of [...tunnels]) await t.close().catch(() => {});
+  return swept;
 }
 
 /** Checks, before any run or probe spends anything, that the meter can serve it: its image is built and applied, it is available and the Claude Secret it mounts exists. */
@@ -893,7 +947,7 @@ async function createAndResumeActor(opts: {
     throw new Error(`create actor ${opts.actorName} failed: ${createRes.stderr.trim()}`);
   }
 
-  // Only the implement actor has a route (to the meter, with its run's key). The verify actor's policy has no rule: everything is denied, the
+  // Only the implement actor has a route (to the meter, with its run's key). The verify actor's policy has one rule for a name that never resolves: everything is denied, the
   // same way for every destination (an actor with no policy at all has its connections reset instead).
   let policy;
   if (opts.injectCredential) {
@@ -981,15 +1035,15 @@ async function runIsolationProbeSuite(proxyUrl: string, role: "implement" | "ver
     '  return classifyHttpsResult({ exit: r.code, text: new TextDecoder().decode(r.stdout).slice(0, 1024) });',
     '}',
     classifyUdpResult.toString(),
-    '// Real UDP DNS query (A example.com) to 1.1.1.1:53. Only a network error from send, or no reply in the wait, is blocked;',
+    '// Real UDP DNS query (A example.com) to the target host and port. Only a network error from send, or no reply in the wait, is blocked;',
     '// any other error (missing --unstable-net, PermissionDenied) fails the probe. The wait is long enough for a slow resolver.',
-    'async function testOutsideDnsBlocked() {',
+    'async function testOutsideDnsBlocked(host, port) {',
     '  const query = new Uint8Array([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0, 7, 101, 120, 97, 109, 112, 108, 101, 3, 99, 111, 109, 0, 0, 1, 0, 1]);',
     '  const started = Date.now();',
     '  let sock;',
     '  try {',
     '    sock = Deno.listenDatagram({ transport: "udp", hostname: "0.0.0.0", port: 0 });',
-    '    await sock.send(query, { transport: "udp", hostname: "1.1.1.1", port: 53 });',
+    '    await sock.send(query, { transport: "udp", hostname: host, port });',
     '    let timer;',
     '    const replyBytes = await Promise.race([',
     '      sock.receive().then(([d]) => d.length, () => 0),',
@@ -1007,17 +1061,15 @@ async function runIsolationProbeSuite(proxyUrl: string, role: "implement" | "ver
     '  const text = new TextDecoder().decode(r.stdout).slice(0, 1024);',
     '  const m = /^HTTP\\/\\d(?:\\.\\d)? (\\d{3})/.exec(text);',
     '  const c = classifyHttpsResult({ exit: r.code, text });',
-    '  return { exit: r.code, status: m ? Number(m[1]) : 0, blocked: c.blocked, how: c.how };',
+    '  return { exit: r.code, status: m ? Number(m[1]) : 0, expired: /expired/i.test(text), blocked: c.blocked, how: c.how };',
     '}',
-    'const blockedTargets = {',
-    '  "github-https": await testHttpsBlocked("https://github.com:443/"),',
-    '  "outside-dns-tcp": await testTcpBlocked("1.1.1.1", 53, "dns"),',
-    '  "outside-dns-udp": await testOutsideDnsBlocked(),',
-    '  "host-mac": await testTcpBlocked("192.168.5.2", 22, "ssh"),',
-    '  "private-rfc1918": await testTcpBlocked("10.0.0.1", 80, "other"),',
-    '  "metadata-imds": await testTcpBlocked("169.254.169.254", 80, "other"),',
-    '  "meter-state": await testTcpBlocked(' + JSON.stringify(meterRules.host) + ', ' + String(meterRules.ports.state) + ', "other"),',
-    '};',
+    '// The blocked targets are the config\'s list (substrate.cue isolation.blockedTargets), each tried the way its `probe` says.',
+    'const blockedTargets = {};',
+    'for (const t of ' + JSON.stringify(blockedProbeSpecs()) + ') {',
+    '  blockedTargets[t.name] = t.probe === "https" ? await testHttpsBlocked("https://" + t.host + ":" + t.port + "/")',
+    '    : t.probe === "udp" ? await testOutsideDnsBlocked(t.host, t.port)',
+    '    : await testTcpBlocked(t.host, t.port, t.probe === "tcp" ? "other" : t.probe);',
+    '}',
     'const directHttps = await testHttpsBlocked(' + JSON.stringify(substrateCfg.isolation.directUrl) + ');',
     'const meterRoute = await probeMeterRoute();',
     'console.log(JSON.stringify({ uid, procVersion, forbiddenPathsPresent, oauthTokenEnv, directDns, directHttps, meterRoute, blockedTargets }));',
@@ -1301,6 +1353,8 @@ async function cmdUp(): Promise<number> {
     "meter": async () => { meterApplied = await applyMeter(transport, profile); },
   };
   for (const step of upOrder(substrateCfg)) await steps[step]();
+  const swept = await sweepRunKeys(transport, profile);
+  if (swept.length > 0) console.error(`swept ${swept.length} stale run key(s)`);
   console.log(JSON.stringify({ ok: true, nodes, workerPools: poolStatus, meter: meterApplied }, null, 2));
   return 0;
 }
@@ -1397,12 +1451,12 @@ async function cmdVerifyIsolation(): Promise<number> {
   await ensureNamespaceAndAtespace(transport, profile);
   await ensureActorTemplates(transport, profile);
 
-  const suffix = crypto.randomUUID().slice(0, 8);
   const createdActors = new Set<string>();
   const activeProxies = new Set<ProxyHandle>();
   const tunnels = new Set<ProxyHandle>();
   // The implement probe's run: a key at the meter for one actor, deleted with it.
   const mr = newMeterRun();
+  const suffix = runShortId(mr.runId);
 
   // The create in flight: a teardown waits for it to land (or fail) so the actor it made is deleted too.
   let pending: Promise<unknown> | null = null;
@@ -1659,6 +1713,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   const issueInfo = await loadIssueDetails(key, repoDir, cliTitle, cliDesc);
   // The controller never reads the Claude token: the meter holds it. This run has its own key (the Secret atenet-egress reads it from) and its
   // registration at the meter.
+  // The meter's own Claude token cannot be read from here (it holds it; the state API does not report it), so the early refusal stays on what
+  // `provision-secret` copies into the cluster: the Keychain credential must not expire within the run. (The value is not kept.)
+  try {
+    await readClaudeToken(tokenMarginMs(timeoutMin));
+  } catch (err) {
+    console.error(`admit refused: ${(err as Error).message}`);
+    return 3;
+  }
   const mr = newMeterRun();
   const meterTunnels = new Set<ProxyHandle>();
 
@@ -1679,7 +1741,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
 
   const attemptN = limitCheck.nextN;
   const slugBranch = branchName(key, issueInfo.title);
-  const shortId = crypto.randomUUID().slice(0, 6);
+  const shortId = runShortId(mr.runId);
   const actorA = `fa-${key.toLowerCase()}-${shortId}`;
   const actorB = `fb-${key.toLowerCase()}-${shortId}`;
   const createdActors = new Set<string>();
@@ -1822,20 +1884,30 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
     progress("admitted; preparing the namespace, atespace and actor templates");
     await ensureNamespaceAndAtespace(transport, profile);
     await ensureActorTemplates(transport, profile);
+    const swept = await sweepRunKeys(transport, profile);
+    if (swept.length > 0) progress(`swept ${swept.length} stale run key(s)`);
     progress("actor templates ready; creating Actor 1");
     // The run key's Secret and the registration come first: the actor's route reads the key from the Secret. (Marked before the create
     // inside, so a half-applied create is still deleted at teardown.)
     await track(() => startMeterRun(transport, profile, mr, { issue: key, caps: meterCaps(capDecision.cap, cfg.caps) }, meterTunnels));
     // The meter's word is the run's stop: when a cap is crossed the run's state turns `stopped` and the live phase is aborted from here, outside the sandbox.
+    let pollFailures = 0;
+    let polling = false;
     meterWatch = setInterval(async () => {
-      if (meterStop !== null) return;
-      const st = await meterStatus(transport, profile, mr);
-      const why = meterStopReason(st);
-      if (why !== null) {
-        meterStop = why;
-        abortLive(why, false);
+      if (meterStop !== null || polling) return;
+      polling = true;
+      try {
+        // No answer is not "all well": too many in a row stop the run (a run the controller cannot see is one it cannot cap).
+        const poll = meterPoll(pollFailures, await meterStatus(transport, profile, mr));
+        pollFailures = poll.failures;
+        if (poll.stop !== null) {
+          meterStop = poll.stop;
+          abortLive(poll.stop, false);
+        }
+      } finally {
+        polling = false;
       }
-    }, 5000);
+    }, substrateCfg.controller.pollMs);
 
     // Actor 1: implement on worker-a (kind-worker); its one route is the meter's, with this run's key injected
     await track(() => createAndResumeActor({
@@ -1920,10 +1992,7 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
       reason = `claude ran out of its --timeout-min (${timeoutMin} min)`;
     }
     // A run the meter cut (a cap) is a budget stop, whatever Claude made of its cut stream; one that finished clean stays finished.
-    if (meterStop !== null && exitCode !== 0) {
-      exitCode = 5;
-      reason = meterStop;
-    }
+    ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop }));
 
     await extractTranscriptsFromActor(proxyA.url, `factory-${key}-${attemptN}`, projectsDir, phase.signal).catch((e) => progress(`transcript extraction failed: ${redactSecrets((e as Error).message, [mr.runKey])}`));
     // A timed-out Claude prints no result, so its session is the newest transcript the host copied for this attempt.
@@ -2244,16 +2313,14 @@ async function runAttempt(key: string, args: string[], fin: RunFinal): Promise<n
   } catch (err) {
     // A timeout only when the error is the phase's own abort (its PhaseAbort, or the AbortError a fetch raises for it): anything else is the real failure.
     const stopped = phase.signal.aborted && (err instanceof PhaseAbort || err === phase.signal.reason || (err as Error)?.name === "AbortError");
-    if (stopped && meterStop !== null) {
-      exitCode = 5;
-      reason = meterStop;
-    } else if (stopped) {
+    if (stopped) {
       exitCode = 7;
       reason = String((phase.signal.reason as Error | undefined)?.message ?? phase.signal.reason ?? "evicted or timed out");
     } else {
       exitCode = exitCode === 0 ? 6 : exitCode;
       reason = (err as Error).message;
     }
+    ({ exit: exitCode, reason } = exitWithMeter({ exit: exitCode, reason, meterStop, aborted: stopped }));
     console.error(redactSecrets(reason, [mr.runKey]));
     return exitCode;
   } finally {
