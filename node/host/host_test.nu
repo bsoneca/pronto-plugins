@@ -934,7 +934,8 @@ def test_mounts_are_written_plainly_and_a_refused_url_is_never_echoed [] {
 
 def test_the_dapr_files_are_vendored_and_host_apply_leaves_dapr_alone [] {
 	print "test #Files and the export carry dapr.nu and what it renders, byte for byte, and host.nu renders nothing more for a host with dapr..."
-	let r = (do { ^cue export ($here | path join export) -e files --out json } | complete)
+	# A package directory, relative: cue (as ci pins it) refuses an absolute directory as a package path.
+	let r = (do { cd $here; ^cue export ./export -e files --out json } | complete)
 	assert equal $r.exit_code 0 $r.stderr
 	let files = ($r.stdout | from json)
 	for f in ["dapr.nu" "dapr/dapr.cue" "dapr/1.16.21.cue"] {
