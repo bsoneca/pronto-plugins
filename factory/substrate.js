@@ -657,6 +657,46 @@ export function buildProntoWorkflowCommands(repoKind, opts = {}) {
   throw new Error(`unsupported repoKind for substrate workflow: ${repoKind}`);
 }
 
+/** Strips ANSI escape sequences (colours, cursor moves) from a tool's output. */
+export function stripAnsi(text) {
+  // eslint-disable-next-line no-control-regex
+  return String(text ?? "").replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\r(?!\n)/g, "");
+}
+
+/** The last `maxBytes` bytes of `text` (UTF-8 safe), after ANSI is stripped and trailing blanks trimmed; a cut tail starts with a "...[cut N bytes]" marker. */
+export function tailBytes(text, maxBytes = 4096) {
+  const clean = stripAnsi(text).trimEnd();
+  const enc = new TextEncoder();
+  const bytes = enc.encode(clean);
+  if (bytes.length <= maxBytes) return clean;
+  let start = bytes.length - maxBytes;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  return `...[cut ${start} bytes]\n${new TextDecoder().decode(bytes.subarray(start))}`;
+}
+
+/** The first `maxBytes` bytes of `text` (UTF-8 safe), ANSI stripped; a cut text ends with a "[cut N bytes]" marker. */
+export function headBytes(text, maxBytes = 65536) {
+  const clean = stripAnsi(text);
+  const bytes = new TextEncoder().encode(clean);
+  if (bytes.length <= maxBytes) return clean;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return `${new TextDecoder().decode(bytes.subarray(0, end))}\n[cut ${bytes.length - end} bytes]`;
+}
+
+/** What a failed gate step printed: the bounded tail of both streams, labelled, ready to redact and record. A step that printed nothing says so. */
+export function shapeStepOutput({ stdout = "", stderr = "" } = {}, maxBytes = 4096) {
+  const out = tailBytes(stdout, maxBytes);
+  const err = tailBytes(stderr, maxBytes);
+  if (out === "" && err === "") return "(no output)";
+  return [out !== "" ? `stdout:\n${out}` : "", err !== "" ? `stderr:\n${err}` : ""].filter(Boolean).join("\n");
+}
+
+/** Claude's work kept in the log when verify fails: the diffstat, then the patch bounded to `maxPatchBytes`. */
+export function shapeKeptWork({ stat = "", patch = "" } = {}, maxPatchBytes = 65536) {
+  return `diffstat:\n${stripAnsi(stat).trimEnd()}\npatch:\n${headBytes(patch, maxPatchBytes)}`;
+}
+
 /** Evaluates executed workflow step results into a clean summary verdict. */
 export function evaluateWorkflowRun(stepResults = []) {
   const steps = Array.isArray(stepResults) ? stepResults : [];
@@ -669,7 +709,7 @@ export function evaluateWorkflowRun(stepResults = []) {
     failedSteps: failedSteps.map((s) => ({
       name: String(s?.name ?? "unknown"),
       code: Number(s?.code ?? 1),
-      reason: String(s?.reason ?? s?.stderr ?? "failed"),
+      reason: String(s?.reason ?? s?.output ?? s?.stderr ?? "failed"),
     })),
   };
 }

@@ -739,6 +739,15 @@ cases: {
 			{name: "deno lint", ok: false, code: 1, stderr: "lint error"},
 		]], holds: {ok: false, total: 2, passedCount: 1, failedCount: 1}},
 	]}
+	"factory substrate: a failed gate step keeps the bounded tail of stdout and stderr, ANSI stripped, and Claude's work is bounded": {suite: "factory", steps: [
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "\u001b[31mFAIL\u001b[0m case x\n", stderr: "task: Failed to run task\n"}], expect: "stdout:\nFAIL case x\nstderr:\ntask: Failed to run task", why: "the test runner writes its failures to stdout; the old reason kept stderr alone"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "", stderr: ""}], expect: "(no output)"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "abcdefghij", stderr: ""}, 4], expect: "stdout:\n...[cut 6 bytes]\nghij", why: "a long output keeps its tail and says what was cut"},
+		{call: "factoryrun.shapeStepOutput", args: [{stdout: "ééééé", stderr: ""}, 5], expect: "stdout:\n...[cut 6 bytes]\néé", why: "the cut never splits a character"},
+		{call: "factoryrun.evaluateWorkflowRun", args: [[{name: "test", ok: false, code: 201, stderr: "e", output: "stdout:\nFAIL x"}]], holds: {failedSteps: [{name: "test", code: 201, reason: "stdout:\nFAIL x"}]}},
+		{call: "factoryrun.shapeKeptWork", args: [{stat: " a.js | 2 +-\n", patch: "abcdefghij"}, 4], expect: "diffstat:\n a.js | 2 +-\npatch:\nabcd\n[cut 6 bytes]"},
+		{call: "factoryrun.shapeKeptWork", args: [{stat: "s", patch: "p"}], expect: "diffstat:\ns\npatch:\np"},
+	]}
 	"factory substrate: classifyTcpReply never counts EOF or a timeout alone as blocked for a DNS target, and only a DNS response as reachable-by-DNS": {suite: "factory", steps: [
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "connect-error", name: "ConnectionRefused"}], holds: {blocked: true, how: "ConnectionRefused"}},
 		{call: "factoryrun.classifyTcpReply", args: ["dns", {kind: "eof"}], holds: {blocked: false}, why: "the egress proxy also answers denied traffic with EOF, so EOF alone proves nothing about 1.1.1.1:53"},
